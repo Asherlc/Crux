@@ -15,6 +15,10 @@ import { courseView } from '../setting/course-view.js';
 import { sessionPerformance, trainingView } from '../setting/performance.js';
 import { cropView } from '../setting/crop-view.js';
 import { inProgressView, savePaused, clearPaused } from '../setting/in-progress.js';
+import { logbookView, activityDetails } from '../setting/logbook.js';
+import { compareView } from '../setting/compare.js';
+import { lapsView } from '../setting/laps.js';
+import { inspectorView } from '../setting/inspector.js';
 
 const legacy = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 5, restSeconds: 120 };
 function storage() {
@@ -119,7 +123,7 @@ test('side methods return validated names, named plan and preferences and reply 
 function page(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const dependencies = { ...shared, journalView, savedPinsView, courseView, sessionPerformance, trainingView, cropView, inProgressView, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const dependencies = { ...shared, journalView, savedPinsView, courseView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
     const nodes = [];

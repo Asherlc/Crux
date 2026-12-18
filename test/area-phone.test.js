@@ -14,6 +14,10 @@ import * as sessionData from '../common/session.js';
 import { sessionPerformance, trainingView } from '../setting/performance.js';
 import { cropView } from '../setting/crop-view.js';
 import { inProgressView, savePaused, clearPaused } from '../setting/in-progress.js';
+import { compareView } from '../setting/compare.js';
+import { lapsView } from '../setting/laps.js';
+import { inspectorView } from '../setting/inspector.js';
+import { hangProgress } from '../common/hangboard.js';
 
 const pack = { name: 'Test crag', source: 'Test pack, approximate', routes: [{ name: 'Corner', point: { lat: 37, lon: -122 }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.9' }] }] };
 function storage() {
@@ -127,8 +131,10 @@ function nativePage(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
   const courseDependencies = { ...companion, ...areas, ...areaActions, ...courseHelpers, validFix, rangeTo, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
-  const courseView = new Function(...Object.keys(courseDependencies), source('../setting/course-view.js').replace(/export /g, '') + '\nreturn courseView;')(...Object.values(courseDependencies));
-  const dependencies = { ...companion, ...workouts, ...analytics, ...gradeData, ...areas, ...areaActions, journalView, savedPinsView, courseView, sessionPerformance, trainingView, cropView, inProgressView,
+  const courseView = new Function(...Object.keys(courseDependencies), source('../setting/course-view.js').replace(/^export /gm, '') + '\nreturn courseView;')(...Object.values(courseDependencies));
+  const bookDependencies = { ...companion, ...analytics, validFix, hangProgress, bytes: areas.bytes, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const logbook = new Function(...Object.keys(bookDependencies), source('../setting/logbook.js').replace(/^export /gm, '') + '\nreturn {logbookView, activityDetails};')(...Object.values(bookDependencies));
+  const dependencies = { ...companion, ...workouts, ...analytics, ...gradeData, ...areas, ...areaActions, ...logbook, compareView, lapsView, inspectorView, journalView, savedPinsView, courseView, sessionPerformance, trainingView, cropView, inProgressView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {

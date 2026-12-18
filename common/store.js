@@ -19,7 +19,39 @@ export function saveCurrent(session) {
   else storage.removeItem('current');
 }
 export function loadIndex() { return read('history', []); }
-export function loadSaved(id) { return read(`session-${id}`, null); }
+export function loadSaved(id) {
+  if (!loadIndex().some(item => String(item.id) === String(id))) return null;
+  return read(`session-${id}`, null);
+}
+export function deleteSaved(id, expected) {
+  id = String(id);
+  if (!/^\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || String(Number(id)) !== id) throw Error('Invalid saved session');
+  const index = JSON.parse(storage.getItem('history') || '[]');
+  if (!Array.isArray(index)) throw Error('History unavailable');
+  const current = JSON.parse(storage.getItem('current') || 'null');
+  if (current && (typeof current !== 'object' || !Number.isSafeInteger(current.startedAt))) throw Error('Current session unavailable');
+  if (current && String(current.startedAt) === id) throw Error('Current session cannot be deleted');
+  const key = `session-${id}`;
+  const saved = JSON.parse(storage.getItem(key) || 'null');
+  const entry = index.find(item => String(item.id) === id);
+  if (!entry && !saved && !expected) throw Error('Saved session unavailable');
+  if (saved && (String(saved.startedAt) !== id || saved.phase !== 'finished' || !Number.isFinite(saved.finishedAt) ||
+      (entry && entry.mode !== saved.mode) || (expected && (expected.mode !== saved.mode || expected.finishedAt !== saved.finishedAt)))) {
+    throw Error('Saved session changed');
+  }
+  if (entry && !saved) throw Error('Saved session unavailable');
+  if (entry) {
+    const next = index.filter(item => String(item.id) !== id);
+    storage.setItem('history', JSON.stringify(next));
+    if (storage.getItem('history') !== JSON.stringify(next)) throw Error('History removal not verified');
+  }
+  let complete = true;
+  try { storage.removeItem(key); if (storage.getItem(key)) complete = false; } catch (_) { complete = false; }
+  for (let pin = 0; pin <= 12; pin++) {
+    try { if (!deleteNote(id, pin)) complete = false; } catch (_) { complete = false; }
+  }
+  return { removed: true, complete };
+}
 export function saveHistory(session) {
   const id = String(session.startedAt);
   storage.setItem(`session-${id}`, JSON.stringify(session));

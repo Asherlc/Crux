@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { saveMemo, readMemo, clearMemo, memoKey } from '../common/companion.js';
-import { setSessionNotes } from '../common/companion.js';
+import { setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity, hasRecorded, historyKey, setSessionNotes } from '../common/companion.js';
 import { attemptKey, editAttempt, editPin, resetAttempt, getTotals, cropEntry } from '../common/companion.js';
 import { routeCatalog } from '../common/outdoor.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase, recordSample, recordTrace } from '../common/session.js';
@@ -712,4 +712,139 @@ test('stale or invalid crop requests leave storage intact, and incompatible resy
   assert.throws(() => cropEntry(store, s.startedAt, 26000, 14500));
   assert.throws(() => cropEntry(store, s.startedAt, 26000, null), /No active/);
   assert.throws(() => cropEntry(store, 999, 26000, 14500), /retained/);
+});
+
+
+const LIFE = 30 * 86400000;
+const CLOCK = 2000000000000;
+
+test('activity metadata validates supplied fields, resets cleanly and keeps sRPE detail', () => {
+  const store = storage(), s = session(1000); saveClimb(store, s, CLOCK); setEffort(store, s.startedAt, 8, CLOCK);
+  setActivity(store, s.startedAt, { title: '  Ridge day  ', trainingExcluded: true }, CLOCK);
+  let entry = readHistory(store, CLOCK)[0];
+  assert.equal(entry.title, 'Ridge day'); assert.equal(entry.trainingExcluded, true);
+  assert.equal(sessionLoad(entry), 8 * 2000 / 60000);
+  const stats = aggregate([entry], 'all', 'all', CLOCK);
+  assert.equal(stats.sessionLoad, 0); assert.equal(stats.ratedSessions, 0);
+  assert.equal(stats.entries.length, 1); assert.equal(stats.attempts, 1); assert.equal(stats.sends, 1);
+  setActivity(store, s.startedAt, { title: 'x'.repeat(80) }, CLOCK);
+  assert.equal(readHistory(store, CLOCK)[0].trainingExcluded, true);
+  const before = store.getItem(historyKey);
+  for (const changes of [null, [], 'x', { title: null }, { title: undefined }, { title: 'x'.repeat(81) },
+    { title: 'bad\nname' }, { title: 'bad\x7fname' }, { trainingExcluded: 1 }, { trainingExcluded: null },
+    { title: 'okay', extra: true }, Object.create({ title: 'inherited' })]) {
+    assert.throws(() => setActivity(store, s.startedAt, changes, CLOCK)); assert.equal(store.getItem(historyKey), before);
+  }
+  saveClimb(store, { ...s, grade: '5.10a' }, CLOCK);
+  entry = readHistory(store, CLOCK)[0]; assert.equal(entry.title.length, 80); assert.equal(entry.trainingExcluded, true);
+  setActivity(store, s.startedAt, { title: '  ', trainingExcluded: false }, CLOCK);
+  entry = readHistory(store, CLOCK)[0]; assert.equal('title' in entry, false); assert.equal('trainingExcluded' in entry, false);
+});
+
+test('trash retains one original plus all effective edits, crop, notes, routes and training metadata', () => {
+  const store = storage(), s = finalDescent(); saveClimb(store, s, CLOCK);
+  const key = attemptKey(s, 0);
+  editAttempt(store, s.startedAt, key, { beta: 'High feet', grade: '5.10a', excluded: true }, CLOCK);
+  editPin(store, s.startedAt, 1, s.gps.pins[0], { kind: 'Water', name: 'Spring', note: 'Fill up' }, CLOCK);
+  setSessionNotes(store, s.startedAt, 'Session notes', CLOCK); nameRoute(store, s.startedAt, 1, { name: 'Route name' }, CLOCK);
+  setEffort(store, s.startedAt, 7, CLOCK); setActivity(store, s.startedAt, { title: 'Trip', trainingExcluded: true }, CLOCK);
+  cropEntry(store, s.startedAt, s.finishedAt, 14500, CLOCK);
+  const effective = readHistory(store, CLOCK)[0];
+  assert.throws(() => deleteActivity(store, s.startedAt, s.finishedAt, CLOCK), /end changed/);
+  deleteActivity(store, s.startedAt, 14500, CLOCK);
+  assert.deepEqual(readHistory(store, CLOCK), []);
+  assert.deepEqual(readDeleted(store, CLOCK), [{ ...effective, deletedAt: CLOCK }]);
+  const raw = JSON.parse(store.getItem(historyKey));
+  assert.equal(raw.length, 1); assert.deepEqual(raw[0].session, s); assert.equal(raw[0].crop.until, 14500);
+  assert.equal(Object.keys(raw[0]).filter(field => /session|original/i.test(field)).length, 1);
+  restoreActivity(store, s.startedAt, CLOCK, CLOCK + 1);
+  assert.deepEqual(readHistory(store, CLOCK + 1), [effective]); assert.deepEqual(readDeleted(store, CLOCK + 1), []);
+  saveClimb(store, JSON.parse(JSON.stringify(s)), CLOCK + 1);
+  assert.deepEqual(readHistory(store, CLOCK + 1), [effective]);
+});
+
+test('deleted sessions reject all mutations, stale guards and resync without changing bytes', () => {
+  const store = storage(), s = finalDescent(); saveClimb(store, s, CLOCK); deleteActivity(store, s.startedAt, s.finishedAt, CLOCK);
+  const before = store.getItem(historyKey), key = attemptKey(s, 0);
+  for (const action of [
+    () => saveClimb(store, s, CLOCK), () => setActivity(store, s.startedAt, { title: 'No' }, CLOCK),
+    () => editAttempt(store, s.startedAt, key, { falls: 2 }, CLOCK), () => resetAttempt(store, s.startedAt, key, CLOCK),
+    () => editPin(store, s.startedAt, 1, s.gps.pins[0], null, CLOCK), () => nameRoute(store, s.startedAt, 1, {}, CLOCK),
+    () => setSessionNotes(store, s.startedAt, 'No', CLOCK), () => setEffort(store, s.startedAt, 2, CLOCK),
+    () => cropEntry(store, s.startedAt, s.finishedAt, 14500, CLOCK), () => deleteActivity(store, s.startedAt, s.finishedAt, CLOCK)
+  ]) { assert.throws(action, /trash/i); assert.equal(store.getItem(historyKey), before); }
+  for (const operation of [restoreActivity, eraseActivity]) {
+    for (const token of [CLOCK - 1, CLOCK + 1, null, '2000000000000']) {
+      assert.throws(() => operation(store, s.startedAt, token, CLOCK), /changed|expired/); assert.equal(store.getItem(historyKey), before);
+    }
+  }
+  eraseActivity(store, s.startedAt, CLOCK, CLOCK);
+  assert.deepEqual(readDeleted(store, CLOCK), []); assert.equal(hasRecorded(store, s.startedAt, CLOCK), false);
+});
+
+test('trash expires at exactly 30 days, prunes on both read APIs and writes, and sorts newest first', () => {
+  for (const read of [readHistory, readDeleted]) {
+    const store = storage(); const a = session(1000), b = session(2000);
+    saveClimb(store, a, CLOCK); saveClimb(store, b, CLOCK);
+    deleteActivity(store, a.startedAt, a.finishedAt, CLOCK); deleteActivity(store, b.startedAt, b.finishedAt, CLOCK + 1);
+    assert.deepEqual(readDeleted(store, CLOCK + 1).map(entry => entry.session.startedAt), [2000, 1000]);
+    assert.equal(readDeleted(store, CLOCK + LIFE - 1).length, 2);
+    read(store, CLOCK + LIFE);
+    assert.deepEqual(JSON.parse(store.getItem(historyKey)).map(entry => entry.session.startedAt), [2000]);
+    assert.throws(() => restoreActivity(store, a.startedAt, CLOCK, CLOCK + LIFE), /expired/);
+    assert.equal(readDeleted(store, CLOCK + LIFE + 1).length, 0);
+  }
+  const store = storage(), s = session(1000); saveClimb(store, s, CLOCK); deleteActivity(store, s.startedAt, s.finishedAt, CLOCK);
+  saveClimb(store, session(2000), CLOCK + LIFE);
+  assert.equal(JSON.parse(store.getItem(historyKey)).length, 1);
+  assert.equal(hasRecorded(store, s.startedAt, CLOCK + LIFE), false);
+});
+
+test('active and trash capacity are independent and neither delete nor restore silently evicts', () => {
+  const store = storage();
+  for (let i = 1; i <= 100; i++) {
+    const s = session(i); saveClimb(store, s, CLOCK); deleteActivity(store, i, s.finishedAt, CLOCK + i);
+  }
+  for (let i = 101; i <= 200; i++) saveClimb(store, session(i), CLOCK + 1000);
+  assert.equal(readHistory(store, CLOCK + 1000).length, 100); assert.equal(readDeleted(store, CLOCK + 1000).length, 100);
+  const before = store.getItem(historyKey);
+  assert.throws(() => deleteActivity(store, 200, session(200).finishedAt, CLOCK + 1000), /Trash holds 100/);
+  assert.throws(() => restoreActivity(store, 1, CLOCK + 1, CLOCK + 1000), /History holds 100/);
+  assert.equal(store.getItem(historyKey), before);
+  saveClimb(store, session(201), CLOCK + 1000);
+  assert.equal(readHistory(store, CLOCK + 1000).some(entry => entry.session.startedAt === 101), false);
+  assert.equal(readDeleted(store, CLOCK + 1000).length, 100);
+  eraseActivity(store, 1, CLOCK + 1, CLOCK + 1000);
+  deleteActivity(store, 201, session(201).finishedAt, CLOCK + 1001);
+  restoreActivity(store, 2, CLOCK + 2, CLOCK + 1001);
+  assert.equal(readHistory(store, CLOCK + 1001).length, 100); assert.equal(readDeleted(store, CLOCK + 1001).length, 99);
+});
+
+test('history failures preserve stored bytes and independent cover/memo keys', () => {
+  const store = storage(), s = session(1000); saveClimb(store, s, CLOCK);
+  store.setItem('crux.cover', 'cover'); store.setItem(memoKey, 'memo');
+  let fail = true;
+  const faulty = { ...store, setItem(key, value) { if (fail && key === historyKey) throw Error('Storage failed'); store.setItem(key, value); } };
+  let before = store.getItem(historyKey);
+  for (const action of [() => setActivity(faulty, s.startedAt, { title: 'No' }, CLOCK),
+    () => deleteActivity(faulty, s.startedAt, s.finishedAt, CLOCK)]) {
+    assert.throws(action, /Storage failed/); assert.equal(store.getItem(historyKey), before);
+  }
+  fail = false; deleteActivity(faulty, s.startedAt, s.finishedAt, CLOCK); before = store.getItem(historyKey); fail = true;
+  for (const action of [() => restoreActivity(faulty, s.startedAt, CLOCK, CLOCK),
+    () => eraseActivity(faulty, s.startedAt, CLOCK, CLOCK), () => readHistory(faulty, CLOCK + LIFE)]) {
+    assert.throws(action, /Storage failed/); assert.equal(store.getItem(historyKey), before);
+  }
+  assert.equal(store.getItem('crux.cover'), 'cover'); assert.equal(store.getItem(memoKey), 'memo');
+});
+
+test('hasRecorded checks active or trashed finished originals without applying edit/crop overlays', () => {
+  const store = storage(), s = session(1000); assert.equal(hasRecorded(store, s.startedAt, CLOCK), false);
+  saveClimb(store, s, CLOCK); assert.equal(hasRecorded(store, s.startedAt, CLOCK), true);
+  deleteActivity(store, s.startedAt, s.finishedAt, CLOCK); assert.equal(hasRecorded(store, s.startedAt, CLOCK), true);
+  // Invalid overlays would require materialization work; the finished identity is sufficient here.
+  const rows = JSON.parse(store.getItem(historyKey)); rows[0].crop = { end: s.finishedAt, until: -1 };
+  store.setItem(historyKey, JSON.stringify(rows));
+  assert.equal(hasRecorded(store, s.startedAt, CLOCK), true);
+  assert.equal(hasRecorded(store, s.startedAt, CLOCK + LIFE), false);
 });

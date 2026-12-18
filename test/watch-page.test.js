@@ -25,7 +25,7 @@ import { liveViews } from '../common/live.js';
 import { pinKinds, validatePinDetails } from '../common/live-map.js';
 import { courseTracking } from '../common/course-tracking.js';
 import { startRecovery, appendRecovery, recoverySummary } from '../common/recovery.js';
-import { zoneLoad } from '../common/load.js';
+import { zoneLoad, validZoneStats } from '../common/load.js';
 import { pauseViews } from '../common/pause-view.js';
 
 // Capture the stock Page definition without requiring device-only @zos modules.
@@ -38,6 +38,7 @@ const hangSource = readFileSync(new URL('../common/hang-view.js', import.meta.ur
 const savedCoursesSource = readFileSync(new URL('../common/saved-courses.js', import.meta.url), 'utf8');
 const recoverySource = readFileSync(new URL('../common/recovery-view.js', import.meta.url), 'utf8');
 const recoveryWatchSource = readFileSync(new URL('../common/recovery-watch.js', import.meta.url), 'utf8');
+const historySource = readFileSync(new URL('../common/history-view.js', import.meta.url), 'utf8');
 
 function hangPage(options = {}) {
   const p = page({ ...options, createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; } });
@@ -67,7 +68,7 @@ function recoveryDevice(mode = 'Indoor', extension = false, options = {}) {
       getCurrent() { assert.equal(inCallback, true); return hr; }
     },
     Barometer: class { onChange() {} offChange() {} },
-    createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; }
+    createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; }, setPaint() {}, drawLine() {} }; }
   });
   p.render = p.renderPage; p.request = async () => ({ ok: true }); p.build();
   click(p, mode === 'Boulder' ? 'Bouldering' : mode);
@@ -124,6 +125,7 @@ function page(audio = {}) {
   let definition;
   const writes = [];
   const records = new Map();
+  const deleted = new Set();
   const checkpoints = [];
   let current = audio.current || null;
   const saveHistory = value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); records.set(String(value.startedAt), saved); };
@@ -131,7 +133,19 @@ function page(audio = {}) {
     if (audio.failSave === true || (typeof audio.failSave === 'function' && audio.failSave())) throw Error('Save failed');
     current = JSON.parse(JSON.stringify(value)); checkpoints.push(current);
   };
-  const loadSaved = id => records.has(id) ? JSON.parse(JSON.stringify(records.get(id))) : null;
+  const loadSaved = id => !deleted.has(String(id)) && records.has(id) ? JSON.parse(JSON.stringify(records.get(id))) : null;
+  const loadIndex = () => (audio.index || Array.from(records.values()).filter(s => s && typeof s === 'object' && s.phase === 'finished')
+    .map(s => ({ id: String(s.startedAt), mode: s.mode, count: s.attempts.length }))).filter(s => !deleted.has(String(s.id)));
+  const deleteSaved = (id, expected) => {
+    if (audio.deleteSaved) return audio.deleteSaved(id, expected);
+    const s = records.get(id);
+    if (current && String(current.startedAt) === id) throw Error('Current session');
+    if (s && (s.mode !== expected.mode || s.finishedAt !== expected.finishedAt)) throw Error('Changed');
+    deleted.add(id); records.delete(id);
+    let complete = true;
+    for (let pin = 0; pin <= 12; pin++) if (audio.delete && !audio.delete(id, pin)) complete = false;
+    return { removed: true, complete };
+  };
   const recoveryViews = new Function('pauseSession', 'resumeSession', 'loadSaved', 'zoneLoad',
     recoverySource.replace(/^import .*;\n/gm, '').replace('export const recoveryViews', 'const recoveryViews') + '\nreturn recoveryViews;')(
       pauseSession, resumeSession, loadSaved, zoneLoad);
@@ -140,6 +154,9 @@ function page(audio = {}) {
       startRecovery, appendRecovery, recoverySummary, loadSaved, saveHistory);
   const ui = { prop: { TEXT: 'text' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, align: {}, deleteWidget() {},
     createWidget: audio.createWidget || (() => ({ setProperty() {}, clear() {}, setPaint() {}, drawLine() {}, drawText() {} })) };
+  const historyViews = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats',
+    historySource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn historyViews;')(
+      ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, validZoneStats);
   const compassViews = new Function('Compass', 'ui', 'validFix', 'rangeTo', 'formatDistance', compassSource.replace(/^import .*;\n/gm, '').replace('export const compassViews', 'const compassViews') + '\nreturn compassViews;')(
     audio.Compass || class { start() {} stop() {} getStatus() { return true; } getDirectionAngle() { return 45; } }, ui, validFix, rangeTo, formatDistance);
   const storage = { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
@@ -174,7 +191,7 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews',
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews',
     source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -209,7 +226,7 @@ function page(audio = {}) {
     displayViews, compassViews,
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
-    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, () => audio.index || [], pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews);
+    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -1368,12 +1385,12 @@ test('data sensors poll active ticks, update Data and clear calorie baselines on
   p.onDestroy();
 });
 
-test('0.12.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.13.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.12.0');
+  assert.equal(pkg.version, '0.13.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 12, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 13, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -3213,6 +3230,64 @@ test('saved recovery timeout finalizes once and syncs the eventual capped record
   assert.equal(recoverySummary(record).drop120, null);
   now += 1000; p.tick(); p.stopRecovery(); await flushPromises();
   assert.equal(sent.length, 2);
+});
+
+test('saved Stats and delete confirmation preserve recovery and fit the circle in both variants and every mode', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor', 'Hangboard']) for (const extension of [false, true]) {
+    const h = recoveryDevice(mode, extension); const p = h.p;
+    h.emit(150); now += 1000;
+    p.show('finish'); click(p, 'Save & finish');
+    const stats = p.widgets.find(w => w.spec.text === 'Stats').spec;
+    assert.equal(stats.y, mode === 'Hangboard' ? 109 : 83);
+    assert.equal(stats.x, 300);
+    click(p, 'Stats'); assert.equal(p.view, 'historyStats');
+    assert.equal(h.listeners.size, 1);
+    const check = () => {
+      const rows = p.widgets.filter(w => ['text', 'button'].includes(w.type)).map(w => w.spec);
+      for (const b of rows.filter(row => row.click_func)) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) {
+        assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.text);
+      }
+      for (let i = 0; i < rows.length; i++) for (let j = i + 1; j < rows.length; j++) {
+        const a = rows[i], b = rows[j];
+        assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.text}/${b.text}`);
+      }
+    };
+    check(); click(p, 'Next'); check(); click(p, 'Previous'); check();
+    click(p, 'Delete'); check();
+    assert.ok(p.widgets.some(w => w.spec.text === 'Its HR recovery will end'));
+    assert.equal(h.listeners.size, 1);
+    click(p, 'Keep activity'); assert.equal(p.view, 'historyStats');
+    p.back(); assert.equal(p.view, 'summary'); assert.equal(h.listeners.size, 1);
+    p.onDestroy(); now += 1000;
+  }
+});
+
+test('confirmed watch deletion stops only matching recovery and late pending sync cannot recreate it', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const removed = [];
+  const h = recoveryDevice('Outdoor', false, { delete(id, pin) { removed.push([id, pin]); return true; } });
+  const p = h.p; h.emit(150);
+  let acknowledge; const sent = [];
+  p.request = data => { sent.push(data); return new Promise(resolve => { acknowledge = resolve; }); };
+  now = 2000; p.show('finish'); click(p, 'Save & finish');
+  const id = String(p.saved.startedAt);
+  const other = createSession('Boulder', 100); finishSession(other, 200); p.records.set('100', other);
+  now = 4000; h.emit(130);
+  click(p, 'Stats'); click(p, 'Delete');
+  assert.equal(p.records.has(id), true); assert.equal(removed.length, 0);
+  click(p, 'Delete from watch');
+  assert.equal(p.view, 'history'); assert.equal(p.saved, null);
+  assert.equal(p.records.has(id), false); assert.deepEqual(p.records.get('100'), other);
+  assert.equal(h.listeners.size, 0); assert.equal(p.recoveryState, null);
+  assert.deepEqual(removed, Array.from({ length: 13 }, (_, pin) => [id, pin]));
+  now = 5000; h.emit(125); p.tick();
+  acknowledge({ ok: true }); await flushPromises();
+  assert.equal(p.records.has(id), false); assert.equal(sent.length, 1);
+  assert.equal(p.recoverySyncId, null);
+  p.onDestroy();
 });
 
 test('Outdoor Breaks is independent from Live and requires fresh consent that hardware Back cancels', () => {

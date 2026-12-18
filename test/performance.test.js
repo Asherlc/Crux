@@ -119,6 +119,18 @@ test('recovery trend is measured, signed, mode-filtered, scoped to calendar wind
   history[0].session.recovery.samples=[[10000,100],[60000,90]];labels=texts(trainingView(history,'Outdoor',now()));assert.ok(labels.includes('No measured 60 / 120 s recovery drops in this window.'));
 });
 
+test('training-excluded entries are omitted from recovery trends while detail metrics remain available', () => {
+  const excluded=entry(1,1,'Outdoor');
+  excluded.trainingExcluded=true;
+  excluded.session.recovery=recovery(excluded.session.startedAt,{samples:[[0,100],[60000,90],[120000,80]]});
+  const included=entry(2,1,'Outdoor');
+  included.session.recovery=recovery(included.session.startedAt,{samples:[[0,100],[60000,95],[120000,90]]});
+  const labels=texts(trainingView([excluded,included],'Outdoor',now()));
+  assert.ok(labels.includes('Latest 1 of 1 measured session · signed BPM drop'));
+  assert.equal(labels.includes('60 s · +10 bpm / 120 s · +20 bpm'),false);
+  assert.ok(texts(sessionPerformance(excluded.session)).includes('1 AU'));
+});
+
 test('all modes use stock bounded View/Text trees, percentage dots and no null native children', t => {
   t.mock.method(Date,'now',now);
   for(const mode of ['Indoor','Outdoor','Boulder','Hangboard']){

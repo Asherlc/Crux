@@ -1,6 +1,6 @@
 import { pausedCopy } from '../common/pause-view.js';
 import { getTotals, finishAttempt } from '../common/session.js';
-import { readHistory } from '../common/companion.js';
+import { hasRecorded } from '../common/companion.js';
 import { validFix } from '../common/outdoor.js';
 import { validZoneStats, zoneLoad } from '../common/load.js';
 import { phaseSections } from '../common/analytics.js';
@@ -95,7 +95,7 @@ function state(storage) {
     page: Number.isInteger(value.page) && value.page >= 0 ? value.page : 0
   };
 }
-const finished = (storage, startedAt) => readHistory(storage).some(entry => entry.session && entry.session.startedAt === startedAt && entry.session.phase === 'finished');
+const finished = (storage, startedAt) => hasRecorded(storage, startedAt);
 export function savePaused(storage, value) {
   const session = snapshot(value);
   const previous = state(storage);

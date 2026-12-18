@@ -37,6 +37,7 @@ import { savedCourseViews } from './saved-courses.js';
 import { recoveryWatch } from './recovery-watch.js';
 import { recoveryViews } from './recovery-view.js';
 import { pauseViews } from './pause-view.js';
+import { historyViews } from './history-view.js';
 
 const C = { bg: 0x090d10, white: 0xf4f7fa, lime: 0xc5fa45, slate: 0x25323e, muted: 0x9aaaba, cyan: 0x72dce8, coral: 0xff887a };
 function clock(ms) {
@@ -72,6 +73,7 @@ return BasePage({
   ...recoveryWatch,
   ...recoveryViews,
   ...pauseViews,
+  ...historyViews,
   build() {
     this.alive = true;
     this.isWorkout = Boolean(workout);
@@ -836,7 +838,7 @@ return BasePage({
   },
   show(view) {
     if (this.view === 'breaks' && view !== 'breaks') this.pauseConsent = null;
-    const savedFlow = ['summary', 'recovery', 'routes', 'edit', 'style', 'fields', 'discard', 'note', 'noteDelete', 'noteSend'];
+    const savedFlow = ['summary', 'recovery', 'historyStats', 'historyDelete', 'routes', 'edit', 'style', 'fields', 'discard', 'note', 'noteDelete', 'noteSend'];
     if (!this.session && savedFlow.includes(this.view) && !savedFlow.includes(view)) {
       this.closeRecovery();
     }
@@ -860,6 +862,8 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'historyStats') { this.show('summary'); return; }
+    if (this.view === 'historyDelete') { this.show(this.historyDeletePartial ? 'history' : 'historyStats'); return; }
     if (this.view === 'breakExit') { if (!this.breakExiting) this.show('breaks'); return; }
     if (this.view === 'breaks') { this.show('menu'); return; }
     if (this.view === 'recovery') { this.show(this.recoveryReturn || (this.session ? 'live' : 'summary')); return; }
@@ -939,6 +943,8 @@ return BasePage({
     else if (this.view === 'recovery') this.recoveryView();
     else if (this.view === 'breaks') this.pauseView();
     else if (this.view === 'breakExit') this.breakExitView();
+    else if (this.view === 'historyStats') this.historyStatsView();
+    else if (this.view === 'historyDelete') this.historyDeleteView();
     else if (this.view === 'hangSetup') this.hangSetup();
     else if (this.view === 'hangEdit') this.hangEdit();
     else if (this.view === 'hangControls') this.hangControls();
@@ -1984,12 +1990,13 @@ return BasePage({
   historyView() {
     const index = loadIndex();
     this.text('LOGBOOK', 48, 28, C.cyan);
+    this.text(this.historyNotice || '', 84, 17, C.muted);
     if (!index.length) this.text('Your climbs start here', 175, 26, C.muted);
     const start = (this.historyPage || 0) * 3;
     index.slice(start, start + 3).forEach((entry, i) => {
       const date = new Date(Number(entry.id));
       this.button(`${date.getMonth() + 1}/${date.getDate()} · ${entry.mode}${entry.mode === 'Hangboard' ? '' : ' · ' + entry.count}`, 116 + i * 65, () => {
-        this.saved = loadSaved(entry.id); if (this.saved) this.show('summary');
+        this.openSavedHistory(entry);
       });
     });
     if (index.length > 3) this.button('More sessions', 318, () => { this.historyPage = ((this.historyPage || 0) + 1) % Math.ceil(index.length / 3); this.render(); });
@@ -1999,7 +2006,7 @@ return BasePage({
     if (this.saved.mode === 'Hangboard') { this.hangSummary(); return; }
     const totals = getTotals(this.saved, this.saved.finishedAt);
     this.text(this.saved.mode.toUpperCase(), 40, 24, C.cyan);
-    this.text(clock(totals.totalDuration), 80, 44);
+    this.savedDuration(clock(totals.totalDuration), 80, 44);
     this.text(this.saved.mode !== 'Outdoor' ? countLabel(this.saved.attempts.length, 'climb') : `${countLabel(totals.routes, 'route')} · ${countLabel(totals.pitches, 'pitch', 'pitches')}`, 140, 22);
     this.text(`${countLabel(totals.sends, 'send')} · ${ascentText(totals, this.saved.attempts.length)} m`, 178, 22);
     const hardest = Object.keys(totals.hardest).map(system => `${totals.hardest[system]} ${system}`).join(' · ');

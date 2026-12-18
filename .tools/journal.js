@@ -2,6 +2,8 @@ import { anchorsFor, matchAnchor, memoItem } from './journal-data.js';
 import { readProject, readMedia, coverPayload } from './journal-files.js';
 import { drawTrack } from './journal-map.js';
 import { timelineHTML } from './journal-share.js';
+import { mountPoster } from './poster-view.js';
+import { mountFlight } from './flight-view.js';
 
 const JSON_LIMIT = 48 * 1024 * 1024;
 const MEDIA_LIMIT = 32 * 1024 * 1024;
@@ -39,10 +41,40 @@ export function mount(root = document) {
   };
   let project = null, anchors = [], selected = -1, selectedKey = 'session', dirty = false, operation = 0, shown = 20;
   const urls = new Set();
+  let shareCleanup = null, shareOpener = null;
+  const shareActions = { photo: 'custom-photo', summary: 'data-summary', flight: 'flight-open' };
+  function closeShare(focus = false) {
+    const cleanup = shareCleanup, opener = shareOpener;
+    shareCleanup = null; shareOpener = null;
+    try { if (typeof cleanup === 'function') cleanup(); }
+    catch (_) { status('The editor was closed. Reopen it to prepare a fresh export.', true); }
+    $('share-content').replaceChildren(); delete $('share-content').dataset.mode;
+    $('share-editor').hidden = true;
+    Object.values(shareActions).forEach(id => $(id).setAttribute('aria-expanded', 'false'));
+    if (focus && opener) opener.focus();
+  }
+  function openShare(mode) {
+    if (!project) return;
+    closeShare();
+    const opener = $(shareActions[mode]);
+    shareOpener = opener;
+    const container = $('share-content');
+    container.dataset.mode = mode;
+    $('share-editor-title').textContent = { photo: 'Custom photo', summary: 'Data summary', flight: '3D flyover' }[mode];
+    $('share-editor').hidden = false; shareOpener.setAttribute('aria-expanded', 'true');
+    try { shareCleanup = (mode === 'flight' ? mountFlight : mountPoster)(container, project, anchors); }
+    catch (_) {
+      closeShare(); shareOpener = opener; container.dataset.mode = mode;
+      $('share-editor').hidden = false; opener.setAttribute('aria-expanded', 'true');
+      container.appendChild(node('p', '', 'This editor is unavailable in this browser. Try another editor or save your project.'));
+    }
+    $('share-editor').scrollIntoView({ block: 'start', behavior: 'auto' });
+    $('share-editor-title').focus();
+  }
   const asyncIds = ['import-json', 'project-file', 'media-files', 'capture-photo', 'capture-video', 'capture-audio', 'add-memo', 'save-project', 'export-cover', 'share-timeline'];
   const status = (message, error = false) => { $('status').textContent = message; $('status').dataset.error = String(error); };
   const savedState = () => { $('save-state').textContent = dirty ? 'Unsaved changes · save a project' : 'Unchanged since open / export · no autosave'; };
-  const changed = () => { dirty = true; savedState(); hideCoverPayload(); };
+  const changed = () => { closeShare(); dirty = true; savedState(); hideCoverPayload(); };
   const hideCoverPayload = () => { $('cover-output').hidden = true; $('cover-json').value = ''; };
   const pausePreview = () => {
     $('media-preview').querySelectorAll('audio,video').forEach(media => { media.pause(); media.removeAttribute('src'); media.load(); });
@@ -64,7 +96,7 @@ export function mount(root = document) {
   }
   const validate = value => readProject(value);
   function commit(next, unsaved) {
-    pausePreview(); project = next; anchors = anchorsFor(project.session);
+    closeShare(); pausePreview(); project = next; anchors = anchorsFor(project.session);
     selected = project.items.length ? 0 : -1; selectedKey = selected >= 0 ? project.items[selected].key : 'session';
     dirty = unsaved; shown = 20; hideCoverPayload();
     $('share-track').checked = false;
@@ -111,13 +143,13 @@ export function mount(root = document) {
     $('map-hint').textContent = selected >= 0 ? 'Tap a recorded anchor to move the selected media. You can also use the anchor chooser.' : 'Choose an anchor to explore. Select media to place it here.';
   }
   function choose(index, scroll = false) {
-    selected = index; selectedKey = project.items[index].key;
+    closeShare(); selected = index; selectedKey = project.items[index].key;
     renderGallery(); renderInspector(); renderMap(); renderTimeline();
     if (scroll) $('media-inspector').scrollIntoView({ block: 'start', behavior: 'auto' });
   }
   function place(key) {
     if (!anchors.some(a => a.key === key)) return;
-    selectedKey = key;
+    closeShare(); selectedKey = key;
     if (selected >= 0) {
       project.items[selected].key = key; changed();
       status(`Media placed at ${anchors.find(a => a.key === key).label}. Save the project to keep this change.`);
@@ -171,7 +203,7 @@ export function mount(root = document) {
       const entry = node('article', `entry${anchor.key === selectedKey ? ' selected' : ''}`); entry.dataset.key = anchor.key;
       entry.append(node('p', 'entry-time', localTime(anchor.at)));
       const title = node('h3'); title.appendChild(action(anchor.label, () => {
-        selected = -1; selectedKey = anchor.key; renderGallery(); renderInspector(); renderMap(); renderTimeline();
+        closeShare(); selected = -1; selectedKey = anchor.key; renderGallery(); renderInspector(); renderMap(); renderTimeline();
       }, 'entry-pick')); entry.appendChild(title);
       if (anchor.key !== 'session' && anchor.detail) entry.appendChild(node('p', '', anchor.detail));
       if (anchor.key.startsWith('climb:')) {
@@ -203,6 +235,8 @@ export function mount(root = document) {
     selected = oldLength; selectedKey = next.items[selected].key; changed(); render();
     status(`${items.length} ${items.length === 1 ? 'item attached' : 'items attached'}. Check source times, placement and captions.`);
   }
+  Object.entries(shareActions).forEach(([mode, id]) => $(id).addEventListener('click', () => openShare(mode)));
+  $('share-close').addEventListener('click', () => closeShare(true));
   $('import-json').addEventListener('click', () => openJSON(() => $('journal-json').value));
   $('project-file').addEventListener('change', event => {
     const file = event.target.files[0]; event.target.value = ''; if (!file) return;
@@ -234,7 +268,7 @@ export function mount(root = document) {
     if (!project) return;
     project.session.journal = { ...project.session.journal, notes: event.target.value }; changed();
   });
-  $('journal-notes').addEventListener('change', () => { if (project) { anchors = anchorsFor(project.session); renderTimeline(); } });
+  $('journal-notes').addEventListener('change', () => { if (project) { closeShare(); anchors = anchorsFor(project.session); renderTimeline(); } });
   $('media-caption').addEventListener('input', event => {
     if (!project || selected < 0) return;
     project.items[selected].note = event.target.value.slice(0, 500); changed(); renderTimeline();
@@ -292,7 +326,7 @@ export function mount(root = document) {
   });
   $('new-journal').addEventListener('click', () => {
     if (project && !win.confirm('Close this journal? Save a portable project first. This page has no autosave.')) return;
-    ++operation; pausePreview(); project = null; anchors = []; selected = -1; dirty = false;
+    ++operation; closeShare(); pausePreview(); project = null; anchors = []; selected = -1; dirty = false;
     $('share-track').checked = false;
     asyncIds.forEach(id => { $(id).disabled = false; });
     $('journal-json').value = ''; $('memo-json').value = ''; $('journal-notes').value = ''; $('media-caption').value = '';
@@ -302,6 +336,6 @@ export function mount(root = document) {
     $('journal-json').focus(); status('Journal closed. Open a saved project or import another session.');
   });
   win.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
-  win.addEventListener('pagehide', () => { pausePreview(); urls.forEach(url => URL.revokeObjectURL(url)); urls.clear(); });
+  win.addEventListener('pagehide', () => { closeShare(); pausePreview(); urls.forEach(url => URL.revokeObjectURL(url)); urls.clear(); });
   return { openJSON };
 }

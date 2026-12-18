@@ -48,6 +48,7 @@ export function loadTrends(history, now = Date.now(), mode = 'all') {
   let measuredAtOrBeforeWindow = false;
   const entries = Array.isArray(history) ? history : [];
   entries.forEach(entry => {
+    if (entry && entry.trainingExcluded === true) return;
     const session = entry && entry.session;
     if (!session || session.phase !== 'finished' || !Number.isFinite(session.startedAt)
         || !Number.isFinite(session.finishedAt) || session.finishedAt < session.startedAt || session.finishedAt > timestamp

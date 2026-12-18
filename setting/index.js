@@ -12,6 +12,10 @@ import { courseView } from './course-view.js';
 import { sessionPerformance, trainingView } from './performance.js';
 import { cropView } from './crop-view.js';
 import { inProgressView } from './in-progress.js';
+import { logbookView, activityDetails } from './logbook.js';
+import { compareView } from './compare.js';
+import { lapsView } from './laps.js';
+import { inspectorView } from './inspector.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
@@ -25,6 +29,14 @@ import { readHistory, nameRoute, setEffort, sessionLoad, routeHardest, aggregate
 const viewKey = 'crux.view';
 const draftKey = 'crux.planDraft';
 const messageKey = 'crux.message';
+let detailTools = null;
+function resetDetailTools(storage) {
+  compareView(storage, null, []);
+  lapsView(storage, null);
+  inspectorView(storage, null);
+  activityDetails(storage, null);
+  detailTools = null;
+}
 const names = { all: 'All', week: 'This week', month: 'This month', year: 'This year', lead: 'Lead', 'top-rope': 'Top rope', boulder: 'Bouldering', Indoor: 'Indoor climbing', Boulder: 'Bouldering', Outdoor: 'Outdoor climbing', Hangboard: 'Hangboard' };
 const human = value => names[value] || value;
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
@@ -102,6 +114,8 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
+      if (view.selected == null || (view.tab && view.tab !== 'Logbook')) resetDetailTools(storage);
+      if (view.savedPins || (view.tab && view.tab !== 'Logbook')) logbookView(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) cropView(storage, null);
       if (view.tab !== 'Areas' && (view.selected == null || (view.tab && view.tab !== 'Logbook'))) courseView(storage, null);
       if (!view.savedPins || view.selected != null || (view.tab && view.tab !== 'Logbook')) savedPinsView(storage, null);
@@ -134,6 +148,14 @@ AppSettingsPage({
         heading('CRUX'), chips(tabs, 'Live', tab => setView({ tab, selected: null })), liveView(storage),
       ]);
       const history = readHistory(storage);
+      const detailEntry = (!view.tab || view.tab === 'Logbook') ? history.find(entry => entry.session.startedAt === view.selected) : null;
+      if (detailEntry) {
+        logbookView(storage, null);
+        if (!detailTools || detailTools.storage !== storage || detailTools.id !== detailEntry.session.startedAt || detailTools.end !== detailEntry.session.finishedAt) {
+          resetDetailTools(storage);
+          detailTools = { storage, id: detailEntry.session.startedAt, end: detailEntry.session.finishedAt };
+        }
+      } else if (view.selected != null) resetDetailTools(storage);
       if (view.selected != null && !history.some(({ session }) => session.startedAt === view.selected)) cropView(storage, null);
       if (view.tab !== 'Areas' && view.selected != null && !history.some(({ session }) => session.startedAt === view.selected && ['Outdoor', 'Boulder'].includes(session.mode))) courseView(storage, null);
       let content;
@@ -521,6 +543,7 @@ AppSettingsPage({
         const record = (label, value, unit) => text(value ? `${label}: ${unit === 'time' ? duration(value.value) : `${value.value} ${unit}`} · ${value.day || localDay(value.at)}` : `${label}: No data`);
         const trendControls = [
           heading('Trends'),
+          text('Activities excluded from training keep their activity counts and skip training totals.'),
           chips(['all', 'Indoor', 'Boulder', 'Outdoor', 'Hangboard'], view.mode || 'all', mode => setView({ mode, trendPage: 0 })),
           button(view.rollingTraining ? 'Back to activity trends' : 'Show rolling training', () => setView({ rollingTraining: !view.rollingTraining })),
         ];
@@ -589,6 +612,12 @@ AppSettingsPage({
           const totals = getTotals(session, session.finishedAt);
           const performance = sessionPerformance(session);
           const cropControls = cropView(storage, selected, refreshLogbook(session.startedAt));
+          const tools = [
+            activityDetails(storage, selected, refreshLogbook(session.startedAt), () => setView({ selected: null, editAttemptKey: null, editRoute: null })),
+            compareView(storage, selected, history, refreshLogbook(session.startedAt)),
+            lapsView(storage, selected, refreshLogbook(session.startedAt)),
+            inspectorView(storage, selected, refreshLogbook(session.startedAt)),
+          ].filter(value => value !== null && value !== undefined);
           const stats = aggregate([selected], 'all', 'all', session.finishedAt);
           const attempts = paginate(session.attempts, 'attemptPage');
           const excluded = paginate(selected.excluded || [], 'excludedPage');
@@ -601,7 +630,9 @@ AppSettingsPage({
           const waypointVisits = paginate((Array.isArray(session.waypointVisits) ? session.waypointVisits : []).filter(visit => visit && typeof visit.course === 'string' && typeof visit.name === 'string' && Number.isSafeInteger(visit.at) && visit.at >= 0 && Number.isFinite(visit.durationMs) && visit.durationMs >= 0), 'waypointVisitPage');
           content = card([
             button(view.savedPins ? 'Back to saved pins' : 'Back to logbook', () => setView({ selected: null, editAttemptKey: null, editRoute: null })),
+            ...(selected.title ? [heading(selected.title)] : []),
             heading(human(session.mode)), text(new Date(session.startedAt).toLocaleString()),
+            ...tools,
             ...(hangboard ? [
               text(hang ? `${hang.done}/${hang.goal} completed timed holds · ${duration(hang.hangMs)} hanging` : 'Hangboard timing unavailable for this plan.'),
               text(`Session ${duration(totals.totalDuration)} · ${hang ? duration(Math.max(0, totals.totalDuration - hang.hangMs)) : 'Unavailable'} ready/rest`),
@@ -770,7 +801,6 @@ AppSettingsPage({
             savedPinsView(storage, history, startedAt => setView({ selected: startedAt, editAttemptKey: null, editRoute: null, attemptPage: 0, excludedPage: 0, routePage: 0 }), () => refreshJournal({})),
           ]);
         } else {
-          const page = paginate(history, 'logPage');
           const paused = inProgressView(storage, refreshLogbook(null));
           let memo;
           let memoError = '';
@@ -790,9 +820,7 @@ AppSettingsPage({
               ] : []),
             ] : [text(memoError ? 'Stored memo could not be read: ' + memoError : 'No voice memo transferred yet.')]),
             ...(memo || memoError ? [button('Clear memo', () => act(() => { clearMemo(storage); setView({ showMemo: false }); }))] : []),
-            ...page.items.map(({ session }) => button(`${new Date(session.startedAt).toLocaleString()} · ${human(session.mode)} · ${session.mode === 'Hangboard' ? hangLabel(hangTotals([{ session }])) : session.mode === 'Outdoor' ? `${getTotals(session, session.finishedAt).pitches} pitches` : `${session.attempts.length} attempts`}`, () => setView({ selected: session.startedAt, attemptPage: 0, holdPage: 0, excludedPage: 0, routePage: 0, editAttemptKey: null, editRoute: null }))),
-            ...(history.length ? [page.controls] : [text('Connect your watch to Zepp, finish a Crux session and sync it. Keep Zepp connected until the watch confirms the save.')]),
-            text('The newest 100 sessions are stored on this phone. Older sessions and their route notes are removed as new sessions arrive.'),
+            logbookView(storage, history, refreshLogbook(view.selected ?? null), startedAt => setView({ selected: startedAt, attemptPage: 0, holdPage: 0, excludedPage: 0, routePage: 0, editAttemptKey: null, editRoute: null })),
           ]);
         }
       }

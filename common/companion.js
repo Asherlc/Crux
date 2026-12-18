@@ -10,6 +10,7 @@ export const historyKey = 'crux.history';
 export const planKey = 'crux.plan';
 export const calendarKey = 'crux.calendar';
 export const historyLimit = 100;
+const trashLifetime = 30 * 24 * 60 * 60 * 1000;
 export const memoKey = 'crux.memo';
 
 export function memoPayload(value) {
@@ -82,10 +83,25 @@ function matchingPinEdits(entry) {
   return edits;
 }
 
-function readStoredHistory(storage) {
+function historyTime(now) {
+  if (!Number.isSafeInteger(now) || now < 0) throw new Error('Invalid history time');
+}
+function retained(entry, now) {
+  return entry.deletedAt === undefined || now - entry.deletedAt < trashLifetime;
+}
+function activeEntry(history, startedAt) {
+  const entry = history.find(value => value.session.startedAt === startedAt);
+  if (!entry) throw new Error('Session no longer retained');
+  if (entry.deletedAt !== undefined) throw new Error('Session is in trash. Restore it before editing');
+  return entry;
+}
+function readStoredHistory(storage, now = Date.now()) {
+  historyTime(now);
   const entries = JSON.parse(storage.getItem(historyKey) || '[]');
   if (!Array.isArray(entries)) throw new Error('Invalid phone history');
-  return entries.map(entry => ({ ...entry, edits: entry.edits || {} }));
+  const kept = entries.filter(entry => retained(entry, now));
+  if (kept.length !== entries.length) writeHistory(storage, kept, now);
+  return kept.map(entry => ({ ...entry, edits: entry.edits || {} }));
 }
 
 // Persist the watch original once. Only readHistory exposes the effective crop.
@@ -100,8 +116,9 @@ function applyCrop(entry) {
   return effective;
 }
 
-function writeHistory(storage, entries) {
-  storage.setItem(historyKey, JSON.stringify(entries.map(entry => {
+function writeHistory(storage, entries, now = Date.now()) {
+  historyTime(now);
+  storage.setItem(historyKey, JSON.stringify(entries.filter(entry => retained(entry, now)).map(entry => {
     const next = { ...entry, edits: matchingEdits(entry) };
     const cropped = applyCrop(entry);
     if (cropped.crop) next.crop = cropped.crop;
@@ -143,10 +160,9 @@ function applyEdits(entry) {
   return { ...effective, excluded, session: { ...session, attempts } };
 }
 
-export function editAttempt(storage, startedAt, key, changes) {
-  const history = readStoredHistory(storage);
-  const entry = history.find(value => value.session.startedAt === startedAt);
-  if (!entry) throw new Error('Session no longer retained');
+export function editAttempt(storage, startedAt, key, changes, now = Date.now()) {
+  const history = readStoredHistory(storage, now);
+  const entry = activeEntry(history, startedAt);
   const index = attemptKeys(entry.session).indexOf(key);
   if (!key || index < 0) throw new Error('Attempt identity is missing or ambiguous');
   const attempt = entry.session.attempts[index];
@@ -172,13 +188,12 @@ export function editAttempt(storage, startedAt, key, changes) {
   if (edit.excluded === false) delete edit.excluded;
   if (Object.keys(edit).some(field => field !== 'system' && field !== 'discipline')) entry.edits[key] = edit;
   else delete entry.edits[key];
-  writeHistory(storage, history);
+  writeHistory(storage, history, now);
 }
 
-export function editPin(storage, startedAt, slot, point, details) {
-  const history = readStoredHistory(storage);
-  const entry = history.find(value => value.session.startedAt === startedAt);
-  if (!entry) throw new Error('Session no longer retained');
+export function editPin(storage, startedAt, slot, point, details, now = Date.now()) {
+  const history = readStoredHistory(storage, now);
+  const entry = activeEntry(history, startedAt);
   if (!['Outdoor', 'Boulder'].includes(entry.session.mode)) throw new Error('Pins require an Outdoor or Boulder session');
   if (!Number.isInteger(slot) || slot < 1 || slot > 12) throw new Error('Pin slot must be 1–12');
   const session = applyCrop(entry).session;
@@ -191,25 +206,82 @@ export function editPin(storage, startedAt, slot, point, details) {
     ['id', 'at'].forEach(key => { if (Object.prototype.hasOwnProperty.call(saved, key)) identity[key] = saved[key]; });
     entry.pinEdits = { ...entry.pinEdits, [slot]: { point: identity, details: clean } };
   } else if (entry.pinEdits) delete entry.pinEdits[slot];
-  writeHistory(storage, history);
+  writeHistory(storage, history, now);
 }
 
-export function resetAttempt(storage, startedAt, key) {
-  const history = readStoredHistory(storage);
-  const entry = history.find(value => value.session.startedAt === startedAt);
-  if (!entry) throw new Error('Session no longer retained');
+export function resetAttempt(storage, startedAt, key, now = Date.now()) {
+  const history = readStoredHistory(storage, now);
+  const entry = activeEntry(history, startedAt);
   delete entry.edits[key];
-  writeHistory(storage, history);
+  writeHistory(storage, history, now);
 }
 
-export function readHistory(storage) {
-  return readStoredHistory(storage).map(applyEdits);
+export function readHistory(storage, now = Date.now()) {
+  return readStoredHistory(storage, now).filter(entry => entry.deletedAt === undefined).map(applyEdits);
 }
 
-export function cropEntry(storage, startedAt, expectedEnd, until) {
-  const history = readStoredHistory(storage);
+export function hasRecorded(storage, startedAt, now = Date.now()) {
+  return readStoredHistory(storage, now).some(entry => entry.session.startedAt === startedAt && entry.session.phase === 'finished');
+}
+
+export function setActivity(storage, startedAt, changes, now = Date.now()) {
+  if (!changes || typeof changes !== 'object' ||
+      (Object.getPrototypeOf(changes) !== Object.prototype && Object.getPrototypeOf(changes) !== null) ||
+      Object.keys(changes).some(key => !['title', 'trainingExcluded'].includes(key))) throw new Error('Invalid activity fields');
+  if (Object.prototype.hasOwnProperty.call(changes, 'title') &&
+      (typeof changes.title !== 'string' || /[\x00-\x1f\x7f]/.test(changes.title) || changes.title.trim().length > 80)) throw new Error('Title must be printable text up to 80 characters');
+  if (Object.prototype.hasOwnProperty.call(changes, 'trainingExcluded') && typeof changes.trainingExcluded !== 'boolean') throw new Error('Training exclusion must be true or false');
+  const history = readStoredHistory(storage, now);
+  const entry = activeEntry(history, startedAt);
+  if (Object.prototype.hasOwnProperty.call(changes, 'title')) {
+    if (changes.title.trim()) entry.title = changes.title.trim();
+    else delete entry.title;
+  }
+  if (Object.prototype.hasOwnProperty.call(changes, 'trainingExcluded')) {
+    if (changes.trainingExcluded) entry.trainingExcluded = true;
+    else delete entry.trainingExcluded;
+  }
+  writeHistory(storage, history, now);
+}
+
+export function deleteActivity(storage, startedAt, expectedEnd, now = Date.now()) {
+  const history = readStoredHistory(storage, now);
+  const entry = activeEntry(history, startedAt);
+  if (applyEdits(entry).session.finishedAt !== expectedEnd) throw new Error('Session end changed. Review before deleting');
+  if (history.filter(value => value.deletedAt !== undefined).length >= historyLimit) throw new Error('Trash holds 100 activities. Erase one first');
+  entry.deletedAt = now;
+  writeHistory(storage, history, now);
+}
+
+export function readDeleted(storage, now = Date.now()) {
+  return readStoredHistory(storage, now).filter(entry => entry.deletedAt !== undefined)
+    .sort((a, b) => b.deletedAt - a.deletedAt).map(applyEdits);
+}
+
+function deletedEntry(history, startedAt, deletedAt) {
   const entry = history.find(value => value.session.startedAt === startedAt);
-  if (!entry) throw new Error('Session no longer retained');
+  if (!Number.isSafeInteger(deletedAt) || deletedAt < 0 || !entry || entry.deletedAt !== deletedAt) throw new Error('Deleted activity changed or expired. Reload trash');
+  return entry;
+}
+
+export function restoreActivity(storage, startedAt, deletedAt, now = Date.now()) {
+  const history = readStoredHistory(storage, now);
+  const entry = deletedEntry(history, startedAt, deletedAt);
+  if (history.filter(value => value.deletedAt === undefined).length >= historyLimit) throw new Error('History holds 100 activities. Delete one before restoring');
+  delete entry.deletedAt;
+  history.sort((a, b) => b.session.startedAt - a.session.startedAt);
+  writeHistory(storage, history, now);
+}
+
+export function eraseActivity(storage, startedAt, deletedAt, now = Date.now()) {
+  const history = readStoredHistory(storage, now);
+  const entry = deletedEntry(history, startedAt, deletedAt);
+  writeHistory(storage, history.filter(value => value !== entry), now);
+}
+
+export function cropEntry(storage, startedAt, expectedEnd, until, now = Date.now()) {
+  const history = readStoredHistory(storage, now);
+  const entry = activeEntry(history, startedAt);
   const effective = applyCrop(entry);
   if (effective.session.finishedAt !== expectedEnd) throw new Error('Session end changed. Review it before trimming or restoring.');
   if (until === null) {
@@ -220,57 +292,51 @@ export function cropEntry(storage, startedAt, expectedEnd, until) {
     cropSession(entry.session, until);
     entry.crop = { end: entry.session.finishedAt, until };
   }
-  writeHistory(storage, history);
+  writeHistory(storage, history, now);
 }
 
-export function saveClimb(storage, session) {
+export function saveClimb(storage, session, now = Date.now()) {
   if (!session || !Number.isFinite(session.startedAt) || !Number.isFinite(session.finishedAt) || session.finishedAt < session.startedAt || session.phase !== 'finished' || !Array.isArray(session.attempts)) {
     throw new Error('Expected a finished session');
   }
-  const history = readStoredHistory(storage);
+  const history = readStoredHistory(storage, now);
   const previous = history.find(entry => entry.session.startedAt === session.startedAt);
-  const entry = { session, routes: previous ? previous.routes : {} };
-  entry.edits = previous ? previous.edits : {};
-  if (previous && previous.pinEdits) entry.pinEdits = previous.pinEdits;
-  if (previous && previous.crop) entry.crop = previous.crop;
-  if (previous && previous.effort !== undefined) entry.effort = previous.effort;
-  if (previous && previous.notes !== undefined) entry.notes = previous.notes;
-  const next = history.filter(item => item.session.startedAt !== session.startedAt);
+  if (previous && previous.deletedAt !== undefined) throw new Error('Session is in trash. Restore or erase it before syncing');
+  const entry = { ...previous, session, routes: previous ? previous.routes : {}, edits: previous ? previous.edits : {} };
+  const trash = history.filter(item => item.deletedAt !== undefined);
+  const next = history.filter(item => item.deletedAt === undefined && item.session.startedAt !== session.startedAt);
   next.push(entry);
   next.sort((a, b) => b.session.startedAt - a.session.startedAt);
   if (next.findIndex(item => item.session.startedAt === session.startedAt) >= historyLimit) throw new Error('Session is older than the 100-session phone retention limit');
-  writeHistory(storage, next.slice(0, historyLimit));
+  writeHistory(storage, next.slice(0, historyLimit).concat(trash), now);
   return { ok: true };
 }
 
-export function nameRoute(storage, startedAt, routeIndex, changes) {
-  const history = readStoredHistory(storage);
-  const entry = history.find(item => item.session.startedAt === startedAt);
-  if (!entry) throw new Error('Session no longer retained');
+export function nameRoute(storage, startedAt, routeIndex, changes, now = Date.now()) {
+  const history = readStoredHistory(storage, now);
+  const entry = activeEntry(history, startedAt);
   entry.routes[routeIndex] = { ...entry.routes[routeIndex], ...changes };
-  writeHistory(storage, history);
+  writeHistory(storage, history, now);
 }
 
-export function setEffort(storage, startedAt, value) {
+export function setEffort(storage, startedAt, value, now = Date.now()) {
   const clear = value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
   const effort = clear ? null : Number(value);
   if (!clear && (!Number.isFinite(effort) || effort < 0 || effort > 10)) throw new Error('Effort must be between 0 and 10, or blank to clear.');
-  const history = readStoredHistory(storage);
-  const entry = history.find(item => item.session.startedAt === startedAt);
-  if (!entry) throw new Error('Session no longer retained');
+  const history = readStoredHistory(storage, now);
+  const entry = activeEntry(history, startedAt);
   if (clear) delete entry.effort;
   else entry.effort = effort;
-  writeHistory(storage, history);
+  writeHistory(storage, history, now);
 }
 
-export function setSessionNotes(storage, startedAt, notes) {
+export function setSessionNotes(storage, startedAt, notes, now = Date.now()) {
   if (typeof notes !== 'string') throw new Error('Session notes must be text');
-  const history = readStoredHistory(storage);
-  const entry = history.find(value => value.session.startedAt === startedAt);
-  if (!entry) throw new Error('Session no longer retained');
+  const history = readStoredHistory(storage, now);
+  const entry = activeEntry(history, startedAt);
   if (notes === '') delete entry.notes;
   else entry.notes = notes;
-  writeHistory(storage, history);
+  writeHistory(storage, history, now);
 }
 
 export function sessionLoad(entry) {
@@ -352,7 +418,7 @@ export function aggregate(history, period = 'all', mode = 'all', now = Date.now(
   const result = { entries, sessionLoad: 0, ratedSessions: 0, attempts: 0, indoorAttempts: 0, outdoorPitches: 0, climbMs: 0, ascentM: 0, ascentCount: 0, sends: 0, grades: {}, styles: {}, hardest: {}, trend: {} };
   entries.forEach(entry => {
     const { session } = entry;
-    const load = sessionLoad(entry);
+    const load = entry.trainingExcluded === true ? null : sessionLoad(entry);
     if (load !== null) { result.sessionLoad += load; result.ratedSessions++; }
     const date = new Date(session.startedAt);
     const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;

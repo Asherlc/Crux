@@ -25,6 +25,7 @@ function bytes(text) {
   }
   return count;
 }
+export { bytes };
 
 function label(value, max) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max) fail('Invalid area or route label');

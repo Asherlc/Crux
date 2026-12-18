@@ -100,6 +100,30 @@ test('unfinished, future and other-mode sessions are excluded from the selected 
   assert.equal(indoor.current.load,null);
 });
 
+test('training-excluded entries do not affect rolling counts, measurements or ratio coverage', () => {
+  const now=new Date(2026,1,20,12).getTime();
+  const unmeasured=measured(localOffset(now,-1),1);
+  delete unmeasured.session.hrZones;
+  const history=[
+    measured(localOffset(now,-45),4),
+    { ...measured(localOffset(now,-2),2), trainingExcluded:true },
+    { ...unmeasured, trainingExcluded:true },
+  ];
+  const result=loadTrends(history,now);
+  assert.equal(result.current.sessions,0);
+  assert.equal(result.current.measured,0);
+  assert.equal(result.current.load,null);
+  assert.equal(result.base.sessions,0);
+  assert.equal(result.ratio,null);
+
+  history.push(measured(localOffset(now,-1),3));
+  const included=loadTrends(history,now);
+  assert.equal(included.current.sessions,1);
+  assert.equal(included.current.measured,1);
+  assert.equal(included.current.load,3);
+  assert.equal(included.ratio,6);
+});
+
 test('calendar windows advance by local dates across daylight-saving changes', () => {
   const now=new Date(2026,2,8,15).getTime();
   const result=loadTrends([],now);

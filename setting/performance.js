@@ -101,7 +101,7 @@ function dailyView(days) {
 }
 function recoveryTrend(history, mode, now, days) {
   const dates = new Set(days.map(day => day.date));
-  const records = history.filter(entry => entry && entry.session && entry.session.phase === 'finished' && (mode === 'all' || entry.session.mode === mode)
+  const records = history.filter(entry => entry && entry.trainingExcluded !== true && entry.session && entry.session.phase === 'finished' && (mode === 'all' || entry.session.mode === mode)
       && finite(entry.session.startedAt) && entry.session.startedAt <= now && finite(entry.session.finishedAt)
       && entry.session.finishedAt >= entry.session.startedAt && entry.session.finishedAt <= now && dates.has(localDay(entry.session.startedAt)))
     .map(entry => ({ session: entry.session, recovery: savedRecovery(entry.session, now) }))

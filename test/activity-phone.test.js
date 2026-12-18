@@ -8,6 +8,10 @@ import { courseView } from '../setting/course-view.js';
 import { sessionPerformance, trainingView } from '../setting/performance.js';
 import { cropView } from '../setting/crop-view.js';
 import { inProgressView, savePaused, clearPaused } from '../setting/in-progress.js';
+import { logbookView, activityDetails } from '../setting/logbook.js';
+import { compareView } from '../setting/compare.js';
+import { lapsView } from '../setting/laps.js';
+import { inspectorView } from '../setting/inspector.js';
 
 function storage() {
   const data = new Map();
@@ -27,7 +31,7 @@ function nativePage(store, root = false) {
   const activityView = new Function(...Object.keys(dependencies), source('../setting/activity.js') + '\nreturn activityView;')(...Object.values(dependencies));
   let definition;
   if (root) {
-    const imports = { ...native, ...companion, activityView, journalView, savedPinsView, courseView, sessionPerformance, trainingView, cropView, inProgressView, AppSettingsPage: value => { definition = value; } };
+    const imports = { ...native, ...companion, activityView, journalView, savedPinsView, courseView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {

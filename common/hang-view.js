@@ -197,7 +197,7 @@ export const hangViews = {
     const s = this.saved;
     const p = hangProgress(s, s.finishedAt);
     this.text('HANGBOARD', 53, 26);
-    this.text(p ? clock(p.elapsedMs) : '—', 106, 48);
+    this.savedDuration(p ? clock(p.elapsedMs) : '—', 106, 48);
     this.text(p ? `${p.done}/${p.goal} holds` : 'Saved workout', 184, 27);
     this.text(p ? `Hang time ${clock(p.hangMs)}` : '', 230, 23);
     this.text(s.syncedAt ? 'Synced' : 'Saved on watch', 268, 16, undefined, 'sync');

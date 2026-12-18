@@ -889,6 +889,60 @@ details textarea {
   max-width: 740px;
 }
 
+.share-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 12px;
+  margin: 22px 0;
+}
+
+.share-preview {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+#share-editor {
+  margin: 24px 0;
+  scroll-margin-top: 20px;
+}
+
+#share-content {
+  min-width: 0;
+}
+
+#share-content>* {
+  min-width: 0;
+  max-width: 100%;
+}
+
+#share-content canvas {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 20px auto;
+  border-radius: 12px;
+  background: var(--navy);
+}
+
+#share-content label {
+  display: block;
+  margin: 12px 0 6px;
+}
+
+#share-content input:not([type=checkbox]):not([type=radio]),
+#share-content select,#share-content textarea {
+  width: 100%;
+}
+
+#share-content input[type=checkbox],#share-content input[type=radio] {
+  width: auto;
+}
+
+#share-content p {
+  margin: 12px 0;
+}
+
 .share-track {
   display: flex;
   align-items: center;
@@ -1382,6 +1436,18 @@ footer pre {
           No autosave. Save an editable project to keep the session and all attached originals
           together. The share timeline is a separate, read-only HTML file.
         </p>
+        <div class="share-tools" aria-label="Create a share image or video">
+          <button id="custom-photo" type="button" aria-controls="share-editor" aria-expanded="false">Custom photo</button>
+          <button id="data-summary" type="button" aria-controls="share-editor" aria-expanded="false">Data summary</button>
+          <button id="flight-open" type="button" aria-controls="share-editor" aria-expanded="false">3D flyover</button>
+        </div>
+        <section id="share-editor" class="panel" aria-labelledby="share-editor-title" hidden>
+          <div class="section-head">
+            <h3 id="share-editor-title" tabindex="-1"></h3>
+            <button id="share-close" class="quiet" type="button">Close</button>
+          </div>
+          <div id="share-content"></div>
+        </section>
         <div class="actions">
           <button id="save-project" class="primary" type="button">
             Save portable project

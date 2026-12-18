@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession, recordSample, setPhase, finishSession } from '../common/session.js';
-import { saveClimb, readHistory } from '../common/companion.js';
+import { saveClimb, readHistory, deleteActivity } from '../common/companion.js';
 import { savePaused, clearPaused, inProgressView } from '../setting/in-progress.js';
 const start = Date.UTC(2026, 11, 18, 12);
 const key = 'crux.paused';
@@ -565,4 +565,19 @@ test('corrupt confirmation expires with changed bytes without clearing a newer r
   assert.equal(store.getItem(key), '{original-bad');
   click(newer, 'Confirm clear paused snapshot');
   assert.equal(store.getItem(key), undefined);
+}));
+
+
+test('late paused copies cannot resurrect a deleted finished activity with or without prior pause storage', () => native(() => {
+  for (const hadPause of [false, true]) {
+    const store = storage(), s = paused();
+    if (hadPause) savePaused(store, s);
+    const ended = final(s); saveClimb(store, ended);
+    deleteActivity(store, ended.startedAt, ended.finishedAt);
+    assert.deepEqual(readHistory(store), []);
+    const before = store.getItem(key), history = store.getItem('crux.history');
+    assert.throws(() => savePaused(store, s), /finished/);
+    assert.equal(store.getItem(key), before); assert.equal(store.getItem('crux.history'), history);
+    assert.equal(inProgressView(store, () => {}), null);
+  }
 }));

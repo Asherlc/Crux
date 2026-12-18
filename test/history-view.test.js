@@ -1,0 +1,179 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createSession, startAttempt, finishAttempt, finishSession, setPhase, recordSample, getTotals } from '../common/session.js';
+import { hangProgress } from '../common/hangboard.js';
+import { validatePlan } from '../common/workouts.js';
+import { validZoneStats } from '../common/load.js';
+
+const storeSource = readFileSync(new URL('../common/store.js', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../common/history-view.js', import.meta.url), 'utf8');
+function harness() {
+  const data = new Map(), memos = new Set(), calls = [], fail = {}, draws = [];
+  class LocalStorage {
+    getItem(key) { if (fail.read === key) throw Error('Read failed'); return data.get(key); }
+    setItem(key, value) { calls.push(['set', key]); if (fail.write === key) throw Error('Write failed'); if (fail.silentWrite !== key) data.set(key, value); }
+    removeItem(key) { calls.push(['remove', key]); if (fail.remove === key) throw Error('Remove failed'); if (fail.silentRemove !== key) data.delete(key); }
+  }
+  const store = new Function('LocalStorage', 'deleteNote', storeSource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
+    '\nreturn {loadIndex,loadSaved,saveHistory,saveCurrent,deleteSaved};')(
+      LocalStorage, (id, pin) => { calls.push(['memo', id, pin]); if (fail.memo === pin) return false; memos.delete(`${id}/${pin}`); return true; });
+  const ui = { widget: { TEXT: 'text', CANVAS: 'canvas' }, align: {} };
+  const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats',
+    source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
+      ui, getTotals, hangProgress, store.loadIndex, store.loadSaved, store.deleteSaved, validZoneStats);
+  const p = Object.assign({ alive: true, view: 'summary', fields: [], buttons: [],
+    foreground() { return !this.focusLost; },
+    text(text, y, size = 26) { this.fields.push({ text, y, size }); },
+    add(type, props) {
+      if (type === 'canvas') {
+        this.canvasBox = props; let paint;
+        return { setPaint(value) { paint = value; }, drawLine(line) { draws.push({ ...line, ...paint }); } };
+      }
+      this.fields.push({ text: props.text, y: props.y, size: props.text_size, x: props.x, w: props.w });
+    },
+    button(text, y, action, primary, x = 78, w = 324) { this.buttons.push({ text, y, action, x, w }); },
+    show(view) { this.view = view; if (view === 'historyStats' || view === 'historyDelete') this.render(); },
+    render() { this.fields = []; this.buttons = []; if (this.view === 'historyStats') this.historyStatsView(); else if (this.view === 'historyDelete') this.historyDeleteView(); },
+    closeRecovery() { this.closedRecovery = true; this.recoveryState = null; }, endNote() {}
+  }, historyViews);
+  return { p, store, data, memos, calls, fail, draws, historyPages, historyTrace,
+    saved(id = 1000, mode = 'Indoor') { const s = createSession(mode, id); finishSession(s, id + 1000); store.saveHistory(s); return s; },
+    click(text) { const button = p.buttons.find(b => b.text === text); assert.ok(button, text); button.action(); }
+  };
+}
+
+test('saved metric pages use actual time, measured/partial ascent, sends, grades, HR and phase totals', () => {
+  const h = harness(); const s = createSession('Outdoor', 0, { discipline: 'rock', system: 'YDS' });
+  setPhase(s, 'approach', 1000); setPhase(s, 'prep', 2000); setPhase(s, 'rest', 3000);
+  startAttempt(s, 4000, { grade: '5.9', pitchCount: 2 });
+  recordSample(s, { altitude: 10, heartRate: 100 }); recordSample(s, { altitude: 14, heartRate: 120 });
+  finishAttempt(s, 6000, { style: 'Flash' }); startAttempt(s, 7000, { grade: '5.10a', nextPitch: true });
+  finishAttempt(s, 8000, { style: 'Attempt' }); setPhase(s, 'descent', 9000); finishSession(s, 10000);
+  s.hrCoverageMs = 120000; s.calorieDelta = 5.5;
+  s.hrZones = { range: [80, 100, 120, 140, 160, 180], ms: [1000, 2000, 3000, 4000, 5000] };
+  const pages = h.historyPages(s); const rows = pages.flatMap(p => p.rows);
+  for (const row of ['Active: 0:10', 'Climbing: 0:03', 'Rest: 0:04', 'Climbs: 2', 'Sends: 1', 'Ascent: ≥4 m',
+    'Routes: 1', 'Pitches: 3', 'Approach: 0:01', 'Preparation: 0:01', 'Descent: 0:01', '5.9 YDS: 1 sent',
+    'Average: 110 bpm', 'Maximum: 120 bpm', 'HR coverage: 2:00', 'Calories: 5.5 kcal', 'Zone 5: 0:05']) assert.ok(rows.includes(row), row);
+  assert.ok(pages.every(p => p.rows.length <= 5));
+});
+
+test('Hangboard saved review uses real holds/timing and missing HR remains unavailable', () => {
+  const h = harness(); const s = createSession('Hangboard', 1000, { discipline: 'hangboard' });
+  s.plan = validatePlan({ exercises: [{ discipline: 'hangboard', name: 'Hang', climbSeconds: 2, restSeconds: 1, reps: 2 }], rounds: 1 });
+  finishSession(s, 11000);
+  const rows = h.historyPages(s).flatMap(p => p.rows);
+  for (const row of ['Duration: 0:10', 'Hanging: 0:04', 'Holds: 2/2', 'Rounds: 1', 'Steps: 1', 'Average: —', 'Maximum: —']) assert.ok(rows.includes(row), row);
+  assert.equal(rows.some(row => /^Climbs:|^Sends:|^Pitches:/.test(row)), false);
+  assert.equal(rows.some(row => row.includes('0 bpm')), false);
+});
+
+test('deletion commits index first, removes data and all thirteen memo slots, and leaves other records untouched', () => {
+  const h = harness(); const s = h.saved(1000); h.saved(2000, 'Boulder');
+  for (let pin = 0; pin <= 12; pin++) { h.memos.add(`1000/${pin}`); h.memos.add(`2000/${pin}`); }
+  h.calls.length = 0;
+  assert.deepEqual(h.store.deleteSaved('1000', s), { removed: true, complete: true });
+  assert.deepEqual(h.calls[0], ['set', 'history']);
+  assert.deepEqual(h.calls[1], ['remove', 'session-1000']);
+  assert.deepEqual(h.calls.filter(c => c[0] === 'memo').map(c => c[2]), Array.from({ length: 13 }, (_, i) => i));
+  assert.equal(h.store.loadSaved('1000'), null); assert.equal(h.store.loadIndex().length, 1);
+  assert.equal(h.store.loadSaved('2000').mode, 'Boulder'); assert.equal(h.memos.size, 13);
+});
+
+test('index storage failure aborts deletion without touching data or audio, including silent failed writes', () => {
+  for (const key of ['write', 'silentWrite']) {
+    const h = harness(); const s = h.saved(); h.calls.length = 0; h.fail[key] = 'history';
+    assert.throws(() => h.store.deleteSaved('1000', s));
+    assert.ok(h.store.loadSaved('1000')); assert.equal(h.calls.some(c => c[0] === 'remove' || c[0] === 'memo'), false);
+  }
+});
+
+test('partial cleanup stays unindexed, reports failure and can retry without allowing an orphan to revive', () => {
+  const h = harness(); const s = h.saved(); h.fail.remove = 'session-1000'; h.fail.memo = 3;
+  assert.deepEqual(h.store.deleteSaved('1000', s), { removed: true, complete: false });
+  assert.ok(h.data.has('session-1000')); assert.equal(h.store.loadSaved('1000'), null);
+  assert.equal(h.store.loadIndex().length, 0);
+  delete h.fail.remove; delete h.fail.memo;
+  assert.deepEqual(h.store.deleteSaved('1000', s), { removed: true, complete: true });
+  assert.equal(h.data.has('session-1000'), false);
+  const silent = harness(); const old = silent.saved(); silent.fail.silentRemove = 'session-1000';
+  assert.equal(silent.store.deleteSaved('1000', old).complete, false);
+});
+
+test('delete guards current, stale, mismatched and noncanonical selections before changing index', () => {
+  for (const change of [h => h.store.saveCurrent(createSession('Indoor', 1000)), h => { h.fail.read = 'current'; },
+    h => h.data.set('current', '{broken'), h => h.data.set('current', '{}')]) {
+    const h = harness(); const s = h.saved(); const before = h.data.get('history'); change(h);
+    assert.throws(() => h.store.deleteSaved('1000', s)); assert.equal(h.data.get('history'), before);
+  }
+  const h = harness(); const s = h.saved();
+  assert.throws(() => h.store.deleteSaved('1000', { ...s, mode: 'Outdoor' }));
+  assert.throws(() => h.store.deleteSaved('1000', { ...s, finishedAt: 9999 }));
+  assert.throws(() => h.store.deleteSaved('01000', s));
+  assert.throws(() => h.store.deleteSaved('99999'));
+  assert.ok(h.store.loadSaved('1000'));
+});
+
+test('native Stats paging, confirmed deletion, cleanup retry and stale action guards preserve selected records', () => {
+  const h = harness(); const s = h.saved(); h.p.saved = s; h.p.openHistoryStats();
+  assert.equal(h.p.view, 'historyStats'); h.click('Next'); assert.equal(h.p.historyStatsPage, 1);
+  h.click('Previous'); assert.equal(h.p.historyStatsPage, 0);
+  h.p.recoveryState = { owner: s, running: true }; h.click('Delete');
+  assert.ok(h.p.fields.some(f => f.text === 'Its HR recovery will end'));
+  h.click('Keep activity'); assert.equal(h.p.closedRecovery, undefined); assert.ok(h.store.loadSaved('1000'));
+  h.click('Delete'); h.fail.memo = 1; h.click('Delete from watch');
+  assert.equal(h.p.historyDeletePartial, true); assert.equal(h.p.saved, null); assert.equal(h.p.closedRecovery, true);
+  assert.ok(h.p.fields.some(f => /Cleanup failed/.test(f.text)));
+  delete h.fail.memo; h.click('Retry cleanup'); assert.equal(h.p.view, 'history');
+  assert.equal(h.p.historyNotice, 'Deleted from watch');
+  const active = h.saved(2000); h.p.saved = active; h.p.session = active;
+  h.p.openHistoryStats(); assert.equal(h.p.view, 'history');
+});
+
+test('selection replacement or stale deletion cannot touch another record or unrelated recovery', () => {
+  const h = harness(); const first = h.saved(); const other = h.saved(2000);
+  h.p.saved = first; h.p.openHistoryStats(); h.click('Delete');
+  const stale = h.p.buttons.find(b => b.text === 'Delete from watch').action;
+  h.p.saved = other; stale(); assert.ok(h.store.loadSaved('1000')); assert.ok(h.store.loadSaved('2000'));
+  h.p.saved = first; h.p.recoveryState = { owner: other, running: true };
+  stale(); assert.equal(h.p.closedRecovery, undefined); assert.ok(h.store.loadSaved('2000'));
+});
+
+test('HR chart draws only measured dots at wall times, retaining missing and paused gaps without connecting samples', () => {
+  const h = harness(); const s = createSession('Indoor', 1000); finishSession(s, 11000);
+  s.pauses = [[3000, 7000]];
+  s.trace = [[0, 100], [1, null], [2, 110], [4, 120], [6, 130], [9, 140], [10, 0], [11, 150]];
+  assert.deepEqual(h.historyTrace(s), [[0, 100], [2, 110], [6, 130], [9, 140]]);
+  h.store.saveHistory(s); h.p.saved = s; h.p.openHistoryStats();
+  const pages = h.historyPages(s); h.p.historyStatsPage = pages.findIndex(p => p.chart); h.p.render();
+  const dots = h.draws.filter(row => row.line_width === 3);
+  assert.equal(dots.length, 4);
+  assert.deepEqual(dots.map(p => p.x1 + 1), [14, 74, 194, 284]);
+  assert.ok(dots.every(p => p.x2 - p.x1 === 2 && p.y1 === p.y2));
+  assert.equal(h.draws.filter(row => row.line_width === 1).length, 2);
+  assert.ok(h.p.fields.some(row => row.text === 'Elapsed 0:10 · measured dots'));
+  assert.equal(h.p.canvasBox.y + h.p.canvasBox.h, 288);
+});
+
+test('empty, invalid or future trace never fabricates HR, and paused traces stop at pausedAt', () => {
+  const h = harness(); const s = createSession('Indoor', 1000);
+  s.phase = 'paused'; s.pausedAt = 5000; s.pausedPhase = 'rest';
+  s.trace = [[0, 120], [2, 130], [4, 140], [5, 150]];
+  assert.deepEqual(h.historyTrace(s), [[0, 120], [2, 130], [4, 140]]);
+  h.p.historyChart(s, h.historyTrace(s));
+  assert.ok(h.draws.filter(row => row.line_width === 3).every(row => row.x2 <= 315));
+  s.trace = [[0, null], [1, 0], [2, 255], [3, NaN], [4, Infinity]];
+  assert.deepEqual(h.historyTrace(s), []);
+  assert.equal(h.historyPages(s).some(p => p.chart), false);
+  h.p.saved = s; h.p.openHistoryStats(); assert.equal(h.p.view, 'summary');
+});
+
+test('HR zone review uses shared validation including ordered ranges and real coverage', () => {
+  const h = harness(); const s = h.saved();
+  s.hrZones = { range: [80, 100, 120, 140, 160, 180], ms: [1000, 0, 0, 0, 0] };
+  assert.equal(h.historyPages(s).some(p => p.title === 'Heart rate zones'), true);
+  s.hrCoverageMs = 500; assert.equal(h.historyPages(s).some(p => p.title === 'Heart rate zones'), false);
+  s.hrCoverageMs = 1000; s.hrZones.range[2] = 90;
+  assert.equal(h.historyPages(s).some(p => p.title === 'Heart rate zones'), false);
+});
