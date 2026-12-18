@@ -8,7 +8,7 @@ import { detect } from './detection.js';
 import { autoSample, autoEnabled, validPlan, planProgress, applyPlan, movePlan } from './watch.js';
 import { targets, validatePlan } from './workouts.js';
 import { validFix, nearbyRoutes, rangeTo } from './outdoor.js';
-import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeKey, routeSignature, mergedRouteMatches } from './watch-gps.js';
+import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeKey, routeSignature, mergedRouteMatches, wallFix } from './watch-gps.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase,
   pauseSession, resumeSession, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt,
   modes, styles } from './session.js';
@@ -27,6 +27,10 @@ import { displayViews } from './display-view.js';
 import { compassViews } from './compass-view.js';
 import { activityAlert, resetAlertContinuity } from './alerts.js';
 import { readyViews } from './ready-view.js';
+import { hangViews } from './hang-view.js';
+import { liveViews } from './live.js';
+import { hangProgress } from './hangboard.js';
+import { stopCue } from './cues.js';
 
 const C = { bg: 0x090d10, white: 0xf4f7fa, lime: 0xc5fa45, slate: 0x25323e, muted: 0x9aaaba, cyan: 0x72dce8, coral: 0xff887a };
 function clock(ms) {
@@ -51,6 +55,8 @@ return BasePage({
   ...displayViews,
   ...compassViews,
   ...readyViews,
+  ...hangViews,
+  ...liveViews,
   build() {
     this.alive = true;
     this.isWorkout = Boolean(workout);
@@ -65,20 +71,23 @@ return BasePage({
     this.widgets = [];
     this.dynamic = {};
     this.session = loadCurrent();
-    this.loadActivityProfile(this.session ? this.session.mode : 'Indoor');
+    this.livePhone = false;
+    if (!this.session || this.session.mode !== 'Hangboard') this.loadActivityProfile(this.session ? this.session.mode : 'Indoor');
+    else this.activityProfile = null;
     this.dataTextProperty = ui.prop.TEXT;
     this.dataStorage = storage;
     this.initDataSensors({ Battery, BodyTemperature, Calorie, Workout });
     this.gpsEnabled = Boolean(this.session && this.session.gpsEnabled);
-    if (!workout) this.recoverBackground();
+    if (this.session && this.session.mode === 'Hangboard') this.recoverHang();
+    else if (!workout) this.recoverBackground();
     this.lastInteraction = Date.now();
     this.initializeNutrition();
     this.nextPitch = Boolean(this.session && this.session.nextPitch && this.session.attempts.length);
     this.view = this.session ? 'live' : 'home';
     this.setup = { mode: 'Indoor', discipline: 'lead', system: 'YDS', grade: '5.9' };
     if (this.session) this.setup = { mode: this.session.mode, discipline: this.session.discipline,
-      system: this.session.system || systemsByDiscipline[this.session.discipline][0], grade: this.session.grade };
-    if (!this.gradeLadder(this.setup).includes(this.setup.grade)) this.defaultGrade();
+      system: this.session.system || (systemsByDiscipline[this.session.discipline] || [])[0], grade: this.session.grade };
+    if (this.setup.mode !== 'Hangboard' && !this.gradeLadder(this.setup).includes(this.setup.grade)) this.defaultGrade();
     this.advanceWorkout();
     this.hr = null;
     this.sensorNotice = '';
@@ -140,6 +149,23 @@ return BasePage({
     this.button(this.session && this.session.phase === 'paused' ? 'Open music' : 'Pause & open', 255, () => this.confirmMusic(), true);
     this.button('Cancel', 330, () => this.show('live'));
   },
+  phoneView() {
+    const preHang = !this.session && this.setup && this.setup.mode === 'Hangboard';
+    this.text('LIVE PHONE', 72, 27, C.cyan);
+    this.button(`Live phone: ${(preHang ? this.hangPhone : this.livePhone) ? 'On' : 'Off'}`, 149, () => {
+      if (preHang) { this.hangPhone = !this.hangPhone; this.render(); }
+      else this.togglePhone();
+    }, true);
+    this.text('Open Zepp settings · Live tab', 220, 19, C.muted);
+    this.text('', 257, 18, C.muted, 'phoneStatus');
+    this.button('Back', 331, () => this.back(), false, 140, 200);
+    this.updatePhoneView();
+  },
+  updatePhoneView() {
+    if (!this.foreground() || this.view !== 'phone' || !this.dynamic.phoneStatus) return;
+    const message = this.session ? this.phoneStatus || '' : this.hangPhone ? 'Connects after Begin session' : 'Optional · no session sent';
+    this.dynamic.phoneStatus.setProperty(ui.prop.TEXT, message.slice(0, 28));
+  },
   confirmMusic() {
     const s = this.session;
     if (workout || !this.foreground() || !this.alive || this.locked || this.view !== 'music' ||
@@ -162,6 +188,7 @@ return BasePage({
     }
     this.screenPower();
     try {
+      this.closePhone();
       launchApp({ appId: SYSTEM_APP_MUSIC, native: true });
       this.musicLaunching = false;
       this.musicSession = null;
@@ -176,6 +203,9 @@ return BasePage({
     }
   },
   onPause() {
+    stopCue();
+    this.freezeHang(Date.now());
+    this.closePhone();
     this.stopReady();
     this.displayRequest = null;
     this.closeCompass();
@@ -280,7 +310,8 @@ return BasePage({
   confirmBackground() {
     if (workout) return;
     const session = this.session;
-    if (this.backgroundRequest || !session || ['paused', 'finished'].includes(session.phase)) return;
+    if (this.backgroundRequest || !session || session.mode === 'Hangboard' || ['paused', 'finished'].includes(session.phase)) return;
+    this.closePhone();
     const request = { session };
     this.backgroundRequest = request;
     session.backgroundAt = Date.now();
@@ -365,6 +396,11 @@ return BasePage({
       return true;
     }
     if (event !== KEY_EVENT_CLICK) return false;
+    if (this.session && this.session.mode === 'Hangboard') {
+      if (key === KEY_SELECT && this.view === 'live') { this.toggleHangPause(); return true; }
+      if (key === KEY_BACK) { this.view === 'live' ? this.show('hangControls') : this.back(); return true; }
+      return false;
+    }
     if (key === KEY_UP && this.view === 'live') { this.openData('live'); return true; }
     if ((key === KEY_UP || key === KEY_DOWN) && this.view === 'data') { this.moveData(key === KEY_UP ? -1 : 1); return true; }
     if (key === KEY_SHORTCUT && this.view === 'live') {
@@ -472,12 +508,13 @@ return BasePage({
     }
     if (this.session) {
       this.session.nextPitch = Boolean(this.nextPitch && this.session.attempts.length);
+      if (this.session.mode === 'Hangboard') this.session.hangCheckpointAt = this.session.phase === 'paused' ? this.session.pausedAt : Date.now();
       saveCurrent(this.session);
     }
     this.dirty = false;
   },
   advanceWorkout() {
-    if (!this.session) return;
+    if (!this.session || this.session.mode === 'Hangboard') return;
     const progress = applyPlan(this.session, Date.now());
     if (this.session.phase === 'rest' && progress && progress.complete && this.session.planFinishPause && !this.session.planFinishPaused) {
       this.session.planFinishPaused = true;
@@ -495,7 +532,7 @@ return BasePage({
   },
   planAtRest() {
     const s = this.session;
-    return Boolean(s && s.mode !== 'Outdoor' && s.plan && (s.phase === 'rest' || (s.phase === 'paused' && s.pausedPhase === 'rest')));
+    return Boolean(s && !['Outdoor', 'Hangboard'].includes(s.mode) && s.plan && (s.phase === 'rest' || (s.phase === 'paused' && s.pausedPhase === 'rest')));
   },
   planMove(action) {
     if (!this.planAtRest()) return;
@@ -617,6 +654,7 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState() {
+    this.closePhone();
     this.stopTrackingSensors();
     this.resetActivityAlerts();
     this.activityProfile = null;
@@ -653,6 +691,7 @@ return BasePage({
   tick() {
     if (!this.foreground()) return;
     if (this.view === 'ready') { this.pollReady(); return; }
+    const hangRendered = this.session && this.session.mode === 'Hangboard' && this.tickHang(Date.now());
     if (this.session && autoEnabled(this.session)) this.readTrackingAltitude(this.trackingToken);
     if (this.view === 'compass') {
       if (this.session && !['paused', 'finished'].includes(this.session.phase)) this.updateCompass();
@@ -677,6 +716,8 @@ return BasePage({
     const previousPhase = this.session && this.session.phase;
     this.advanceWorkout();
     if (this.view === 'live' && this.session && this.session.phase !== previousPhase) this.render();
+    if (this.session) this.updatePhone(Date.now());
+    if (this.view === 'phone') this.updatePhoneView();
     if (this.session) {
       const now = Date.now();
       const fresh = at => Number.isFinite(at) && now >= at && now - at <= 5000;
@@ -687,7 +728,7 @@ return BasePage({
     this.liveFix();
     if (this.view === 'gps') this.updateGps();
     if (this.view === 'nearby') this.updateNearby();
-    const progress = this.session && planProgress(this.session, Date.now());
+    const progress = this.session && this.session.mode !== 'Hangboard' && planProgress(this.session, Date.now());
     if (this.view === 'live' && Boolean(progress && progress.canUndo && this.session.phase === 'rest') !== Boolean(this.liveUndoShown)) this.render();
     if (this.view === 'planControls' && Boolean(progress && progress.canUndo) !== Boolean(this.planUndoShown)) this.render();
     const lastAttempt = this.session && this.session.attempts[this.session.attempts.length - 1];
@@ -708,7 +749,7 @@ return BasePage({
       this.dirty = true;
     }
     if (this.locked) this.updateLocked();
-    else if (this.view === 'live') this.updateLive();
+    else if (this.view === 'live' && !hangRendered) this.updateLive();
     this.ticks = (this.ticks || 0) + 1;
     if (this.ticks % 30 === 0) this.screenPower();
     if (this.dirty && this.ticks % 5 === 0) this.persist();
@@ -739,6 +780,8 @@ return BasePage({
       } });
   },
   show(view) {
+    if (this.session && this.session.mode === 'Hangboard' && !['live', 'hangControls', 'finish', 'phone'].includes(view)) return;
+    if ((this.session || this.setup) && (this.session || this.setup).mode === 'Hangboard' && this.view !== view) stopCue();
     if (this.view === 'ready' && view !== 'ready') this.stopReady();
     if (this.view === 'music' && view !== 'music') { this.musicLaunching = false; this.musicSession = null; }
     if (this.view === 'display' && view !== 'display') this.displayRequest = null;
@@ -754,6 +797,12 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'hangControls' && !this.session) { this.show('hangSetup'); return; }
+    if (this.view === 'workout' && this.setup.mode === 'Hangboard') { this.returnHangTemplate(); return; }
+    if (this.view === 'hangEdit') { this.show('hangSetup'); return; }
+    if (this.view === 'hangSetup') { this.show('home'); return; }
+    if (this.view === 'phone') { this.show((this.session || this.setup).mode === 'Hangboard' ? 'hangControls' : 'controls'); return; }
+    if (this.session && this.session.mode === 'Hangboard') { this.show('live'); return; }
     if (this.view === 'ready') { this.show('setup'); return; }
     if (this.view === 'music') { this.show('live'); return; }
     if (this.view === 'compass') { this.show('menu'); return; }
@@ -819,6 +868,10 @@ return BasePage({
       return;
     }
     if (this.view === 'home') this.home();
+    else if (this.view === 'hangSetup') this.hangSetup();
+    else if (this.view === 'hangEdit') this.hangEdit();
+    else if (this.view === 'hangControls') this.hangControls();
+    else if (this.view === 'phone') this.phoneView();
     else if (this.view === 'ready') this.readyView();
     else if (this.view === 'setup') this.setupView();
     else if (this.view === 'setupControls') this.setupControls();
@@ -873,8 +926,9 @@ return BasePage({
         this.loadActivityProfile(mode);
         this.defaultGrade(true);
         this.show('setup');
-      }, index === 0);
+      }, index === 0, index === 3 ? 245 : 78, index === 3 ? 155 : 324);
     });
+    this.button('Hangboard', 316, () => this.openHangSetup(), false, 80, 150);
   },
   defaultGrade(usePreference = false) {
     const preferred = usePreference && !this.setup.plan && this.preferredGrade(this.setup.discipline);
@@ -1141,7 +1195,7 @@ return BasePage({
   },
   toggleClimb() {
     const s = this.session;
-    if (!s || this.locked) return;
+    if (!s || s.mode === 'Hangboard' || this.locked) return;
     if (s.phase === 'rest' && this.planAtRest()) {
       const progress = planProgress(s, Date.now());
       if (progress && progress.awaiting) { this.planMove('next'); return; }
@@ -1167,6 +1221,7 @@ return BasePage({
   live() {
     const s = this.session;
     if (!s) { this.show('home'); return; }
+    if (s.mode === 'Hangboard') { this.hangView(); return; }
     this.text(s.phase.toUpperCase(), 46, 24, C.cyan);
     this.text('', 88, 60, C.white, 'clock');
     this.text('', 165, 24, C.white, 'stats');
@@ -1199,6 +1254,7 @@ return BasePage({
   updateLive() {
     const s = this.session;
     if (!s) return;
+    if (s.mode === 'Hangboard') { this.updateHang(Date.now()); return; }
     const now = s.phase === 'paused' ? s.pausedAt : Date.now();
     const elapsed = s.current ? now - s.current.startedAt - s.current.pausedMs : now - s.phaseStartedAt;
     const totals = getTotals(s, Date.now());
@@ -1226,6 +1282,7 @@ return BasePage({
     Object.keys(values).forEach(key => { if (this.dynamic[key]) this.dynamic[key].setProperty(ui.prop.TEXT, values[key]); });
   },
   menu() {
+    if (this.session.mode === 'Hangboard') { this.hangControls(); return; }
     this.text('SESSION', 42, 24, C.cyan);
     const paused = this.session.phase === 'paused';
     const actions = [
@@ -1244,6 +1301,7 @@ return BasePage({
     });
   },
   controls() {
+    if (this.session.mode === 'Hangboard') { this.hangControls(); return; }
     this.text('TRACKING CONTROLS', 44, 24, C.cyan);
     this.button(this.session.mode === 'Outdoor' ? 'Auto pitch / falls' : `Auto: ${this.session.auto ? 'On' : 'Off'}`, 85, () => {
       if (this.session.mode === 'Outdoor') { this.show('pitchControls'); return; }
@@ -1255,8 +1313,9 @@ return BasePage({
       this.button(`Lock: ${this.session.autoLock ? '10s' : 'Off'}`, 197, () => this.toggleAutoLock(), false, 80, 150);
     }
     if (!['paused', 'finished'].includes(this.session.phase)) this.button('Compass', 197, () => this.openCompass(), false, workout ? 78 : 245, workout ? 324 : 155);
-    if (this.session.mode === 'Boulder') this.button('GPS / pins', 253, () => this.show('gps'));
-    else if (this.session.mode === 'Outdoor') this.button('Pitch / route', 253, () => this.show('pitchControls'));
+    if (this.session.mode === 'Boulder') this.button('GPS / pins', 253, () => this.show('gps'), false, 80, 150);
+    else if (this.session.mode === 'Outdoor') this.button('Pitch / route', 253, () => this.show('pitchControls'), false, 80, 150);
+    this.button('Live phone', 253, () => this.show('phone'), false, this.session.mode === 'Indoor' ? 78 : 245, this.session.mode === 'Indoor' ? 324 : 155);
     if (this.planAtRest()) this.button('Workout', 309, () => this.show('planControls'), false, 80, 150);
     if (!workout && !['paused', 'finished'].includes(this.session.phase)) this.button('Background', 309, () => {
       this.backgroundMessage = ''; this.show('background');
@@ -1294,6 +1353,7 @@ return BasePage({
     this.button('Back', 365, () => this.show('outdoor'), false, 140, 200);
   },
   workoutView() {
+    if (this.setup.mode === 'Hangboard') { this.hangPreview(); return; }
     this.text('WORKOUT', 44, 26, C.cyan);
     const plan = this.setup.plan;
     const steps = plan ? targets(plan) : [];
@@ -1314,6 +1374,9 @@ return BasePage({
   acceptPlan(value) {
     if (!validPlan(value, this.setup.mode)) return false;
     const plan = validatePlan(value);
+    if (this.setup.mode === 'Hangboard') {
+      this.setup.plan = plan; this.previewStep = 0; this.planNotice = 'Workout loaded'; return true;
+    }
     const { discipline, system, grade } = targets(plan)[0];
     Object.assign(this.setup, { discipline, system, grade, plan });
     this.previewStep = 0;
@@ -1396,6 +1459,7 @@ return BasePage({
     }
   },
   stopGps() {
+    this.wallState = {};
     this.gpsToken = null;
     this.position = null;
     this.fixAt = null;
@@ -1411,6 +1475,7 @@ return BasePage({
       if (this.geolocation.getStatus() !== 'A') throw new Error('No fix');
       const point = { lat: this.geolocation.getLatitude({ format: 'DD' }), lon: this.geolocation.getLongitude({ format: 'DD' }) };
       if (!validFix(point)) throw new Error('Invalid fix');
+      if (!wallFix(this.wallState || (this.wallState = {}), this.session, point, Date.now())) throw new Error('GPS unavailable');
       this.position = point;
       this.fixAt = Date.now();
       this.gpsStatus = 'Live GPS fix';
@@ -1569,6 +1634,8 @@ return BasePage({
     this.text('FINISH SESSION?', 100, 29, C.cyan);
     this.text('Save to your logbook', 155, 24, C.muted);
     this.button('Save & finish', 230, () => {
+      this.closePhone(); stopCue();
+      if (this.session.mode === 'Hangboard') { this.finishHang(); return; }
       const now = Date.now();
       if (this.session.phase === 'paused') resumeSession(this.session, now);
       if (this.session.phase === 'climb') finishAttempt(this.session, now);
@@ -1738,7 +1805,7 @@ return BasePage({
     const start = (this.historyPage || 0) * 3;
     index.slice(start, start + 3).forEach((entry, i) => {
       const date = new Date(Number(entry.id));
-      this.button(`${date.getMonth() + 1}/${date.getDate()} · ${entry.mode} · ${entry.count}`, 116 + i * 65, () => {
+      this.button(`${date.getMonth() + 1}/${date.getDate()} · ${entry.mode}${entry.mode === 'Hangboard' ? '' : ' · ' + entry.count}`, 116 + i * 65, () => {
         this.saved = loadSaved(entry.id); if (this.saved) this.show('summary');
       });
     });
@@ -1746,6 +1813,7 @@ return BasePage({
     this.button('Back', 384, () => this.show(this.session ? 'live' : 'home'), false, 140, 200);
   },
   summary() {
+    if (this.saved.mode === 'Hangboard') { this.hangSummary(); return; }
     const totals = getTotals(this.saved, this.saved.finishedAt);
     this.text(this.saved.mode.toUpperCase(), 51, 25, C.cyan);
     this.text(clock(totals.totalDuration), 97, 48);
@@ -1804,6 +1872,8 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.freezeHang(Date.now());
+    this.closePhone(); stopCue();
     this.stopReady();
     this.displayRequest = null;
     this.closeCompass();

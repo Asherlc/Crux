@@ -14,7 +14,7 @@ function resetPhaseSamples(session, phase) {
   session.phaseGpsPhase = phase;
 }
 
-export const modes = { Indoor: ['lead', 'top-rope', 'boulder'], Boulder: ['boulder'], Outdoor: ['rock', 'ice', 'mixed', 'alpine', 'aid'] };
+export const modes = { Indoor: ['lead', 'top-rope', 'boulder'], Boulder: ['boulder'], Outdoor: ['rock', 'ice', 'mixed', 'alpine', 'aid'], Hangboard: ['hangboard'] };
 export const styles = ['Onsight', 'Flash', 'Redpoint', 'Repeat', 'Attempt'];
 
 export function createSession(mode, now, options = {}) {
@@ -81,10 +81,12 @@ export function resumeSession(session, now) {
   assertPhase(session, 'paused');
   const gap = now - session.pausedAt;
   if (gap < 0) throw new Error('Time must be monotonic');
-  session.pausedMs += gap;
-  if (!session.pauses) session.pauses = [];
-  session.pauses.push([session.pausedAt, now]);
-  if (session.current) session.current.pausedMs += gap;
+  if (gap > 0) {
+    session.pausedMs += gap;
+    if (!session.pauses) session.pauses = [];
+    session.pauses.push([session.pausedAt, now]);
+    if (session.current) session.current.pausedMs += gap;
+  }
   session.phase = session.pausedPhase;
   session.phaseStartedAt += gap;
   resetPhaseSamples(session, session.phase);

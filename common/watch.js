@@ -14,7 +14,7 @@ function planSteps(plan, mode) {
 export function validPlan(plan, mode) { return Boolean(planSteps(plan, mode)); }
 
 export function planProgress(session, now) {
-  if (!session.plan) return null;
+  if (!session || session.mode === 'Hangboard' || !session.plan) return null;
   const steps = planSteps(session.plan, session.mode);
   if (!steps) return null;
   const rounds = session.plan.rounds || 1;

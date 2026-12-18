@@ -313,3 +313,98 @@ test("FIT recorded zero remains explicit in active laps, session and legacy summ
   assert.equal(Object.hasOwn(fallback.lapMesgs[0], "totalAscent"), false);
   for (const ascentM of [NaN, Infinity, -1, "12"]) assert.throws(() => encodeSession({ ...session(), attempts: [{ ascentM }] }), /Invalid attempt ascent/);
 });
+
+
+function hangboardSession(seconds = 27, plan = null) {
+  return { startedAt: start, finishedAt: start + seconds * 1000, phase: "finished", pausedMs: 0, pauses: [],
+    current: null, pausedAt: null, mode: "Hangboard", discipline: "hangboard", attempts: [],
+    plan: plan || { exercises: [{ discipline: "hangboard", name: "Edge", climbSeconds: 10, restSeconds: 2, reps: 2 }], rounds: 1 } };
+}
+function hangLaps(s) {
+  const { messages, bytes } = decode(s);
+  const summary = messages.sessionMesgs[0];
+  assert.equal(summary.sport, "fitnessEquipment"); assert.equal(summary.subSport, "strengthTraining");
+  assert.equal(Object.hasOwn(summary, "totalAscent"), false);
+  const laps = messages.lapMesgs;
+  assert.equal(summary.numLaps, laps.length);
+  assert.equal(laps[0].startTime.getTime(), s.startedAt);
+  assert.equal(laps.at(-1).timestamp.getTime(), s.finishedAt);
+  let previous = s.startedAt;
+  laps.forEach(lap => {
+    assert.equal(lap.startTime.getTime(), previous); previous = lap.timestamp.getTime();
+    assert.ok(lap.timestamp.getTime() <= s.finishedAt);
+    assert.ok(lap.totalElapsedTime > 0);
+    assert.equal(lap.sport, "fitnessEquipment"); assert.equal(lap.subSport, "strengthTraining");
+    assert.equal(Object.hasOwn(lap, "totalAscent"), false);
+  });
+  assert.equal(laps.reduce((sum, l) => sum + l.totalElapsedTime, 0), (s.finishedAt-s.startedAt)/1000);
+  assert.equal(laps.reduce((sum, l) => sum + l.totalTimerTime, 0), (s.finishedAt-s.startedAt-s.pausedMs)/1000);
+  let timestamp = -Infinity;
+  const decoded = new Decoder(Stream.fromByteArray(bytes)).read({ mesgListener: (_type, message) => {
+    if (message.timestamp) { assert.ok(message.timestamp.getTime() >= timestamp); timestamp = message.timestamp.getTime(); }
+  } });
+  assert.deepEqual(decoded.errors, []);
+  return { laps, messages };
+}
+
+test("Hangboard complete FIT includes ready, holds, rest and only recorded HR", () => {
+  const s = hangboardSession();
+  s.trace = [[0, 90, null, null, null], [5, 100, null, null, null], [10, 120, null, null, null],
+    [15, 80, null, null, null], [17, 130, null, null, null], [27, 150, null, null, null]];
+  const { laps, messages } = hangLaps(s);
+  assert.deepEqual(laps.map(l => l.intensity), ["recovery", "active", "recovery", "active"]);
+  assert.deepEqual(laps.map(l => l.totalTimerTime), [5, 10, 2, 10]);
+  assert.deepEqual(laps.map(l => l.avgHeartRate), [90, 110, 80, 140]);
+  assert.deepEqual(laps.map(l => l.maxHeartRate), [90, 120, 80, 150]);
+  assert.equal(messages.recordMesgs.length, s.trace.length);
+  assert.equal(messages.sessionMesgs[0].totalTimerTime, 27);
+});
+
+test("Hangboard early stops clip ready, partial holds and rest to actual finish", () => {
+  for (const [seconds, expected] of [[3, [3]], [12, [5, 7]], [16, [5, 10, 1]], [21, [5, 10, 2, 4]], [30, [5, 10, 2, 10, 3]]]) {
+    const { laps } = hangLaps(hangboardSession(seconds));
+    assert.deepEqual(laps.map(l => l.totalTimerTime), expected);
+    assert.ok(laps.every(l => l.avgHeartRate === undefined));
+  }
+});
+
+test("Hangboard wall-time pauses extend only recorded intervals and exclude paused HR", () => {
+  const s = hangboardSession(35);
+  s.pauses = [[start + 7000, start + 12000], [start + 22000, start + 25000]];
+  s.pausedMs = 8000;
+  s.trace = [[6, 100, null, null, null], [8, 250, null, null, null], [13, 120, null, null, null], [26, 130, null, null, null]];
+  const { laps, messages } = hangLaps(s);
+  assert.deepEqual(laps.map(l => l.totalElapsedTime), [5, 15, 5, 10]);
+  assert.deepEqual(laps.map(l => l.totalTimerTime), [5, 10, 2, 10]);
+  assert.equal(laps[1].avgHeartRate, 110); assert.equal(laps[1].maxHeartRate, 120);
+  assert.deepEqual(messages.eventMesgs.map(e => e.timestamp.getTime()), [0, 7, 12, 22, 25, 35].map(t => start + t * 1000));
+  const partial = hangboardSession(10); partial.pauses = [[start + 7000, start + 10000]]; partial.pausedMs = 3000;
+  const partialLaps = hangLaps(partial).laps;
+  assert.deepEqual(partialLaps.map(l => l.totalTimerTime), [5, 2]);
+  assert.deepEqual(partialLaps.map(l => l.totalElapsedTime), [5, 5]);
+});
+
+test("Hangboard rounds and repeated sets expand holds once and allow zero rest", () => {
+  const plan = { exercises: [
+    { discipline: "hangboard", name: "A", climbSeconds: 2, restSeconds: 0, reps: 2 },
+    { discipline: "hangboard", name: "B", climbSeconds: 3, restSeconds: 0, reps: 1 }
+  ], sets: [{ start: 1, end: 2, repeats: 2 }], rounds: 2 };
+  const s = hangboardSession(33, plan);
+  const { laps } = hangLaps(s);
+  assert.deepEqual(laps.map(l => l.totalTimerTime), [5, 2, 2, 3, 2, 2, 3, 2, 2, 3, 2, 2, 3]);
+  assert.equal(laps.filter(l => l.intensity === "active").length, 12);
+  assert.equal(laps.filter(l => l.intensity === "recovery").length, 1);
+  const boundary = hangboardSession(38, plan); boundary.pauses = [[start + 7000, start + 12000]]; boundary.pausedMs = 5000;
+  const paused = hangLaps(boundary).laps;
+  assert.equal(paused.filter(l => l.intensity === "active").length, 12);
+  assert.equal(paused.find(l => l.startTime.getTime() === start + 7000).totalTimerTime, 0);
+});
+
+test("Hangboard export rejects missing plans and ambiguous pauses without changing GPX", () => {
+  const invalid = hangboardSession(); delete invalid.plan;
+  assert.throws(() => encodeSession(invalid));
+  const paused = hangboardSession(); paused.pausedMs = 1000; delete paused.pauses;
+  assert.throws(() => encodeSession(paused), /pause intervals/);
+  const s = hangboardSession(); s.trace = [[0, 100, -20, -45, -120]];
+  assert.ok(encodeGPX(s).includes('<trkpt lat="-45" lon="-120"><ele>-20</ele>'));
+});

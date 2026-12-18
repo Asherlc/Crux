@@ -8,6 +8,47 @@ export function freshFix(point, at, now) {
   return validFix(point) && Number.isFinite(at) && now >= at && now - at <= FIX_MAX_AGE;
 }
 
+// Page-owned transient state only. Call once per new physical GPS reading,
+// before publishing it, and clear state on GPS stop or session recovery.
+// Movement gate is 40 m + 3 m/s, with elapsed time capped at 15 s. Larger
+// jumps need three readings over 5 s, each within 20 m + 3 m/s of the last.
+// A gap over 15 s reacquires immediately. Pitch-start seeds expire at 15 s.
+// Persistent multipath can resemble relocation, and smaller spikes remain
+// possible. Accepted points are unaltered, never pinned to the pitch base.
+export function wallFix(state, session, point, now) {
+  if (!state || typeof state !== 'object' || Array.isArray(state) || !validFix(point) || !Number.isFinite(now) || now < 0) return false;
+  if (!session || session.mode !== 'Outdoor' || session.phase !== 'climb' || !session.current || session.finishedAt != null) {
+    delete state.wall;
+    return true;
+  }
+  const pitch = session.current;
+  let wall = state.wall;
+  if (!wall || wall.pitch !== pitch) {
+    const seed = validFix(pitch.point) && Number.isFinite(pitch.startedAt) && now >= pitch.startedAt && now - pitch.startedAt <= FIX_MAX_AGE;
+    wall = { pitch, point: seed ? { lat: pitch.point.lat, lon: pitch.point.lon } : null, at: seed ? pitch.startedAt : now, lastAt: null, candidate: null };
+    state.wall = wall;
+  }
+  if (wall.lastAt !== null) {
+    if (now <= wall.lastAt) {
+      if (now < wall.lastAt) delete state.wall;
+      return false;
+    }
+    if (now - wall.lastAt > FIX_MAX_AGE) { wall.point = null; wall.candidate = null; }
+  }
+  wall.lastAt = now;
+  const copy = { lat: point.lat, lon: point.lon };
+  const accept = () => { wall.point = copy; wall.at = now; wall.candidate = null; return true; };
+  if (!wall.point || rangeTo(wall.point, point).metres <= 40 + 3 * Math.min(FIX_MAX_AGE, now - wall.at) / 1000) return accept();
+  const candidate = wall.candidate;
+  if (candidate && rangeTo(candidate.point, point).metres <= 20 + 3 * (now - candidate.at) / 1000) {
+    candidate.point = copy;
+    candidate.at = now;
+    candidate.count += 1;
+    if (candidate.count >= 3 && now - candidate.since >= 5000) return accept();
+  } else wall.candidate = { point: copy, at: now, since: now, count: 1 };
+  return false;
+}
+
 export function rememberFix(session, point) {
   if (!session || !['Outdoor', 'Boulder'].includes(session.mode) || !validFix(point)) return false;
   if (!session.gps) session.gps = { pins: [] };

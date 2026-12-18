@@ -1,6 +1,7 @@
 import { Encoder, Profile } from "@garmin/fitsdk";
 import { toByteArray } from "base64-js";
 import { memoPayload } from "../common/companion.js";
+import { hangIntervals } from "../common/hangboard.js";
 
 const EPOCH = 631065600000;
 const MAX_DURATION = 4294967;
@@ -50,7 +51,7 @@ function validateSession(session) {
   check(avg === null || number(avg, 1, 254), "Invalid average heart rate");
   check(max === null || number(max, 1, 254), "Invalid maximum heart rate");
   check(avg === null || max === null || avg <= max, "Average heart rate exceeds maximum");
-  return { startedAt, finishedAt, elapsed, pausedMs, ascent: hasAscent ? ascent : null, pauses, trace, avg, max };
+  return { startedAt, finishedAt, elapsed, pausedMs, ascent: session.mode !== "Hangboard" && hasAscent ? ascent : null, pauses, trace, avg, max };
 }
 
 function heartFields(avg, max) {
@@ -63,13 +64,35 @@ function heartFields(avg, max) {
   return fields;
 }
 
+// Translate active plan boundaries through actual pause intervals, never beyond
+// the recorded finish. Pauses exactly at a boundary remain an implicit gap.
+function hangboardAttempts(session, data) {
+  check(session.discipline === "hangboard" && session.attempts.length === 0, "Invalid Hangboard session");
+  check(data.pausedMs === 0 || session.pauses !== undefined, "Hangboard export requires recorded pause intervals");
+  const holds = hangIntervals(session.plan);
+  check(Array.isArray(holds) && holds.length > 0, "Invalid Hangboard plan");
+  const wallTime = (activeMs, endBoundary) => {
+    let paused = 0;
+    for (const pause of data.pauses) {
+      const at = pause[0] - data.startedAt - paused;
+      if (activeMs < at || (endBoundary && activeMs === at)) break;
+      paused += pause[1] - pause[0];
+    }
+    return Math.min(data.finishedAt, data.startedAt + activeMs + paused);
+  };
+  return holds.filter(hold => hold.startMs < data.elapsed * 1000 - data.pausedMs).map(hold => ({
+    startedAt: wallTime(hold.startMs, false), finishedAt: wallTime(hold.endMs, true)
+  })).filter(hold => hold.finishedAt > hold.startedAt);
+}
+
 function sessionLaps(session, data) {
   const { startedAt, finishedAt, pausedMs, pauses, trace } = data;
-  const attempts = session.attempts;
+  const hangboard = session.mode === "Hangboard";
+  const attempts = hangboard ? hangboardAttempts(session, data) : session.attempts;
   // Missing legacy boundaries or unlocated pauses cannot be split accurately.
   const untimed = attempts.some(a => a.startedAt == null || a.finishedAt == null);
   const fallback = () => [{ from: startedAt, to: finishedAt, timer: data.elapsed - pausedMs / 1000,
-    ascent: data.ascent === null ? null : Math.round(data.ascent), heart: heartFields(data.avg, data.max) }];
+    ...(hangboard ? { intensity: "recovery" } : {}), ascent: data.ascent === null ? null : Math.round(data.ascent), heart: heartFields(data.avg, data.max) }];
   if (!attempts.length || untimed) return fallback();
   let cursor = startedAt;
   const laps = [];
@@ -86,7 +109,7 @@ function sessionLaps(session, data) {
     const max = attempt && attempt.maxHeartRate != null ? attempt.maxHeartRate :
       (attempt && attempt.hrMax != null ? attempt.hrMax : (hr.length ? hr.reduce((a,b) => Math.max(a,b), 0) : null));
     laps.push({ from, to, timer: (to - from - overlap) / 1000, intensity: attempt ? "active" : "recovery",
-      ascent: attempt ? (Number.isFinite(attempt.ascentM) ? attempt.ascentM : null) : 0, heart: heartFields(avg, max) });
+      ascent: hangboard ? null : attempt ? (Number.isFinite(attempt.ascentM) ? attempt.ascentM : null) : 0, heart: heartFields(avg, max) });
   };
   attempts.forEach(a => {
     check(number(a.startedAt, cursor, finishedAt) && number(a.finishedAt, a.startedAt + 1, finishedAt), "Invalid or overlapping attempt timestamps");
@@ -115,6 +138,7 @@ export function encodeSession(session) {
   const data = validateSession(session);
   const { startedAt, finishedAt, elapsed, pausedMs, ascent, pauses, trace, avg, max } = data;
   const laps = sessionLaps(session, data);
+  const sport = session.mode === "Hangboard" ? { sport: "fitnessEquipment", subSport: "strengthTraining" } : { sport: "rockClimbing", subSport: "generic" };
   const encoder = new Encoder();
   const write = (type, data) => encoder.onMesg(Profile.MesgNum[type], data);
   const date = ms => new Date(ms);
@@ -137,13 +161,13 @@ export function encodeSession(session) {
   });
   event(finishedAt, "stopAll");
   laps.forEach((lap, index) => timeline.push({ ms: lap.to, type: "LAP", data: {
-    timestamp: date(lap.to), startTime: date(lap.from), sport: "rockClimbing", subSport: "generic",
+    timestamp: date(lap.to), startTime: date(lap.from), ...sport,
     totalElapsedTime: (lap.to - lap.from) / 1000, totalTimerTime: lap.timer, ...(lap.ascent === null ? {} : { totalAscent: lap.ascent }),
     ...lap.heart, ...(lap.intensity ? { intensity: lap.intensity } : {}), messageIndex: index,
     event: "lap", eventType: "stop", lapTrigger: index === laps.length - 1 ? "sessionEnd" : "manual"
   } }));
   timeline.sort((a,b) => a.ms-b.ms).forEach(m => write(m.type, m.data));
-  const totals = { timestamp: date(finishedAt), startTime: date(startedAt), sport: "rockClimbing", subSport: "generic", totalElapsedTime: elapsed, totalTimerTime: elapsed - pausedMs / 1000, ...(ascent === null ? {} : { totalAscent: Math.round(ascent) }) };
+  const totals = { timestamp: date(finishedAt), startTime: date(startedAt), ...sport, totalElapsedTime: elapsed, totalTimerTime: elapsed - pausedMs / 1000, ...(ascent === null ? {} : { totalAscent: Math.round(ascent) }) };
   if (avg !== null) totals.avgHeartRate = Math.round(avg);
   if (max !== null) totals.maxHeartRate = Math.round(max);
   const calories = Number.isFinite(session.calorieDelta) ? Math.round(session.calorieDelta) : null;

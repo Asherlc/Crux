@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeMatches, mergedRouteMatches } from '../common/watch-gps.js';
+import { freshFix, wallFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeMatches, mergedRouteMatches } from '../common/watch-gps.js';
 import { createSession, startAttempt, finishAttempt } from '../common/session.js';
 
 const point = { lat: 37.7, lon: -122.4 };
@@ -84,4 +84,129 @@ test('route rank is stable for same-system ties and orders mixed scales without 
   assert.deepEqual(routeMatches(input, point), [frenchHard, frenchEasy, a, b]);
   assert.equal(routeMatches(input, point)[2], a);
   assert.deepEqual(input, [a, frenchEasy, b, frenchHard]);
+});
+
+
+const north = metres => ({ lat: point.lat + metres / 111195, lon: point.lon });
+function wallSession(startedAt = 0, seed) {
+  const session = createSession('Outdoor', startedAt);
+  startAttempt(session, startedAt, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+  if (seed) session.current.point = seed;
+  return session;
+}
+
+test('wall filter accepts first physical fix and jitter without mutating session or coordinates', () => {
+  const state = {}; const session = wallSession(); const original = JSON.stringify(session);
+  const first = { ...point, altitude: 100 };
+  assert.equal(wallFix(state, session, first, 1000), true);
+  assert.deepEqual(first, { ...point, altitude: 100 });
+  first.lat = 80;
+  assert.equal(wallFix(state, session, north(10), 2000), true);
+  assert.equal(wallFix(state, session, north(-10), 3000), true);
+  assert.equal(JSON.stringify(session), original);
+});
+
+test('isolated large jumps are suppressed and returning to the accepted wall clears pending jumps', () => {
+  const state = {}; const session = wallSession();
+  assert.equal(wallFix(state, session, point, 1000), true);
+  assert.equal(wallFix(state, session, north(300), 2000), false);
+  assert.equal(wallFix(state, session, north(5), 3000), true);
+  assert.equal(wallFix(state, session, north(300), 4000), false);
+  assert.equal(wallFix(state, session, north(310), 7000), false);
+  assert.equal(wallFix(state, session, north(320), 9000), true);
+  assert.equal(wallFix(state, session, north(325), 10000), true);
+});
+
+test('persistent coherent relocation needs three readings and at least five seconds', () => {
+  const state = {}; const session = wallSession();
+  assert.equal(wallFix(state, session, point, 0), true);
+  assert.equal(wallFix(state, session, north(300), 1000), false);
+  assert.equal(wallFix(state, session, north(305), 2000), false);
+  assert.equal(wallFix(state, session, north(310), 3000), false);
+  assert.equal(wallFix(state, session, north(315), 6000), true);
+  const second = {};
+  assert.equal(wallFix(second, session, point, 0), true);
+  assert.equal(wallFix(second, session, north(300), 1000), false);
+  assert.equal(wallFix(second, session, north(600), 4000), false);
+  assert.equal(wallFix(second, session, north(605), 6000), false);
+  assert.equal(wallFix(second, session, north(610), 9000), true);
+});
+
+test('traverses follow the latest accepted fix instead of being pinned to the pitch base', () => {
+  const state = {}; const session = wallSession(0, point);
+  for (let i = 0; i <= 20; i += 1) assert.equal(wallFix(state, session, north(i * 20), i * 1000), true);
+  assert.deepEqual(session.current.point, point);
+  const slower = {}; const other = wallSession();
+  assert.equal(wallFix(slower, other, point, 0), true);
+  assert.equal(wallFix(slower, other, north(65), 10000), true);
+});
+
+test('fresh pitch point seeds the gate but old pitch points never pin recovery to the base', () => {
+  const session = wallSession(0, point);
+  assert.equal(wallFix({}, session, north(300), 1000), false);
+  assert.equal(wallFix({}, session, north(300), 15000), false);
+  assert.equal(wallFix({}, session, north(300), 15001), true);
+  const state = {};
+  assert.equal(wallFix(state, session, point, 1000), true);
+  const next = { ...session.current, startedAt: 2000, point: north(200) };
+  session.current = next;
+  assert.equal(wallFix(state, session, north(500), 3000), false);
+  assert.equal(wallFix(state, session, north(205), 4000), true);
+  assert.equal(wallFix({}, wallSession(), north(500), 1000), true);
+});
+
+test('gaps expire continuity while duplicate and rewound times cannot advance candidates', () => {
+  const state = {}; const session = wallSession();
+  assert.equal(wallFix(state, session, point, 0), true);
+  assert.equal(wallFix(state, session, north(300), 15000), false);
+  assert.equal(wallFix(state, session, north(305), 15000), false);
+  assert.equal(wallFix(state, session, north(310), 15000), false);
+  assert.equal(wallFix(state, session, north(600), 30001), true);
+  assert.equal(wallFix(state, session, north(610), 29000), false);
+  assert.equal(wallFix(state, session, north(900), 29001), true);
+});
+
+test('continued incoherent multipath cannot widen the movement gate beyond fifteen seconds', () => {
+  const state = {}; const session = wallSession();
+  assert.equal(wallFix(state, session, point, 0), true);
+  for (let i = 1; i <= 50; i += 1) assert.equal(wallFix(state, session, north(i % 2 ? 300 : 600), i * 1000), false);
+  assert.equal(wallFix(state, session, north(100), 51000), false);
+  assert.equal(wallFix(state, session, north(5), 52000), true);
+});
+
+test('wall gating never applies to other modes or outdoor phases and transitions discard pending state', () => {
+  const state = {}; const session = wallSession();
+  wallFix(state, session, point, 0);
+  assert.equal(wallFix(state, session, north(300), 1000), false);
+  for (const phase of ['rest', 'approach', 'prep', 'descent', 'paused', 'finished']) {
+    session.phase = phase;
+    assert.equal(wallFix(state, session, north(600), 2000), true);
+    assert.deepEqual(state, {});
+  }
+  for (const mode of ['Indoor', 'Boulder', 'Hangboard']) {
+    assert.equal(wallFix(state, { mode, phase: 'climb', current: { startedAt: 0, point } }, north(600), 3000), true);
+  }
+  assert.equal(wallFix(state, null, north(600), 4000), true);
+  session.phase = 'climb'; session.current = null;
+  assert.equal(wallFix(state, session, north(900), 5000), true);
+});
+
+test('dateline crossings use physical distance and large jumps still require coherent reacquisition', () => {
+  const state = {}; const session = wallSession();
+  assert.equal(wallFix(state, session, { lat: 37, lon: 179.9999 }, 0), true);
+  assert.equal(wallFix(state, session, { lat: 37, lon: -179.9999 }, 1000), true);
+  assert.equal(wallFix(state, session, { lat: 37, lon: -179.99 }, 2000), false);
+  assert.equal(wallFix(state, session, { lat: 37, lon: 179.99995 }, 3000), true);
+});
+
+test('invalid coordinates and invalid clocks are rejected without fabricating a fix or erasing a real one', () => {
+  const state = {}; const session = wallSession();
+  assert.equal(wallFix(state, session, point, 0), true);
+  for (const reading of [null, {}, { lat: 91, lon: 0 }, { lat: 1, lon: 181 }, { lat: 0, lon: 0 }, { lat: NaN, lon: 5 }, { lat: 1, lon: Infinity }, { lat: '37', lon: -122 }]) {
+    assert.equal(wallFix(state, session, reading, 1000), false);
+  }
+  for (const now of [null, undefined, NaN, Infinity, -1, '1000']) assert.equal(wallFix(state, session, point, now), false);
+  assert.equal(wallFix(null, session, point, 1000), false);
+  assert.equal(wallFix(state, session, north(300), 1000), false);
+  assert.equal(wallFix(state, session, north(5), 2000), true);
 });

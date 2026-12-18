@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validPlan, planProgress } from '../common/watch.js';
-import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession, getTotals, modes, setPhase, recordSample, removeAttempt } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, getTotals, modes, setPhase, recordSample, removeAttempt } from '../common/session.js';
 import { grades, outdoorGrades, systemsByDiscipline, gradeIndex } from '../common/grades.js';
 import * as watchBackend from '../common/watch.js';
 import { freshFix, rememberFix, addPin, usableRoute, countLabel, nextRoutePitch } from '../common/watch-gps.js';
@@ -19,6 +19,9 @@ import { dataViews } from '../common/data-view.js';
 import { formatDistance } from '../common/navigation.js';
 import { recordTrace } from '../common/session.js';
 import { motionSample, consumeMotion } from '../common/motion.js';
+import { wallFix } from '../common/watch-gps.js';
+import { hangProgress } from '../common/hangboard.js';
+import { liveViews } from '../common/live.js';
 
 // Capture the stock Page definition without requiring device-only @zos modules.
 const source = readFileSync(new URL('../common/climb-page.js', import.meta.url), 'utf8');
@@ -26,6 +29,24 @@ const librarySource = readFileSync(new URL('../common/library-view.js', import.m
 const displaySource = readFileSync(new URL('../common/display-view.js', import.meta.url), 'utf8');
 const compassSource = readFileSync(new URL('../common/compass-view.js', import.meta.url), 'utf8');
 const readySource = readFileSync(new URL('../common/ready-view.js', import.meta.url), 'utf8');
+const hangSource = readFileSync(new URL('../common/hang-view.js', import.meta.url), 'utf8');
+
+function hangPage(options = {}) {
+  const p = page({ ...options, createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; } });
+  p.request = options.request || (async () => ({ ok: true, watching: true }));
+  p.render = p.renderPage;
+  p.build();
+  if (!p.session) p.openHangSetup();
+  return p;
+}
+function click(p, label) {
+  const button = p.widgets.find(w => w.type === 'button' && w.spec.text === label);
+  assert.ok(button, label);
+  button.spec.click_func();
+}
+function hangPlan(options = {}) {
+  return validatePlan({ exercises: [{ discipline: 'hangboard', name: 'Hang', climbSeconds: 2, restSeconds: 1, reps: 2, ...options }], rounds: 1 });
+}
 
 function signalsPage(options = {}) {
   let hrCallback, altCallback, gpsCallback;
@@ -66,6 +87,8 @@ function page(audio = {}) {
   const writes = [];
   const records = new Map();
   const checkpoints = [];
+  const saveHistory = value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); records.set(String(value.startedAt), saved); };
+  const saveCurrent = value => { if (audio.failSave) throw Error('Save failed'); checkpoints.push(JSON.parse(JSON.stringify(value))); };
   const ui = { prop: { TEXT: 'text' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, align: {}, deleteWidget() {},
     createWidget: audio.createWidget || (() => ({ setProperty() {}, clear() {}, setPaint() {}, drawLine() {}, drawText() {} })) };
   const compassViews = new Function('Compass', 'ui', 'validFix', 'rangeTo', 'formatDistance', compassSource.replace(/^import .*;\n/gm, '').replace('export const compassViews', 'const compassViews') + '\nreturn compassViews;')(
@@ -80,6 +103,10 @@ function page(audio = {}) {
   const libraryViews = new Function('storage', 'validatePlan', 'validPlan', 'systemsByDiscipline', 'gradeIndex',
     librarySource.replace(/^import .*;\n/gm, '').replace('export const libraryViews', 'const libraryViews') + '\nreturn libraryViews;')(
       storage, validatePlan, validPlan, systemsByDiscipline, gradeIndex);
+  const hangViews = new Function('hangProgress', 'targets', 'validatePlan', 'createSession', 'pauseSession', 'resumeSession', 'finishSession', 'saveHistory', 'saveCurrent', 'playCue', 'stopCue',
+    hangSource.replace(/^import .*;\n/gm, '').replace('export const hangViews', 'const hangViews') + '\nreturn hangViews;')(
+      hangProgress, targets, validatePlan, createSession, pauseSession, resumeSession, finishSession, saveHistory, saveCurrent,
+      audio.playCue || (() => {}), audio.stopCue || (() => {}));
   new Function('Page', 'BasePage', 'saveHistory', 'saveCurrent', 'validPlan', 'planProgress',
     'freshFix', 'validFix', 'rememberFix', 'nearbyRoutes', 'usableRoute', 'countLabel',
     'startAttempt', 'finishAttempt', 'recordSample', 'loadSaved', 'getTotals', 'ui',
@@ -95,10 +122,10 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex',
+    source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
-    value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); records.set(String(value.startedAt), saved); },
-    value => { if (audio.failSave) throw Error('Save failed'); checkpoints.push(JSON.parse(JSON.stringify(value))); }, validPlan, audio.planProgress || planProgress,
+    saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
     freshFix, validFix, rememberFix, nearbyRoutes, usableRoute, countLabel,
     startAttempt, finishAttempt, recordSample, id => records.has(id) ? JSON.parse(JSON.stringify(records.get(id))) : null,
     getTotals, ui,
@@ -123,7 +150,8 @@ function page(audio = {}) {
     audio.movePlan || watchBackend.movePlan || (() => false), outdoorGrades, pauseSession, resumeSession,
     displayViews, compassViews,
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
-    audio.Geolocation || class { constructor() { throw Error('Unavailable'); } });
+    audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
+    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, () => audio.index || []);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -1280,7 +1308,7 @@ test('both release manifests match the package version and declare unique data a
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 6, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 7, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -2244,4 +2272,269 @@ test('Signals supports every setup mode and workouts, keeps round bounds and nev
     assert.ok(p.widgets.some(w => w.spec.text === 'Save setup'));
     assert.equal(p.widgets.some(w => w.spec.text === 'Signals'), false);
   }
+});
+
+test('Hangboard Home/setup, offline edits, phone/library preview and template return preserve the chosen plan', async () => {
+  const p = hangPage();
+  p.show('home');
+  assert.deepEqual(p.widgets.filter(w => w.type === 'button').map(w => w.spec.text), ['Indoor', 'Bouldering', 'Outdoor', 'Logbook', 'Hangboard']);
+  click(p, 'Hangboard');
+  assert.equal(p.session, null);
+  assert.equal(p.checkpoints.length, 0);
+  click(p, 'Hang: 10s'); click(p, '+'); click(p, 'Done');
+  assert.equal(p.setup.plan.exercises[0].climbSeconds, 15);
+  click(p, 'Preview');
+  const remote = hangPlan({ name: 'Phone holds', reps: 1 });
+  p.request = async () => ({ plan: remote });
+  await p.loadWorkout();
+  assert.equal(p.setup.plan.exercises[0].name, 'Phone holds');
+  p.render();
+  assert.ok(p.widgets.some(w => w.spec.text === 'Step 1/1 · 1 round'));
+  p.records.set('climb-workouts', JSON.stringify([{ name: 'Saved holds', plan: remote }]));
+  click(p, 'Library');
+  p.useLibraryWorkout('Saved holds');
+  assert.equal(p.view, 'workout');
+  assert.equal(p.setup.plan.exercises[0].name, 'Phone holds');
+  click(p, 'Template');
+  assert.equal(p.setup.plan.exercises[0].name, 'Hang');
+  assert.equal(p.setup.plan.exercises[0].climbSeconds, 15);
+  assert.equal(p.acceptPlan({ discipline: 'boulder', system: 'V', grade: 'V1', reps: 1, restSeconds: 0 }), false);
+});
+
+test('Hangboard countdown, cues, HR freshness, trace and exact completion never manufacture climbs', t => {
+  let now = 0, vibrations = 0;
+  const sounds = [];
+  t.mock.method(Date, 'now', () => now);
+  const p = hangPage({ playCue: stage => sounds.push(stage), Vibrator: class { start() { vibrations++; } stop() {} } });
+  p.acceptPlan(hangPlan()); p.hangSound = true; p.beginHang();
+  assert.equal(p.dynamic.hangStage.value, 'Ready');
+  p.sample({ heartRate: 95 });
+  for (now = 1000; now <= 10000; now += 1000) p.tick();
+  assert.equal(p.session.phase, 'paused');
+  assert.equal(p.session.pausedAt, 10000);
+  assert.equal(hangProgress(p.session, now).elapsedMs, 10000);
+  assert.deepEqual(sounds, ['Hang', 'Rest', 'Hang', 'Complete']);
+  assert.equal(vibrations, 4);
+  assert.equal(p.dynamic.hangStage.value, 'Complete');
+  assert.match(p.dynamic.hangHR.value, /· — bpm$/);
+  assert.equal(p.session.hrCount, 1);
+  assert.ok(p.session.trace.length > 0);
+  assert.equal(p.session.attempts.length, 0);
+  assert.equal(p.session.current, null);
+  assert.equal(p.session.grade, null);
+  assert.equal(p.session.gps, undefined);
+  now = 60000; p.tick();
+  assert.equal(hangProgress(p.session, now).elapsedMs, 10000);
+  assert.equal(vibrations, 4);
+  click(p, 'Save & finish'); click(p, 'Save & finish');
+  assert.equal(p.saved.finishedAt, 10000);
+  assert.equal(p.saved.pauses, undefined);
+  assert.equal(getTotals(p.saved, now).totalDuration, 10000);
+  assert.equal(p.saved.attempts.length, 0);
+  assert.equal(p.view, 'summary');
+});
+
+test('Hangboard complete/save at same tick adds no zero-length FIT pause and early paused finish stays frozen', t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const p = hangPage(); p.acceptPlan(hangPlan({ reps: 1 })); p.beginHang();
+  now = 7000; p.tick();
+  click(p, 'Save & finish'); click(p, 'Save & finish');
+  assert.equal(p.saved.finishedAt, 7000);
+  assert.equal(p.saved.pauses, undefined);
+  const early = hangPage(); early.acceptPlan(hangPlan()); early.beginHang();
+  now += 6000; early.toggleHangPause();
+  const at = now; now += 30000;
+  early.show('finish'); click(early, 'Keep tracking');
+  assert.equal(early.session.phase, 'paused');
+  early.show('finish'); click(early, 'Save & finish');
+  assert.equal(early.saved.finishedAt, at);
+  assert.equal(hangProgress(early.saved, now).hangMs, 1000);
+  assert.equal(early.saved.pauses, undefined);
+});
+
+test('Hangboard focus loss, destruction and recovery freeze at the last durable checkpoint until explicit resume', t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const p = hangPage(); p.acceptPlan(hangPlan()); p.beginHang();
+  now = 6000; p.tick(); p.persist();
+  const checkpoint = JSON.parse(JSON.stringify(p.checkpoints.at(-1)));
+  now = 60000;
+  const recovered = hangPage({ current: checkpoint });
+  assert.equal(recovered.session.phase, 'paused');
+  assert.equal(recovered.session.pausedAt, 6000);
+  recovered.onResume(); recovered.tick();
+  assert.equal(hangProgress(recovered.session, now).elapsedMs, 6000);
+  click(recovered, 'Resume');
+  now += 500; recovered.onPause();
+  assert.equal(hangProgress(recovered.session, now).elapsedMs, 6500);
+  const stale = recovered.widgets.find(w => w.spec.text === 'Pause');
+  now += 10000; if (stale) stale.spec.click_func();
+  assert.equal(recovered.session.phase, 'paused');
+  recovered.onResume(); click(recovered, 'Resume');
+  now += 100; recovered.onDestroy();
+  assert.equal(recovered.checkpoints.at(-1).phase, 'paused');
+  assert.equal(hangProgress(recovered.checkpoints.at(-1), now).elapsedMs, 6600);
+});
+
+test('Hangboard keys block climb, route, Data and background controls; countdown rounds across minutes', t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const p = hangPage(); p.acceptPlan(hangPlan({ climbSeconds: 60 })); p.beginHang();
+  now = 5600; p.tick();
+  assert.equal(p.dynamic.hangClock.value, '1:00');
+  p.handleKey('SELECT', 'CLICK'); assert.equal(p.session.phase, 'paused');
+  p.handleKey('BACK', 'CLICK'); assert.equal(p.view, 'hangControls');
+  p.handleKey('BACK', 'CLICK'); assert.equal(p.view, 'live');
+  p.handleKey('UP', 'CLICK'); assert.equal(p.view, 'live');
+  p.show('gps'); p.show('setup'); p.toggleClimb(); p.confirmBackground();
+  assert.equal(p.view, 'live'); assert.equal(p.session.current, null);
+  assert.equal(p.session.attempts.length, 0);
+});
+
+test('Hangboard pre-start phone/sound opt-ins survive reset only by explicit choice and cues stop safely', t => {
+  let now = 0, stopped = 0;
+  const played = [];
+  t.mock.method(Date, 'now', () => now);
+  const p = hangPage({ stopCue() { stopped++; }, playCue(stage) { played.push(stage); } });
+  click(p, 'Options'); click(p, 'Sound: Off'); click(p, 'Live phone: Off');
+  click(p, 'Live phone: Off');
+  assert.equal(p.hangPhone, true); assert.equal(p.livePhone, false);
+  assert.equal(p.dynamic.phoneStatus.value, 'Connects after Begin session');
+  click(p, 'Back'); click(p, 'Back');
+  p.acceptPlan(hangPlan()); click(p, 'Begin session');
+  assert.equal(p.livePhone, true); assert.equal(p.session.livePhone, undefined);
+  assert.equal(p.session.hangSound, true);
+  now = 4000; p.tick(); now = 5000; p.tick();
+  assert.deepEqual(played, ['Hang']);
+  const before = stopped;
+  p.toggleHangPause(); assert.ok(stopped > before);
+  now += 10000; p.toggleHangPause();
+  now += 1000; p.tick(); now += 1000; p.tick();
+  assert.equal(played.at(-1), 'Rest');
+  p.show('hangControls'); click(p, 'Sound: On');
+  assert.equal(p.session.hangSound, false);
+  p.onDestroy(); assert.ok(stopped > before);
+});
+
+test('Live phone sends fresh and paused frozen frames in all modes, closes on focus loss and ignores late acknowledgement', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor', 'Hangboard']) {
+    const p = mode === 'Hangboard' ? hangPage() : page();
+    if (mode === 'Hangboard') { p.acceptPlan(hangPlan()); p.beginHang(); }
+    else p.session = createSession(mode, now);
+    const requests = [];
+    p.request = async (data, options) => { requests.push(data); assert.equal(options.timeout, 3000); return { watching: true }; };
+    p.sample({ heartRate: 100, altitude: 0 }); p.togglePhone(); p.tick(); await Promise.resolve();
+    const frame = requests[0].frame;
+    assert.equal(frame.mode, mode); assert.equal(frame.heartRate, 100); assert.equal(frame.altitude, 0);
+    assert.equal(frame.phase, 'rest');
+    assert.equal('point' in frame || 'gps' in frame || 'routeName' in frame || 'attemptList' in frame, false);
+    now += 1000; pauseSession(p.session, now); p.persist();
+    now += 1000; p.tick(); await Promise.resolve();
+    const frozen = requests.at(-1).frame;
+    assert.equal(frozen.phase, 'paused'); assert.equal(frozen.heartRate, null); assert.equal(frozen.altitude, null);
+    const duration = frozen.elapsedMs;
+    now += 1000; p.tick(); await Promise.resolve();
+    assert.equal(requests.at(-1).frame.elapsedMs, duration);
+    p.onPause(); await Promise.resolve();
+    assert.equal(p.livePhone, false);
+    assert.deepEqual(Object.keys(requests.at(-1).frame).sort(), ['at', 'closed', 'startedAt']);
+  }
+  const p = page(); p.session = createSession('Indoor', now);
+  let ack; const frames = [];
+  p.request = data => { frames.push(data.frame); return frames.length === 1 ? new Promise(resolve => { ack = resolve; }) : Promise.resolve({ watching: true }); };
+  p.togglePhone(); p.tick(); p.onPause();
+  ack({ watching: true }); await Promise.resolve(); await Promise.resolve();
+  assert.equal(p.phoneStatus, 'Phone live off');
+  assert.equal(frames.at(-1).closed, true);
+});
+
+test('GPS wall rejection clears live position before maps/pins and reset discards previous wall state', t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const { p, gps } = signalsPage({ setup: { mode: 'Outdoor', discipline: 'rock', system: 'YDS', grade: '5.9', gpsEnabled: true } });
+  p.saveSetup(); gps();
+  assert.ok(p.position);
+  startAttempt(p.session, now);
+  p.session.current.point = { ...p.position };
+  p.geolocation.getLatitude = () => 38.7;
+  now += 1000; gps();
+  assert.equal(p.position, null); assert.equal(p.liveFix(), null);
+  const count = (p.session.gps.pins || []).length;
+  p.saveGpsPin(); assert.equal((p.session.gps.pins || []).length, count);
+  p.stopGps(); assert.deepEqual(p.wallState, {});
+});
+
+test('Hangboard views keep round button bounds, short names, one live update per tick and useful history rows', t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const p = hangPage({ index: [{ id: '1', mode: 'Hangboard', count: 0 }, { id: '2', mode: 'Indoor', count: 3 }] });
+  const check = () => {
+    const buttons = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
+    buttons.forEach(b => {
+      for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.text);
+    });
+    buttons.forEach((a, i) => buttons.slice(i + 1).forEach(b => {
+      assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, a.text + '/' + b.text);
+    }));
+  };
+  check(); p.show('home'); check(); p.openHangSetup();
+  p.show('hangControls'); check(); p.show('phone'); check(); p.back();
+  p.acceptPlan(hangPlan({ name: 'WWWWWWWWWWWWWWWWWWWWWWWW' }));
+  p.show('workout'); check(); p.beginHang(); check();
+  assert.ok(p.dynamic.hangName.value.length <= 13);
+  const update = p.updateHang;
+  let updates = 0;
+  p.updateHang = function(at) { updates++; return update.call(this, at); };
+  now = 1000; p.tick(); assert.equal(updates, 1);
+  p.show('hangControls'); updates = 0;
+  now = 2000; p.tick(); assert.equal(updates, 0);
+  p.onDestroy(); p.session = null; p.show('history');
+  const labels = p.widgets.filter(w => w.type === 'button').map(w => w.spec.text);
+  assert.ok(labels.some(label => label.endsWith('· Hangboard')));
+  assert.ok(labels.some(label => label.endsWith('· Indoor · 3')));
+});
+
+test('Live phone status updates dynamically and closing covers replacement, finish, background and destruction', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const p = hangPage(); p.beginHang(); p.show('phone');
+  p.phoneStatus = 'Phone unavailable'; now += 1000; p.tick();
+  assert.equal(p.dynamic.phoneStatus.value, 'Phone unavailable');
+  p.onPause(); p.phoneStatus = 'Late'; p.tick();
+  assert.equal(p.dynamic.phoneStatus.value, 'Phone unavailable');
+  for (const leave of [p => p.resetSessionState(), p => p.onDestroy(), p => {
+    p.view = 'background'; p.confirmBackground();
+  }, p => {
+    p.view = 'finish'; p.finishView(); p.saveAction();
+  }]) {
+    const frames = [];
+    const q = page({ background: { start() {}, stop() {} } });
+    q.session = createSession('Indoor', now);
+    q.request = async data => { if (data.method === 'climbLive') frames.push(data.frame); return { watching: true, ok: true }; };
+    q.togglePhone(); q.tick(); await Promise.resolve();
+    q.text = () => {};
+    q.button = (label, _, action) => { if (label === 'Save & finish') q.saveAction = action; };
+    leave(q); await Promise.resolve();
+    assert.equal(q.livePhone, false);
+    assert.equal(frames.at(-1).closed, true);
+  }
+});
+
+test('Hangboard cues default off, skip stale boundaries and do not cancel the final sound on completion', t => {
+  let now = 0, stopped = 0;
+  const sounds = [];
+  t.mock.method(Date, 'now', () => now);
+  const p = hangPage({ playCue: stage => sounds.push(stage), stopCue() { stopped++; } });
+  p.acceptPlan(hangPlan()); p.beginHang();
+  assert.equal(p.session.hangSound, false);
+  now = 4000; p.tick(); now = 5000; p.tick(); assert.deepEqual(sounds, []);
+  p.session.hangSound = true;
+  now = 9000; p.tick(); assert.deepEqual(sounds, []);
+  const before = stopped;
+  now = 10000; p.tick(); assert.deepEqual(sounds, ['Complete']);
+  assert.equal(stopped, before);
+  now = 11000; p.tick(); assert.deepEqual(sounds, ['Complete']);
 });

@@ -1,3 +1,4 @@
+import { receiveLive, clearLive, isLiveTab } from '../setting/live.js';
 import { BaseSideService } from '@zeppos/zml/base-side';
 import { readActivity } from '../common/activity.js';
 import { saveClimb, readPlan, readHistory, saveMemo } from '../common/companion.js';
@@ -8,6 +9,7 @@ import { readLibrary, readWorkout, readPreferences } from '../common/training.js
 
 AppSideService(BaseSideService({
   onRequest(req, reply) {
+    if (req && req.method === 'climbLive') { reply(null, receiveLive(this, req.frame)); return; }
     if (!req || !['saveClimb', 'climbPlan', 'climbRoutes', 'climbArea', 'climbLibrary', 'climbWorkout', 'climbGrades', 'climbMemo', 'climbSectors', 'climbSector', 'climbActivity'].includes(req.method)) return;
     try {
       let data;
@@ -27,7 +29,9 @@ AppSideService(BaseSideService({
       reply({ message: error.message || String(error) });
     }
   },
+  onDestroy() { this.liveDestroyed = true; clearLive(this); },
   async onSettingsChange({ key, newValue }) {
+    if (key === 'crux.view') { if (!isLiveTab(this.settings)) clearLive(this); return; }
     if (key !== requestKey || !newValue || newValue === 'null' || this.settings.getItem(requestKey) !== newValue) return;
     try {
       const request = JSON.parse(newValue);

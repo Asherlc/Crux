@@ -9,20 +9,23 @@ import * as session from '../common/session.js';
 import * as areas from '../common/areas.js';
 import * as areaSettings from '../setting/areas.js';
 import * as training from '../common/training.js';
+import * as hangboard from '../common/hangboard.js';
 
 function storage() {
   const values = new Map();
   return { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
 }
 
-function page(storage, trackView = () => null, attemptView = null) {
+function page(storage, trackView = () => null, attemptView = null, extensions = {}) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
   if (!attemptView) {
     const source = readFileSync(new URL('../setting/attempt.js', import.meta.url), 'utf8').replace(/export /g, '');
     attemptView = new Function('View', 'Text', source + '\nreturn attemptView;')(node('View'), node('Text'));
   }
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, trackView, attemptView,
+  const liveSource = readFileSync(new URL('../setting/live.js', import.meta.url), 'utf8').replace(/export /g, '');
+  const liveView = new Function('View', 'Text', 'Button', liveSource + '\nreturn liveView;')(node('View'), node('Text'), node('Button'));
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, trackView, attemptView, liveView, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -547,4 +550,201 @@ test('daily ascent availability is counted independently for each filtered day',
   store.setItem('crux.view', JSON.stringify({ tab: 'Trends' }));
   const labels = page(store).render().filter(node => node.type === 'Text').flatMap(node => node.children);
   for (const label of ['Unavailable', '0 m', '0 m (partial)']) assert.ok(labels.some(value => typeof value === 'string' && value.endsWith(`· ${label} ascent`)));
+});
+
+function hangPlan() {
+  return { exercises: [
+    { discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2, category: 'Warm up' },
+    { discipline: 'hangboard', name: 'Jug', climbSeconds: 20, restSeconds: 5, reps: 1, category: 'Training' },
+  ], rounds: 1 };
+}
+
+function hangSession(startedAt = 1000, paused = false) {
+  const climb = session.createSession('Hangboard', startedAt, { discipline: 'hangboard' });
+  climb.plan = workouts.validatePlan(hangPlan());
+  session.recordSample(climb, { heartRate: 100 }); session.recordSample(climb, { heartRate: 120 });
+  if (paused) { session.pauseSession(climb, startedAt + 20000); session.resumeSession(climb, startedAt + 25000); }
+  session.finishSession(climb, startedAt + 40000 + (paused ? 5000 : 0));
+  climb.trace = [[0, 100, null, null, null], [10, 120, null, null, null], [25, null, null, null, null]];
+  return climb;
+}
+
+test('explicit Hangboard creation keeps the climbing draft and confirms replacement of only its own draft', () => {
+  const store = storage();
+  const climbing = setPlan(3);
+  store.setItem('crux.planDraft', JSON.stringify(climbing));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout' }));
+  const ui = page(store);
+  ui.click('New Hangboard plan'); ui.click('Cancel new Hangboard');
+  assert.equal(store.getItem('crux.hangboardDraft'), undefined);
+  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')), climbing);
+  ui.click('New Hangboard plan'); ui.click('Confirm new Hangboard');
+  ui.input('Grip / exercise name (1–24 characters)', '  Edge  ');
+  ui.input('Hold seconds (1–3600)', '12');
+  ui.input('Repetitions (1–99)', '2');
+  ui.input('Rest between repetitions / exercises (0–900 seconds)', '8');
+  ui.click('Warm up'); ui.click('Add exercise');
+  assert.ok(JSON.parse(store.getItem('crux.hangboardDraft')).exercises.every(value => value.discipline === 'hangboard'));
+  for (const label of ['Grade target', 'Use saved onsight', 'Lead', 'Bouldering']) assert.ok(!ui.render().some(node => node.props.label === label));
+  ui.input('Grip / exercise name (1–24 characters)', 'Jug');
+  ui.click('Move earlier');
+  assert.equal(JSON.parse(store.getItem('crux.hangboardDraft')).exercises[0].name, 'Jug');
+  ui.click('End at 2'); ui.click('Apply set');
+  ui.click('Save default');
+  assert.equal(companion.readDefaultPlan(store).exercises[1].name, 'Edge');
+  assert.deepEqual(companion.readDefaultPlan(store).sets, [{ start: 1, end: 2, repeats: 2 }]);
+  ui.input('Workout name (1–40 characters)', 'Board circuit'); ui.click('Save named workout');
+  assert.equal(training.readWorkout(store, 'Board circuit').exercises[0].discipline, 'hangboard');
+  ui.click('Climbing editor');
+  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')), climbing);
+  assert.ok(ui.render().some(node => node.props.label === '✓ Grade target'));
+  ui.click('Library'); ui.click('Load Board circuit');
+  assert.equal(JSON.parse(store.getItem('crux.view')).planKind, 'Hangboard');
+  ui.click('Library'); ui.click('Schedule Board circuit');
+  ui.input('Dates (YYYY-MM-DD, comma separated)', '2026-12-18'); ui.click('Schedule selected plan');
+  assert.equal(companion.readCalendar(store)['2026-12-18'].exercises[0].name, 'Jug');
+  ui.click('Editor'); ui.click('New Hangboard plan'); ui.click('Cancel new Hangboard');
+  assert.equal(JSON.parse(store.getItem('crux.hangboardDraft')).exercises[0].name, 'Jug');
+  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')), climbing);
+});
+
+test('Hangboard saves validate timed-only homogeneous plans and keep compact summaries', () => {
+  const store = storage();
+  const plan = { exercises: Array.from({ length: 8 }, (_, i) => ({ discipline: 'hangboard', name: 'Grip ' + i, climbSeconds: 10, reps: 1, restSeconds: 0 })), sets: [{ start: 1, end: 8, repeats: 10 }], rounds: 1 };
+  store.setItem('crux.hangboardDraft', JSON.stringify(plan));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', planKind: 'Hangboard' }));
+  const ui = page(store);
+  const summary = ui.render().filter(node => node.type === 'Text').flatMap(node => node.children).find(value => typeof value === 'string' && value.startsWith('Resolved targets:'));
+  assert.equal(summary.split('\n').length, 10);
+  assert.ok(summary.includes('Grip 0')); assert.ok(summary.includes('Exercises 1–8 ×10 per round'));
+  ui.click('Save default');
+  const saved = store.getItem(companion.planKey);
+  for (const [label, value] of [['Hold seconds (1–3600)', '0'], ['Hold seconds (1–3600)', '3601'], ['Grip / exercise name (1–24 characters)', ' ']]) {
+    store.setItem('crux.hangboardDraft', JSON.stringify(plan));
+    ui.input(label, value); ui.click('Save default');
+    assert.equal(store.getItem(companion.planKey), saved);
+  }
+  store.setItem('crux.hangboardDraft', JSON.stringify({ ...plan, rounds: 10 }));
+  ui.click('Save default'); // 800 holds exceeds the shared bound
+  assert.equal(store.getItem(companion.planKey), saved);
+  store.setItem('crux.hangboardDraft', JSON.stringify({ exercises: [hangPlan().exercises[0], setPlan().exercises[0]], rounds: 1 }));
+  assert.ok(ui.render().some(node => node.children.some(value => typeof value === 'string' && value.includes('homogeneous'))));
+  assert.equal(store.getItem(companion.planKey), saved);
+});
+
+test('Hangboard list and detail show fixed timed holds and actual HR, notes, effort and FIT without climb editors', () => {
+  for (const paused of [false, true]) {
+    const store = storage();
+    const climb = hangSession(1000, paused);
+    companion.saveClimb(store, climb);
+    const ui = page(store);
+    const button = ui.render().find(node => node.type === 'Button' && node.props.label.includes('Hangboard') && node.props.label.includes('2 completed timed holds'));
+    assert.ok(button); button.props.onClick();
+    const labels = ui.render().filter(node => node.type === 'Text').flatMap(node => node.children);
+    assert.ok(labels.includes('2/3 completed timed holds · 0m 25s hanging'));
+    assert.ok(labels.some(value => typeof value === 'string' && value.includes('Edge · round 1')));
+    assert.ok(labels.some(value => typeof value === 'string' && value.includes('Jug · round 1')));
+    assert.ok(labels.includes('Heart rate over time'));
+    assert.ok(labels.includes('HR average 110 bpm · max 120 bpm'));
+    for (const label of ['Grade +', 'Edit', 'Not a climb', 'Edit name / notes']) assert.ok(!ui.render().some(node => node.props.label === label));
+    assert.ok(!labels.some(value => typeof value === 'string' && (value.startsWith('Ascent ') || value.startsWith('Hardest sent:') || value.includes('attempts ·'))));
+    ui.input('Session notes (phone only)', 'Timed edge work'); ui.input('Effort (0–10)', '6');
+    assert.equal(companion.readHistory(store)[0].notes, 'Timed edge work');
+    assert.equal(companion.readHistory(store)[0].effort, 6);
+    ui.click('Export FIT');
+    const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
+    assert.equal(exported.mode, 'Hangboard'); assert.deepEqual(exported.attempts, []);
+    assert.deepEqual(exported.trace, climb.trace);
+  }
+});
+
+test('Hangboard Trends counts completed timed holds and partial hanging time in filtered sessions and days', () => {
+  const store = storage();
+  companion.saveClimb(store, hangSession(1000));
+  companion.saveClimb(store, hangSession(100000, true));
+  const indoor = session.createSession('Indoor', 300000, { system: 'YDS' });
+  session.startAttempt(indoor, 301000, { system: 'YDS', grade: '5.9' });
+  session.finishAttempt(indoor, 302000, { style: 'Flash', ascentM: 10 }); session.finishSession(indoor, 303000);
+  companion.saveClimb(store, indoor);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Trends', mode: 'Hangboard' }));
+  const ui = page(store);
+  const labels = ui.render().filter(node => node.type === 'Text').flatMap(node => node.children);
+  assert.ok(labels.includes('2 Hangboard sessions'));
+  assert.equal(labels.filter(value => value === '4 completed timed holds · 0m 50s hanging').length, 2);
+  assert.ok(!labels.includes('Send-only grade pyramid'));
+  assert.ok(!labels.some(value => typeof value === 'string' && value.includes('indoor/boulder attempts')));
+  ui.click('Indoor climbing');
+  assert.ok(ui.render().some(node => node.children.includes('Send-only grade pyramid')));
+});
+
+test('Hangboard detail paginates timed holds and unavailable plans stay explicit', () => {
+  const store = storage();
+  const climb = hangSession();
+  climb.plan = workouts.validatePlan({ exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 1, reps: 12, restSeconds: 0 }], rounds: 1 });
+  companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+  const ui = page(store);
+  const holdLabels = () => ui.render().filter(node => node.type === 'Text').flatMap(node => node.children).filter(value => typeof value === 'string' && value.startsWith('Edge · round'));
+  assert.equal(holdLabels().length, 5);
+  ui.click('Next'); assert.equal(holdLabels().length, 5);
+  assert.ok(holdLabels()[0].includes('rep 6'));
+  ui.click('Next'); assert.equal(holdLabels().length, 2);
+  assert.ok(holdLabels()[0].includes('rep 11'));
+  delete climb.plan;
+  companion.saveClimb(store, climb);
+  assert.ok(ui.render().some(node => node.children.includes('Hangboard timing unavailable for this plan.')));
+  assert.equal(holdLabels().length, 0);
+});
+
+test('Live mounts with its storage, bypasses malformed history and hides stale save text', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Live' }));
+  store.setItem('crux.history', '{bad'); store.setItem('crux.message', 'Saved on this phone.');
+  let supplied;
+  const ui = page(store, () => null, null, {
+    readHistory: () => { throw Error('Live must bypass history'); },
+    liveView: value => { supplied = value; return { type: 'Text', props: {}, children: ['Native Live'] }; },
+  });
+  assert.ok(ui.render().some(node => node.children.includes('Native Live')));
+  assert.equal(supplied, store);
+  assert.ok(!ui.render().some(node => node.children.includes('Saved on this phone.')));
+  assert.equal(store.getItem('crux.history'), '{bad');
+  ui.click('Logbook');
+  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Logbook');
+});
+
+test('actual native Live view renders independently and retains field choices across tab navigation', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Live' }));
+  store.setItem('crux.history', '[]');
+  store.setItem('crux.message', 'Saved on this phone.');
+  const ui = page(store);
+  assert.ok(ui.render().some(node => node.children.includes('Waiting for watch')));
+  assert.ok(!ui.render().some(node => node.children.includes('Saved on this phone.')));
+  assert.ok(!ui.render().some(node => node.props.label === 'Add Phase time'));
+  ui.click('Customize fields');
+  ui.click('Add Phase time');
+  const choices = () => JSON.parse(store.getItem('crux.liveFields'));
+  assert.ok(choices().modes.Indoor.metrics.includes('phaseMs'));
+  ui.click('Hangboard fields');
+  assert.ok(!choices().modes.Hangboard.metrics.includes('phaseMs'));
+  ui.click('Add Phase time');
+  ui.click('Remove Holds done');
+  assert.ok(choices().modes.Hangboard.metrics.includes('phaseMs'));
+  assert.ok(!choices().modes.Hangboard.metrics.includes('done'));
+  ui.click('Indoor fields');
+  assert.ok(ui.render().some(node => node.props.label === 'Remove Phase time'));
+  ui.click('Done');
+  assert.equal(choices().editing, false);
+  assert.ok(!ui.render().some(node => node.props.label === 'Remove Phase time'));
+  ui.click('Workout'); ui.click('Live');
+  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Live');
+  ui.click('Customize fields');
+  assert.ok(ui.render().some(node => node.props.label === 'Remove Phase time'));
+  ui.click('Hangboard fields');
+  assert.ok(ui.render().some(node => node.props.label === 'Remove Phase time'));
+  assert.ok(!ui.render().some(node => node.props.label === 'Remove Holds done'));
+  assert.ok(choices().modes.Indoor.metrics.includes('sends'));
+  ui.click('Done');
+  assert.equal(store.getItem('crux.history'), '[]');
 });
