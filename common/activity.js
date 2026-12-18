@@ -1,0 +1,110 @@
+// Stable field order also preserves the legacy custom-field indices 0–26.
+export const activityFields = [
+  { id: 'time', label: 'Time', group: 'Time' },
+  { id: 'day', label: 'Day', group: 'Time' },
+  { id: 'active', label: 'Active', group: 'Time' },
+  { id: 'climb', label: 'Climb', group: 'Time' },
+  { id: 'rest', label: 'Rest', group: 'Time' },
+  { id: 'routes', label: 'Routes', group: 'Climb' },
+  { id: 'currentRoute', label: 'Now route', group: 'Climb' },
+  { id: 'lastRoute', label: 'Last route', group: 'Climb' },
+  { id: 'currentHR', label: 'Now HR avg/max', group: 'Heart' },
+  { id: 'lastHR', label: 'Last HR avg/max', group: 'Heart' },
+  { id: 'sessionHR', label: 'Session HR avg/max', group: 'Heart' },
+  { id: 'ascent', label: 'Ascent total', group: 'Terrain' },
+  { id: 'nowAscent', label: 'Now ascent', group: 'Terrain' },
+  { id: 'falls', label: 'Falls', group: 'Climb' },
+  { id: 'altitude', label: 'Altitude', group: 'Terrain' },
+  { id: 'distance', label: 'Outdoor dist', group: 'Terrain' },
+  { id: 'phaseGain', label: 'Phase gain', group: 'Terrain' },
+  { id: 'phaseLoss', label: 'Phase loss', group: 'Terrain' },
+  { id: 'phase', label: 'Phase', group: 'Climb' },
+  { id: 'gpsFixes', label: 'GPS fixes', group: 'Device' },
+  { id: 'battery', label: 'Battery', group: 'Device' },
+  { id: 'skin', label: 'Skin °C now/avg', group: 'Device' },
+  { id: 'skinRange', label: 'Skin °C high/low', group: 'Device' },
+  { id: 'calories', label: 'Session kcal', group: 'Energy' },
+  { id: 'load', label: 'Device load / VO₂', group: 'Energy' },
+  { id: 'hr', label: 'HR now', group: 'Heart' },
+  { id: 'grade', label: 'Grade', group: 'Climb' },
+  { id: 'elapsed', label: 'Elapsed', group: 'Time' },
+  { id: 'phaseTime', label: 'Phase time', group: 'Time' },
+  { id: 'pitches', label: 'Pitches', group: 'Climb' },
+  { id: 'sends', label: 'Sends', group: 'Climb' },
+  { id: 'nowFalls', label: 'Now falls', group: 'Climb' },
+  { id: 'maxFall', label: 'Longest fall', group: 'Climb' },
+  { id: 'nowMaxFall', label: 'Now longest fall', group: 'Climb' },
+  { id: 'lastAscent', label: 'Last ascent', group: 'Terrain' },
+  { id: 'lastLoss', label: 'Last loss', group: 'Terrain' },
+  { id: 'totalLoss', label: 'Loss total', group: 'Terrain' },
+  { id: 'avgHR', label: 'HR avg', group: 'Heart' },
+  { id: 'maxHR', label: 'HR max', group: 'Heart' },
+  { id: 'zone', label: 'HR zone', group: 'Heart' },
+  { id: 'approach', label: 'Approach', group: 'Time' },
+  { id: 'descent', label: 'Descent', group: 'Time' },
+  { id: 'vertSpeed', label: 'Vertical speed', group: 'Terrain' },
+  { id: 'nativeDistance', label: 'Native distance', group: 'Terrain' },
+  { id: 'speed', label: 'Speed', group: 'Terrain' },
+  { id: 'avgSpeed', label: 'Avg speed', group: 'Terrain' }
+];
+
+export const shortcutActions = ['Default', 'Data', 'Compass', 'Map', 'Music', 'Off'];
+
+const fieldIds = activityFields.map(field => field.id);
+const alertRanges = { lowHr: [30, 240], highHr: [30, 240], timeMinutes: [1, 1440], distanceM: [1, 100000], ascentM: [1, 100000] };
+
+function shape(value, keys, label) {
+  if (!value || typeof value !== 'object' ||
+    (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) throw new Error(label + ' must be a plain object');
+  if (Object.keys(value).some(key => !keys.includes(key))) throw new Error(label + ' has an unknown property');
+}
+
+export function validateActivity(value) {
+  shape(value, ['pages', 'autoScroll', 'alerts', 'shortcut'], 'Activity profile');
+  const pages = value.pages === undefined ? [] : value.pages;
+  if (!Array.isArray(pages) || pages.length > 6) throw new Error('Activity pages must contain 0–6 pages');
+  const canonicalPages = [];
+  // Explicit iteration also rejects sparse arrays instead of preserving holes.
+  for (let index = 0; index < pages.length; index += 1) {
+    const page = pages[index];
+    if (!Array.isArray(page) || page.length < 1 || page.length > 6) throw new Error('Each activity page needs 1–6 fields');
+    const fields = [];
+    for (let row = 0; row < page.length; row += 1) {
+      if (!fieldIds.includes(page[row])) throw new Error('Unknown activity field on page ' + (index + 1));
+      fields.push(page[row]);
+    }
+    canonicalPages.push(fields);
+  }
+  const autoScroll = value.autoScroll === undefined ? 0 : value.autoScroll;
+  if (![0, 3, 5, 10, 15, 30].includes(autoScroll)) throw new Error('Auto scroll must be 0, 3, 5, 10, 15 or 30 seconds');
+  const inputAlerts = value.alerts === undefined ? {} : value.alerts;
+  shape(inputAlerts, Object.keys(alertRanges), 'Activity alerts');
+  const alerts = {};
+  Object.keys(alertRanges).forEach(key => {
+    const number = inputAlerts[key] === undefined ? 0 : inputAlerts[key];
+    const [min, max] = alertRanges[key];
+    if (!Number.isInteger(number) || (number !== 0 && (number < min || number > max))) throw new Error(key + ' must be 0 to disable or an integer from ' + min + ' to ' + max);
+    alerts[key] = number;
+  });
+  if (alerts.lowHr && alerts.highHr && alerts.lowHr >= alerts.highHr) throw new Error('Low HR alert must be below high HR alert');
+  const profile = { pages: canonicalPages, autoScroll, alerts };
+  if (value.shortcut !== undefined) {
+    if (!shortcutActions.includes(value.shortcut)) throw new Error('Shortcut must be Default, Data, Compass, Map, Music or Off');
+    profile.shortcut = value.shortcut;
+  }
+  return profile;
+}
+
+export function activityKey(mode) {
+  if (!['Indoor', 'Outdoor', 'Boulder'].includes(mode)) throw new Error('Activity mode must be Indoor, Outdoor or Boulder');
+  return 'crux-activity-' + mode;
+}
+
+export function readActivity(storage, mode) {
+  const raw = storage.getItem(activityKey(mode));
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'string') throw new Error('Stored activity profile must be JSON text');
+  let value;
+  try { value = JSON.parse(raw); } catch (_) { throw new Error('Stored activity profile contains invalid JSON'); }
+  return validateActivity(value);
+}

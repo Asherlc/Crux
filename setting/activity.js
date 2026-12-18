@@ -1,0 +1,155 @@
+import { activityFields, activityKey, readActivity, validateActivity, shortcutActions } from '../common/activity.js';
+
+const stateKey = 'crux-activity-editor';
+const modes = ['Indoor', 'Boulder', 'Outdoor'];
+const draftKey = mode => 'crux-activity-draft-' + mode;
+const alertFields = [
+  ['lowHr', 'Low HR (bpm, 30–240, 0 off)'], ['highHr', 'High HR (bpm, 30–240, 0 off)'],
+  ['timeMinutes', 'Time interval (minutes, 1–1440, 0 off)'], ['distanceM', 'Distance interval (m, 1–100000, 0 off)'], ['ascentM', 'Ascent interval (m, 1–100000, 0 off)'],
+];
+const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
+const title = value => Text({ style: { color: '#b9f36b', fontSize: '20px', marginBottom: '12px' } }, [value]);
+const row = children => View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' } }, children);
+const button = (label, onClick) => Button({ label, color: 'primary', onClick });
+
+export function activityView(storage) {
+  let state;
+  try { state = JSON.parse(storage.getItem(stateKey) || '{}') || {}; } catch (_) { state = {}; }
+  const mode = modes.includes(state.mode) ? state.mode : 'Indoor';
+  const setState = changes => storage.setItem(stateKey, JSON.stringify({ ...state, ...changes }));
+  const act = action => {
+    try { action(); } catch (error) { setState({ message: error.message || String(error) }); }
+  };
+  const choices = (values, selected, onChange) => row(values.map(value => button((value === selected ? '✓ ' : '') + value, () => onChange(value))));
+  const reset = state.confirmReset ? [
+    text(`Reset ${mode} only? This removes its saved phone profile and draft. Other modes are kept.`),
+    button('Confirm reset ' + mode, () => act(() => {
+      storage.removeItem(activityKey(mode)); storage.removeItem(draftKey(mode));
+      setState({ confirmReset: false, page: 0, field: 0, message: `${mode} reset. Load phone on the watch to use its defaults.` });
+    })),
+    button('Cancel reset', () => setState({ confirmReset: false })),
+  ] : [button('Reset ' + mode, () => setState({ confirmReset: true, message: '' }))];
+  const header = [
+    title('Watch display'),
+    choices(modes, mode, mode => setState({ mode, page: 0, field: 0, section: 'Pages', confirmReset: false, message: '' })),
+    text('Drafts stay separate for each mode. Save explicitly, then on the watch open Display > Load phone. No session data is changed.'),
+    text(state.message || ''),
+  ];
+  let draft;
+  let saved;
+  let savedError = '';
+  try { saved = readActivity(storage, mode); } catch (error) { savedError = error.message; }
+  try {
+    const raw = storage.getItem(draftKey(mode));
+    if (!raw && savedError) throw new Error(savedError);
+    draft = raw ? JSON.parse(raw) : saved || validateActivity({});
+    if (!draft || !Array.isArray(draft.pages) || draft.pages.length > 6 || draft.pages.some(page => !Array.isArray(page) || page.length < 1 || page.length > 6 || page.some(id => !activityFields.some(field => field.id === id)))) throw new Error('Invalid display draft pages');
+    if (!draft.alerts || typeof draft.alerts !== 'object') throw new Error('Invalid display draft alerts');
+  } catch (error) {
+    return View({}, [...header, text('Cannot read this mode’s profile or draft. ' + error.message),
+      button('Start new draft', () => act(() => {
+        storage.setItem(draftKey(mode), JSON.stringify(validateActivity({})));
+        setState({ message: 'New draft started. Saved profile is unchanged until Save.', page: 0, field: 0 });
+      })), ...reset,
+    ]);
+  }
+  const update = changes => {
+    storage.setItem(draftKey(mode), JSON.stringify({ ...draft, ...changes }));
+    setState({ message: 'Draft only · Save to apply.', confirmReset: false });
+  };
+  const pageIndex = Math.max(0, Math.min(state.page || 0, draft.pages.length - 1));
+  const fields = draft.pages[pageIndex] || [];
+  const fieldIndex = Math.max(0, Math.min(state.field || 0, fields.length - 1));
+  const label = id => activityFields.find(field => field.id === id)?.label || id;
+  const updatePage = next => update({ pages: draft.pages.map((page, index) => index === pageIndex ? next : page) });
+  let body;
+  if (state.section === 'Options') {
+    body = [
+      title('Scroll and alerts'),
+      text('Auto-scroll interval in seconds. 0 keeps pages manual.'),
+      choices(['0', '3', '5', '10', '15', '30'], String(draft.autoScroll), value => update({ autoScroll: Number(value) })),
+      text('All alerts are opt-in. Use 0 to turn one off. When both HR thresholds are enabled, low must be less than high.'),
+      ...alertFields.map(([id, label]) => TextInput({ label, value: String(draft.alerts[id] ?? ''), onChange: value => update({ alerts: { ...draft.alerts, [id]: value } }) })),
+      title('Native watch shortcut'),
+      choices(shortcutActions.filter(action => mode !== 'Indoor' || action !== 'Map'), draft.shortcut || 'Default', action => update({ shortcut: action === 'Default' ? undefined : action })),
+      text('Requires a supported shortcut key on the normal app live page. BACK, SELECT and tracking shortcuts keep their existing actions.'),
+      text('Map opens the Maps menu in Outdoor or Bouldering without enabling GPS. Music asks for confirmation before opening the watch Music app and may interrupt tracking.'),
+    ];
+  } else if (state.section === 'Fields' && fields.length) {
+    const groups = [...new Set(activityFields.map(field => field.group))];
+    const group = groups.includes(state.group) ? state.group : activityFields.find(field => field.id === fields[fieldIndex]).group;
+    const groupPage = Math.max(0, Math.min(state.groupPage || 0, Math.ceil(groups.length / 6) - 1));
+    const options = activityFields.filter(field => field.group === group);
+    const pickerPage = Math.max(0, Math.min(state.pickerPage || 0, Math.ceil(options.length / 6) - 1));
+    body = [
+      title(`Page ${pageIndex + 1} · field ${fieldIndex + 1}`), text('Current field · ' + label(fields[fieldIndex])),
+      text('Choose a field group'),
+      choices(groups.slice(groupPage * 6, groupPage * 6 + 6), group, group => setState({ group, pickerPage: 0 })),
+      row([
+        ...(groupPage > 0 ? [button('Previous groups', () => setState({ groupPage: groupPage - 1 }))] : []),
+        ...(groupPage * 6 + 6 < groups.length ? [button('More groups', () => setState({ groupPage: groupPage + 1 }))] : []),
+      ]),
+      text(group),
+      ...options.slice(pickerPage * 6, pickerPage * 6 + 6).map(field => button('Use ' + field.label, () => {
+        updatePage(fields.map((id, index) => index === fieldIndex ? field.id : id));
+        setState({ section: 'Pages', message: 'Draft only · Save to apply.', confirmReset: false });
+      })),
+      row([
+        ...(pickerPage > 0 ? [button('Previous fields', () => setState({ pickerPage: pickerPage - 1 }))] : []),
+        ...(pickerPage * 6 + 6 < options.length ? [button('More fields', () => setState({ pickerPage: pickerPage + 1 }))] : []),
+      ]),
+      button('Back to pages', () => setState({ section: 'Pages' })),
+    ];
+  } else {
+    const move = delta => {
+      const pages = draft.pages.slice();
+      [pages[pageIndex], pages[pageIndex + delta]] = [pages[pageIndex + delta], pages[pageIndex]];
+      update({ pages }); setState({ page: pageIndex + delta, field: 0, message: 'Draft only · Save to apply.' });
+    };
+    body = [
+      title('Activity pages'),
+      text(`${draft.pages.length}/6 custom pages. Leave the list empty to keep the watch’s built-in display.`),
+      choices(draft.pages.map((_, index) => String(index + 1)), String(pageIndex + 1), value => setState({ page: Number(value) - 1, field: 0 })),
+      ...(fields.length ? [
+        title(`Page ${pageIndex + 1} preview`),
+        View({ style: { display: 'flex', flexDirection: 'column', backgroundColor: '#0b1420', borderRadius: '12px', padding: '12px' } }, fields.map(id => View({ style: { width: '100%', padding: '8px', boxSizing: 'border-box' } }, [text(label(id)), text('—')]))),
+        text('Layout preview. Values come from the watch while tracking.'),
+        text('Vertical speed, Speed, Avg speed and Native distance require Crux Workout focus.'),
+        text('Fields on this page'),
+        choices(['1', '2', '3', '4', '5', '6'], String(fields.length), value => updatePage(Array.from({ length: Number(value) }, (_, index) => fields[index] || 'hr'))),
+        ...fields.map((id, index) => button(`Edit field ${index + 1} · ${label(id)}`, () => setState({ field: index, section: 'Fields', group: null, groupPage: 0, pickerPage: 0 }))),
+      ] : []),
+      row([
+        ...(draft.pages.length < 6 ? [button('Add page', () => {
+          update({ pages: [...draft.pages, ['hr']] }); setState({ page: draft.pages.length, field: 0, message: 'Draft only · Save to apply.' });
+        })] : []),
+        ...(pageIndex > 0 ? [button('Move page earlier', () => move(-1))] : []),
+        ...(pageIndex + 1 < draft.pages.length ? [button('Move page later', () => move(1))] : []),
+        ...(fields.length ? [button('Remove page', () => {
+          update({ pages: draft.pages.filter((_, index) => index !== pageIndex) }); setState({ page: Math.max(0, pageIndex - 1), field: 0, message: 'Draft only · Save to apply.' });
+        })] : []),
+      ]),
+    ];
+  }
+  return View({}, [...header,
+    ...(savedError ? [text('Saved profile is invalid. ' + savedError + '. Save a valid draft to replace it, or Reset this mode.')] : []),
+    text(saved ? `${saved.pages.length} custom pages saved for ${mode}.` : `No phone profile saved for ${mode}.`),
+    choices(['Pages', 'Options'], state.section === 'Options' ? 'Options' : 'Pages', section => setState({ section })),
+    ...body,
+    button('Save ' + mode, () => act(() => {
+      const alerts = { ...draft.alerts };
+      alertFields.forEach(([id, label]) => {
+        const raw = alerts[id];
+        if (typeof raw === 'string') {
+          if (raw !== '' && !/^\d+$/.test(raw)) throw new Error(label + ' requires decimal digits only, or blank for off.');
+          alerts[id] = raw === '' ? 0 : Number(raw);
+        }
+      });
+      if (mode === 'Indoor' && draft.shortcut === 'Map') throw new Error('Map shortcut is available only in Outdoor or Bouldering.');
+      const profile = validateActivity({ ...draft, alerts });
+      storage.setItem(activityKey(mode), JSON.stringify(profile));
+      storage.setItem(draftKey(mode), JSON.stringify(profile));
+      setState({ message: `${mode} saved. On the watch use Display > Load phone.`, confirmReset: false });
+    })), ...reset,
+  ]);
+}

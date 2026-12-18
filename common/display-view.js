@@ -1,0 +1,135 @@
+import { storage } from './store.js';
+import { activityFields, validateActivity, activityKey, readActivity, shortcutActions } from './activity.js';
+
+const settings = [
+  ['lowHr', 'Low HR', [0, 30, 40, 50, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240]],
+  ['highHr', 'High HR', [0, 30, 40, 50, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240]],
+  ['timeMinutes', 'Time (min)', [0, 1, 5, 10, 15, 30, 45, 60, 90, 120, 180, 360, 720, 1440]],
+  ['distanceM', 'Distance (m)', [0, 100, 250, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]],
+  ['ascentM', 'Ascent (m)', [0, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 100000]]
+];
+const scroll = ['autoScroll', 'Scroll (sec)', [0, 3, 5, 10, 15, 30]];
+const shown = value => value ? String(value) : 'Off';
+
+export const displayViews = {
+  setActivityProfile(profile, mode) {
+    const changed = this.activityMode !== mode || JSON.stringify(this.activityProfile) !== JSON.stringify(profile);
+    this.activityProfile = profile;
+    this.activityMode = mode;
+    if (this.dataState) this.dataState.page = 0;
+    if (changed) this.resetActivityAlerts();
+  },
+  loadActivityProfile(mode) {
+    try { this.setActivityProfile(readActivity(storage, mode), mode); }
+    catch (_) {
+      if (this.activityMode !== mode) this.setActivityProfile(null, mode);
+      this.displayNotice = 'Saved display unavailable';
+    }
+  },
+  openDisplay() {
+    this.displayRequest = null;
+    this.displayMode = this.session ? this.session.mode : this.setup.mode;
+    this.displayReturn = this.view;
+    this.displayNotice = '';
+    this.displayPage = 0;
+    this.loadActivityProfile(this.displayMode);
+    this.show('display');
+  },
+  closeDisplay() {
+    this.displayRequest = null;
+    this.show(this.displayReturn || (this.session ? 'controls' : 'setup'));
+  },
+  saveActivity(profile) {
+    this.displayRequest = null;
+    try {
+      const checked = validateActivity(profile);
+      storage.setItem(activityKey(this.displayMode), JSON.stringify(checked));
+      this.setActivityProfile(checked, this.displayMode);
+      this.displayNotice = 'Saved on watch';
+      return true;
+    } catch (_) { this.displayNotice = 'Invalid limits or storage full'; return false; }
+  },
+  async loadPhoneActivity() {
+    if (this.displayRequest || this.view !== 'display') return;
+    const token = { mode: this.displayMode, session: this.session, setup: this.setup,
+      sessionMode: this.session && this.session.mode, setupMode: this.setup && this.setup.mode };
+    this.displayRequest = token;
+    this.displayNotice = 'Loading…'; this.render();
+    const current = () => this.alive && this.displayRequest === token && this.view === 'display' &&
+      this.displayMode === token.mode && this.session === token.session && this.setup === token.setup &&
+      (this.session && this.session.mode) === token.sessionMode && (this.setup && this.setup.mode) === token.setupMode &&
+      (this.session ? this.session.mode : this.setup.mode) === token.mode && this.foreground();
+    try {
+      const reply = await this.request({ method: 'climbActivity', mode: token.mode }, { timeout: 8000 });
+      if (!current()) return;
+      if (!reply || !Object.prototype.hasOwnProperty.call(reply, 'profile')) throw Error('Missing profile');
+      const checked = reply.profile === null ? null : validateActivity(reply.profile);
+      if (checked === null) storage.removeItem(activityKey(token.mode));
+      else storage.setItem(activityKey(token.mode), JSON.stringify(checked));
+      this.setActivityProfile(checked, token.mode);
+      this.displayNotice = checked === null ? 'Phone display reset' : 'Phone display saved';
+    } catch (_) { if (current()) this.displayNotice = 'Load failed · previous kept'; }
+    finally {
+      if (this.displayRequest === token) {
+        this.displayRequest = null;
+        if (this.alive && this.view === 'display') this.render();
+      }
+    }
+  },
+  displayView() {
+    const profile = this.activityProfile;
+    const pages = profile ? profile.pages : [];
+    const index = (this.displayPage || 0) % Math.max(1, pages.length);
+    this.text(`${this.displayMode.toUpperCase()} DISPLAY`, 39, 23);
+    this.button(pages.length ? `Page ${index + 1}/${pages.length}` : 'Default data pages', 84, () => {
+      this.displayPage = pages.length ? (index + 1) % pages.length : 0; this.render();
+    });
+    const labels = (pages[index] || []).map(id => (activityFields.find(field => field.id === id) || { label: id }).label);
+    this.text(labels.slice(0, 3).join(' · ').slice(0, 33), 141, 18);
+    this.text(labels.slice(3).join(' · ').slice(0, 33), 169, 18);
+    this.text((this.displayNotice || '').slice(0, 34), 201, 17);
+    this.button(this.displayRequest ? 'Loading…' : 'Load phone', 238, () => this.loadPhoneActivity(), true);
+    this.button(`Scroll: ${shown(profile && profile.autoScroll)}`, 297, () => { this.displaySetting = scroll; this.show('displayEdit'); }, false, 80, 150);
+    const count = profile ? Object.keys(profile.alerts).filter(key => profile.alerts[key] > 0).length : 0;
+    this.button(`Alerts: ${count}`, 297, () => this.show('displayAlerts'), false, 245, 155);
+    this.button('Back', 367, () => this.closeDisplay(), false, this.isWorkout ? 140 : 245, this.isWorkout ? 200 : 155);
+    if (!this.isWorkout) this.button(`Key: ${profile && profile.shortcut || 'Default'}`, 367, () => {
+      const value = validateActivity(this.activityProfile || {});
+      const options = shortcutActions.filter(action => this.displayMode !== 'Indoor' || action !== 'Map');
+      const current = value.shortcut || 'Default';
+      const index = options.indexOf(current);
+      value.shortcut = options[(index + 1) % options.length];
+      this.saveActivity(value); this.render();
+    }, false, 80, 155);
+  },
+  displayAlertsView() {
+    this.text('ACTIVITY ALERTS', 40, 23);
+    settings.forEach(setting => this.button(`${setting[1]}: ${shown(this.activityProfile && this.activityProfile.alerts[setting[0]])}`,
+      87 + settings.indexOf(setting) * 55, () => { this.displaySetting = setting; this.show('displayEdit'); }));
+    this.button('Back', 379, () => this.show('display'), false, 140, 200);
+  },
+  adjustActivity(direction) {
+    const profile = validateActivity(this.activityProfile || {});
+    const [key, , values] = this.displaySetting;
+    const value = key === 'autoScroll' ? profile.autoScroll : profile.alerts[key];
+    const compatible = item => item === 0 || (key !== 'highHr' || !profile.alerts.lowHr || item > profile.alerts.lowHr) &&
+      (key !== 'lowHr' || !profile.alerts.highHr || item < profile.alerts.highHr);
+    const choices = values.filter(item => compatible(item) && (direction > 0 ? item > value : item < value));
+    const next = direction === 0 ? 0 : choices.length ? direction > 0 ? choices[0] : choices[choices.length - 1] : value;
+    if (key === 'autoScroll') profile.autoScroll = next;
+    else profile.alerts[key] = next;
+    this.saveActivity(profile); this.render();
+  },
+  displayEditView() {
+    const [key, label] = this.displaySetting;
+    const profile = this.activityProfile;
+    const value = profile ? key === 'autoScroll' ? profile.autoScroll : profile.alerts[key] : 0;
+    this.text(label.toUpperCase(), 67, 26);
+    this.text(shown(value), 132, 40);
+    this.text((this.displayNotice || '').slice(0, 34), 197, 17);
+    this.button('−', 245, () => this.adjustActivity(-1), false, 90, 130);
+    this.button('+', 245, () => this.adjustActivity(1), false, 260, 130);
+    this.button('Off', 307, () => this.adjustActivity(0));
+    this.button('Back', 371, () => this.show(key === 'autoScroll' ? 'display' : 'displayAlerts'), false, 140, 200);
+  }
+};

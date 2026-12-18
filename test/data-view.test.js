@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dataViews } from '../common/data-view.js';
 import { createSession, startAttempt, finishAttempt, recordSample, pauseSession, resumeSession } from '../common/session.js';
+import { activityFields } from '../common/activity.js';
 
 const saved = {};
 function page(session = {}) {
@@ -24,7 +25,7 @@ test('ordinary page has stable dates, compact metrics, and next/back controls', 
 test('native workout page retains formatted strings and cycles with ordinary pages', () => {
   const p = page({ nativeWorkout: { duration: '12:34', calories: '45 kcal', altitude: '100 m', total_up_altitude: '25 m' } });
   p.workoutForeground = true; p.initDataSensors({}); p.dataView();
-  assert.deepEqual(p.fields.filter(f => f.key).map(f => f.text), ['Native duration: 12:34', 'Native calories: 45 kcal', 'Native altitude: 100 m', 'Native ascent: 25 m', 'Finish both logs separately']);
+  assert.deepEqual(p.fields.filter(f => /^data\d+$/.test(f.key || '')).map(f => f.text), ['Native duration: 12:34', 'Native calories: 45 kcal', 'Native altitude: 100 m', 'Native ascent: 25 m', 'Finish both logs separately']);
   p.buttons[0].fn(); assert.equal(p.dataState.page, 1);
   p.dataState.page = 5; assert.equal(p.dataPageFields(Date.now()).length, 5);
   p.dataState.page = 0; p.dataView(); assert.match(p.fields[p.fields.length - 5].text, /Native duration/);
@@ -142,4 +143,109 @@ test('phase distance, gain, loss, and GPS count are blank without measurements',
   assert.match(fields, /Phase gain: —/);
   assert.match(fields, /Phase loss: —/);
   assert.match(fields, /GPS fixes: —/);
+});
+
+test('profile pages render first, use activity labels, and keep all 27 legacy labels aligned', () => {
+  const p = page(); let reads = [];
+  p.dataStorage.getItem = key => { reads.push(key); return null; };
+  p.activityProfile = { pages: [['grade'], ['time', 'day'], ['grade', 'hr', 'maxHR']], autoScroll: 0 };
+  p.session.grade = '5.9'; p.initDataSensors({}); p.dataView();
+  assert.equal(p.fields.find(f => f.key === 'dataHeading').text, 'PAGE 1 / 3');
+  assert.ok(p.fields.some(f => f.text === 'Grade'));
+  assert.ok(p.fields.some(f => f.text === '5.9'));
+  assert.equal(reads.some(key => key.startsWith('crux-activity-')), false);
+  const expected = ['time', 'day', 'active', 'climb', 'rest', 'routes', 'currentRoute', 'lastRoute', 'currentHR', 'lastHR', 'sessionHR', 'ascent', 'nowAscent', 'falls', 'altitude', 'distance', 'phaseGain', 'phaseLoss', 'phase', 'gpsFixes', 'battery', 'skin', 'skinRange', 'calories', 'load', 'hr', 'grade'];
+  assert.deepEqual(activityFields.slice(0, 27).map(item => item.id), expected);
+  assert.deepEqual(p.customFieldPool(Date.now()).slice(0, 27).map(item => item.split(':')[0]), activityFields.slice(0, 27).map(item => item.label));
+  p.moveData(1); assert.equal(p.dataState.page, 1);
+  p.moveData(-1); assert.equal(p.dataState.page, 0);
+});
+
+test('profile rows keep labels across ticks, auto-scroll only configured pages, and standard pages stay put', () => {
+  const p = page(); p.activityProfile = { pages: [['grade', 'hr', 'maxHR'], ['time', 'day', 'elapsed']], autoScroll: 3 };
+  p.session.grade = '5.9'; p.hr = 120; p.hrAt = Date.now(); p.session.hrMax = 150;
+  p.initDataSensors({}); p.dataView();
+  const before = p.fields.find(f => f.key === 'data0').text;
+  p.updateData(Date.now() + 1000);
+  assert.equal(p.dynamic.data0.value, before);
+  assert.match(p.dynamic.data0.value, /^Grade: /);
+  p.dataState.lastScroll = 1000; p.updateData(5000);
+  assert.equal(p.dataState.page, 1);
+  p.dataState.page = 2; p.updateData(10000);
+  assert.equal(p.dataState.page, 2);
+});
+
+test('phone pages precede native pages, effect heading updates, and moveData wraps', () => {
+  const p = page({ nativeWorkout: { distance: '1 km' } }); p.activityProfile = { pages: [['grade']], autoScroll: 0 };
+  p.workoutForeground = true; let draws = 0; p.drawEffect = () => { draws += 1; };
+  p.initDataSensors({}); p.dataView();
+  assert.equal(p.fields.find(f => f.key === 'dataHeading').text, 'PAGE 1 / 1');
+  p.moveData(1); assert.equal(p.dataState.page, 1);
+  assert.match(p.displayedDataFields(Date.now())[0], /Native duration/);
+  p.dataState.page = 4; p.fields = []; p.dynamic = {}; p.dataView(); assert.equal(draws, 1);
+  assert.equal(p.fields.find(f => f.key === 'dataHeading').text, 'ZEPP EFFECT');
+  p.moveData(1); assert.equal(p.dataState.page, 5);
+  p.dataState.page = 10; p.moveData(1); assert.equal(p.dataState.page, 0);
+});
+
+test('native navigation page is identified and keeps three placeholder rows until data arrives', () => {
+  const p = page(); p.workoutForeground = true; p.initDataSensors({}); p.dataState.page = 2; p.dataView();
+  assert.equal(p.fields.find(f => f.key === 'dataHeading').text, 'NATIVE NAV');
+  assert.deepEqual(p.displayedDataFields(Date.now()), ['No native navigation', '—', '—']);
+  p.nativeNavigation = { turn: 'Left', remaining: '2 km remaining', course: 'NW 100°' };
+  assert.deepEqual(p.displayedDataFields(Date.now()), ['Left', '2 km remaining', 'NW 100°']);
+  p.activityNotice = 'ALERT'; p.activityNoticeUntil = Date.now() + 10000;
+  assert.equal(p.dataHeading(Date.now()), 'ALERT');
+});
+
+test('elapsed remains wall time, paused phase time freezes, live ascent and fall totals are included', () => {
+  const s = createSession('Boulder', 0); startAttempt(s, 1000);
+  recordSample(s, { altitude: 10, heartRate: 90 }); recordSample(s, { altitude: 14, heartRate: 100, fallM: 3 });
+  pauseSession(s, 5000);
+  const p = page(s); p.initDataSensors({}); p.dataState.page = 2;
+  const text = p.dataPageFields(20000).join(' ');
+  assert.match(text, /Ascent total: 4 m/);
+  assert.equal(p.dataValues.maxFall, '3 m');
+  p.dataState.page = 0;
+  const profile = { pages: [['elapsed', 'phaseTime']], autoScroll: 0 }; p.activityProfile = profile;
+  assert.match(p.displayedDataFields(20000)[0], /Elapsed: 0:20/);
+  assert.match(p.displayedDataFields(20000)[1], /Phase time: 0:04/);
+});
+
+test('activity notice replaces the heading on custom pages and missing loss and falls remain blank', () => {
+  const p = page(); p.initDataSensors({}); p.dataState.page = 5;
+  p.activityNotice = 'LOW HR'; p.activityNoticeUntil = Date.now() + 10000; p.dataView();
+  assert.equal(p.fields.find(f => f.key === 'dataHeading').text, 'LOW HR');
+  p.activityProfile = { pages: [['totalLoss', 'maxFall']], autoScroll: 0 };
+  p.dataState.page = 0;
+  const fields = p.displayedDataFields(Date.now());
+  assert.equal(fields[0], 'Loss total: —');
+  assert.equal(fields[1], 'Longest fall: —');
+});
+
+test('six configured rows update every tick without losing their labels', () => {
+  const p = page(); p.activityProfile = { pages: [['time', 'day', 'active', 'climb', 'rest', 'grade']], autoScroll: 0 };
+  p.session.grade = 'V2'; p.initDataSensors({}); p.dataView();
+  assert.equal(p.fields.filter(f => /^data\d+$/.test(f.key || '')).length, 6);
+  assert.ok(p.fields.some(f => f.text === 'Grade: V2'));
+  p.session.grade = 'V3'; p.updateData(Date.now() + 1000);
+  assert.equal(p.dynamic.data5.value, 'Grade: V3');
+});
+
+test('HR-zone metric shows threshold zone number and stale heart rate or altitude as missing', () => {
+  const p = page(); p.initDataSensors({});
+  p.session.hrZones = { range: [100, 120, 140, 160, 180, 200], ms: [0, 0, 0, 0, 0] };
+  p.hr = 155; p.hrAt = 10000; p.lastAltitude = 50; p.altAt = 10000;
+  p.activityProfile = { pages: [['zone', 'hr', 'altitude']], autoScroll: 0 };
+  assert.match(p.displayedDataFields(11000)[0], /Zone 3/);
+  assert.match(p.displayedDataFields(16001)[1], /HR now: —/);
+  assert.match(p.displayedDataFields(16001)[2], /Altitude: —/);
+});
+
+test('auto-scroll remains on configured pages and pauses with the session', () => {
+  const p = page(); p.activityProfile = { pages: [['time'], ['grade']], autoScroll: 3 };
+  p.initDataSensors({}); p.dataState.lastScroll = 1000; p.updateData(5000);
+  assert.equal(p.dataState.page, 1);
+  p.dataState.page = 0; p.session.phase = 'paused'; p.dataState.lastScroll = 1000; p.updateData(10000);
+  assert.equal(p.dataState.page, 0);
 });

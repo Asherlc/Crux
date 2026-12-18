@@ -1,6 +1,8 @@
 import { getTotals } from './session.js';
+import { activityFields } from './activity.js';
 const PAGE_COUNT = 5;
 const CUSTOM_COUNT = 4;
+const ACTIVITY_BY_ID = activityFields.reduce((result, item) => { result[item.id] = item; return result; }, {});
 
 function number(value, suffix = '') {
   return Number.isFinite(value) ? `${Math.round(value * 10) / 10}${suffix}` : '—';
@@ -27,11 +29,17 @@ export const dataViews = {
     ['Battery', 'BodyTemperature', 'Calorie', 'Workout'].forEach(name => {
       try { if (api && api[name]) this.dataSensors[name] = new api[name](); } catch (_) {}
     });
-    this.dataState = { page: 0, lastPoll: 0, temperatures: [], tempTime: null, calorie: null, calorieDay: null,
-      calorieAt: null, paused: false, workout: null, lastZonePoll: null, zoneAt: null, zoneHr: null };
     this.loadDataFields();
   },
   loadDataFields() {
+    this.dataState = { page: 0, lastPoll: 0, temperatures: [], tempTime: null, calorie: null, calorieDay: null,
+      calorieAt: null, paused: false, workout: null, lastZonePoll: null, zoneAt: null, zoneHr: null, lastScroll: 0 };
+    this.dataBattery = null;
+    this.lastAltitude = null;
+    this.altAt = null;
+    this.hr = null;
+    this.hrAt = null;
+    this.dataValues = {};
     const key = `crux-data-${this.session && this.session.mode || 'Indoor'}`;
     let values = null;
     try { values = JSON.parse(this.dataStorage && this.dataStorage.getItem(key) || 'null'); } catch (_) {}
@@ -51,65 +59,102 @@ export const dataViews = {
     const last = attempts[attempts.length - 1];
     const at = s.phase === 'paused' ? s.pausedAt : now;
     const currentMs = current ? at - current.startedAt - (current.pausedMs || 0) : 0;
+    const phaseName = s.phase === 'paused' ? s.pausedPhase : s.phase;
+    const phaseStats = s.phaseStats && s.phaseStats[phaseName];
+    const distance = s.phaseStats && Object.keys(s.phaseStats).some(key => s.phaseStats[key].gpsCount > 0)
+      ? Object.keys(s.phaseStats).reduce((sum, key) => sum + (s.phaseStats[key].distanceM || 0), 0) : null;
+    const currentAscent = current && Number.isFinite(current.startAltitude) && Number.isFinite(current.highestAltitude)
+      ? Math.max(0, current.highestAltitude - current.startAltitude) : null;
+    const freshHr = Number.isFinite(this.hrAt) && now >= this.hrAt && now - this.hrAt <= 5000
+      && Number.isFinite(this.hr) && this.hr >= 1 && this.hr <= 254 ? this.hr : null;
+    const freshAltitude = Number.isFinite(this.altAt) && now >= this.altAt && now - this.altAt <= 5000 ? this.lastAltitude : null;
+    const values = {
+      time: dateTime(now), day: dateDay(now), active: clock(totals.totalDuration), climb: clock(totals.climb), rest: clock(totals.rest),
+      routes: String(totals.routes), currentRoute: current ? `#${current.routeIndex} ${clock(currentMs)}` : '—',
+      lastRoute: last ? `#${last.routeIndex} ${clock(last.duration)}` : '—', currentHR: current ? `${number(avg(current.hrSum, current.hrCount))}/${number(current.hrMax)}` : '—',
+      lastHR: last ? `${number(last.avgHeartRate)}/${number(last.maxHeartRate)}` : '—', sessionHR: `${number(avg(s.hrSum, s.hrCount))}/${number(s.hrMax)}`,
+      ascent: number(totals.ascentM + (currentAscent || 0), ' m'), nowAscent: number(currentAscent, ' m'),
+      falls: String((totals.falls || 0) + (current && current.falls || 0)), altitude: number(freshAltitude, ' m'), distance: number(distance, ' m'),
+      phaseGain: phaseStats && phaseStats.altCount > 0 ? number(phaseStats.gainM, ' m') : '—',
+      phaseLoss: phaseStats && phaseStats.altCount > 0 ? number(phaseStats.lossM, ' m') : '—', phase: phaseName,
+      gpsFixes: phaseStats && phaseStats.gpsCount > 0 ? number(phaseStats.gpsCount) : '—', battery: number(this.dataBattery, '%'),
+      skin: this.temperatureText(), skinRange: this.temperatureRange(), calories: Number.isFinite(s.calorieDelta) ? `${number(s.calorieDelta)} kcal` : '—',
+      load: this.deviceLoadText(), hr: number(freshHr, ' bpm'), grade: current && current.grade || s.grade || '—', elapsed: clock(Math.max(0, now - s.startedAt)),
+      phaseTime: clock(Math.max(0, at - s.phaseStartedAt)), pitches: String(totals.pitches || 0), sends: String(totals.sends || 0),
+      nowFalls: String(current && current.falls || 0), maxFall: Number.isFinite(totals.maxFallM) || Number.isFinite(current && current.maxFallM)
+        ? number(Math.max(totals.maxFallM || 0, current && current.maxFallM || 0), ' m') : '—', nowMaxFall: number(current && current.maxFallM, ' m'),
+      lastAscent: last && Number.isFinite(last.ascentM) ? number(last.ascentM, ' m') : '—',
+      lastLoss: last && Number.isFinite(last.lossM) ? number(last.lossM, ' m') : '—',
+      totalLoss: s.phaseStats && Object.keys(s.phaseStats).some(key => s.phaseStats[key].altCount > 0)
+        ? number(Object.keys(s.phaseStats).reduce((sum, key) => sum + (s.phaseStats[key].lossM || 0), 0), ' m') : '—',
+      avgHR: number(avg(s.hrSum, s.hrCount)), maxHR: number(s.hrMax),
+      zone: s.hrZones && Number.isFinite(freshHr) && freshHr >= s.hrZones.range[0]
+        ? `Zone ${Math.min(5, s.hrZones.range.filter(boundary => freshHr >= boundary).length)}` : '—',
+      approach: clock(totals.approach), descent: clock(totals.descent), vertSpeed: this.nativeValue('vertical_speed'),
+      nativeDistance: this.nativeValue('distance'), speed: this.nativeValue('speed'), avgSpeed: this.nativeValue('avg_speed'),
+    };
     const pages = [
-      [field('Time', dateTime(now)), field('Day', dateDay(now)),
-        field('Active', clock(totals.totalDuration)), field('Climb', clock(totals.climb)), field('Rest', clock(totals.rest))],
-      [field('Routes', String(new Set(attempts.map(a => a.routeIndex)).size)),
-        field('Now route', current ? `#${current.routeIndex} ${clock(currentMs)}` : '—'),
-        field('Last route', last ? `#${last.routeIndex} ${clock(last.duration)}` : '—'),
-        field('Now HR avg/max', current ? `${number(avg(current.hrSum, current.hrCount))}/${number(current.hrMax)}` : '—'),
-        field('Last HR avg/max', last ? `${number(last.avgHeartRate)}/${number(last.maxHeartRate)}` : '—')],
-      [field('Session HR avg/max', `${number(avg(s.hrSum, s.hrCount))}/${number(s.hrMax)}`),
-        field('Ascent total', `${number(totals.ascentM, ' m')}`),
-        field('Now ascent', current && Number.isFinite(current.startAltitude) && Number.isFinite(current.highestAltitude) ? `${number(Math.max(0, current.highestAltitude - current.startAltitude), ' m')}` : '—'),
-        field('Falls', String((totals && totals.falls || 0) + (current && current.falls || 0))),
-        field('Altitude', Number.isFinite(this.altAt) && now >= this.altAt && now - this.altAt <= 5000 ? number(this.lastAltitude, ' m') : '—')],
-      [field('Outdoor dist', `${s.phaseStats && Object.keys(s.phaseStats).some(key => s.phaseStats[key].gpsCount > 0) ? number(Object.keys(s.phaseStats).reduce((sum, key) => sum + (s.phaseStats[key].distanceM || 0), 0), ' m') : '—'}`),
-        field('Phase gain', `${s.phaseStats && s.phaseStats[s.phase] && s.phaseStats[s.phase].altCount > 0 ? number(s.phaseStats[s.phase].gainM, ' m') : '—'}`),
-        field('Phase loss', `${s.phaseStats && s.phaseStats[s.phase] && s.phaseStats[s.phase].altCount > 0 ? number(s.phaseStats[s.phase].lossM, ' m') : '—'}`),
-        field('Phase', s.phase), field('GPS fixes', s.phaseStats && s.phaseStats[s.phase] && s.phaseStats[s.phase].gpsCount > 0 ? number(s.phaseStats[s.phase].gpsCount) : '—')],
-      [field('Battery', number(this.dataBattery, '%')),
-        field('Skin °C now/avg', this.temperatureText()),
-        field('Skin °C high/low', this.temperatureRange()),
-        field('Session kcal', Number.isFinite(s.calorieDelta) ? `${number(s.calorieDelta)} kcal` : '—'),
-        field('Device load / VO₂', this.deviceLoadText())],
-    ];
-    if (s.hrZones) pages.push(['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'].map((name, index) =>
-      field(`${name} time`, clock(s.hrZones.ms[index]))));
+      ['time', 'day', 'active', 'climb', 'rest'],
+      ['routes', 'currentRoute', 'lastRoute', 'currentHR', 'lastHR'],
+      ['sessionHR', 'ascent', 'nowAscent', 'falls', 'altitude'],
+      ['distance', 'phaseGain', 'phaseLoss', 'phase', 'gpsFixes'],
+      ['battery', 'skin', 'skinRange', 'calories', 'load'],
+    ].map(ids => ids.map(id => this.row(id, values[id])));
+    if (s.hrZones) pages.push(['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'].map((name, index) => `${name}: ${clock(s.hrZones.ms[index])}`));
+    this.dataValues = values;
     return pages;
   },
-  dataPageFields(now) {
-    const pages = this.dataPages(now);
-    const page = this.standardPageIndex();
-    return pages[page];
+  row(id, value) {
+    const definition = ACTIVITY_BY_ID[id];
+    return `${definition ? definition.label : id}: ${value === undefined || value === null || value === '' ? '—' : String(value)}`;
   },
+  dataPageFields(now) {
+    return this.dataPages(now)[this.standardPageIndex()];
+  },
+  nativeValue(key) {
+    const value = this.session && this.session.nativeWorkout && this.session.nativeWorkout[key];
+    return typeof value === 'string' && value ? value : '—';
+  },
+  phonePageCount() { return this.activityProfile ? this.activityProfile.pages.length : 0; },
+  nativePageCount() { return this.workoutForeground === true ? 3 + (typeof this.drawEffect === 'function' ? 1 : 0) : 0; },
   standardPageIndex() {
-    const offset = this.workoutForeground === true ? 1 : 0;
-    const count = this.standardPageCount();
-    return ((this.dataState.page - offset) % count + count) % count;
+    return this.dataState.page - this.phonePageCount() - this.nativePageCount();
   },
   standardPageCount() { return PAGE_COUNT + (this.session && this.session.hrZones ? 1 : 0); },
-  displayedDataFields(now = Date.now(), pages) {
-    const native = this.workoutForeground === true && this.dataState.page === 0;
-    if (native) return [field('Native duration', this.nativeValue('duration')), field('Native calories', this.nativeValue('calories')),
-      field('Native altitude', this.nativeValue('altitude')), field('Native ascent', this.nativeValue('total_up_altitude')), 'Finish both logs separately'];
-    const customPage = this.standardPageCount() + (this.workoutForeground === true ? 1 : 0);
-    if (this.dataState.page === customPage) {
-      const pool = this.customFieldPool(now, pages);
-      return this.customDataFields.map((index, row) => `${this.customFieldLabel(pool[index] || pool[0])} ›`);
+  displayedDataFields(now = Date.now(), data) {
+    const result = data || this.dataPages(now);
+    const nativeCount = this.nativePageCount();
+    const nativeIndex = this.dataState.page - this.phonePageCount();
+    if (this.workoutForeground === true && nativeIndex >= 0 && nativeIndex < nativeCount) {
+      if (nativeIndex === 0) return [field('Native duration', this.nativeValue('duration')), field('Native calories', this.nativeValue('calories')),
+        field('Native altitude', this.nativeValue('altitude')), field('Native ascent', this.nativeValue('total_up_altitude')), 'Finish both logs separately'];
+      if (nativeIndex === 1) return ['Native distance: ' + this.nativeValue('distance'), 'Native speed: ' + this.nativeValue('speed'),
+        'Native avg speed: ' + this.nativeValue('avg_speed'), 'Native vertical speed: ' + this.nativeValue('vertical_speed')];
+      if (nativeIndex === 2) return this.nativeNavigation ? [this.nativeNavigation.turn || '—', this.nativeNavigation.remaining || '—',
+        this.nativeNavigation.course || '—'] : ['No native navigation', '—', '—'];
+      return [];
     }
-    return (pages || this.dataPages(now))[this.standardPageIndex()];
+    const phoneIndex = this.dataState.page;
+    if (phoneIndex >= 0 && phoneIndex < this.phonePageCount()) return this.activityProfile.pages[phoneIndex].map(id =>
+      this.row(id, Object.prototype.hasOwnProperty.call(this.dataValues, id) ? this.dataValues[id] : '—'));
+    const customIndex = this.phonePageCount() + nativeCount + this.standardPageCount();
+    if (this.dataState.page === customIndex) {
+      const pool = this.customFieldPool(now, result);
+      return this.customDataFields.map(index => this.customFieldLabel(pool[index] || pool[0]) + ' ›');
+    }
+    return result[this.dataState.page - nativeCount - this.phonePageCount()] || result[0];
   },
   customFieldLabel(value) {
     return String(value).replace('Session HR avg/max', 'HR avg/max').replace('Outdoor dist', 'Dist')
       .replace('Skin °C now/avg', 'Skin now/avg').replace('Skin °C high/low', 'Skin hi/lo')
       .replace('Device load / VO₂', 'Load/VO₂').replace('Phase gain', 'Gain').replace('Phase loss', 'Loss');
   },
-  customFieldPool(now = Date.now(), pages) {
-    const standard = (pages || this.dataPages(now)).slice(0, PAGE_COUNT).reduce((all, page) => all.concat(page), []);
-    const hr = Number.isFinite(this.hrAt) && now >= this.hrAt && now - this.hrAt <= 5000 && Number.isFinite(this.hr) ? number(this.hr, ' bpm') : '—';
+  customFieldPool(now = Date.now(), pages = this.dataPages(now)) {
+    const standard = pages.slice(0, PAGE_COUNT).reduce((all, page) => all.concat(page), []);
+    const hr = Number.isFinite(this.hrAt) && now >= this.hrAt && now - this.hrAt <= 5000
+      && Number.isFinite(this.hr) && this.hr >= 1 && this.hr <= 254 ? number(this.hr, ' bpm') : '—';
     const grade = this.session && (this.session.current && this.session.current.grade || this.session.grade) || '—';
-    return standard.concat([field('HR now', hr), field('Grade', grade)]);
+    return standard.concat([this.row('hr', hr), this.row('grade', grade)]);
   },
   temperatureText() {
     const list = this.dataState && this.dataState.temperatures || [];
@@ -124,49 +169,105 @@ export const dataViews = {
     const status = this.dataState && this.dataState.workout;
     return status ? `${number(status.trainingLoad)} / ${number(status.vo2Max)}` : '—';
   },
-  nativeValue(key) {
-    const value = this.session && this.session.nativeWorkout && this.session.nativeWorkout[key];
-    return typeof value === 'string' && value ? value : '—';
+  dataEffectPage() {
+    return this.workoutForeground === true && this.dataState.page === this.phonePageCount() + 3 && typeof this.drawEffect === 'function';
+  },
+  dataHeading(now) {
+    const customPage = this.nativePageCount() + this.phonePageCount() + this.standardPageCount();
+    const notice = this.activityNotice && this.activityNoticeUntil > now ? this.activityNotice : null;
+    const nativeNav = this.workoutForeground === true && this.dataState.page === this.phonePageCount() + 2;
+    return notice || (this.dataState.page < this.phonePageCount() ? `PAGE ${this.dataState.page + 1} / ${this.phonePageCount()}`
+      : this.dataState.page === customPage ? 'TAP TO CHANGE' : nativeNav ? 'NATIVE NAV'
+        : this.dataEffectPage() ? 'ZEPP EFFECT' : 'LIVE DATA');
   },
   dataView() {
-    const customPage = this.standardPageCount() + (this.workoutForeground === true ? 1 : 0);
+    const now = Date.now();
+    this.dataState.lastScroll = now;
+    const customPage = this.nativePageCount() + this.phonePageCount() + this.standardPageCount();
     const custom = this.dataState.page === customPage;
-    this.text(custom ? 'TAP TO CHANGE' : 'LIVE DATA', 42, 27);
-    const pages = this.dataPages(Date.now());
-    const fields = this.displayedDataFields(Date.now(), pages);
+    const effectPage = this.dataEffectPage();
+    this.text(this.dataHeading(now), 42, 27, undefined, 'dataHeading');
+    const pages = this.dataPages(now);
+    const fields = this.displayedDataFields(now, pages);
+    const configured = this.dataState.page < this.phonePageCount();
+    if (effectPage) this.drawEffect();
     fields.forEach((item, index) => {
       if (custom) {
         this.button(item, 84 + index * 60, () => {
-          const standardCount = this.customFieldPool(Date.now(), pages).length;
+          const standardCount = this.customFieldPool(now, pages).length;
           this.customDataFields[index] = (this.customDataFields[index] + 1) % standardCount;
           this.saveDataFields();
-          this.render();
+          this.dataState.lastScroll = Date.now(); this.render();
         }, false, 78, 324);
         const widget = this.widgets && this.widgets[this.widgets.length - 1];
         if (widget && this.dynamic) this.dynamic[`data${index}`] = widget;
+      } else if (configured) {
+        const ids = this.activityProfile.pages[this.dataState.page];
+        const id = ids[index];
+        const definition = ACTIVITY_BY_ID[id];
+        const value = this.dataValues[id] === undefined || this.dataValues[id] === null ? '—' : String(this.dataValues[id]);
+        if (fields.length <= 2) {
+          const labelY = fields.length === 1 ? 145 : 91 + index * 119;
+          const valueY = fields.length === 1 ? 195 : 130 + index * 120;
+          this.text(definition ? definition.label : id, labelY, 20);
+          const largeSize = fields.length === 1 ? (value.length > 12 ? 30 : 42) : (value.length > 14 ? 24 : 30);
+          this.text(value, valueY, largeSize, undefined, `data${index}`);
+        } else {
+          const y = 94 + index * 42;
+          this.text(String(item), y, 20, undefined, `data${index}`);
+        }
       } else {
-        this.text(item, 84 + index * 50, 20, undefined, `data${index}`);
+        const step = Math.floor(250 / Math.max(fields.length, 1));
+        this.text(String(item), 84 + index * step, fields.length <= 2 ? 25 : 18, undefined, `data${index}`);
       }
     });
-    const pageCount = this.standardPageCount() + 1 + (this.workoutForeground === true ? 1 : 0);
-    this.button('Next', 362, () => { this.dataState.page = (this.dataState.page + 1) % pageCount; this.render(); }, false, 95, 140);
-    this.button('Back', 362, () => this.show('menu'), false, 245, 140);
+    this.button('Next', 362, () => this.moveData(1), false, 95, 140);
+    this.button('Back', 362, () => this.show(this.dataOrigin || 'menu'), false, 245, 140);
+  },
+  moveData(delta) {
+    if (!this.dataState || !Number.isFinite(delta)) return;
+    const count = this.nativePageCount() + this.phonePageCount() + this.standardPageCount() + 1;
+    this.dataState.page = ((this.dataState.page + (delta >= 0 ? 1 : -1)) % count + count) % count;
+    this.dataState.lastScroll = Date.now();
+    this.render();
   },
   updateData(now = Date.now()) {
     if (this.view !== 'data' || !this.dataState) return;
     const pages = this.dataPages(now);
+    const effectPage = this.dataEffectPage();
+    if (effectPage) {
+      const heading = this.dynamic && this.dynamic.dataHeading;
+      if (heading && this.dataTextProperty !== undefined) try { heading.setProperty(this.dataTextProperty, this.dataHeading(now)); } catch (_) {}
+      return;
+    }
+    if (this.activityProfile && this.activityProfile.autoScroll > 0 && this.view === 'data' && !['paused', 'finished'].includes(this.session.phase)
+      && this.phonePageCount() > 1 && this.dataState.page < this.phonePageCount()
+      && now - this.dataState.lastScroll >= this.activityProfile.autoScroll * 1000) {
+      this.dataState.page = (this.dataState.page + 1) % this.phonePageCount();
+      this.dataState.lastScroll = now;
+      this.render();
+      return;
+    }
     const fields = this.displayedDataFields(now, pages);
-    fields.slice(0, 5).forEach((item, index) => {
+    const heading = this.dynamic && this.dynamic.dataHeading;
+    if (heading && this.dataTextProperty !== undefined) try { heading.setProperty(this.dataTextProperty, this.dataHeading(now)); } catch (_) {}
+    fields.slice(0, 6).forEach((item, index) => {
       const widget = this.dynamic && this.dynamic[`data${index}`];
       if (widget && this.dataTextProperty !== undefined) {
-        try { widget.setProperty(this.dataTextProperty, item); } catch (_) {}
+        let label = String(item);
+        if (this.dataState.page < this.phonePageCount() && this.activityProfile.pages[this.dataState.page].length <= 2) {
+          const id = this.activityProfile.pages[this.dataState.page][index];
+          const value = this.dataValues[id];
+          label = value === undefined || value === null ? '—' : String(value);
+        }
+        try { widget.setProperty(this.dataTextProperty, label); } catch (_) {}
       }
     });
   },
   sampleData(now = Date.now()) {
     if (!this.session || !this.dataState) return;
     const hadZones = !!this.session.hrZones;
-    const wasCustom = this.dataState.page === this.standardPageCount() + (this.workoutForeground === true ? 1 : 0);
+    const wasCustom = this.dataState.page === this.nativePageCount() + this.phonePageCount() + this.standardPageCount();
     this.sampleHrZones(now);
     const zonesAppeared = !hadZones && !!this.session.hrZones;
     if (zonesAppeared && wasCustom) this.dataState.page += 1;

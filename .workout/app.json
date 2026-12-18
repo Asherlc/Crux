@@ -5,8 +5,8 @@
     "appName": "Crux Workout",
     "appType": "app",
     "version": {
-      "code": 4,
-      "name": "0.4.0"
+      "code": 5,
+      "name": "0.5.0"
     },
     "icon": "icon.png",
     "vender": "Crux",
@@ -20,6 +20,7 @@
     "device:os.geolocation",
     "device:os.accelerometer",
     "device:os.gyroscope",
+    "device:os.compass",
     "data:user.hd.workout",
     "data:user.hd.calorie",
     "data:user.hd.body_temp"

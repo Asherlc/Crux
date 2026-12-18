@@ -3,6 +3,7 @@ import { heartBuckets, analyze, localDay, phaseSections, difficultyRows } from '
 import { attemptKey, editAttempt, resetAttempt } from '../common/companion.js';
 import { styles } from '../common/session.js';
 import { trackView } from './track.js';
+import { activityView } from './activity.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
 import { readLibrary, readWorkout, saveWorkout, removeWorkout, readPreferences, setPreference, newExercise, preferenceDisciplines, libraryKey, preferencesKey } from '../common/training.js';
@@ -97,7 +98,9 @@ AppSettingsPage({
         ]) };
       };
       let content;
-      if (view.tab === 'Areas') {
+      if (view.tab === 'Watch') {
+        content = card([activityView(storage)]);
+      } else if (view.tab === 'Areas') {
         try {
           const selected = readArea(storage);
           const resultsSnapshot = storage.getItem(resultsKey);
@@ -595,8 +598,8 @@ AppSettingsPage({
       }
       return Section({ style: { backgroundColor: '#0b1420', padding: '16px' } }, [
         heading('CRUX'),
-        chips(['Logbook', 'Trends', 'Workout', 'Areas'], view.tab || 'Logbook', tab => setView({ tab, selected: null })),
-        ...(view.tab !== 'Areas' && storage.getItem(messageKey) ? [text(storage.getItem(messageKey))] : []),
+        chips(['Logbook', 'Trends', 'Workout', 'Areas', 'Watch'], view.tab || 'Logbook', tab => setView({ tab, selected: null })),
+        ...(!['Areas', 'Watch'].includes(view.tab) && storage.getItem(messageKey) ? [text(storage.getItem(messageKey))] : []),
         content,
       ]);
     } catch (error) {

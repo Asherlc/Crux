@@ -1,4 +1,4 @@
-# Crux 0.4.0
+# Crux 0.5.0
 
 Crux is a Zepp OS climbing logbook with watch recording and phone review in its Zepp settings. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
 
@@ -41,11 +41,25 @@ Choose Indoor, Bouldering or Outdoor, then discipline, grade scale and grade. Ou
 
 Normal Crux offers manual wrist lock and optional auto-lock after ten seconds of live-screen inactivity. To unlock Outdoor auto-lock, **hold BACK, then press SELECT within three seconds**. Indoor/Bouldering auto-lock uses a BACK tap followed by SELECT within three seconds. Manual lock unlocks with BACK. The two-step touch alternative is Unlock, then Confirm within three seconds. The Workout Extension uses touch controls because native workout pages restrict hardware-button handling.
 
-Live data pages include clocks, climb/rest times, route counts, current/last/session HR, ascent, falls, altitude and recorded phase distance/gain/loss. Cycle Data pages to the tap-to-customize page and tap fields to choose them. Selected fields persist per mode. Battery, skin temperature, calorie-counter changes and device Load/VO₂ appear when supported. Skin readings describe surface temperature. Missing values remain unavailable. The extension additionally shows supported native duration, calories, altitude and ascent while focused.
+Live data pages include clocks, climb/rest times, route counts, current/last/session HR, ascent, falls, altitude and recorded phase distance/gain/loss. Battery, skin temperature, calorie-counter changes and device Load/VO₂ appear when supported. Skin readings describe surface temperature. Missing values remain unavailable. See the display guide below for custom pages and alerts.
 
 On compatible **Zepp API 4.2+** devices, [getUserHrZoneSettings](https://docs.zepp.com/docs/reference/device-app-api/newAPI/sensor/Workout/#getuserhrzonesettings) supplies device HR thresholds. When available, Crux shows measured HR zone times on watch and phone, skipping missing samples and gaps. Device Load/VO₂ and manual session-RPE are separate measures. Crux has no proprietary Training Effect calculation.
 
 Outdoor pressure alerts are optional and run only during an active, unpaused Outdoor session. A fall of **4 hPa from a sampled high within three hours** triggers an advisory. This uses raw barometer pressure without elevation compensation. Ascending can trigger it. Treat it as a pressure-drop advisory, unreliable when elevation changes. Weather and safety forecasts are unavailable.
+
+## Watch display, alerts and shortcuts
+
+In phone settings, open **Watch**, select **Indoor**, **Outdoor** or **Boulder**, configure up to six pages of one to six fields, then **Save**. On watch, open **Setup → Display → Load phone**. During a session, use **Options → Auto / wrist lock → Display**. Crux Workout uses **Tracking controls → Display**. Explicitly reset the phone profile and load it again to restore defaults. Watch edits stay local. Failed loads preserve the previous profile.
+
+Data cycles through configured pages, built-in pages and the final four-field tap-to-customize page. Use touch controls or normal Crux’s UP/DOWN buttons. Auto scroll is Off or 3, 5, 10, 15 or 30 seconds and cycles only configured pages. Adjust scrolling and alerts during sessions. Native workout button restrictions require touch controls in the extension.
+
+Phone alerts accept exact integer thresholds. Zero disables an alert. HR limits are 30–240 bpm with low below high. Time intervals are 1–1440 unpaused minutes. Distance and ascent intervals are 1–100000 metres. Watch edits use presets. HR must stay outside the limits for five seconds of fresh readings and rearms in range. Distance uses measured phase GPS distance. Ascent includes completed and current climbs. Alerts skip pauses and background transitions. They never enable GPS.
+
+Choose Default, Data, Compass, Map, Music or Off for normal Crux’s live-page SHORTCUT key. BACK, SELECT and tracking controls keep their roles. Map opens Maps for Outdoor/Boulder without enabling GPS. Music requires explicit **Pause & open** confirmation. Return and check the session before resuming.
+
+Open **Options → Auto / wrist lock → Compass**, or **Tracking controls → Compass** in Crux Workout. Calibrated sensor heading and true bearing to saved trailhead/pins are separate. Target guidance needs fresh opt-in GPS.
+
+The extension preserves formatted native distance/speed/vertical-speed values. [Native widgets](https://docs.zepp.com/docs/reference/device-app-api/newAPI/ui/widget/SPORT_DATA/) show available firmware Training Effect/load. [API 4.2 navigation](https://docs.zepp.com/docs/reference/device-app-api/newAPI/sensor/Workout/#getworkouttracknavinfo) requires enabled native navigation. Availability, focus and firmware limit these features. [COROS customization](https://support.coros.com/hc/en-us/articles/4433951158164-Customizing-Activity-Data-Pages-on-COROS-Watches) defines the comparison scope. Crux has its own layouts and Music handoff. Paired-watch validation remains necessary.
 
 ## Phone logbook and workouts
 

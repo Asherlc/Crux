@@ -3,7 +3,7 @@ import { HeartRate, Barometer, Vibrator, Geolocation, Accelerometer, Gyroscope, 
 import { motionSample, consumeMotion } from './motion.js';
 import { BasePage } from '@zeppos/zml/base-page';
 import * as display from '@zos/display';
-import { onKey, KEY_BACK, KEY_SELECT, KEY_EVENT_CLICK, KEY_EVENT_LONG_PRESS } from '@zos/interaction';
+import { onKey, KEY_BACK, KEY_SELECT, KEY_UP, KEY_DOWN, KEY_SHORTCUT, KEY_EVENT_CLICK, KEY_EVENT_LONG_PRESS } from '@zos/interaction';
 import { detect } from './detection.js';
 import { autoSample, autoEnabled, validPlan, planProgress, applyPlan, movePlan } from './watch.js';
 import { targets, validatePlan } from './workouts.js';
@@ -16,13 +16,16 @@ import { grades, outdoorGrades, systemsByDiscipline } from './grades.js';
 import { storage, loadCurrent, saveCurrent, loadIndex, loadSaved, saveHistory } from './store.js';
 import { hasNote, deleteNote, startNote, readMemo } from './notes.js';
 import { startBackground, resumeBackground, stopBackground } from './background.js';
-import { exit } from '@zos/router';
+import { exit, launchApp, SYSTEM_APP_MUSIC } from '@zos/router';
 import { mapViews } from './map-view.js';
 import { recordPressure } from './pressure.js';
 import { libraryViews } from './library-view.js';
 import { dataViews } from './data-view.js';
 import { sectorViews } from './sector-view.js';
 import { nearbySectors, nearbySectorNames } from './sector-store.js';
+import { displayViews } from './display-view.js';
+import { compassViews } from './compass-view.js';
+import { activityAlert, resetAlertContinuity } from './alerts.js';
 
 const C = { bg: 0x090d10, white: 0xf4f7fa, lime: 0xc5fa45, slate: 0x25323e, muted: 0x9aaaba, cyan: 0x72dce8, coral: 0xff887a };
 function clock(ms) {
@@ -39,8 +42,12 @@ return BasePage({
   ...libraryViews,
   ...dataViews,
   ...sectorViews,
+  ...displayViews,
+  ...compassViews,
   build() {
     this.alive = true;
+    this.isWorkout = Boolean(workout);
+    this.drawEffect = workout && workout.drawEffect ? () => workout.drawEffect(this, ui) : null;
     this.workoutForeground = false;
     this.detector = {};
     this.locked = false;
@@ -51,6 +58,7 @@ return BasePage({
     this.widgets = [];
     this.dynamic = {};
     this.session = loadCurrent();
+    this.loadActivityProfile(this.session ? this.session.mode : 'Indoor');
     this.dataTextProperty = ui.prop.TEXT;
     this.dataStorage = storage;
     this.initDataSensors({ Battery, BodyTemperature, Calorie, Workout });
@@ -96,7 +104,66 @@ return BasePage({
     }
   },
   foreground() { return this.alive !== false && !this.focusLost && (!workout || this.workoutForeground === true); },
+  resetActivityAlerts() {
+    if (this.session) { resetAlertContinuity(this.session); this.dirty = true; }
+    this.activityNotice = '';
+    this.activityNoticeUntil = 0;
+  },
+  openData(origin) {
+    this.dataOrigin = origin;
+    if (this.dataState) this.dataState.page = 0;
+    this.show('data');
+  },
+  openCompass() {
+    if (!this.foreground() || !this.session || ['paused', 'finished'].includes(this.session.phase)) return;
+    this.show('compass');
+  },
+  musicView() {
+    this.text('WATCH MUSIC', 85, 26, C.cyan);
+    this.text('Tracking may be interrupted', 142, 21, C.coral);
+    this.text((this.musicMessage || 'Crux saves before opening').slice(0, 34), 190, 18, C.muted);
+    this.button(this.session && this.session.phase === 'paused' ? 'Open music' : 'Pause & open', 255, () => this.confirmMusic(), true);
+    this.button('Cancel', 330, () => this.show('live'));
+  },
+  confirmMusic() {
+    const s = this.session;
+    if (workout || !this.foreground() || !this.alive || this.locked || this.view !== 'music' ||
+        !s || s !== this.musicSession || s.phase === 'finished' || this.musicLaunching) return;
+    const induced = s.phase !== 'paused';
+    const previous = { phase: s.phase, pausedAt: s.pausedAt, pausedPhase: s.pausedPhase };
+    const restore = () => {
+      if (!induced) return;
+      s.phase = previous.phase; s.pausedAt = previous.pausedAt;
+      if (previous.pausedPhase === undefined) delete s.pausedPhase;
+      else s.pausedPhase = previous.pausedPhase;
+    };
+    this.musicLaunching = true;
+    try {
+      if (induced) pauseSession(s, Date.now());
+      this.persist();
+    } catch (_) {
+      restore(); this.musicLaunching = false;
+      this.musicMessage = 'Save failed · Music not opened'; this.render(); return;
+    }
+    this.screenPower();
+    try {
+      launchApp({ appId: SYSTEM_APP_MUSIC, native: true });
+      this.musicLaunching = false;
+      this.musicSession = null;
+      if (this.alive && this.foreground()) this.show('live');
+      else this.view = 'live';
+    }
+    catch (_) {
+      restore(); this.musicLaunching = false;
+      try { this.persist(); } catch (_) {}
+      this.screenPower();
+      this.musicMessage = 'Music unavailable · try again'; this.render();
+    }
+  },
   onPause() {
+    this.displayRequest = null;
+    this.closeCompass();
+    this.resetActivityAlerts();
     this.cancelSectors();
     this.closeData();
     this.focusLost = true;
@@ -264,6 +331,7 @@ return BasePage({
   },
   handleKey(key, event) {
     if (workout) return false;
+    if (!this.alive || !this.foreground()) return false;
     const now = Date.now();
     this.lastInteraction = now;
     if (this.locked) {
@@ -278,6 +346,17 @@ return BasePage({
       return true;
     }
     if (event !== KEY_EVENT_CLICK) return false;
+    if (key === KEY_UP && this.view === 'live') { this.openData('live'); return true; }
+    if ((key === KEY_UP || key === KEY_DOWN) && this.view === 'data') { this.moveData(key === KEY_UP ? -1 : 1); return true; }
+    if (key === KEY_SHORTCUT && this.view === 'live') {
+      const action = this.activityProfile && this.activityProfile.shortcut || 'Default';
+      if (action === 'Default') return false;
+      if (action === 'Data') this.openData('live');
+      else if (action === 'Compass' && this.session && !['paused', 'finished'].includes(this.session.phase)) this.openCompass();
+      else if (action === 'Map' && this.session && this.session.mode !== 'Indoor') this.openMaps();
+      else if (action === 'Music' && this.session) { this.musicSession = this.session; this.musicMessage = ''; this.show('music'); }
+      return true;
+    }
     if (key === KEY_SELECT && this.view === 'live') { this.toggleClimb(); return true; }
     if (key !== KEY_BACK) return false;
     if (this.view === 'live' && this.session && this.session.phase === 'rest' && this.planAtRest()) {
@@ -334,6 +413,7 @@ return BasePage({
   },
   reminderText() {
     if (Date.now() < (this.pressureNoticeUntil || 0)) return 'Pressure drop · check conditions';
+    if (Date.now() < (this.activityNoticeUntil || 0)) return this.activityNotice;
     return Date.now() < (this.reminderUntil || 0) ? 'Time for food / water' : '';
   },
   initializeNutrition() {
@@ -357,6 +437,7 @@ return BasePage({
     if (!workout && s.autoLock && this.view === 'live' && !this.locked && now - this.lastInteraction >= 10000) this.lockWrist('auto');
   },
   persist(savedEdit = false) {
+    if (this.session && ['paused', 'finished'].includes(this.session.phase)) this.resetActivityAlerts();
     if (this.session && ['paused', 'finished'].includes(this.session.phase)) this.closeData();
     if (workout && this.session && ['paused', 'finished'].includes(this.session.phase)) workout.reset();
     if (this.session && this.session.pressureAlert === false) {
@@ -424,6 +505,7 @@ return BasePage({
     if (workout && !active) workout.reset();
     if (!active) { this.hrAt = null; this.altAt = null; }
     if (Boolean(active) !== Boolean(this.sensorsActive)) {
+      if (!active) this.resetActivityAlerts();
       this.sensorsActive = Boolean(active);
       if (this.heart) {
         try { active ? this.heart.onCurrentChange(this.hrListener) : this.heart.offCurrentChange(this.hrListener); } catch (_) { this.sensorNotice = 'HR unavailable'; }
@@ -479,6 +561,9 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState() {
+    this.resetActivityAlerts();
+    this.activityProfile = null;
+    this.activityMode = null;
     this.closeData();
     this.initDataSensors({ Battery, BodyTemperature, Calorie, Workout });
     this.dataBattery = null;
@@ -510,6 +595,17 @@ return BasePage({
   },
   tick() {
     if (!this.foreground()) return;
+    if (this.view === 'compass') {
+      if (this.session && !['paused', 'finished'].includes(this.session.phase)) this.updateCompass();
+      else { this.closeCompass(); this.show('menu'); }
+    }
+    if (this.session && this.activityProfile && !['paused', 'finished'].includes(this.session.phase) && !this.backgroundRequest && !this.backgroundLeaving) {
+      const notice = activityAlert(this.session, Date.now(), this.activityProfile.alerts, this.hr, this.hrAt);
+      if (notice) {
+        this.activityNotice = notice; this.activityNoticeUntil = Date.now() + 5000; this.dirty = true;
+        try { if (this.vibrator) { this.vibrator.stop(); this.vibrator.start(); } } catch (_) {}
+      }
+    }
     if (this.session && !['paused', 'finished'].includes(this.session.phase)) this.sampleData(Date.now());
     else this.closeData();
     if (this.view === 'data') this.updateData(Date.now());
@@ -584,6 +680,11 @@ return BasePage({
       } });
   },
   show(view) {
+    if (this.view === 'music' && view !== 'music') { this.musicLaunching = false; this.musicSession = null; }
+    if (this.view === 'display' && view !== 'display') this.displayRequest = null;
+    if (this.view === 'compass' && view !== 'compass') this.closeCompass();
+    if (this.view === 'data' && view === 'menu' && this.dataOrigin === 'live') view = 'live';
+    if (view === 'data' && this.view !== 'data' && this.dataState) this.dataState.page = 0;
     if (this.view === 'sectors' && view !== 'sectors') this.cancelSectors();
     if (this.view === 'noteSend' && view !== 'noteSend') this.memoRequest = null;
     if (this.view === 'background' && view !== 'background') this.cancelBackground();
@@ -593,6 +694,11 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'music') { this.show('live'); return; }
+    if (this.view === 'compass') { this.show('menu'); return; }
+    if (this.view === 'display') { this.closeDisplay(); return; }
+    if (this.view === 'displayAlerts') { this.show('display'); return; }
+    if (this.view === 'displayEdit') { this.show(this.displaySetting[0] === 'autoScroll' ? 'display' : 'displayAlerts'); return; }
     if (this.view === 'planControls') { this.show('live'); return; }
     if (this.view === 'sectors') { this.backSectors(); return; }
     if (this.view === 'noteSend') { this.memoPrepared = null; this.show('note'); return; }
@@ -658,6 +764,11 @@ return BasePage({
     else if (this.view === 'pressure') this.pressureView();
     else if (this.view === 'outdoorMore') this.outdoorMore();
     else if (this.view === 'data') this.dataView();
+    else if (this.view === 'compass') this.compassView();
+    else if (this.view === 'music') this.musicView();
+    else if (this.view === 'display') this.displayView();
+    else if (this.view === 'displayAlerts') this.displayAlertsView();
+    else if (this.view === 'displayEdit') this.displayEditView();
     else if (this.view === 'shortcuts') this.shortcutsView();
     else if (this.view === 'routePrompt') this.routePromptView();
     else if (this.view === 'pitchControls') this.pitchControls();
@@ -697,6 +808,7 @@ return BasePage({
         const mode = ['Indoor', 'Boulder', 'Outdoor'][index];
         const discipline = modes[mode][0];
         this.setup = { mode, discipline, system: systemsByDiscipline[discipline][0] };
+        this.loadActivityProfile(mode);
         this.defaultGrade(true);
         this.show('setup');
       }, index === 0);
@@ -748,6 +860,7 @@ return BasePage({
       if (!this.session) {
         this.resetSessionState();
         this.session = createSession(this.setup.mode, Date.now(), this.setup);
+        this.loadActivityProfile(this.session.mode);
         this.loadDataFields();
         this.nextPitch = false;
       }
@@ -772,7 +885,8 @@ return BasePage({
       this.show('setupControls');
     }, false, this.setup.mode === 'Outdoor' ? 80 : 245, this.setup.mode === 'Outdoor' ? 150 : 155);
     if (this.setup.mode === 'Outdoor') this.button('Routes', 335, () => this.openSectors(), false, 245, 155);
-    this.button('Back', 398, () => this.back(), false, 155, 170);
+    this.button('Display', 398, () => this.openDisplay(), false, 125, 110);
+    this.button('Back', 398, () => this.back(), false, 245, 110);
   },
   setupControls() {
     const s = this.setup;
@@ -1000,7 +1114,10 @@ return BasePage({
     } else if (outdoorClimb) {
       this.button('Switch route', 318, () => this.requestRouteStart(true), false, 80, 150);
       this.button('Options', 318, () => this.show('menu'), false, 245, 155);
-    } else this.button('Options', 318, () => this.show('menu'));
+    } else {
+      this.button('Data', 318, () => this.openData('live'), false, 80, 150);
+      this.button('Options', 318, () => this.show('menu'), false, 245, 155);
+    }
     this.text('', 378, workout ? 17 : 19, C.muted, 'session');
     this.text('', 411, 18, C.lime, 'plan');
     this.updateLive();
@@ -1047,7 +1164,7 @@ return BasePage({
     ];
     actions.forEach(([label, fn], i) => {
       if (label === 'Back') {
-        this.button('Data', 77 + i * 56, () => this.show('data'), false, 80, 150);
+        this.button('Data', 77 + i * 56, () => this.openData('menu'), false, 80, 150);
         this.button(label, 77 + i * 56, fn, false, 245, 155);
       } else this.button(label, 77 + i * 56, fn);
     });
@@ -1061,15 +1178,17 @@ return BasePage({
     });
     if (!workout) {
       this.button('Lock wrist', 141, () => this.lockWrist('manual'), true);
-      this.button(`Auto lock: ${this.session.autoLock ? '10s' : 'Off'}`, 197, () => this.toggleAutoLock());
+      this.button(`Lock: ${this.session.autoLock ? '10s' : 'Off'}`, 197, () => this.toggleAutoLock(), false, 80, 150);
     }
+    if (!['paused', 'finished'].includes(this.session.phase)) this.button('Compass', 197, () => this.openCompass(), false, workout ? 78 : 245, workout ? 324 : 155);
     if (this.session.mode === 'Boulder') this.button('GPS / pins', 253, () => this.show('gps'));
     else if (this.session.mode === 'Outdoor') this.button('Pitch / route', 253, () => this.show('pitchControls'));
     if (this.planAtRest()) this.button('Workout', 309, () => this.show('planControls'), false, 80, 150);
     if (!workout && !['paused', 'finished'].includes(this.session.phase)) this.button('Background', 309, () => {
       this.backgroundMessage = ''; this.show('background');
     }, false, this.planAtRest() ? 245 : 78, this.planAtRest() ? 155 : 324);
-    this.button('Back', 371, () => this.show('menu'), false, 140, 200);
+    this.button('Display', 371, () => this.openDisplay(), false, 90, 140);
+    this.button('Back', 371, () => this.show('menu'), false, 245, 145);
   },
   pitchControls() {
     const s = this.session;
@@ -1608,6 +1727,9 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.displayRequest = null;
+    this.closeCompass();
+    this.resetActivityAlerts();
     this.cancelSectors();
     this.closeData();
     this.alive = false;

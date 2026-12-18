@@ -6,30 +6,41 @@ import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession
 import { grades, outdoorGrades, systemsByDiscipline, gradeIndex } from '../common/grades.js';
 import * as watchBackend from '../common/watch.js';
 import { freshFix, rememberFix, addPin, usableRoute, countLabel, nextRoutePitch } from '../common/watch-gps.js';
-import { validFix, nearbyRoutes } from '../common/outdoor.js';
+import { validFix, nearbyRoutes, rangeTo } from '../common/outdoor.js';
 import { autoSample, autoEnabled } from '../common/watch.js';
 import { routeMatches, routeKey, routeSignature, mergedRouteMatches } from '../common/watch-gps.js';
 import { applyPlan } from '../common/watch.js';
 import { targets, validatePlan } from '../common/workouts.js';
 import { detect } from '../common/detection.js';
 import { recordPressure } from '../common/pressure.js';
+import { activityFields, validateActivity, activityKey, readActivity, shortcutActions } from '../common/activity.js';
+import { activityAlert, resetAlertContinuity } from '../common/alerts.js';
+import { dataViews } from '../common/data-view.js';
+import { formatDistance } from '../common/navigation.js';
 import { recordTrace } from '../common/session.js';
 import { motionSample, consumeMotion } from '../common/motion.js';
 
 // Capture the stock Page definition without requiring device-only @zos modules.
 const source = readFileSync(new URL('../common/climb-page.js', import.meta.url), 'utf8');
 const librarySource = readFileSync(new URL('../common/library-view.js', import.meta.url), 'utf8');
-const dataSource = readFileSync(new URL('../common/data-view.js', import.meta.url), 'utf8');
+const displaySource = readFileSync(new URL('../common/display-view.js', import.meta.url), 'utf8');
+const compassSource = readFileSync(new URL('../common/compass-view.js', import.meta.url), 'utf8');
 function page(audio = {}) {
   let definition;
   const writes = [];
   const records = new Map();
   const checkpoints = [];
-  const storage = { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value) };
+  const ui = { prop: { TEXT: 'text' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, align: {}, deleteWidget() {},
+    createWidget: audio.createWidget || (() => ({ setProperty() {}, clear() {}, setPaint() {}, drawLine() {}, drawText() {} })) };
+  const compassViews = new Function('Compass', 'ui', 'validFix', 'rangeTo', 'formatDistance', compassSource.replace(/^import .*;\n/gm, '').replace('export const compassViews', 'const compassViews') + '\nreturn compassViews;')(
+    audio.Compass || class { start() {} stop() {} getStatus() { return true; } getDirectionAngle() { return 45; } }, ui, validFix, rangeTo, formatDistance);
+  const storage = { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
+  const displayViews = new Function('storage', 'activityFields', 'validateActivity', 'activityKey', 'readActivity', 'shortcutActions',
+    displaySource.replace(/^import .*;\n/gm, '').replace('export const displayViews', 'const displayViews') + '\nreturn displayViews;')(
+      storage, activityFields, validateActivity, activityKey, readActivity, shortcutActions);
   const libraryViews = new Function('storage', 'validatePlan', 'validPlan', 'systemsByDiscipline', 'gradeIndex',
     librarySource.replace(/^import .*;\n/gm, '').replace('export const libraryViews', 'const libraryViews') + '\nreturn libraryViews;')(
       storage, validatePlan, validPlan, systemsByDiscipline, gradeIndex);
-  const dataViews = new Function('getTotals', dataSource.replace(/^import .*;\n/gm, '').replace('export const dataViews', 'const dataViews') + '\nreturn dataViews;')(getTotals);
   new Function('Page', 'BasePage', 'saveHistory', 'saveCurrent', 'validPlan', 'planProgress',
     'freshFix', 'validFix', 'rememberFix', 'nearbyRoutes', 'usableRoute', 'countLabel',
     'startAttempt', 'finishAttempt', 'recordSample', 'loadSaved', 'getTotals', 'ui',
@@ -44,13 +55,14 @@ function page(audio = {}) {
     'KEY_EVENT_LONG_PRESS', 'readMemo', 'storage', 'removeAttempt',
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
+    'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
     source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); records.set(String(value.startedAt), saved); },
-    value => checkpoints.push(JSON.parse(JSON.stringify(value))), validPlan, audio.planProgress || planProgress,
+    value => { if (audio.failSave) throw Error('Save failed'); checkpoints.push(JSON.parse(JSON.stringify(value))); }, validPlan, audio.planProgress || planProgress,
     freshFix, validFix, rememberFix, nearbyRoutes, usableRoute, countLabel,
     startAttempt, finishAttempt, recordSample, id => records.has(id) ? JSON.parse(JSON.stringify(records.get(id))) : null,
-    getTotals, { prop: { TEXT: 'text' }, widget: { TEXT: 'text', BUTTON: 'button' }, align: {}, deleteWidget() {}, createWidget: audio.createWidget || (() => ({})) },
+    getTotals, ui,
     'BACK', 'SELECT', 'CLICK', (id, pin) => audio.has ? audio.has(id, pin) : Boolean(audio.exists), (id, pin) => { if (audio.delete) return audio.delete(id, pin); audio.exists = false; return true; },
     (...args) => audio.start(...args), autoSample, detect, addPin, recordTrace, motionSample, consumeMotion,
     audio.Accelerometer || class { constructor() { throw new Error('Unavailable'); } },
@@ -69,7 +81,9 @@ function page(audio = {}) {
       cancelSectors() { audio.sectorCancels = (audio.sectorCancels || 0) + 1; } },
     (point, names) => audio.nearbySectors ? audio.nearbySectors(point, names) : [], routeKey, routeSignature, mergedRouteMatches,
     point => audio.nearbySectorNames ? audio.nearbySectorNames(point) : audio.nearbySectors ? ['Mock sector'] : [],
-    audio.movePlan || watchBackend.movePlan || (() => false), outdoorGrades, pauseSession, resumeSession);
+    audio.movePlan || watchBackend.movePlan || (() => false), outdoorGrades, pauseSession, resumeSession,
+    displayViews, compassViews,
+    activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC');
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -581,7 +595,6 @@ test('motion permissions and release version are declared', () => {
   const manifest = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8'));
   assert.ok(manifest.permissions.includes('device:os.accelerometer'));
   assert.ok(manifest.permissions.includes('device:os.gyroscope'));
-  assert.deepEqual(manifest.app.version, { code: 4, name: '0.4.0' });
 });
 
 test('background waits for acknowledgement, prevents double starts and preserves marker on exit', () => {
@@ -1193,12 +1206,13 @@ test('data sensors poll active ticks, update Data and clear calorie baselines on
   p.onDestroy();
 });
 
-test('both release manifests declare unique data permissions and version 0.4.0', () => {
+test('both release manifests match the package version and declare unique data and compass permissions', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 4, name: '0.4.0' });
+    assert.deepEqual(manifest.app.version, { code: 5, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
-    for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout']) assert.ok(manifest.permissions.includes(permission));
+    for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }
 });
 
@@ -1836,4 +1850,157 @@ test('dense second-level bottom buttons do not overlap and show singular route c
   assert.ok(sectors.x + sectors.w < cancel.x);
   assert.equal(specs.some(b => b.text === 'More' || b.text === 'Prev'), false);
   assert.ok(specs.some(b => b.text === 'Unlisted' && b.w === 200));
+});
+
+test('Display profiles stay outside session JSON, load by mode and invalidate requests on internal navigation', async () => {
+  const p = page();
+  p.setup = { mode: 'Indoor' }; p.view = 'setup';
+  p.records.set(activityKey('Indoor'), JSON.stringify({ pages: [['hr', 'grade']], alerts: { timeMinutes: 1 } }));
+  p.openDisplay();
+  assert.deepEqual(p.activityProfile.pages, [['hr', 'grade']]);
+  let reply;
+  p.request = () => new Promise(resolve => { reply = resolve; });
+  const pending = p.loadPhoneActivity();
+  p.show('displayAlerts'); p.show('display');
+  reply({ profile: { pages: [['time']] } }); await pending;
+  assert.deepEqual(p.activityProfile.pages, [['hr', 'grade']]);
+  p.session = createSession('Boulder', 0);
+  p.records.set(activityKey('Boulder'), JSON.stringify({ pages: [['falls']] }));
+  p.loadActivityProfile('Boulder');
+  assert.deepEqual(p.activityProfile.pages, [['falls']]);
+  assert.equal('activityProfile' in p.session, false);
+  p.view = 'controls'; p.openDisplay();
+  const late = p.loadPhoneActivity();
+  p.onPause(); reply({ profile: null }); await late;
+  assert.deepEqual(p.activityProfile.pages, [['falls']]);
+});
+
+test('activity interval alert buzzes once, expires on live/lock and preserves high water on profile edits', t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const p = page();
+  p.session = createSession('Indoor', 0, { discipline: 'lead', system: 'YDS', grade: '5.9' });
+  p.view = 'live'; p.setActivityProfile(validateActivity({ alerts: { timeMinutes: 1 } }), 'Indoor');
+  let buzzes = 0;
+  p.vibrator = { stop() {}, start() { buzzes++; } };
+  p.tick(); now = 60000; p.tick(); p.tick();
+  assert.equal(buzzes, 1);
+  assert.equal(p.activityNotice, 'Active 1 min');
+  assert.equal(p.activityNoticeUntil, 65000);
+  let live, locked;
+  p.dynamic.session = { setProperty(_, value) { live = value; } };
+  p.dynamic.lockNotice = { setProperty(_, value) { locked = value; } };
+  p.updateLive(); p.updateLocked();
+  assert.equal(live, 'Active 1 min'); assert.equal(locked, 'Active 1 min');
+  now = 65000; p.updateLive(); p.updateLocked();
+  assert.match(live, /^Session/); assert.equal(locked, '');
+  const index = p.session.activityAlerts.intervals.timeMinutes.index;
+  p.displayMode = 'Indoor'; p.saveActivity({ alerts: { timeMinutes: 1 }, autoScroll: 3 });
+  assert.equal(p.session.activityAlerts.intervals.timeMinutes.index, index);
+  p.tick(); assert.equal(buzzes, 1);
+  pauseSession(p.session, now); p.persist();
+  assert.equal(p.activityNotice, '');
+});
+
+test('Data origin, navigation keys, drawEffect and compass lifecycle use supported paths', () => {
+  let effect = 0;
+  const workout = () => {}; workout.reset = () => {};
+  workout.drawEffect = (page, ui) => { assert.ok(page.alive); assert.equal(ui.prop.TEXT, 'text'); effect++; };
+  const extension = page({ workout }); extension.build(); extension.drawEffect();
+  assert.equal(effect, 1);
+  assert.equal(extension.handleKey('UP', 'CLICK'), false);
+  extension.onDestroy();
+  let stops = 0;
+  class Compass { start() {} stop() { stops++; } getStatus() { return true; } getDirectionAngle() { return 90; } }
+  const p = page({ Compass });
+  p.session = createSession('Indoor', 0); p.initDataSensors({}); p.view = 'live';
+  p.handleKey('UP', 'CLICK'); assert.equal(p.view, 'data'); assert.equal(p.dataOrigin, 'live');
+  const deltas = []; p.moveData = delta => deltas.push(delta);
+  p.handleKey('UP', 'CLICK'); p.handleKey('DOWN', 'CLICK');
+  assert.deepEqual(deltas, [-1, 1]);
+  p.show('menu'); assert.equal(p.view, 'live');
+  p.openData('menu'); p.back(); assert.equal(p.view, 'menu');
+  p.openCompass(); p.compassView(); p.tick();
+  assert.equal(p.compassHeading, 90);
+  p.back(); assert.equal(p.view, 'menu'); assert.equal(stops, 1);
+  pauseSession(p.session, Date.now()); p.openCompass(); assert.equal(p.view, 'menu');
+  p.onDestroy();
+});
+
+test('KEY_SHORTCUT is isolated to normal unlocked live, preserves Default, Off and cached Map without GPS', () => {
+  const p = page(); p.session = createSession('Boulder', 0); p.view = 'live';
+  assert.equal(p.handleKey('SHORTCUT', 'CLICK'), false);
+  p.activityProfile = validateActivity({ shortcut: 'Off' });
+  assert.equal(p.handleKey('SHORTCUT', 'CLICK'), true); assert.equal(p.view, 'live');
+  p.activityProfile = validateActivity({ shortcut: 'Map' }); p.gpsEnabled = false;
+  p.handleKey('SHORTCUT', 'CLICK'); assert.equal(p.view, 'maps'); assert.equal(p.gpsEnabled, false);
+  p.view = 'setup'; assert.equal(p.handleKey('SHORTCUT', 'CLICK'), false);
+  p.view = 'live'; p.focusLost = true; assert.equal(p.handleKey('SHORTCUT', 'CLICK'), false);
+  p.focusLost = false; p.locked = true; p.handleKey('SHORTCUT', 'CLICK'); assert.equal(p.view, 'live');
+  p.locked = false; p.activityProfile = validateActivity({ shortcut: 'Data' });
+  p.handleKey('SHORTCUT', 'CLICK'); assert.equal(p.view, 'data');
+  p.show('menu'); assert.equal(p.view, 'live');
+  p.activityProfile = validateActivity({ shortcut: 'Compass' });
+  p.handleKey('SHORTCUT', 'CLICK'); assert.equal(p.view, 'compass');
+});
+
+test('Music requires confirmation/checkpoint, returns paused live and reverts only its own failed pause', () => {
+  for (const outcome of ['success', 'launchFail', 'saveFail', 'alreadyPaused']) {
+    let launches = 0;
+    const audio = { launchApp(options) { launches++; assert.deepEqual(options, { appId: 'MUSIC', native: true }); if (outcome !== 'success') throw Error('Unavailable'); } };
+    const p = page(audio);
+    p.session = createSession('Indoor', 0); p.view = 'live';
+    p.activityProfile = validateActivity({ shortcut: 'Music' });
+    if (outcome === 'alreadyPaused') pauseSession(p.session, 1);
+    p.handleKey('SHORTCUT', 'CLICK');
+    assert.equal(launches, 0); assert.equal(p.view, 'music');
+    if (outcome === 'saveFail') audio.failSave = true;
+    p.confirmMusic();
+    assert.equal(launches, outcome === 'saveFail' ? 0 : 1);
+    if (outcome === 'success') {
+      assert.equal(p.session.phase, 'paused'); assert.equal(p.view, 'live');
+      assert.equal(p.musicSession, null); assert.equal(p.musicLaunching, false);
+      assert.equal(p.checkpoints.at(-1).phase, 'paused');
+    } else {
+      assert.equal(p.session.phase, outcome === 'alreadyPaused' ? 'paused' : 'rest');
+      assert.match(p.musicMessage, /failed|unavailable/);
+      p.show('live'); assert.equal(p.musicSession, null);
+    }
+  }
+});
+
+test('Display, controls, compass and live Data buttons stay inside the circle with nonoverlapping rows', () => {
+  const specs = [];
+  const p = page({ createWidget(type, spec) { if (type === 'button') specs.push(spec); return { setProperty() {} }; } });
+  p.session = createSession('Outdoor', 0); p.setup = { mode: 'Outdoor' }; p.view = 'live';
+  p.initDataSensors({}); p.dataTextProperty = 'text';
+  p.live(); p.controls(); p.openDisplay(); p.displayView(); p.displayAlertsView();
+  for (const b of specs) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
+});
+
+test('real Data key navigation calls moveData and resets selected page on each entry', () => {
+  const p = page(); p.session = createSession('Indoor', 0); p.view = 'live';
+  p.initDataSensors({}); p.dataTextProperty = 'text';
+  p.dataState.page = 3;
+  p.handleKey('UP', 'CLICK'); assert.equal(p.dataState.page, 0);
+  p.handleKey('DOWN', 'CLICK'); assert.equal(p.dataState.page, 1);
+  p.handleKey('UP', 'CLICK'); assert.equal(p.dataState.page, 0);
+  p.back(); assert.equal(p.view, 'live');
+  p.dataState.page = 2; p.openData('menu'); assert.equal(p.dataState.page, 0);
+  p.back(); assert.equal(p.view, 'menu');
+});
+
+test('compass exclusion while paused and Music return after native focus loss leave safe state', () => {
+  let p;
+  p = page({ launchApp() { p.onPause(); } });
+  p.session = createSession('Outdoor', 0); p.view = 'live';
+  p.activityProfile = validateActivity({ shortcut: 'Music' });
+  p.handleKey('SHORTCUT', 'CLICK'); p.confirmMusic();
+  assert.equal(p.session.phase, 'paused'); assert.equal(p.view, 'live');
+  assert.equal(p.musicSession, null); assert.equal(p.musicLaunching, false);
+  p.onResume(); assert.equal(p.view, 'live');
+  const actions = new Map(); p.text = () => {}; p.button = (label, _, action) => actions.set(label, action);
+  p.controls(); assert.equal(actions.has('Compass'), false);
+  p.openCompass(); assert.equal(p.view, 'live');
+  p.onDestroy();
 });

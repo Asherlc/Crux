@@ -1,4 +1,5 @@
 import { BaseSideService } from '@zeppos/zml/base-side';
+import { readActivity } from '../common/activity.js';
 import { saveClimb, readPlan, readHistory, saveMemo } from '../common/companion.js';
 import { routeCatalog } from '../common/outdoor.js';
 import { downloadAreas, validateArea } from '../common/areas.js';
@@ -7,10 +8,11 @@ import { readLibrary, readWorkout, readPreferences } from '../common/training.js
 
 AppSideService(BaseSideService({
   onRequest(req, reply) {
-    if (!req || !['saveClimb', 'climbPlan', 'climbRoutes', 'climbArea', 'climbLibrary', 'climbWorkout', 'climbGrades', 'climbMemo', 'climbSectors', 'climbSector'].includes(req.method)) return;
+    if (!req || !['saveClimb', 'climbPlan', 'climbRoutes', 'climbArea', 'climbLibrary', 'climbWorkout', 'climbGrades', 'climbMemo', 'climbSectors', 'climbSector', 'climbActivity'].includes(req.method)) return;
     try {
       let data;
       if (req.method === 'saveClimb') data = saveClimb(this.settings, req.session);
+      else if (req.method === 'climbActivity') data = { profile: readActivity(this.settings, req.mode) };
       else if (req.method === 'climbMemo') data = saveMemo(this.settings, req);
       else if (req.method === 'climbRoutes') data = { routes: routeCatalog(readHistory(this.settings)) };
       else if (req.method === 'climbArea') data = { area: readArea(this.settings) };
