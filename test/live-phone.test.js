@@ -1,13 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import * as live from '../setting/live.js';
+import { validFix } from '../common/outdoor.js';
+import { validateLiveMap, validatePinRequest } from '../common/live-map.js';
+import * as realLive from '../setting/live.js';
 import * as companion from '../common/companion.js';
 import * as areaActions from '../setting/areas.js';
 import * as areas from '../common/areas.js';
 import * as training from '../common/training.js';
 import { readActivity } from '../common/activity.js';
 import { routeCatalog } from '../common/outdoor.js';
+
+// Spy only on renderer boundaries for call ordering. All validation and Live
+// receiver/snapshot logic is real, with an additional full-import UI test below.
+const mapCalls=[],pinCalls=[];
+let failArea=false,pathChecks=0;
+const liveSource=readFileSync(new URL('../setting/live.js',import.meta.url),'utf8').replace(/^import .*;\n/gm,'').replace(/export /g,'');
+const live=new Function('validateLiveMap','validatePinRequest','validFix','liveTrackView','readArea','livePinView',
+  liveSource+'\nreturn {liveKey,validateLiveFrame,isLiveTab,clearLive,receiveLive,liveView};')(
+  validateLiveMap,validatePinRequest,point=>{pathChecks++;return validFix(point);},
+  (frame,path,area)=>{mapCalls.push({frame,path,area});return Text({},['Live map']);},
+  storage=>{if(failArea)throw Error('Bad area');return areaActions.readArea(storage);},
+  (storage,frame,receivedAt)=>{pinCalls.push({storage,frame,receivedAt});return Text({},['Pin editor']);});
 
 const frame = changes => ({startedAt:100000,at:120000,mode:'Indoor',phase:'climb',elapsedMs:20000,phaseMs:5000,
   heartRate:140,altitude:100,grade:'5.9',discipline:'lead',attempts:2,pitches:2,sends:1,falls:0,ascentM:10,partial:false,
@@ -18,9 +32,9 @@ function storage(tab='Live') {
     setItem(key,value) {writes.push(key);values.set(key,value);},removeItem(key) {values.delete(key);},removeListener() {this.removed=true;}};
 }
 const sideSource=readFileSync(new URL('../app-side/index.js',import.meta.url),'utf8').replace(/^import .*;\n/gm,'');
-function side(store, BaseSideService=value => value) {
+function side(store, BaseSideService=value => value, liveApi=live) {
   let service;
-  const deps={...companion,...areaActions,...areas,...training,...live,routeCatalog,readActivity,
+  const deps={...companion,...areaActions,...areas,...training,...liveApi,routeCatalog,readActivity,
     fetch:() => {throw Error('No external calls');},BaseSideService,AppSideService:value => {service=value;}};
   new Function(...Object.keys(deps),sideSource)(...Object.values(deps));
   service.settings=store;return service;
@@ -30,12 +44,13 @@ function send(service, f) {
   assert.equal(replies.length,1);assert.equal(replies[0].error,null);return replies[0].data;
 }
 function environment(t) {
+  mapCalls.length=0;pinCalls.length=0;failArea=false;pathChecks=0;
   const clock={now:200000},active=new Map(),all=new Map();let next=0;
   t.mock.method(Date,'now',() => clock.now);
   t.mock.method(globalThis,'setTimeout',(fn,delay) => {const id=++next;active.set(id,{fn,delay});all.set(id,{fn,delay});return id;});
   t.mock.method(globalThis,'clearTimeout',id => active.delete(id));
   const platform={};
-  for(const name of ['View','Text','Button']) {
+  for(const name of ['View','Text','Button','TextInput']) {
     const old=globalThis[name];globalThis[name]=(props,children=[]) => ({type:name,props,children});
     t.after(() => {if(old===undefined)delete globalThis[name];else globalThis[name]=old;});
     platform[name]=globalThis[name];
@@ -191,11 +206,149 @@ test('offline guidance, malformed settings and legacy field preferences remain r
   store.setItem('crux.liveFields',JSON.stringify({metrics:['elapsedMs','falls'],page:0}));click(store,'Customize fields');click(store,'Done');
   const prefs=JSON.parse(store.getItem('crux.liveFields'));assert.deepEqual(prefs.modes.Indoor.metrics,['elapsedMs','falls']);
   store.setItem('crux.liveFields','broken');assert.doesNotThrow(() => live.liveView(store));
-  assert.equal(store.reads.includes('crux.history'),false);assert.ok(walk(live.liveView(store)).every(n => ['View','Text','Button'].includes(n.type)));
+  assert.equal(store.reads.includes('crux.history'),false);assert.ok(walk(live.liveView(store)).every(n => ['View','Text','Button','TextInput'].includes(n.type)));
 });
 
 test('storage failure cannot replace the accepted stream or refresh its lifetime', t => {
   environment(t);const store=storage(),service=side(store);send(service,frame());const saved=store.getItem(live.liveKey),timer=service.liveExpiry;
   const write=store.setItem;store.setItem=() => {throw Error('Full');};assert.deepEqual(send(service,frame({at:121000})),{watching:false});assert.equal(store.getItem(live.liveKey),saved);assert.equal(service.liveExpiry,timer);
   store.setItem=write;assert.deepEqual(send(service,frame({at:121000})),{watching:true});
+});
+
+const mapped = (at=120000,changes={}) => frame({mode:'Outdoor',at,map:{fix:{lat:40,lon:10},fixAt:at,start:{lat:40,lon:9.99},pins:[]},...changes});
+const draft = changes => ({startedAt:100000,kind:'Pin',name:'',note:'',...changes});
+const request = changes => draft({id:120000,name:'Water stop',kind:'Water',note:' By the tree ',...changes});
+const savePin = (store,value) => store.setItem('crux.livePin',JSON.stringify(value));
+
+test('optional map is strictly limited to active Outdoor or Boulder without changing scalar envelopes', t => {
+  environment(t);const store=storage(),service=side(store);
+  for(const mode of ['Indoor','Hangboard'])assert.throws(()=>live.validateLiveFrame(mapped(120000,{mode,grade:null})));
+  for(const phase of ['paused','finished'])assert.throws(()=>live.validateLiveFrame(mapped(120000,{phase,heartRate:null,altitude:null})));
+  for(const map of [null,{}, {fix:null,fixAt:120000,start:null,pins:[]}, {...mapped().map,fixAt:100000}, {...mapped().map,path:[]}]) {
+    assert.throws(()=>live.validateLiveFrame(mapped(120000,{map})));
+  }
+  const input=mapped(120000,{mode:'Boulder'});assert.deepEqual(send(service,input),{watching:true});
+  assert.deepEqual(snapshot(store),{receivedAt:200000,frame:input,path:[[120000,40,10]]});
+  input.map.fix.lat=50;assert.equal(snapshot(store).frame.map.fix.lat,40);
+  send(service,frame({at:121000}));assert.deepEqual(Object.keys(snapshot(store)).sort(),['frame','receivedAt']);
+  assert.equal('map' in snapshot(store).frame,false);assert.equal(store.reads.includes('crux.history'),false);
+});
+
+test('path samples at most every five seconds and breaks on missing, invalid or long-gap fixes', t => {
+  const env=environment(t),store=storage(),service=side(store);
+  const next=f=>{env.clock.now+=1000;return send(service,f);};
+  next(mapped());next(mapped(121000));assert.deepEqual(snapshot(store).path,[[120000,40,10]]);
+  next(mapped(125000));assert.deepEqual(snapshot(store).path,[[120000,40,10],[125000,40,10]]);
+  next(mapped(126000,{map:{fix:null,fixAt:null,start:null,pins:[]}}));assert.equal(snapshot(store).path.at(-1),null);
+  next(mapped(127000));assert.equal(snapshot(store).path.at(-1),null);
+  next(mapped(130000));assert.deepEqual(snapshot(store).path.slice(-2),[null,[130000,40,10]]);
+  const before=store.getItem(live.liveKey);assert.deepEqual(next(mapped(131000,{map:{bad:true}})),{watching:false});assert.equal(store.getItem(live.liveKey),before);
+  next(mapped(132000));assert.equal(snapshot(store).path.at(-1),null);
+  next(mapped(135000));assert.deepEqual(snapshot(store).path.slice(-2),[null,[135000,40,10]]);
+  next(mapped(146001));assert.deepEqual(snapshot(store).path.slice(-2),[null,[146001,40,10]]);
+  assert.ok(mapCalls.length===0);live.liveView(store);assert.equal(mapCalls.length,1);
+});
+
+test('path stays bounded, recovers safely, and resets across scalar, close, expiry or session replacement', t => {
+  const env=environment(t),store=storage(),service=side(store);
+  for(let i=0;i<140;i++){env.clock.now+=5000;send(service,mapped(120000+i*5000));}
+  assert.equal(pathChecks,0); // The side reuses its validated snapshot between frames.
+  let saved=snapshot(store);assert.equal(saved.path.length,120);assert.deepEqual(saved.path[0],[220000,40,10]);
+  const restarted=side(store);env.clock.now+=1000;send(restarted,mapped(820000));assert.equal(snapshot(store).path.length,120);
+  assert.ok(restarted.liveSnapshot);assert.equal(pathChecks,120);assert.equal(store.reads.includes('crux.history'),false);
+  send(restarted,frame({mode:'Outdoor',at:821000}));assert.equal('path' in snapshot(store),false);
+  send(restarted,mapped(822000));assert.deepEqual(snapshot(store).path,[[822000,40,10]]);
+  send(restarted,{startedAt:100000,at:822000,closed:true});assert.equal(store.getItem(live.liveKey),undefined);
+  send(restarted,mapped(823000));assert.deepEqual(snapshot(store).path,[[823000,40,10]]);
+  env.clock.now+=6000;env.fire(restarted.liveExpiry.id);assert.equal(store.getItem(live.liveKey),undefined);
+  send(restarted,mapped(830000));assert.deepEqual(snapshot(store).path,[[830000,40,10]]);
+  send(restarted,mapped(840000,{startedAt:835000}));assert.deepEqual(snapshot(store).path,[[840000,40,10]]);
+  live.clearLive(service);live.clearLive(restarted);
+});
+
+test('recovered snapshots reject malformed, unbounded and connected-gap paths without exposing map data', t => {
+  environment(t);const store=storage();
+  const paths=[[[119000,91,10]],[[119000,0,0]],[[99999,40,10]],[[121000,40,10]],[[110000,40,10],[120000,40,10],[119000,40,10]],
+    [[100000,40,10],[120000,40,10]],[[119000,40,10],[120000,40,10]],Array.from({length:121},()=>null),[[120000,40,10,'private']]];
+  for(const path of paths){store.setItem(live.liveKey,JSON.stringify({receivedAt:200000,frame:mapped(),path}));
+    assert.ok(texts(live.liveView(store)).includes('Waiting for watch'));}
+  assert.equal(mapCalls.length,0);assert.equal(pinCalls.length,0);
+  store.setItem(live.liveKey,JSON.stringify({receivedAt:200000,frame:frame(),path:[]}));assert.ok(texts(live.liveView(store)).includes('Waiting for watch'));
+  store.setItem(live.liveKey,JSON.stringify({receivedAt:200000,frame:mapped(),path:[[110000,40,10],null,[120000,40,10]]}));
+  live.liveView(store);assert.deepEqual(mapCalls[0].path,[[110000,40,10],null,[120000,40,10]]);
+});
+
+test('map and pin editor render before optional metrics only while fresh and area failures stay local', t => {
+  const env=environment(t),store=storage(),service=side(store);send(service,mapped());failArea=true;
+  let labels=texts(live.liveView(store));assert.ok(labels.indexOf('Live map')<labels.indexOf('Pin editor'));
+  assert.ok(labels.indexOf('Pin editor')<labels.findIndex(s=>s.startsWith('Pitches ·')));
+  assert.equal(mapCalls[0].area,null);assert.equal(pinCalls[0].receivedAt,200000);
+  assert.deepEqual(mapCalls[0].path,[[120000,40,10]]);
+  env.clock.now+=6000;labels=texts(live.liveView(store));assert.equal(labels.includes('Live map'),false);assert.equal(labels.includes('Pin editor'),false);
+  assert.equal(mapCalls.length,1);assert.equal(pinCalls.length,1);
+  send(service,frame({at:130000}));live.liveView(store);assert.equal(mapCalls.length,1);
+});
+
+test('phone title and note entry survive a fresh map frame before Save even with unfinished invalid text', t => {
+  const env=environment(t),store=storage(),service=side(store);send(service,mapped());
+  for(const input of [draft(),draft({name:'W',note:'Typing'}),draft({name:' A title much longer than twenty four characters ',note:'line\nbreak'})]) {
+    savePin(store,input);const raw=store.getItem('crux.livePin');env.clock.now+=1000;
+    const at=service.liveAt+1000;assert.deepEqual(send(service,mapped(at)),{watching:true});assert.equal(store.getItem('crux.livePin'),raw);
+  }
+});
+
+test('pending pin retries only while fresh with GPS and capacity, then matching echo clears it', t => {
+  const env=environment(t),store=storage(),service=side(store);send(service,mapped());savePin(store,request());
+  const expected={...request(),note:'By the tree'};
+  assert.deepEqual(send(service,mapped(121000)),{watching:true,pin:expected});
+  assert.deepEqual(send(service,mapped(122000)),{watching:true,pin:expected});assert.ok(store.getItem('crux.livePin'));
+  const pin={lat:40,lon:10,id:120000,kind:'Water',name:'Water stop',note:'By the tree'};
+  assert.deepEqual(send(service,mapped(123000,{map:{...mapped(123000).map,pins:[pin]}})),{watching:true});assert.equal(store.getItem('crux.livePin'),undefined);
+  savePin(store,request({id:123000}));
+  assert.deepEqual(send(service,mapped(124000,{map:{fix:null,fixAt:null,start:null,pins:[]}})),{watching:true});assert.ok(store.getItem('crux.livePin'));
+  assert.deepEqual(send(service,mapped(125000,{map:{...mapped(125000).map,pins:Array.from({length:12},()=>({lat:40,lon:10}))}})),{watching:true});
+  env.clock.now+=1000;assert.deepEqual(send(service,mapped(129001)),{watching:true});assert.equal(JSON.parse(store.getItem('crux.livePin')).id,123000);
+  assert.equal('pin' in send(service,mapped(130000)),false); // expired requests stay visible, never retried
+});
+
+test('mismatched or malformed pending requests cannot control the watch or read private history', t => {
+  environment(t);const store=storage(),service=side(store);send(service,mapped());
+  const bad=[request({startedAt:99999}),request({name:''}),request({kind:'Other'}),request({lat:40,lon:10}),request({id:null}),request({id:999000})];
+  bad.forEach((input,i)=>{savePin(store,input);assert.deepEqual(send(service,mapped(121000+i*1000)),{watching:true});assert.equal(store.getItem('crux.livePin'),undefined);});
+  assert.equal(store.reads.includes('crux.history'),false);
+});
+
+test('all live teardown paths clear draft or pending input and map snapshots, including native destroy', async t => {
+  const env=environment(t);
+  for(const how of ['scalar','paused','finished','session','close','tab','destroy','expiry']) {
+    const store=storage(),service=side(store);send(service,mapped());savePin(store,how==='scalar'?draft():request());
+    if(how==='scalar')send(service,frame({mode:'Outdoor',at:121000}));
+    if(how==='paused'||how==='finished')send(service,frame({mode:'Outdoor',at:121000,phase:how,heartRate:null,altitude:null}));
+    if(how==='session')send(service,mapped(122000,{startedAt:121000}));
+    if(how==='close')send(service,{startedAt:100000,at:121000,closed:true});
+    if(how==='tab'){store.setItem('crux.view',JSON.stringify({tab:'Logbook'}));await service.onSettingsChange({key:'crux.view'});}
+    if(how==='destroy')service.onDestroy();
+    if(how==='expiry'){env.clock.now+=6000;env.fire(service.liveExpiry.id);}
+    assert.equal(store.getItem('crux.livePin'),undefined,how);
+    const raw=store.getItem(live.liveKey);
+    if(raw){const saved=JSON.parse(raw);assert.equal('path' in saved,how==='session');if(how==='session')assert.deepEqual(saved.path,[[122000,40,10]]);}
+    else assert.equal(service.liveSnapshot,null);
+    live.clearLive(service);
+  }
+});
+
+test('real imported Live map and pin UI preserve typing through transport and hide private data on expiry', t => {
+  const env=environment(t),store=storage(),service=side(store,undefined,realLive);
+  env.clock.now=120000;send(service,mapped());
+  const render=()=>realLive.liveView(store);
+  const press=label=>{const b=walk(render()).find(n=>n.type==='Button'&&n.props.label===label);assert.ok(b,label);b.props.onClick();};
+  let labels=texts(render());assert.ok(labels.includes('CURRENT GPS FIX'));assert.ok(labels.includes('Watch pins'));
+  press('Add pin');let inputs=walk(render()).filter(n=>n.type==='TextInput');assert.equal(inputs.length,2);
+  inputs[0].props.onChange('Water stop');inputs[1].props.onChange('Behind the tree');
+  env.clock.now=121000;send(service,mapped(121000));inputs=walk(render()).filter(n=>n.type==='TextInput');
+  assert.deepEqual(inputs.map(n=>n.props.value),['Water stop','Behind the tree']);
+  press('Save pin');assert.deepEqual(JSON.parse(store.getItem('crux.livePin')),{startedAt:100000,kind:'Pin',name:'Water stop',note:'Behind the tree',id:121000});
+  env.clock.now=122000;assert.deepEqual(send(service,mapped(122000)),{watching:true,pin:{startedAt:100000,id:121000,kind:'Pin',name:'Water stop',note:'Behind the tree'}});
+  env.clock.now=128000;labels=texts(render());assert.equal(labels.includes('CURRENT GPS FIX'),false);assert.equal(labels.includes('Watch pins'),false);
+  env.fire(service.liveExpiry.id);assert.equal(store.getItem('crux.livePin'),undefined);assert.equal(store.getItem(live.liveKey),undefined);
 });

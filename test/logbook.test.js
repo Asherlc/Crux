@@ -10,6 +10,8 @@ import * as areas from '../common/areas.js';
 import * as areaSettings from '../setting/areas.js';
 import * as training from '../common/training.js';
 import * as hangboard from '../common/hangboard.js';
+import * as liveMap from '../common/live-map.js';
+import * as outdoor from '../common/outdoor.js';
 
 function storage() {
   const values = new Map();
@@ -23,9 +25,15 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
     const source = readFileSync(new URL('../setting/attempt.js', import.meta.url), 'utf8').replace(/export /g, '');
     attemptView = new Function('View', 'Text', source + '\nreturn attemptView;')(node('View'), node('Text'));
   }
-  const liveSource = readFileSync(new URL('../setting/live.js', import.meta.url), 'utf8').replace(/export /g, '');
-  const liveView = new Function('View', 'Text', 'Button', liveSource + '\nreturn liveView;')(node('View'), node('Text'), node('Button'));
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, trackView, attemptView, liveView, ...extensions,
+  const native = { View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
+  const load = (file, dependencies, name) => {
+    const source = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace(/export /g, '');
+    return new Function(...Object.keys(dependencies), source + `\nreturn ${name};`)(...Object.values(dependencies));
+  };
+  const livePinView = load('../setting/pins.js', { ...native, ...liveMap, ...outdoor }, 'livePinView');
+  const liveTrackView = load('../setting/track.js', { ...native, ...outdoor }, 'liveTrackView');
+  const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, trackView, attemptView, liveView, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -125,6 +133,23 @@ test('detail renders supplied track when available and keeps session notes out o
   const json = ui.render().find(node => node.props.label === 'Session JSON').props.value;
   assert.equal(json.includes('Meet at the ledge'), false);
   assert.ok(!page(store).render().some(node => node.children.includes('Native track view')));
+});
+
+test('saved pins retain watch slot numbers, legacy coordinates and valid name, kind and note', () => {
+  const store = storage();
+  const climb = session.createSession('Outdoor', 1000, { system: 'YDS' });
+  session.finishSession(climb, 5000);
+  climb.gps = { pins: [null, { lat: 45, lon: -120 },
+    { lat: 46, lon: -121, id: 2000, kind: 'Water', name: 'Spring', note: 'Filter water' },
+    { lat: 47, lon: -122, id: 3000, kind: 'Unknown', name: 'Bad metadata', note: 'Ignore this' }] };
+  companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const labels = page(store).render().filter(node => node.type === 'Text').flatMap(node => node.children);
+  assert.ok(labels.includes('Pin 2: 45.00000, -120.00000'));
+  assert.ok(labels.includes('Pin 3: 46.00000, -121.00000 · Spring · Water'));
+  assert.ok(labels.includes('Filter water'));
+  assert.ok(labels.includes('Pin 4: 47.00000, -122.00000'));
+  assert.ok(!labels.includes('Ignore this'));
 });
 
 test('Trends applies inclusive local range only after validation and clears it', () => {

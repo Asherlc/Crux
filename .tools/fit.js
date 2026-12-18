@@ -2,6 +2,7 @@ import { Encoder, Profile } from "@garmin/fitsdk";
 import { toByteArray } from "base64-js";
 import { memoPayload } from "../common/companion.js";
 import { hangIntervals } from "../common/hangboard.js";
+import { validFix } from "../common/outdoor.js";
 
 const EPOCH = 631065600000;
 const MAX_DURATION = 4294967;
@@ -178,9 +179,43 @@ export function encodeSession(session) {
 }
 
 
-function xml(text) {
+function xmlText(text) {
   return String(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "")
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+    .replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, value => value.length === 2 ? value : "");
+}
+
+function xml(text) {
+  return xmlText(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+
+function pinText(value, max) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return text.length > 0 && text.length <= max && !/[\x00-\x1f\x7f]/.test(text) && xmlText(text) === text ? text : null;
+}
+
+// Valid coordinates are bounded by 180. Only tiny magnitudes stringify with
+// an exponent, which GPX decimal attributes do not accept.
+function gpxCoordinate(value) {
+  const parts = String(value).split("e-");
+  if (parts.length === 1) return parts[0];
+  return (value < 0 ? "-" : "") + "0." + "0".repeat(Number(parts[1]) - 1) + parts[0].replace("-", "").replace(".", "");
+}
+
+function gpxWaypoints(gps) {
+  if (!gps || typeof gps !== "object" || Array.isArray(gps)) return "";
+  const points = [];
+  const add = (point, fallback, named) => {
+    if (!point || typeof point !== "object" || Array.isArray(point) || !validFix(point)) return;
+    const name = named ? pinText(point.name, 24) : null;
+    const note = name ? pinText(point.note, 100) : null;
+    const kind = name && ["Pin", "Water", "Camp", "Crag", "Hazard", "View"].includes(point.kind) ? point.kind : null;
+    points.push('<wpt lat="' + gpxCoordinate(point.lat) + '" lon="' + gpxCoordinate(point.lon === 180 ? -180 : point.lon) + '"><name>' + xml(name || fallback) + "</name>" +
+      (note ? "<desc>" + xml(note) + "</desc>" : "") + (kind ? "<type>" + xml(kind) + "</type>" : "") + "</wpt>");
+  };
+  add(gps.start, "Trailhead", false);
+  if (Array.isArray(gps.pins)) gps.pins.slice(0, 12).forEach((point, index) => add(point, "Pin " + (index + 1), true));
+  return points.join("");
 }
 
 // GPX contains only observed positions. No interpolation across loss or pauses.
@@ -196,7 +231,7 @@ export function encodeGPX(session) {
     const at = startedAt + t[0] * 1000;
     if (t[3] === null || pauses.some(p => at >= p[0] && at < p[1])) { flush(); previous = null; return; }
     if (previous !== null && (at - previous > gap || pauses.some(p => p[0] >= previous && p[0] < at))) flush();
-    let point = '<trkpt lat="' + t[3] + '" lon="' + (t[4] === 180 ? -180 : t[4]) + '">';
+    let point = '<trkpt lat="' + gpxCoordinate(t[3]) + '" lon="' + gpxCoordinate(t[4] === 180 ? -180 : t[4]) + '">';
     if (t[2] !== null) point += "<ele>" + t[2] + "</ele>";
     point += "<time>" + new Date(at).toISOString() + "</time>";
     if (t[1] !== null) point += "<extensions><gpxtpx:TrackPointExtension><gpxtpx:hr>" + Math.round(t[1]) + "</gpxtpx:hr></gpxtpx:TrackPointExtension></extensions>";
@@ -204,9 +239,10 @@ export function encodeGPX(session) {
     previous = at;
   });
   flush();
-  check(segments.length > 0, "No recorded GPS positions available for GPX");
+  const waypoints = gpxWaypoints(session.gps);
+  check(segments.length > 0 || waypoints.length > 0, "No recorded GPS positions available for GPX");
   const name = typeof session.name === "string" ? session.name.slice(0, 200) : "Crux climbing session";
-  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Crux" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1"><trk><name>' + xml(name) + "</name>" + segments.join("") + "</trk></gpx>";
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Crux" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">' + waypoints + (segments.length ? "<trk><name>" + xml(name) + "</name>" + segments.join("") + "</trk>" : "") + "</gpx>";
 }
 
 

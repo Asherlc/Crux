@@ -6,6 +6,7 @@ import { trackView } from './track.js';
 import { attemptView } from './attempt.js';
 import { activityView } from './activity.js';
 import { liveView } from './live.js';
+import { validatePinDetails } from '../common/live-map.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
@@ -619,7 +620,12 @@ AppSettingsPage({
             text('Not a climb hides an entry from phone totals and exported attempts. The raw trace, watch data and route notes are kept. Restore it below to retain its prior phone edits.'),
             ...(['Outdoor', 'Boulder'].includes(session.mode) ? [
               ...(coordinates(session.gps?.start) ? [text(`Trailhead: ${coordinates(session.gps.start)}`)] : []),
-              ...(session.gps?.pins || []).filter(point => coordinates(point)).map((point, index) => text(`Pin ${index + 1}: ${coordinates(point)}`)),
+              ...(Array.isArray(session.gps?.pins) ? session.gps.pins : []).slice(0, 12).flatMap((point, index) => {
+                if (!coordinates(point)) return [];
+                let details;
+                try { details = validatePinDetails({ kind: point.kind, name: point.name, note: point.note ?? '' }); } catch (_) {}
+                return [text(`Pin ${index + 1}: ${coordinates(point)}${details ? ` · ${details.name} · ${details.kind}` : ''}`), ...(details?.note ? [text(details.note)] : [])];
+              }),
               ...(session.mode === 'Outdoor' ? [text('Naming a route with GPS makes it available for nearby matching on the watch.')] : []),
             ] : []),
             heading(session.mode === 'Outdoor' ? 'Pitch entries · in order' : 'Attempts · in order'),

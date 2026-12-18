@@ -1,6 +1,9 @@
 import { getTotals } from './session.js';
 import { planProgress } from './watch.js';
 import { hangProgress } from './hangboard.js';
+import { addPin, freshFix } from './watch-gps.js';
+import { validFix } from './outdoor.js';
+import { validateLiveMap, validatePinRequest, validatePinDetails } from './live-map.js';
 
 function number(value) { return Number.isFinite(value) ? value : null; }
 function text(value) { return typeof value === 'string' && value ? value.slice(0, 24) : null; }
@@ -30,7 +33,7 @@ function frameFor(page, now) {
   const reps = target ? number(target.reps) : null;
   const stage = !progress ? null : hang ? text(progress.stage) : progress.complete ? 'Complete' :
     progress.awaiting ? 'Awaiting' : phase === 'climb' ? 'Climb' : progress.remaining !== null ? 'Rest' : 'Ready';
-  return {
+  const frame = {
     startedAt: number(s.startedAt), at: now, mode: text(s.mode), phase: text(s.phase),
     elapsedMs: number(hang && progress ? progress.elapsedMs : totals ? totals.totalDuration : at - s.startedAt - (s.pausedMs || 0)),
     phaseMs: number(Math.max(0, at - s.phaseStartedAt)),
@@ -52,6 +55,63 @@ function frameFor(page, now) {
     rep: !progress ? null : hang ? number(progress.rep) : reps === null ? null : Math.min(reps, (progress.repDone || 0) + 1),
     reps, done: progress ? number(progress.done) : null, goal: progress ? number(progress.goal) : null
   };
+  if (page.liveMap === true && mapEligible(page)) {
+    try { frame.map = mapFor(page, now); }
+    catch (_) { frame.map = { fix: null, fixAt: null, start: null, pins: [] }; }
+  }
+  return frame;
+}
+function mapEligible(page) {
+  const s = page.session;
+  return page.livePhone === true && page.gpsEnabled === true && foreground(page) && s &&
+    ['Outdoor', 'Boulder'].includes(s.mode) && !['paused', 'finished'].includes(s.phase) &&
+    s.finishedAt == null && !Number.isFinite(s.backgroundAt);
+}
+function mapFor(page, now) {
+  const s = page.session;
+  let point = null;
+  try { point = page.liveFix(); } catch (_) {}
+  const fix = freshFix(point, page.fixAt, now) ? { lat: point.lat, lon: point.lon } : null;
+  const gps = s.gps || {};
+  const pins = (Array.isArray(gps.pins) ? gps.pins : []).filter(validFix).slice(0, 12).map(pin => {
+    const copy = { lat: pin.lat, lon: pin.lon };
+    if (Number.isSafeInteger(pin.id) && pin.id >= s.startedAt && pin.id <= now) {
+      try { Object.assign(copy, { id: pin.id }, validatePinDetails({ kind: pin.kind, name: pin.name, note: pin.note })); } catch (_) {}
+    }
+    return copy;
+  });
+  return validateLiveMap({ fix, fixAt: fix ? page.fixAt : null,
+    start: validFix(gps.start) ? { lat: gps.start.lat, lon: gps.start.lon } : null, pins }, s.startedAt, now);
+}
+function acceptPin(page, token, frame, request) {
+  const now = Date.now();
+  if (!request || page.liveMap !== true || !mapEligible(page) || page.session.pausedMs !== token.pausedMs ||
+      !frame.map || now < frame.at || !freshFix(frame.map.fix, frame.map.fixAt, now)) return;
+  let point = null;
+  try { point = page.liveFix(); } catch (_) {}
+  if (!freshFix(point, page.fixAt, now)) return;
+  let pin;
+  try { pin = validatePinRequest(request, frame.startedAt, frame.at); } catch (_) { return; }
+  if (now < pin.id || now - pin.id > 6000) return;
+  const s = page.session;
+  const previousGps = s.gps;
+  const previousStart = previousGps && previousGps.start;
+  const hadPins = previousGps && Array.isArray(previousGps.pins);
+  const pins = hadPins ? previousGps.pins : [];
+  if (pins.some(value => Number.isFinite(value.id) && value.id >= pin.id)) return;
+  if (!addPin(s, frame.map.fix)) { page.phoneStatus = '12 pins saved'; return; }
+  const saved = s.gps.pins[s.gps.pins.length - 1];
+  Object.assign(saved, { id: pin.id, kind: pin.kind, name: pin.name, note: pin.note });
+  try { page.persist(); page.phoneStatus = 'Phone pin saved'; }
+  catch (_) {
+    s.gps.pins.pop();
+    if (!previousGps) delete s.gps;
+    else {
+      if (!previousStart) delete s.gps.start;
+      if (!hadPins) delete s.gps.pins;
+    }
+    page.phoneStatus = 'Pin save failed';
+  }
 }
 function stateFor(page) {
   if (!page.phoneLiveState) page.phoneLiveState = { generation: 0, nextAt: 0, request: null, session: null, sentId: null, closing: null };
@@ -64,14 +124,18 @@ function drainClose(page, state) {
   return send(page, state, frame, true);
 }
 async function send(page, state, frame, closing = false) {
-  const token = { generation: state.generation, session: state.session };
+  const token = { generation: state.generation, session: state.session,
+    pausedMs: state.session && state.session.pausedMs };
   state.request = token;
-  const current = () => !closing && state.generation === token.generation && page.livePhone === true &&
-    page.session === token.session && foreground(page);
+  const current = () => !closing && state.request === token && state.generation === token.generation && page.livePhone === true &&
+    page.session === token.session && page.session.startedAt === frame.startedAt && foreground(page);
   try {
     const reply = await page.request({ method: 'climbLive', frame }, { timeout: 3000 });
     if (!current()) return;
-    if (reply && reply.watching === true) page.phoneStatus = 'Phone live';
+    if (reply && reply.watching === true) {
+      page.phoneStatus = 'Phone live';
+      acceptPin(page, token, frame, reply.pin);
+    }
     else {
       page.phoneStatus = 'Open Live on phone';
       state.nextAt = Math.max(Date.now(), frame.at) + 3000;
@@ -88,6 +152,21 @@ async function send(page, state, frame, closing = false) {
 }
 
 export const liveViews = {
+  toggleLiveMap() {
+    if (this.liveMap === true) {
+      const keepPhone = this.livePhone === true;
+      this.closePhone();
+      this.livePhone = keepPhone;
+      if (keepPhone) {
+        stateFor(this).session = this.session;
+        this.phoneStatus = 'Live map off';
+      }
+    } else {
+      this.liveMap = Boolean(mapEligible(this));
+      if (!this.liveMap) this.phoneStatus = 'Enable GPS + Live phone';
+    }
+    this.render();
+  },
   togglePhone() {
     if (this.livePhone) this.closePhone();
     else {
@@ -100,6 +179,7 @@ export const liveViews = {
     this.render();
   },
   closePhone() {
+    this.liveMap = false;
     this.livePhone = false;
     this.phoneStatus = 'Phone live off';
     const state = this.phoneLiveState;
@@ -113,12 +193,19 @@ export const liveViews = {
     return drainClose(this, state);
   },
   updatePhone(now) {
-    if (this.livePhone !== true) return;
+    if (this.livePhone !== true) {
+      if (this.liveMap) return this.closePhone();
+      return;
+    }
     const state = stateFor(this);
     const s = this.session;
     if (!s || !foreground(this) || s.phase === 'finished' || s.finishedAt != null ||
         Number.isFinite(s.backgroundAt) || (state.session && state.session !== s)) {
       return this.closePhone();
+    }
+    if (this.liveMap === true && !mapEligible(this)) {
+      this.toggleLiveMap();
+      return;
     }
     if (!Number.isFinite(now) || !Number.isFinite(s.startedAt) || now < s.startedAt ||
         state.request || state.closing || now < state.nextAt) return;

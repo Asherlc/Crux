@@ -45,6 +45,10 @@ function ascentText(totals, count) {
 }
 const preferenceKeys = ['auto', 'autoPitchFinish', 'leadFalls', 'gpsEnabled', 'startPhase', 'autoLock', 'backClimb', 'backOther', 'pressureAlert'];
 function title(value) { return value.replace(/(^|[- ])\w/g, letter => letter.toUpperCase()); }
+function pinName(pin, limit = 12) {
+  const name = pin && typeof pin.name === 'string' ? pin.name.trim() : '';
+  return name.length > limit ? name.slice(0, limit) + '…' : name;
+}
 
 export function climbPage(workout = null) {
 return BasePage({
@@ -72,6 +76,7 @@ return BasePage({
     this.dynamic = {};
     this.session = loadCurrent();
     this.livePhone = false;
+    this.liveMap = false;
     if (!this.session || this.session.mode !== 'Hangboard') this.loadActivityProfile(this.session ? this.session.mode : 'Indoor');
     else this.activityProfile = null;
     this.dataTextProperty = ui.prop.TEXT;
@@ -151,18 +156,31 @@ return BasePage({
   },
   phoneView() {
     const preHang = !this.session && this.setup && this.setup.mode === 'Hangboard';
-    this.text('LIVE PHONE', 72, 27, C.cyan);
-    this.button(`Live phone: ${(preHang ? this.hangPhone : this.livePhone) ? 'On' : 'Off'}`, 149, () => {
+    const map = this.canLiveMap();
+    this.phoneMapShown = map;
+    this.text('LIVE PHONE', map ? 42 : 72, 27, C.cyan);
+    this.button(`Live phone: ${(preHang ? this.hangPhone : this.livePhone) ? 'On' : 'Off'}`, map ? 91 : 149, () => {
       if (preHang) { this.hangPhone = !this.hangPhone; this.render(); }
       else this.togglePhone();
     }, true);
-    this.text('Open Zepp settings · Live tab', 220, 19, C.muted);
-    this.text('', 257, 18, C.muted, 'phoneStatus');
-    this.button('Back', 331, () => this.back(), false, 140, 200);
+    if (map) {
+      this.button(`Live map: ${this.liveMap ? 'On' : 'Off'}`, 153, () => { if (this.canLiveMap()) this.toggleLiveMap(); });
+      this.text('Share current GPS, trailhead & pins', 216, 17, C.muted);
+      this.text('Phone can save pins', 249, 18, C.muted);
+    }
+    this.text('Open Zepp settings · Live tab', map ? 284 : 220, map ? 17 : 19, C.muted);
+    this.text('', map ? 319 : 257, map ? 16 : 18, C.muted, 'phoneStatus');
+    this.button('Back', map ? 365 : 331, () => this.back(), false, 140, 200);
     this.updatePhoneView();
+  },
+  canLiveMap() {
+    const s = this.session;
+    return Boolean(this.alive && this.foreground() && s && ['Outdoor', 'Boulder'].includes(s.mode) &&
+      !['paused', 'finished'].includes(s.phase) && this.gpsEnabled && this.livePhone);
   },
   updatePhoneView() {
     if (!this.foreground() || this.view !== 'phone' || !this.dynamic.phoneStatus) return;
+    if (this.phoneMapShown !== this.canLiveMap()) { this.render(); return; }
     const message = this.session ? this.phoneStatus || '' : this.hangPhone ? 'Connects after Begin session' : 'Optional · no session sent';
     this.dynamic.phoneStatus.setProperty(ui.prop.TEXT, message.slice(0, 28));
   },
@@ -1459,6 +1477,7 @@ return BasePage({
     }
   },
   stopGps() {
+    this.liveMap = false;
     this.wallState = {};
     this.gpsToken = null;
     this.position = null;
@@ -1507,7 +1526,7 @@ return BasePage({
     this.text(this.session.mode === 'Boulder' ? 'BOULDER GPS' : 'OUTDOOR GPS', 47, 24, C.cyan);
     this.text('', 91, 20, C.muted, 'gpsStatus');
     this.text('', 125, 24, C.white, 'gpsRange');
-    this.text('Straight line · not a trail route', 163, 17, C.muted);
+    this.text('', 163, 16, C.muted, 'gpsPinName');
     this.button(this.gpsEnabled ? 'GPS: On' : 'Enable GPS', 201, () => {
       this.gpsEnabled = !this.gpsEnabled;
       this.session.gpsEnabled = this.gpsEnabled;
@@ -1545,6 +1564,9 @@ return BasePage({
     const value = range ? `${label} · ${Math.round(range.metres)} m · ${Math.round(range.bearing) % 360}°` : `${label} · ${target ? 'No live fix' : 'Not set'}`;
     if (this.dynamic.gpsStatus) this.dynamic.gpsStatus.setProperty(ui.prop.TEXT, this.gpsStatus);
     if (this.dynamic.gpsRange) this.dynamic.gpsRange.setProperty(ui.prop.TEXT, value);
+    const name = this.targetPin >= 0 ? pinName(target, 10) : '';
+    if (this.dynamic.gpsPinName) this.dynamic.gpsPinName.setProperty(ui.prop.TEXT,
+      name ? `${name} · straight line` : 'Straight line · not a trail route');
   },
   nearbyView() {
     this.text('NEARBY SAVED ROUTES', 48, 22, C.cyan);
@@ -1701,7 +1723,8 @@ return BasePage({
       this.endNote(); this.notePin = ((this.notePin || 0) + 1) % (pins + 1); this.noteMessage = ''; this.render();
     });
     else this.text(label, 103, 24);
-    this.text('Local audio · up to 20 seconds', 158, 18, C.muted);
+    const pin = this.notePin && this.noteSession.gps.pins[this.notePin - 1];
+    this.text(pinName(pin) || 'Local audio · up to 20 seconds', 158, 18, C.muted);
     this.text((this.noteMessage || (exists ? 'Memo saved on watch' : 'No memo saved')).slice(0, 31), 191, 18);
     if (this.noteBusy) this.button('Stop', 226, () => { this.endNote(); this.render(); }, true);
     else if (exists) {

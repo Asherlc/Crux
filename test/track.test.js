@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { validFix, rangeTo } from '../common/outdoor.js';
 
 const source = readFileSync(new URL('../setting/track.js', import.meta.url), 'utf8');
-const { trackModel, trackView } = new Function('View', 'Text', 'validFix', 'rangeTo',
-  source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {trackModel, trackView};')(
+const { trackModel, trackView, liveTrackView } = new Function('View', 'Text', 'validFix', 'rangeTo',
+  source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {trackModel, trackView, liveTrackView};')(
   (props, children) => ({type:'View',props,children}), (props, children) => ({type:'Text',props,children}), validFix, rangeTo);
 const base = {mode:'Outdoor',startedAt:1000,finishedAt:31000,traceInterval:10,
   trace:[[0,null,100,40,10],[10,null,120,40,10.0001],[20,null,110,40.0001,10.0001],[30,null,130,40.0001,10.0002]],
@@ -101,4 +101,85 @@ test('missing scheduled rows stay gaps while recorded compaction intervals remai
   assert.equal(trackModel(s).mapSegments.length,0);assert.equal(trackModel(s).profileSegments.length,0);
   s.traceInterval=10;
   assert.equal(trackModel(s).mapSegments.length,1);assert.equal(trackModel(s).profileSegments.length,1);
+});
+
+test('live map is offline, shows isolated samples, trailhead, numbered pins and fresh fix', () => {
+  const frame={at:30000,map:{fix:{lat:40,lon:10.0004},fixAt:28000,start:{lat:40,lon:10},pins:[{lat:40.0002,lon:10.0002}]}};
+  const tree=liveTrackView(frame,[[0,40,10],null,[10000,40.0002,10.0002],null,[20000,40.0003,10.0003]],null);
+  const labels=texts(tree), map=panels(tree)[0];
+  assert.ok(labels.includes('CURRENT GPS FIX'));assert.ok(labels.includes('40.00000, 10.00040'));
+  assert.ok(labels.includes('T'));assert.ok(labels.includes('1'));
+  assert.ok(labels.some(value=>value.includes('gaps left open')));
+  assert.equal(nodes(map).filter(node=>node.props.style.borderRadius==='50%').length,4);
+  assert.doesNotMatch(JSON.stringify(tree),/https?:|data:|svg|canvas/i);
+  assert.equal(liveTrackView(frame,[],null).type,'View');
+  assert.equal(liveTrackView({at:30000},[],null),null);
+});
+
+test('live projection wraps the dateline and stale fixes are unavailable', () => {
+  const frame={at:10000,map:{fix:{lat:0,lon:-179.999},fixAt:0,start:{lat:0,lon:179.999},pins:[]}};
+  const tree=liveTrackView(frame,[[0,0,179.999],[5000,0,-179.999]],null);
+  assert.ok(texts(tree).includes('CURRENT GPS FIX'));
+  const markers=nodes(panels(tree)[0]).filter(node=>node.type==='Text'&&node.children.join('')==='T');
+  assert.equal(markers.length,1);
+  const fix=nodes(panels(tree)[0]).find(node=>node.props.style.border==='1px solid #ffffff');
+  assert.ok(fix);
+  markers.push(fix);
+  for(const marker of markers) {
+    assert.ok(parseFloat(marker.props.style.left)>=8);
+    assert.ok(parseFloat(marker.props.style.left)<=92.001);
+  }
+  const stale=liveTrackView({at:20000,map:{fix:{lat:40,lon:10},fixAt:0}},[],null);
+  assert.ok(texts(stale).includes('GPS UNAVAILABLE'));
+});
+
+test('live area references are local, numbered and described as phone references', () => {
+  const frame={at:10000,map:{fix:{lat:40,lon:10},fixAt:9000,start:null,pins:[]}};
+  const nearby={name:'Selected crag',routes:[{name:'Warmup',point:{lat:40.0001,lon:10.0001}}],approach:[[10,40],[10.0002,40.0002]]};
+  const tree=liveTrackView(frame,[[5000,40,10]],nearby),labels=texts(tree);
+  assert.ok(labels.some(value=>value.includes('Phone reference · Selected crag')));
+  assert.ok(labels.some(value=>value.includes('R1 Warmup')));
+  assert.ok(labels.some(value=>value.includes('Approach line is a phone reference only')));
+  const baseMarker=nodes(panels(liveTrackView(frame,[],null))[0]).find(node=>node.props.style.border==='1px solid #ffffff');
+  const far=liveTrackView(frame,[],{name:'Selected crag',routes:[{name:'Far route',point:{lat:41,lon:10}}],approach:[[10,41],[10.0001,41]]});
+  const farMarker=nodes(panels(far)[0]).find(node=>node.props.style.border==='1px solid #ffffff');
+  assert.deepEqual(farMarker.props.style,baseMarker.props.style);
+  assert.ok(texts(far).some(value=>value.includes('outside approximately 2 km')));
+  assert.ok(!texts(far).some(value=>value.includes('Far route')));
+});
+
+test('coincident fix, saved pin and trailhead remain separately readable', () => {
+  const point={lat:40,lon:10};
+  const frame={at:10000,map:{fix:point,fixAt:9500,start:point,pins:[point]}};
+  const map=panels(liveTrackView(frame,[],null))[0];
+  const fix=nodes(map).find(node=>node.props.style.border==='1px solid #ffffff');
+  const labels=nodes(map).filter(node=>node.type==='Text'&&['1','T'].includes(node.children.join('')));
+  assert.ok(fix);
+  assert.equal(labels.length,2);
+  assert.notEqual(labels[0].props.style.left,labels[1].props.style.left);
+  assert.ok(labels.every(node=>parseFloat(node.props.style.left)>=8&&parseFloat(node.props.style.left)<=92));
+  assert.ok(labels.every(node=>parseFloat(node.props.style.top)>=8&&parseFloat(node.props.style.top)<=92));
+  assert.equal(fix.props.style.transform,'translate(-50%, -50%)');
+});
+
+test('coincident pin at the east edge can move beyond the projected point', () => {
+  const fix={lat:40,lon:10.001};
+  const frame={at:10000,map:{fix,fixAt:9500,start:null,pins:[fix]}};
+  const map=panels(liveTrackView(frame,[[0,40,10],[5000,40,10.001]],null))[0];
+  const dot=nodes(map).find(node=>node.props.style.border==='1px solid #ffffff');
+  const pin=nodes(map).find(node=>node.type==='Text'&&node.children.join('')==='1');
+  assert.ok(parseFloat(dot.props.style.left)>=91);
+  assert.ok(parseFloat(pin.props.style.left)>parseFloat(dot.props.style.left));
+  assert.ok(parseFloat(pin.props.style.left)<=96.5);
+});
+
+test('live overlay and native node count stay bounded for long inputs', () => {
+  const frame={at:100000,map:{fix:{lat:40,lon:10.001},fixAt:99900,start:{lat:40,lon:10},pins:Array.from({length:20},(_,i)=>({lat:40+i/100000,lon:10}))}};
+  const path=Array.from({length:180},(_,i)=>[i*5000,40,10+i/100000]);
+  const area={routes:Array.from({length:30},(_,i)=>({name:`R${i}`,point:i<15?{lat:40,lon:10+i/100000}:{lat:41,lon:10+i/100000}})),approach:Array.from({length:240},(_,i)=>[10+i/100000,40])};
+  const tree=liveTrackView(frame,path,area);
+  assert.ok(nodes(tree).length<300,nodes(tree).length);
+  assert.ok(texts(tree).some(value=>value.includes('last sampled positions')));
+  assert.ok(texts(tree).some(value=>value.includes('Showing 8 of')));
+  assert.ok(texts(tree).some(value=>value.includes('omitted outside approximately 2 km')));
 });

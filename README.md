@@ -1,4 +1,4 @@
-# Crux 0.7.0
+# Crux 0.8.0
 
 Crux is a Zepp OS climbing logbook with watch recording and phone review in its Zepp settings. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
 
@@ -28,7 +28,7 @@ rtk proxy npm run preview:workout -- --target "Amazfit T-Rex 3"
 
 It requires **API 3.6+ and compatible firmware offering Workout Extensions**. Install each app separately. On a real watch, add/open the extension inside a supported native climbing Workout. Start the native workout and the Crux session separately. Save/finish Crux and stop/save the native workout separately too. Their clocks and records are independent.
 
-Update the watch app and its Zepp phone settings/side component together for 0.7.0. Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard exports. Existing climbing sessions, annotations and plans retain their meaning. New Hangboard and Live features require matching components. Keep exports before replacing or clearing app data.
+Update the watch app and its Zepp phone settings/side component together for 0.8.0. Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard exports. Existing climbing sessions, annotations and plans retain their meaning. Hangboard, Live maps and named pins require matching components. Keep exports before replacing or clearing app data.
 
 The extension collects Crux samples and reads available native workout fields only while focused. Leaving its page stops Crux collection. Returning starts a new measurement interval. Normal Crux and Crux Workout have independent watch and phone-settings storage, including history, workouts and areas. Configure the app you actually use. Neither can retroactively write a Crux session into native Zepp activity history. See the [official Workout Extension guide](https://docs.zepp.com/docs/guides/workout-extension/quick-start/) for compatibility and focus restrictions.
 
@@ -65,7 +65,13 @@ Open the chosen app’s Zepp settings and keep the **Live** tab visible. On watc
 
 Live shows the exercise name, stage countdown and available HR. Press **Customize fields** to open **Optional fields** and add, remove or reorder up to ten metrics. Selections are saved per mode. **More fields** reveals additional choices. Paused sessions show a frozen timer and unavailable live sensor readings. Without fresh updates, displayed values expire after six seconds. Reconnect and keep Live open to receive new values.
 
-Live sends only scalar session metrics, including the exercise name. It carries no coordinates or traces and uses no cloud service. Normal saved-session sync is separate and can include GPS if it was recorded. It does not remotely control recording. [COROS Extender](https://support.coros.com/hc/en-us/articles/25514153681940-Extender) defines the phone-display comparison scope. Crux Live has no Extender map, photo or voice-pin interface.
+Live remains metrics-only by default. Separately enable **Live map** on the watch to share locations during active Outdoor or Boulder sessions with GPS already enabled and **Live phone** On. Enabling Live map never enables GPS. Sharing stops on pause, finish or foreground loss. Scalar-only updates, expiry, closing Live or leaving its tab clear the phone map, temporary trail and pin input. Normal saved-session sync is separate and can include recorded GPS regardless of the Live map choice. There is no cloud service or remote control of recording.
+
+The local map shows the accepted watch fix, saved start and up to twelve pins. Sensor fixes must be no more than fifteen seconds old. Missing fixes break the trail and disable pin saving. The phone keeps up to 120 sampled positions in its current snapshot, at most one every five seconds, with gaps left unconnected. This temporary path is not the full watch recording. A selected Areas map provides local reference geometry and may differ from the area loaded on the watch. There is no online basemap or photo provider, live route download or turn-by-turn navigation. No additional network service is used.
+
+With a fresh displayed position, tap **Add pin**, choose a type, enter a name of 1–24 characters and an optional note up to 100 characters, then **Save pin**. Types are Pin, Water, Camp, Crag, Hazard and View. The request goes to the watch with the next update and saves the location from the next eligible watch update. The saved location may differ from the position displayed when you tapped. The tap-time frame timestamp identifies the request. Requests expire after six seconds. Wait for the pin to appear in a later map update as acknowledgement. The watch recognises retries by that identifier. A pending request still needs watch acknowledgement. Sharing teardown removes draft and pending requests. Saved pins remain part of the watch session and reach the logbook on normal session sync.
+
+[COROS Extender](https://support.coros.com/hc/en-us/articles/25514153681940-Extender) defines the phone-display comparison scope. Crux uses a local diagram, optional watch locations and acknowledged pin requests. Photos, voice pins and provider basemaps are outside this workflow.
 
 ## Watch display, alerts and shortcuts
 
@@ -119,6 +125,8 @@ During active Outdoor pitches, Crux suppresses isolated large horizontal GPS jum
 
 Build the FIT tool after the watch build. In phone session detail, copy Session JSON from Export FIT into **Crux-FIT.html**. Create FIT with climb/recovery laps, timestamps, pauses, HR, position, altitude and recorded calorie delta where measured, or GPX from observed GPS. GPX splits at pauses and missing/long gaps. Conversion is local. Nothing is uploaded. Notes and audio are separate from FIT metadata.
 
+GPX includes the saved trailhead and watch pins as waypoints, carrying pin names, kinds and notes when recorded. Sessions with saved locations can export waypoints alone, including when no track was recorded. Pending phone requests remain outside the export.
+
 Hangboard FIT uses strength-training classification with timed hang and recovery laps derived from the plan, recorded pauses and actual finish time. Early finishes clip the timeline, including partial holds. Available measured HR stays attached to its timestamps. No climbing grades, sends or ascent are invented. These laps describe timed intervals, not sensor-confirmed hangs. Older climbing exports keep their existing behavior.
 
 With supported audio hardware, Outdoor offers one session memo and up to one per saved pin, limited to 20 seconds each. Delete before re-recording. Audio stays on watch unless explicitly sent. Sending replaces **one separate phone export slot** holding up to **128 KiB of original audio**. The slot survives session eviction until manually cleared or replaced. In phone Logbook, copy Voice memo JSON into Crux-FIT.html, prepare the memo and download the original `.opus` file. Playback depends on firmware codec/browser support.
@@ -127,10 +135,12 @@ Watch retention is 12 saved sessions plus the current one. Phone retention is 10
 
 Storage failure, app removal or clearing data can lose records. There is no cloud backup. Review sensor estimates and keep exported files private. Optional hardware, native workout fields and firmware behavior vary by device. Real-watch validation remains necessary for route matching, workout controls and sensor behavior. COROS proprietary training algorithms are unavailable.
 
-## Paired-watch checks for 0.7
+## Paired-watch checks for 0.8
 
 Verify a short Hangboard template and a downloaded plan with sets and rounds. Check Ready, Hang, Rest, the upcoming target, pause/resume, early finish and completion. Interrupt and recover mid-hold, then compare saved timed holds and hang time with the observed timer. Export FIT and inspect hang/recovery laps, pauses, partial final holds and measured HR. Confirm old climbing sessions still open and export normally.
 
 Test Sound Off and On with vibration, system mute and unavailable speaker playback. Confirm system volume stays unchanged and cues stop on pause or leaving the app. Check Live with no optional fields and with ten reordered fields, pause/resume, phone disconnect, leaving the Live tab and the six-second expiry. Verify separate app/extension storage and foreground restrictions.
+
+Check Live with maps Off first, then independently enable GPS, Live phone and Live map in Outdoor and Boulder. Verify coordinates stay absent with either Live opt-in Off and in Indoor or Hangboard. Test stale/missing fixes, pause, foreground loss, scalar-only updates, tab exit and six-second expiry. Compare local path gaps and the selected-area reference with actual watch recording. Save named pins, wait for acknowledgement, retry without duplicates, fill the twelve-pin limit and test a delayed request. Interrupt pin confirmation through disconnection or tab exit and verify whether the watch saved it before retrying. Finish, sync and verify GPX trailhead/pin waypoints, waypoint-only export and the original track. Confirm old sessions and metrics-only Live still work after updating both components.
 
 Compare accepted GPS traces on an approach, a steep wall and a traverse. Review isolated spikes, prolonged bad reception and reacquisition, then check matching, pins and distance. Retest Signals and missing HR/altitude, manual and automatic recording, phone ascent corrections, exclusion/Restore and resync. Review false or missed falls against actual events. These checks require a paired watch and do not establish sensor or safety accuracy.

@@ -6,6 +6,20 @@ const phaseColor = phase => PHASES[phase] || NEUTRAL;
 const wrap = degrees => ((degrees + 540) % 360) - 180;
 const minutes = seconds => `${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s`;
 
+function localProjector(locations) {
+  const origin = locations[0];
+  if (!origin) return null;
+  const local = point => [wrap(point.lon - origin.lon) * Math.cos(origin.lat * Math.PI / 180), point.lat - origin.lat];
+  const coords = locations.map(local);
+  const xs = coords.map(point => point[0]), ys = coords.map(point => point[1]);
+  const xmin = Math.min(...xs), xmax = Math.max(...xs), ymin = Math.min(...ys), ymax = Math.max(...ys);
+  const span = Math.max(xmax - xmin, ymax - ymin, 0.00001);
+  return point => {
+    const xy = local(point);
+    return { x: 50 + (xy[0] - (xmin + xmax) / 2) / span * 84, y: 50 - (xy[1] - (ymin + ymax) / 2) / span * 84 };
+  };
+}
+
 function trackModel(session) {
   if (!session || !['Outdoor', 'Boulder'].includes(session.mode)) return null;
   const raw = Array.isArray(session.trace) ? session.trace.slice(0, 240) : [];
@@ -47,16 +61,7 @@ function trackModel(session) {
   const trailhead = session.gps && validFix(session.gps.start) ? session.gps.start : null;
   const locations = gps.map(p => p.geo).concat(pins, shownRoutes.filter(r => r.geo).map(r => r.geo), trailhead ? [trailhead] : []);
   if (!locations.length && !heights.length) return null;
-  const origin = locations[0];
-  let project = null;
-  if (origin) {
-    const local = p => [wrap(p.lon - origin.lon) * Math.cos(origin.lat * Math.PI / 180), p.lat - origin.lat];
-    const coords = locations.map(local);
-    const xs = coords.map(p => p[0]), ys = coords.map(p => p[1]);
-    const xmin = Math.min(...xs), xmax = Math.max(...xs), ymin = Math.min(...ys), ymax = Math.max(...ys);
-    const span = Math.max(xmax - xmin, ymax - ymin, 0.00001);
-    project = p => { const xy = local(p); return { x: 50 + (xy[0] - (xmin + xmax) / 2) / span * 84, y: 50 - (xy[1] - (ymin + ymax) / 2) / span * 84 }; };
-  }
+  const project = localProjector(locations);
   const mapPoints = gps.map(p => ({ ...project(p.geo), color: phaseColor(p.phase), row: p }));
   const mapSegments = [], profileSegments = [];
   let metres = 0, ascent = 0, descent = 0;
@@ -96,6 +101,7 @@ function segment(a, b, color) {
   else style.backgroundImage = `linear-gradient(to ${dx * dy > 0 ? 'top' : 'bottom'} right, transparent calc(50% - 1px), ${color} calc(50% - 1px), ${color} calc(50% + 1px), transparent calc(50% + 1px))`;
   return View({ style }, []);
 }
+const fixDot = point => View({ style: { position: 'absolute', left: `${point.x}%`, top: `${point.y}%`, width: '2.4%', height: '2.4%', transform: 'translate(-50%, -50%)', backgroundColor: '#b9f36b', border: '1px solid #ffffff', borderRadius: '50%' } }, []);
 
 export function trackView(session) {
   const m = trackModel(session);
@@ -130,5 +136,139 @@ export function trackView(session) {
   } else children.push(text('No recorded elevation samples.'));
   if (m.routeCount > m.routes.length) children.push(text(`First ${m.routes.length} of ${m.routeCount} route markers shown.`));
   if (Array.isArray(session.trace) && session.trace.length > 240) children.push(text('Overview uses the first 240 trace rows.'));
+  return View({ style: { backgroundColor: '#172330', borderRadius: '16px', padding: '18px', marginBottom: '14px' } }, children);
+}
+
+const LIVE_AREA_RADIUS = 2000;
+const LIVE_PATH_LIMIT = 120;
+const LIVE_APPROACH_LIMIT = 40;
+const LIVE_FIX_AGE = 15000;
+const direction = degrees => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(degrees / 45) % 8];
+
+function livePoint(point) {
+  return Array.isArray(point) && point.length >= 2 ? { lon: point[0], lat: point[1] } : null;
+}
+
+function localToAny(point, references) {
+  return references.some(reference => {
+    const range = rangeTo(reference, point);
+    return range && range.metres <= LIVE_AREA_RADIUS;
+  });
+}
+
+function downsample(points, limit) {
+  if (points.length <= limit) return points.slice();
+  const result = [];
+  for (let index = 0; index < limit; index += 1) {
+    result.push(points[Math.round(index * (points.length - 1) / (limit - 1))]);
+  }
+  return result;
+}
+
+export function liveTrackView(frame, path, area) {
+  const map = frame && frame.map;
+  if (!map) return null;
+
+  const frameAt = frame.at;
+  const current = validFix(map.fix) && Number.isFinite(frameAt) && Number.isFinite(map.fixAt) &&
+    frameAt >= map.fixAt && frameAt - map.fixAt <= LIVE_FIX_AGE ? map.fix : null;
+  const points = [];
+  const pathSegments = [];
+  const rawPath = Array.isArray(path) ? path.slice(-LIVE_PATH_LIMIT) : [];
+  let previous = null;
+  rawPath.forEach(row => {
+    if (!Array.isArray(row) || row.length < 3 || !Number.isFinite(row[0]) || !validFix({ lat: row[1], lon: row[2] })) {
+      previous = null;
+      return;
+    }
+    const point = { at: row[0], lat: row[1], lon: row[2] };
+    points.push(point);
+    if (previous && point.at > previous.at && point.at - previous.at <= 10000) {
+      pathSegments.push({ a: previous, b: point });
+    }
+    previous = point;
+  });
+
+  const start = validFix(map.start) ? map.start : null;
+  const pins = Array.isArray(map.pins) ? map.pins.filter(validFix).slice(0, 12) : [];
+  const references = points.map(point => ({ lat: point.lat, lon: point.lon }));
+  if (current) references.push(current);
+  const routeRows = area && Array.isArray(area.routes) ? area.routes.slice(0, 30) : [];
+  const nearbyRoutes = routeRows.filter(route => route && validFix(route.point) && localToAny(route.point, references));
+  const approachRows = area && Array.isArray(area.approach) ? downsample(area.approach, LIVE_APPROACH_LIMIT) : [];
+  const approachPoints = approachRows.map((row, index) => ({ index, point: livePoint(row) }))
+    .filter(row => validFix(row.point) && localToAny(row.point, references));
+  const approachSegments = [];
+  for (let index = 1; index < approachPoints.length; index += 1) {
+    const before = approachPoints[index - 1], after = approachPoints[index];
+    if (after.index === before.index + 1) approachSegments.push({ a: before.point, b: after.point });
+  }
+
+  const locations = [];
+  points.forEach(point => locations.push({ lat: point.lat, lon: point.lon }));
+  if (current) locations.push(current);
+  if (start) locations.push(start);
+  pins.forEach(point => locations.push(point));
+  nearbyRoutes.forEach(route => locations.push(route.point));
+  approachPoints.forEach(row => locations.push(row.point));
+
+  const origin = locations[0] || null;
+  const project = localProjector(locations);
+
+  const mapNodes = [];
+  pathSegments.forEach(item => mapNodes.push(segment(project(item.a), project(item.b), '#72dce8')));
+  const connected = [];
+  pathSegments.forEach(item => connected.push(item.a, item.b));
+  points.filter(point => !connected.includes(point)).forEach(point => mapNodes.push(dot(project(point), '#72dce8')));
+  approachSegments.forEach(item => mapNodes.push(segment(project(item.a), project(item.b), '#f4c95d')));
+  const fixPosition = current ? project(current) : null;
+  const labelPosition = (point, dx, dy) => {
+    const position = project(point);
+    if (!fixPosition || Math.hypot(position.x - fixPosition.x, position.y - fixPosition.y) > 2.5) return position;
+    return { x: Math.max(3.5, Math.min(96.5, position.x + dx)), y: Math.max(4, Math.min(96, position.y + dy)) };
+  };
+  if (current) mapNodes.push(fixDot(fixPosition));
+  nearbyRoutes.forEach((route, index) => mapNodes.push(marker(labelPosition(route.point, -5, 5), `R${index + 1}`, '#ff887a')));
+  pins.forEach((point, index) => {
+    const angle = index * Math.PI * 2 / Math.max(1, pins.length);
+    mapNodes.push(marker(labelPosition(point, Math.cos(angle) * 5, Math.sin(angle) * 5), String(index + 1), '#c7a5ff'));
+  });
+  if (start) mapNodes.push(marker(labelPosition(start, -5, -5), 'T', '#72dce8'));
+  mapNodes.push(text('N ↑', '#9aaaba', { position: 'absolute', left: '4%', top: '1%' }));
+
+  const nextRoute = current ? nearbyRoutes.map((route, index) => ({ route, index, range: rangeTo(current, route.point) }))
+    .filter(item => item.range && item.range.metres <= LIVE_AREA_RADIUS)
+    .sort((a, b) => a.range.metres - b.range.metres)[0] : null;
+  const children = [
+    text(current ? 'CURRENT GPS FIX' : 'GPS UNAVAILABLE', current ? '#b9f36b' : '#ff887a', { fontSize: '19px', fontWeight: 'bold' }),
+    text(current ? `${current.lat.toFixed(5)}, ${current.lon.toFixed(5)}` : 'Waiting for a fresh fix', current ? '#dce5ef' : '#9aaaba'),
+    text('Live trail · offline · north-up', '#b9f36b', { fontSize: '18px', fontWeight: 'bold', marginTop: '10px' }),
+  ];
+  children.push(panel(240, mapNodes, true));
+  children.push(View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap' } }, [
+    text('━ Track', '#72dce8', { marginRight: '12px' }),
+    text('● Fix', '#b9f36b', { marginRight: '12px' }),
+    text('T Start', '#72dce8', { marginRight: '12px' }),
+    text('1–12 Pins', '#c7a5ff', { marginRight: '12px' }),
+    text('R1–R30 Routes', '#ff887a', { marginRight: '12px' }),
+    text('━ Phone ref', '#f4c95d'),
+  ]));
+  children.push(text(`${points.length} last sampled positions · gaps left open`));
+  if (start) children.push(text('T Trailhead from session GPS.'));
+  if (pins.length) children.push(text(`${pins.length} saved pin${pins.length === 1 ? '' : 's'} numbered by display order.`));
+  if (area) {
+    children.push(text(`Phone reference · ${typeof area.name === 'string' ? area.name : 'selected area'} · not turn guidance.`));
+    if (!nearbyRoutes.length && !approachSegments.length) children.push(text('Area references outside approximately 2 km of track/current fix are omitted.'));
+    if (nearbyRoutes.length) {
+      const labels = nearbyRoutes.slice(0, 8).map((route, index) => `R${index + 1} ${String(route.name || 'Route').slice(0, 28)}`);
+      children.push(text(labels.join(' · ')));
+      if (nearbyRoutes.length > labels.length) children.push(text(`Showing ${labels.length} of ${nearbyRoutes.length} nearby area routes.`));
+    }
+    if (nextRoute) children.push(text(`Nearest area route reference: ${Math.round(nextRoute.range.metres)} m ${direction(nextRoute.range.bearing)} (approximate bearing).`));
+    if (approachSegments.length) children.push(text('Approach line is a phone reference only, not turn guidance.'));
+    const omitted = routeRows.length - nearbyRoutes.length;
+    if (omitted > 0 && nearbyRoutes.length) children.push(text(`${omitted} area route references omitted outside approximately 2 km.`));
+  }
+  children.push(text('Approximate projection · last 120 samples · offline only.', '#9aaaba'));
   return View({ style: { backgroundColor: '#172330', borderRadius: '16px', padding: '18px', marginBottom: '14px' } }, children);
 }

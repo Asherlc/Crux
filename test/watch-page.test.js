@@ -1308,7 +1308,7 @@ test('both release manifests match the package version and declare unique data a
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 7, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 8, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -2537,4 +2537,140 @@ test('Hangboard cues default off, skip stale boundaries and do not cancel the fi
   now = 10000; p.tick(); assert.deepEqual(sounds, ['Complete']);
   assert.equal(stopped, before);
   now = 11000; p.tick(); assert.deepEqual(sounds, ['Complete']);
+});
+
+test('Live map is a separate opt-in only on active GPS Outdoor/Boulder phone screens in both app variants', () => {
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
+    const workout = () => {}; workout.reset = () => {};
+    const p = page({ workout: extension ? workout : null,
+      createWidget(type, spec) { return { type, spec, setProperty() {} }; } });
+    p.render = p.renderPage;
+    p.session = createSession(mode, 0);
+    p.setup = { mode };
+    p.workoutForeground = extension;
+    p.gpsEnabled = true;
+    p.syncGps = () => {};
+    p.livePhone = true;
+    p.show('phone');
+    const eligible = ['Outdoor', 'Boulder'].includes(mode);
+    assert.equal(p.widgets.some(w => w.spec.text === 'Live map: Off'), eligible);
+    if (eligible) {
+      click(p, 'Live map: Off');
+      assert.equal(p.liveMap, true);
+      assert.equal(p.livePhone, true); assert.equal(p.gpsEnabled, true);
+      assert.equal(p.session.liveMap, undefined);
+      click(p, 'Live map: On'); assert.equal(p.liveMap, false);
+      p.livePhone = false; p.render();
+      assert.equal(p.widgets.some(w => /^Live map:/.test(w.spec.text)), false);
+      p.livePhone = true; p.gpsEnabled = false; p.render();
+      assert.equal(p.widgets.some(w => /^Live map:/.test(w.spec.text)), false);
+    }
+  }
+});
+
+test('Live map pause/GPS-off and recovery clear only map sharing, while paused scalar metrics continue', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const frames = [];
+  const p = page(); p.session = createSession('Outdoor', now);
+  p.gpsEnabled = true; p.livePhone = true; p.liveMap = true;
+  p.request = async data => { frames.push(data.frame); return { watching: true }; };
+  p.tick(); await Promise.resolve();
+  now += 1000; pauseSession(p.session, now); p.persist();
+  assert.equal(p.liveMap, false); assert.equal(p.livePhone, true);
+  now += 1000; p.tick(); await Promise.resolve();
+  assert.equal(frames.at(-1).phase, 'paused'); assert.equal(frames.at(-1).map, undefined);
+  resumeSession(p.session, now); p.liveMap = true; p.gpsEnabled = false; p.syncGps();
+  assert.equal(p.liveMap, false); assert.equal(p.livePhone, true);
+  const q = page({ current: p.session }); q.liveMap = true; q.build();
+  assert.equal(q.liveMap, false); assert.equal(q.livePhone, false);
+  for (const leave of [q => q.onPause(), q => q.onDestroy(), q => q.resetSessionState(), q => q.closePhone(), q => {
+    q.view = 'background'; q.confirmBackground();
+  }]) {
+    const q = page({ background: { start() {}, stop() {} } });
+    q.session = createSession('Outdoor', now);
+    q.livePhone = true; q.liveMap = true;
+    leave(q); assert.equal(q.liveMap, false);
+  }
+});
+
+test('Live map phone disclosure fits circle, refreshes eligibility, and stale map taps cannot re-enable it', () => {
+  const p = page({ createWidget(type, spec) { return { type, spec, setProperty() {} }; } });
+  p.render = p.renderPage; p.session = createSession('Outdoor', 0); p.setup = { mode: 'Outdoor' };
+  p.gpsEnabled = true; p.livePhone = true; p.syncGps = () => {};
+  p.show('phone');
+  const labels = p.widgets.map(w => w.spec.text);
+  assert.ok(labels.includes('Share current GPS, trailhead & pins'));
+  assert.ok(labels.includes('Phone can save pins'));
+  const buttons = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
+  for (const b of buttons) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) {
+    assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
+  }
+  const sorted = p.widgets.filter(w => ['text', 'button'].includes(w.type)).map(w => w.spec).sort((a, b) => a.y - b.y);
+  sorted.slice(1).forEach((w, i) => assert.ok(sorted[i].y + sorted[i].h <= w.y, `${sorted[i].text}/${w.text}`));
+  const stale = buttons.find(b => b.text === 'Live map: Off');
+  p.gpsEnabled = false; stale.click_func(); assert.equal(p.liveMap, undefined);
+  p.updatePhoneView(); assert.equal(p.widgets.some(w => /^Live map:/.test(w.spec.text)), false);
+  p.gpsEnabled = true; p.updatePhoneView();
+  assert.ok(p.widgets.some(w => w.spec.text === 'Live map: Off'));
+  pauseSession(p.session, Date.now()); p.persist(); p.updatePhoneView();
+  assert.equal(p.widgets.some(w => /^Live map:/.test(w.spec.text)), false);
+  assert.equal(p.livePhone, true);
+});
+
+test('saved pin names stay compact in GPS and per-pin memo views without changing Pin N identity', () => {
+  for (const extension of [false, true]) {
+    const workout = () => {}; workout.reset = () => {};
+    const p = page({ workout: extension ? workout : null });
+    p.workoutForeground = extension;
+    p.session = createSession('Outdoor', 0);
+    p.session.gps = { start: { lat: 1, lon: 1 }, pins: [
+      { lat: 1, lon: 1, name: 'Water' }, { lat: 1, lon: 1, name: 'WWWWWWWWWWWWWWWWWWWWWWWW' }, { lat: 1, lon: 1 }
+    ] };
+    p.targetPin = 0;
+    const values = {};
+    p.text = (text, y, size, _, key) => { if (key) p.dynamic[key] = { setProperty(_, value) { values[key] = value; } }; };
+    const actions = new Map(); p.button = (label, _, action) => actions.set(label, action);
+    p.gpsView();
+    assert.match(values.gpsRange, /^Pin 1 ·/); assert.equal(values.gpsPinName, 'Water · straight line');
+    actions.get('Next target')(); assert.match(values.gpsRange, /^Pin 2 ·/);
+    assert.equal(values.gpsPinName, 'WWWWWWWWWW… · straight line');
+    actions.get('Next target')(); assert.equal(values.gpsPinName, 'Straight line · not a trail route');
+    p.openNote(p.session, 'gps'); p.notePin = 1;
+    const text = []; p.text = (label, y) => text.push([label, y]); p.noteView();
+    assert.ok(actions.has('Pin 1')); assert.ok(text.some(([label, y]) => label === 'Water' && y === 158));
+    actions.get('Pin 1')(); p.noteView(); assert.ok(actions.has('Pin 2'));
+    assert.ok(text.some(([label]) => label === 'WWWWWWWWWWWW…'));
+    p.notePin = 0; p.noteView(); assert.ok(actions.has('Session'));
+  }
+});
+
+test('real Live sender shares a map only with both opt-ins and erases it on pause in both app variants', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Boulder']) {
+    const workout = () => {}; workout.reset = () => {};
+    const p = page({ workout: extension ? workout : null });
+    p.workoutForeground = extension;
+    p.session = createSession(mode, now);
+    p.session.gps = { start: { lat: 37, lon: -122 }, pins: [{ lat: 37.001, lon: -122 }] };
+    p.gpsEnabled = true;
+    p.liveFix = () => ({ lat: 37.002, lon: -122 }); p.fixAt = now;
+    const frames = [];
+    p.request = async data => { frames.push(data.frame); return { watching: true }; };
+    p.toggleLiveMap(); assert.equal(p.liveMap, false); assert.equal(p.livePhone, undefined);
+    p.togglePhone(); p.tick(); await Promise.resolve();
+    assert.equal(frames.at(-1).map, undefined);
+    p.toggleLiveMap(); assert.equal(p.liveMap, true);
+    now += 1000; p.tick(); await Promise.resolve();
+    assert.deepEqual(frames.at(-1).map, {
+      fix: { lat: 37.002, lon: -122 }, fixAt: now - 1000,
+      start: { lat: 37, lon: -122 }, pins: [{ lat: 37.001, lon: -122 }]
+    });
+    pauseSession(p.session, now); p.persist();
+    now += 1000; p.tick(); await Promise.resolve();
+    assert.equal(p.liveMap, false); assert.equal(p.livePhone, true);
+    assert.equal(frames.at(-1).phase, 'paused'); assert.equal(frames.at(-1).map, undefined);
+    assert.equal(frames.at(-1).heartRate, null); assert.equal(frames.at(-1).altitude, null);
+  }
 });

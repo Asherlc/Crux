@@ -408,3 +408,99 @@ test("Hangboard export rejects missing plans and ambiguous pauses without changi
   const s = hangboardSession(); s.trace = [[0, 100, -20, -45, -120]];
   assert.ok(encodeGPX(s).includes('<trkpt lat="-45" lon="-120"><ele>-20</ele>'));
 });
+
+
+test("GPX named saved waypoints precede track, escape metadata and never export raw IDs or imagined measurements", () => {
+  const s = session(); s.trace = [[0, 120, -20, -45, -120]];
+  const originalFit = encodeSession(s);
+  s.gps = { start: { lat: -45, lon: -120 }, pins: [
+    { lat: -44, lon: -119, id: 9876543210123, kind: "Camp", name: '  Crag 🧗 & <R>  ', note: '  </desc><evil>"water" & \'ice\'  ' },
+    { lat: 46, lon: 120, id: 9876543210124 }
+  ] };
+  const before = JSON.stringify(s);
+  const gpx = encodeGPX(s);
+  assert.match(gpx, /<wpt lat="-45" lon="-120"><name>Trailhead<\/name><\/wpt>/);
+  assert.ok(gpx.includes('<name>Crag 🧗 &amp; &lt;R&gt;</name><desc>&lt;/desc&gt;&lt;evil&gt;&quot;water&quot; &amp; &apos;ice&apos;</desc><type>Camp</type>'));
+  assert.ok(gpx.includes('<name>Pin 2</name>'));
+  assert.equal((gpx.match(/<wpt /g) || []).length, 3);
+  assert.ok(gpx.lastIndexOf('</wpt>') < gpx.indexOf('<trk>'));
+  const saved = gpx.slice(0, gpx.indexOf('<trk>'));
+  assert.doesNotMatch(saved, /<ele>|<time>|<extensions>|987654321012|<evil>|<id>/);
+  assert.equal(JSON.stringify(s), before);
+  assert.deepEqual(encodeSession(s), originalFit);
+});
+
+test("GPX waypoint-only export accepts bounds and a zero coordinate without inventing a track", () => {
+  const s = session(); s.gps = { start: { lat: 90, lon: 180 }, pins: [{ lat: 0, lon: 1 }, { lat: -90, lon: -180 }] };
+  const gpx = encodeGPX(s);
+  assert.equal((gpx.match(/<wpt /g) || []).length, 3);
+  assert.ok(gpx.includes('<wpt lat="90" lon="-180"><name>Trailhead</name>'));
+  assert.ok(gpx.includes('<wpt lat="0" lon="1"><name>Pin 1</name>'));
+  assert.ok(gpx.includes('<wpt lat="-90" lon="-180"><name>Pin 2</name>'));
+  assert.doesNotMatch(gpx, /<trk>|<trkseg>|<ele>|<time>|<gpxtpx:hr>/);
+  s.gps = { pins: [{ lat: 1, lon: 2 }] };
+  assert.ok(encodeGPX(s).includes('<name>Pin 1</name>'));
+});
+
+test("GPX skips malformed saved fixes without renumbering later valid pin slots", () => {
+  const s = session();
+  s.gps = { start: { lat: 91, lon: 0 }, pins: [null, { lat: '1', lon: 2 }, { lat: 1, lon: 181 },
+    { lat: NaN, lon: 0 }, { lat: 0, lon: Infinity }, [], { lon: 0 }, { lat: null, lon: 0 }, { lat: 1, lon: 2 }] };
+  const gpx = encodeGPX(s);
+  assert.equal((gpx.match(/<wpt /g) || []).length, 1);
+  assert.ok(gpx.includes('<name>Pin 9</name>')); assert.ok(!gpx.includes('Trailhead'));
+  s.gps.pins = s.gps.pins.slice(0, -1);
+  assert.throws(() => encodeGPX(s), /No recorded GPS positions available for GPX/);
+  for (const gps of [null, [], 'bad', { pins: {} }, { start: [] }]) {
+    assert.throws(() => encodeGPX({ ...s, gps }), /No recorded GPS positions available for GPX/);
+  }
+});
+
+test("GPX invalid pin labels fall back safely and Unicode/XML controls cannot inject content", () => {
+  const s = session();
+  const invalidNames = [undefined, null, 42, {}, '', '   ', 'a'.repeat(25), 'bad\u0001name', 'bad\u007fname', 'bad\ud800name', 'bad\uffffname'];
+  s.gps = { pins: invalidNames.map(name => ({ lat: 1, lon: 2, name, note: 'ignored', kind: 'Camp' })) };
+  let gpx = encodeGPX(s);
+  invalidNames.forEach((_, i) => assert.ok(gpx.includes('<name>Pin ' + (i + 1) + '</name>')));
+  assert.doesNotMatch(gpx, /<desc>|<type>/);
+  for (const note of [null, {}, '', 'bad\u0000note', 'bad\u007fnote', 'bad\udc00note', 'a'.repeat(101)]) {
+    s.gps = { pins: [{ lat: 1, lon: 2, name: ' é & 山 ', note, kind: '</type><bad>' }] };
+    gpx = encodeGPX(s);
+    assert.ok(gpx.includes('<name>é &amp; 山</name>'));
+    assert.doesNotMatch(gpx, /<desc>|<type>|<bad>/);
+  }
+  s.name = 'Track 🧗 & \ud800bad\udc00\u0000\uffff';
+  s.trace = [[0, null, null, 1, 2]]; delete s.gps;
+  gpx = encodeGPX(s);
+  assert.ok(gpx.includes('<name>Track 🧗 &amp; bad</name>'));
+  assert.doesNotMatch(gpx, /[\u0000\uffff]/);
+});
+
+
+test("GPX ignores sentinel waypoints and limits saved pins to the first twelve numbered slots", () => {
+  const s = session(); s.gps = { start: { lat: 0, lon: 0 }, pins: [
+    { lat: 0, lon: 0 }, null, ...Array.from({ length: 11 }, (_, i) => ({ lat: i + 1, lon: 2 }))
+  ] };
+  const gpx = encodeGPX(s);
+  assert.equal((gpx.match(/<wpt /g) || []).length, 10);
+  assert.ok(gpx.includes('<name>Pin 3</name>')); assert.ok(gpx.includes('<name>Pin 12</name>'));
+  assert.ok(!gpx.includes('<name>Pin 13</name>')); assert.ok(!gpx.includes('Trailhead'));
+  s.gps = { start: { lat: 0, lon: 0 }, pins: [{ lat: 0, lon: 0 }] };
+  assert.throws(() => encodeGPX(s), /No recorded GPS positions available for GPX/);
+});
+
+test("GPX waypoint and track coordinates use exact plain decimals including tiny fixes", () => {
+  for (const [lat, lon] of [[0.0000001, -0.0000002], [-1.234e-10, 5e-324], [45.123456, -120.654321], [90, 180]]) {
+    const s = session(); s.gps = { start: { lat, lon }, pins: [{ lat, lon }] };
+    s.trace = [[0, null, null, lat, lon]];
+    const gpx = encodeGPX(s);
+    const coords = [...gpx.matchAll(/<(?:wpt|trkpt) lat="([^"]+)" lon="([^"]+)"/g)];
+    assert.equal(coords.length, 3);
+    for (const [, latitude, longitude] of coords) {
+      assert.match(latitude, /^-?\d+(?:\.\d+)?$/); assert.match(longitude, /^-?\d+(?:\.\d+)?$/);
+      assert.equal(Number(latitude), lat); assert.equal(Number(longitude), lon === 180 ? -180 : lon);
+    }
+  }
+  const tiny = { ...session(), gps: { pins: [{ lat: 0.0000001, lon: -0.0000002 }] } };
+  assert.ok(encodeGPX(tiny).includes('lat="0.0000001" lon="-0.0000002"'));
+});
