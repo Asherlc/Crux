@@ -5,9 +5,28 @@ const LIMITS = {
 };
 const MAX_GAP = 5000;
 
-export function detect(state, now, altitude, kind, motion) {
+export function detect(state, now, altitude, kind, motion, attempt) {
   if (!Number.isFinite(now) || !Number.isFinite(altitude) || !LIMITS[kind]) return {};
-  if (!Number.isFinite(state.lastAt) || now <= state.lastAt || now - state.lastAt > MAX_GAP) {
+  if (Number.isFinite(state.lastAt) && now <= state.lastAt) return {};
+  const reset = !Number.isFinite(state.lastAt) || now - state.lastAt > MAX_GAP;
+  if (attempt && Number.isFinite(attempt.startAltitude) && (reset || state.phase !== 'active')) {
+    const limits = LIMITS[kind];
+    state.lastAt = now;
+    state.lastAltitude = altitude;
+    state.base = attempt.startAltitude;
+    state.phase = 'active';
+    state.activity = 'rest';
+    state.riseCount = 0;
+    state.hadRise = attempt.auto === true || (Number.isFinite(attempt.highestAltitude) &&
+      attempt.highestAltitude - state.base >= limits.ascent);
+    state.returnCount = state.hadRise && altitude <= state.base + limits.settle ? 1 : 0;
+    state.fall = null;
+    state.peakAltitude = altitude;
+    state.peakAt = now;
+    state.previousMoving = false;
+    return {};
+  }
+  if (reset) {
     state.lastAt = now;
     state.lastAltitude = state.base = altitude;
     state.phase = 'idle';
@@ -17,6 +36,7 @@ export function detect(state, now, altitude, kind, motion) {
     state.peakAt = now;
     state.peakAltitude = altitude;
     state.previousMoving = false;
+    state.hadRise = false;
     return {};
   }
 
@@ -38,6 +58,7 @@ export function detect(state, now, altitude, kind, motion) {
     state.startedAt = previousAt;
     state.peakAltitude = altitude;
     state.peakAt = now;
+    state.hadRise = true;
     state.returnCount = 0;
     state.fall = null;
     return { start: true, base: state.base, startedAt: state.startedAt };
@@ -74,6 +95,7 @@ export function detect(state, now, altitude, kind, motion) {
       state.startedAt = state.riseAt;
       state.peakAltitude = Math.max(altitude, state.riseFrom);
       state.peakAt = now;
+      state.hadRise = true;
       state.returnCount = 0;
       state.fall = null;
       return { start: true, base: state.base, startedAt: state.startedAt };
@@ -94,7 +116,10 @@ export function detect(state, now, altitude, kind, motion) {
         state.peakAt = now;
         return { fallM };
       }
-    } else if (now - state.peakAt <= 3000 && state.peakAltitude - altitude >= 2.5
+    } else if (now - state.peakAt > 3000) {
+      state.peakAltitude = altitude;
+      state.peakAt = now;
+    } else if (state.peakAltitude - altitude >= 2.5
       && altitude > state.base + 1.5) {
       state.fall = { low: altitude, high: state.peakAltitude, at: now };
       state.activity = impact ? 'fall' : 'lowering';
@@ -113,6 +138,7 @@ export function detect(state, now, altitude, kind, motion) {
   }
 
   const delta = altitude - previousAltitude;
+  if (verticalRise >= limits.ascent) state.hadRise = true;
   if (state.fall) state.activity = 'lowering';
   else if (delta < -0.15) state.activity = 'lowering';
   else if (moving || delta > 0.15) state.activity = 'climbing';
@@ -120,13 +146,14 @@ export function detect(state, now, altitude, kind, motion) {
 
   if (altitude <= state.base + limits.settle) state.returnCount += 1;
   else state.returnCount = 0;
-  if (state.returnCount >= 2) {
+  if (state.returnCount >= 2 && state.hadRise) {
     state.phase = 'idle';
     state.base = altitude;
     state.riseCount = state.returnCount = 0;
     state.fall = null;
     state.peakAltitude = altitude;
     state.peakAt = now;
+    state.hadRise = false;
     state.activity = 'rest';
     return { finish: true };
   }

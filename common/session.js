@@ -236,7 +236,7 @@ export function getTotals(session, now) {
   const climbs = completedClimbTime + currentClimbTime;
   const totals = { totalDuration, climb: climbs, approach: session.durations.approach, prep: session.durations.prep, descent: session.durations.descent,
     rest: Math.max(0, totalDuration - climbs - session.durations.approach - session.durations.prep - session.durations.descent), routes: new Set(session.attempts.map(a => a.routeIndex)).size,
-    pitches: session.attempts.reduce((count, attempt) => count + attempt.pitchCount, 0), sends: 0, styles: {}, grades: {}, hardest: {}, ascentM: 0, falls: 0, maxFallM: null,
+    pitches: session.attempts.reduce((count, attempt) => count + attempt.pitchCount, 0), sends: 0, styles: {}, grades: {}, hardest: {}, ascentM: 0, ascentCount: 0, falls: 0, maxFallM: null,
     heartRateAvg: session.hrCount ? session.hrSum / session.hrCount : null, heartRateMax: session.hrMax };
   const phase = session.phase === 'paused' ? session.pausedPhase : session.phase;
   if (['approach', 'prep', 'descent'].includes(phase)) {
@@ -253,7 +253,10 @@ export function getTotals(session, now) {
       const previous = totals.hardest[attempt.system];
       if (!previous || gradeRank(attempt.system, attempt.grade) > gradeRank(attempt.system, previous)) totals.hardest[attempt.system] = attempt.grade;
     }
-    totals.ascentM += attempt.ascentM || 0;
+    if (Number.isFinite(attempt.ascentM)) {
+      totals.ascentM += attempt.ascentM;
+      totals.ascentCount += 1;
+    }
     totals.falls += attempt.falls || 0;
     if (Number.isFinite(attempt.maxFallM)) totals.maxFallM = Math.max(totals.maxFallM || 0, attempt.maxFallM);
   }

@@ -6,15 +6,23 @@ import { createSession, startAttempt, recordSample, recordTrace } from '../commo
 import { recordPressure } from '../common/pressure.js';
 
 function setup(failSensor) {
-  const state = { now: 1000, screen: 2, scene: 0, file: '', writes: 0, vibrations: 0, stops: 0, exits: 0, calls: [], permission: [2], startCode: 0 };
+  const state = { now: 1000, screen: 2, scene: 0, file: '', writes: 0, hrReads: 0, outsideHrReads: 0, vibrations: 0, stops: 0, exits: 0, calls: [], permission: [2], startCode: 0 };
   const sensors = [];
   class Sensor {
     constructor() { sensors.push(this); this.value = undefined; }
-    getCurrent() { return this.value; }
+    getCurrent() {
+      state.hrReads++;
+      if (!this.inCallback) { state.outsideHrReads++; throw Error('HR read outside callback'); }
+      if (this.readError) throw Error('HR unavailable');
+      return this.value;
+    }
     getAltitude() { return this.value; }
     getAirPressure() { return this.pressure; }
-    onCurrentChange(fn) { this.hr = fn; }
-    offCurrentChange(fn) { if (this.hr === fn) this.hr = null; }
+    onCurrentChange(fn) {
+      this.hrCallback = fn;
+      this.hr = () => { this.inCallback = true; try { fn(); } finally { this.inCallback = false; } };
+    }
+    offCurrentChange(fn) { if (this.hrCallback === fn) this.hr = null; }
     onChange(fn) { this.alt = fn; }
     offChange(fn) { if (this.alt === fn) this.alt = null; }
     onPerMinute(fn) { this.minute = fn; }
@@ -251,62 +259,59 @@ test('permission request return 1 fails once without waiting for a grant', () =>
 });
 
 
-test('minute polling checkpoints both current readings without change callbacks, once per tick', () => {
+test('minute polling checkpoints altitude without reading HR or inventing missing callbacks', () => {
   const { state, sensors, context, session } = setup();
   state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000 }));
   sensors[0].value = 125;
   sensors[1].value = 42;
   state.now = 61000;
   sensors[2].minute();
-  assert.deepEqual(JSON.parse(state.file).samples, [[61000, 125, 42]]);
+  assert.deepEqual(JSON.parse(state.file).samples, [[61000, null, 42]]);
   assert.equal(state.writes, 1);
   state.now = 121000;
   sensors[2].minute();
   assert.equal(state.writes, 2);
   assert.equal(context.resumeBackground(session), 2);
-  assert.equal(session.hrCount, 2);
+  assert.equal(session.hrCount, 0);
+  assert.equal(state.hrReads, 0);
+  assert.equal(state.outsideHrReads, 0);
 });
 
-test('minute polling isolates thrown getters and never substitutes missing readings with zero', () => {
-  for (const failure of ['heart', 'altitude']) {
-    const { state, sensors } = setup();
-    state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000 }));
-    sensors[0].value = 120;
-    sensors[1].value = 50;
-    if (failure === 'heart') sensors[0].getCurrent = () => { throw Error(); };
-    else sensors[1].getAltitude = () => { throw Error(); };
-    state.now = 61000;
-    sensors[2].minute();
-    assert.deepEqual(JSON.parse(state.file).samples, [[61000, failure === 'heart' ? null : 120, failure === 'altitude' ? null : 50]]);
-  }
+test('minute polling keeps altitude independent of failed HR callbacks', () => {
   const { state, sensors } = setup();
   state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000 }));
+  sensors[0].value = 120;
+  sensors[0].readError = true;
+  state.now = 60000;
+  sensors[0].hr();
+  sensors[1].value = 50;
   state.now = 61000;
   sensors[2].minute();
-  assert.deepEqual(JSON.parse(state.file).samples, []);
+  assert.deepEqual(JSON.parse(state.file).samples, [[61000, null, 50]]);
+  assert.equal(state.hrReads, 1);
+  assert.equal(state.outsideHrReads, 0);
 });
 
-test('minute polling validates bounds and discards stale pending event readings', () => {
+test('minute polling validates altitude bounds and discards stale pending HR', () => {
   const { state, sensors } = setup();
   state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000 }));
   state.now = 2000;
   sensors[0].value = 120;
   sensors[0].hr();
-  sensors[0].getCurrent = () => { throw Error(); };
   sensors[1].value = 9001;
   state.now = 61000;
   sensors[2].minute();
   assert.deepEqual(JSON.parse(state.file).samples, []);
-  sensors[0].getCurrent = () => 0;
   sensors[1].value = -501;
   state.now = 121000;
   sensors[2].minute();
   assert.deepEqual(JSON.parse(state.file).samples, []);
-  sensors[0].getCurrent = () => 254;
   sensors[1].value = -500;
   state.now = 181000;
   sensors[2].minute();
-  assert.deepEqual(JSON.parse(state.file).samples, [[181000, 254, -500]]);
+  assert.deepEqual(JSON.parse(state.file).samples, [[181000, null, -500]]);
+  assert.equal(state.hrReads, 1);
+  assert.equal(state.outsideHrReads, 0);
 });
 
 test('event buffers expire independently before later sensor updates', () => {
@@ -358,6 +363,7 @@ test('pressure capture stays opt-in and handles throwing or invalid pressure get
   sensors[4].getAirPressure = () => { throw Error(); };
   sensors[3].value = 120;
   state.now = 121000;
+  sensors[3].hr();
   sensors[5].minute();
   assert.deepEqual(JSON.parse(state.file).samples, [[121000, 120, null]]);
 });
@@ -414,4 +420,64 @@ test('recent HR events cannot starve minute pressure checkpoints or duplicate HR
   state.now = 61000;
   sensors[2].minute();
   assert.deepEqual(JSON.parse(state.file).samples, [[60000, 120, null], [61000, null, null, 1000]]);
+});
+
+
+test('minute tick coalesces latest unconsumed callback HR once without rereading it', () => {
+  const { state, sensors, context, session } = setup();
+  state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000 }));
+  state.now = 2000; sensors[0].value = 120; sensors[0].hr();
+  state.now = 3000; sensors[0].value = 125; sensors[0].hr();
+  assert.equal(state.writes, 0);
+  sensors[1].value = 42;
+  state.now = 16000; sensors[2].minute();
+  assert.deepEqual(JSON.parse(state.file).samples, [[16000, 125, 42]]);
+  assert.equal(state.writes, 1);
+  state.now = 76000; sensors[2].minute();
+  assert.deepEqual(JSON.parse(state.file).samples, [[16000, 125, 42], [76000, null, 42]]);
+  assert.equal(state.writes, 2);
+  assert.equal(state.hrReads, 2); assert.equal(state.outsideHrReads, 0);
+  context.resumeBackground(session); assert.equal(session.hrCount, 1);
+});
+
+test('pending HR freshness includes exactly 15 seconds and rejects older measurements', () => {
+  for (const age of [15000, 15001]) {
+    const { state, sensors } = setup();
+    state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000 }));
+    state.now = 2000; sensors[0].value = 120; sensors[0].hr();
+    sensors[1].value = 42;
+    state.now = 2000 + age; sensors[2].minute();
+    assert.deepEqual(JSON.parse(state.file).samples, [[state.now, age === 15000 ? 120 : null, 42]]);
+    assert.equal(state.writes, 1);
+    assert.equal(state.hrReads, 1); assert.equal(state.outsideHrReads, 0);
+  }
+});
+
+test('callback HR respects valid bounds while minute handlers never invoke its getter', () => {
+  for (const value of [0, -1, 255, NaN, Infinity, undefined, 1, 254]) {
+    const { state, sensors } = setup();
+    state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000 }));
+    state.now = 2000; sensors[0].value = value; sensors[0].hr();
+    state.now = 16000; sensors[2].minute();
+    assert.deepEqual(JSON.parse(state.file).samples, value === 1 || value === 254 ? [[16000, value, null]] : []);
+    assert.equal(state.hrReads, 1); assert.equal(state.outsideHrReads, 0);
+  }
+});
+
+test('minute pressure flush preserves fresh pending HR even after a recent altitude event', () => {
+  const { state, sensors, context, session } = setup();
+  state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000, pressureAlert: true }));
+  sensors[1].value = 42;
+  state.now = 59000; sensors[1].alt();
+  state.now = 60000; sensors[0].value = 120; sensors[0].hr();
+  sensors[1].getAltitude = () => { throw Error('Unavailable'); };
+  sensors[1].pressure = 1000;
+  const before = state.writes;
+  state.now = 61000; sensors[2].minute();
+  assert.equal(state.writes, before + 1);
+  assert.deepEqual(JSON.parse(state.file).samples, [[59000, null, 42], [61000, 120, null, 1000]]);
+  state.now = 121000; sensors[2].minute();
+  assert.deepEqual(JSON.parse(state.file).samples[2], [121000, null, null, 1000]);
+  assert.equal(state.hrReads, 1); assert.equal(state.outsideHrReads, 0);
+  context.resumeBackground(session); assert.equal(session.hrCount, 1);
 });

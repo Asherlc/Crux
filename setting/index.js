@@ -3,6 +3,7 @@ import { heartBuckets, analyze, localDay, phaseSections, difficultyRows } from '
 import { attemptKey, editAttempt, resetAttempt } from '../common/companion.js';
 import { styles } from '../common/session.js';
 import { trackView } from './track.js';
+import { attemptView } from './attempt.js';
 import { activityView } from './activity.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
@@ -27,6 +28,7 @@ const duration = ms => {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 };
 const measure = (value, unit) => Number.isFinite(value) ? `${Math.round(value)} ${unit}` : 'Unavailable';
+const ascent = (value, count = 0, attempts = 0) => attempts > 0 && count === 0 ? 'Unavailable' : measure(value, 'm') + (count < attempts ? ' (partial)' : '');
 const volume = stats => `${stats.indoorAttempts} indoor/boulder attempts · ${stats.outdoorPitches} outdoor pitches`;
 const sendRate = stats => stats.attempts ? `${Math.round(stats.sends / stats.attempts * 100)}%` : '—';
 const coordinates = point => point && Number.isFinite(point.lat) && Number.isFinite(point.lon) ? `${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}` : null;
@@ -82,7 +84,7 @@ AppSettingsPage({
     try {
       const history = readHistory(storage);
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
-      const setView = changes => storage.setItem(viewKey, JSON.stringify({ ...view, ...changes }));
+      const setView = changes => storage.setItem(viewKey, JSON.stringify({ ...view, reviewAttemptKey: null, confirmExcludeKey: null, setEnd: null, setRuns: null, ...changes }));
       const act = action => {
         try { action(); storage.setItem(messageKey, 'Saved on this phone.'); }
         catch (error) { storage.setItem(messageKey, error.message); }
@@ -233,7 +235,12 @@ AppSettingsPage({
         const section = view.workoutSection || 'Editor';
         const summary = plan => {
           if (!plan) return 'None';
-          return targets(plan).map(value => `${value.category || 'Training'} · ${human(value.discipline)} · ${value.open ? 'Open attempt, any grade, no minimum time' : value.anyGrade ? `Any grade · ${value.reps} reps · ${value.climbSeconds}s minimum` : `${value.system} ${value.grade} · ${value.reps} reps · ${value.climbSeconds}s minimum`} · ${value.restSeconds}s rest`).join(' / ') + ` · ${plan.rounds || 1} round${(plan.rounds || 1) === 1 ? '' : 's'}`;
+          const checked = validatePlan(plan);
+          const { sets = [], ...source } = checked;
+          return targets(source).map((value, index) => `${index + 1}. ${value.category || 'Training'} · ${human(value.discipline)} · ${value.open ? 'Open attempt, any grade, no minimum time' : value.anyGrade ? `Any grade · ${value.reps} reps · ${value.climbSeconds}s minimum` : `${value.system} ${value.grade} · ${value.reps} reps · ${value.climbSeconds}s minimum`} · ${value.restSeconds}s rest`).concat(
+            sets.map(set => `Exercises ${set.start}–${set.end} ×${set.repeats} per round`),
+            [`${checked.rounds || 1} round${(checked.rounds || 1) === 1 ? '' : 's'}`],
+          ).join('\n');
         };
         let body;
         if (section === 'Library') {
@@ -310,7 +317,12 @@ AppSettingsPage({
             const draft = initial.exercises ? initial : { exercises: [{ ...initial, offset: 0, climbSeconds: 0 }], rounds: 1 };
             const index = Math.max(0, Math.min(view.exerciseIndex || 0, draft.exercises.length - 1));
             const selected = draft.exercises[index];
-            const update = changes => storage.setItem(draftKey, JSON.stringify({ ...draft, ...changes }));
+            const update = changes => {
+              const next = { ...draft, ...changes };
+              if (Array.isArray(next.sets) && !next.sets.length) delete next.sets;
+              storage.setItem(draftKey, JSON.stringify(next));
+              setView({});
+            };
             const edit = changes => update({ exercises: draft.exercises.map((value, i) => i === index ? { ...value, ...changes } : value) });
             const scale = grades[selected.system];
             const rank = Math.max(0, scale.indexOf(selected.grade));
@@ -318,6 +330,21 @@ AppSettingsPage({
               const exercises = draft.exercises.slice();
               [exercises[index], exercises[index + delta]] = [exercises[index + delta], exercises[index]];
               update({ exercises }); setView({ exerciseIndex: index + delta });
+            };
+            const sets = draft.sets || [];
+            const position = index + 1;
+            const ends = Array.from({ length: draft.exercises.length - position }, (_, i) => position + i + 1).filter(end => !sets.some(set => position <= set.end && end >= set.start));
+            const setEnd = ends.includes(view.setEnd) ? view.setEnd : ends[0];
+            const setRuns = Number.isInteger(view.setRuns) && view.setRuns >= 2 && view.setRuns <= 10 ? view.setRuns : 2;
+            const updateSets = next => update({ sets: validatePlan({ ...draft, sets: next }).sets || [] });
+            const remove = () => {
+              const next = sets.map(set => {
+                if (position < set.start) return { ...set, start: set.start - 1, end: set.end - 1 };
+                if (position <= set.end) return { ...set, end: set.end - 1 };
+                return set;
+              }).filter(set => set.end > set.start);
+              update({ exercises: draft.exercises.filter((_, i) => i !== index), sets: next });
+              setView({ exerciseIndex: Math.max(0, index - 1) });
             };
             let resolved = 'Save requires valid fields.';
             try { resolved = summary(draft); } catch (_) {}
@@ -367,13 +394,34 @@ AppSettingsPage({
                 ] : []),
                 ...(index > 0 ? [button('Move earlier', () => move(-1))] : []),
                 ...(index < draft.exercises.length - 1 ? [button('Move later', () => move(1))] : []),
-                ...(draft.exercises.length > 1 ? [button('Remove exercise', () => { update({ exercises: draft.exercises.filter((_, i) => i !== index) }); setView({ exerciseIndex: Math.max(0, index - 1) }); })] : []),
+                ...(draft.exercises.length > 1 ? [button('Remove exercise', remove)] : []),
               ]),
+              heading('Repeated sets'),
+              text('Sets run contiguous exercises multiple times per round. Runs include the first pass. Whole-workout rounds repeat the full sequence. Moves swap exercise contents at fixed numbered positions.'),
+              ...sets.map((set, setIndex) => View({ style: { marginBottom: '10px' } }, [
+                text(`Exercises ${set.start}–${set.end} ×${set.repeats} per round`),
+                row([
+                  ...(set.repeats > 2 ? [button(`Set ${set.start}–${set.end} fewer runs`, () => act(() => updateSets(sets.map((value, i) => i === setIndex ? { ...value, repeats: value.repeats - 1 } : value))))] : []),
+                  ...(set.repeats < 10 ? [button(`Set ${set.start}–${set.end} more runs`, () => act(() => updateSets(sets.map((value, i) => i === setIndex ? { ...value, repeats: value.repeats + 1 } : value))))] : []),
+                  button(`Remove set ${set.start}–${set.end}`, () => act(() => updateSets(sets.filter((_, i) => i !== setIndex)))),
+                ]),
+              ])),
+              ...(ends.length ? [
+                text(`New set starts at exercise ${position}. Select its last exercise.`),
+                row(ends.map(end => button(`End at ${end}`, () => setView({ setEnd: end, setRuns })))),
+                text(`Exercises ${position}–${setEnd} · ${setRuns} total runs per round`),
+                row([
+                  ...(setRuns > 2 ? [button('Fewer set runs', () => setView({ setEnd, setRuns: setRuns - 1 }))] : []),
+                  ...(setRuns < 10 ? [button('More set runs', () => setView({ setEnd, setRuns: setRuns + 1 }))] : []),
+                  button('Apply set', () => act(() => updateSets([...sets, { start: position, end: setEnd, repeats: setRuns }].sort((a, b) => a.start - b.start)))),
+                ]),
+                text('Selections change the plan only when you tap Apply set.'),
+              ] : [text('Select an ungrouped exercise with an ungrouped following exercise to create a set.')]),
               text(`Resolved targets: ${resolved}`),
               text('Offset is captured from the reference grade and clamped within its scale. Send success is not required.'),
               row([
                 button('Save default', () => act(() => storage.setItem(planKey, JSON.stringify(validatePlan(draft))))),
-                button('Clear default', () => act(() => storage.setItem(planKey, 'null'))),
+                button('Clear default', () => act(() => { storage.setItem(planKey, 'null'); setView({}); })),
               ]),
               TextInput({ label: 'Workout name (1–40 characters)', value: view.libraryName || '', onChange: libraryName => setView({ libraryName }) }),
               button('Save named workout', () => act(() => saveWorkout(storage, view.libraryName, draft))),
@@ -384,7 +432,7 @@ AppSettingsPage({
             ];
           } catch (error) {
             body = [text('Editor could not be read: ' + error.message),
-              button('Clear editor draft', () => act(() => storage.setItem(draftKey, 'null'))),
+              button('Clear editor draft', () => act(() => { storage.setItem(draftKey, 'null'); setView({ exerciseIndex: 0 }); })),
               button('Open grade preferences', () => setView({ workoutSection: 'Grades' })),
             ];
           }
@@ -424,7 +472,7 @@ AppSettingsPage({
           text(rangeError ? `Invalid saved date range ignored: ${rangeError}. Clear or reapply it.` : range ? `Inclusive local range: ${range.from || 'earliest'} through ${range.to || 'latest'}, intersected with the selected calendar period.` : 'No custom date range. Blank bounds are unlimited.'),
           text(`${stats.entries.length} sessions · ${stats.sends} sends · ${sendRate(stats)} send rate`),
           text(volume(stats)),
-          text(`${duration(stats.climbMs)} climbing · ${measure(stats.ascentM, 'm')} ascent`),
+          text(`${duration(stats.climbMs)} climbing · ${ascent(stats.ascentM, stats.ascentCount, stats.attempts)} ascent`),
           text(`Session load: ${loadText(stats.sessionLoad)} · ${stats.ratedSessions} rated sessions`),
           text(loadExplanation),
           text('Send rate is sends per recorded attempt or pitch entry. Weeks begin Monday; dates use local time.'),
@@ -452,7 +500,7 @@ AppSettingsPage({
           heading('Daily activity'),
           ...days.items.map(day => {
             const daily = stats.trend[day];
-            return View({ style: { marginBottom: '12px' } }, [text(day), text(`${volume(daily)} · ${daily.sends} sends · ${sendRate(daily)}`), text(`${duration(daily.climbMs)} climbing · ${measure(daily.ascentM, 'm')} ascent`)]);
+            return View({ style: { marginBottom: '12px' } }, [text(day), text(`${volume(daily)} · ${daily.sends} sends · ${sendRate(daily)}`), text(`${duration(daily.climbMs)} climbing · ${ascent(daily.ascentM, daily.ascentCount, daily.attempts)} ascent`)]);
           }),
           days.controls,
         ]);
@@ -463,6 +511,7 @@ AppSettingsPage({
           const totals = getTotals(session, session.finishedAt);
           const stats = aggregate([selected], 'all', 'all', session.finishedAt);
           const attempts = paginate(session.attempts, 'attemptPage');
+          const excluded = paginate(selected.excluded || [], 'excludedPage');
           const difficulty = difficultyRows(session);
           const elevationMax = Math.max(1, ...difficulty.flatMap(value => value.elevation.flatMap(segment => [segment.gainM, segment.lossM])));
           const wallTime = Math.max(1, session.finishedAt - session.startedAt);
@@ -470,13 +519,13 @@ AppSettingsPage({
           const longest = Math.max(1, ...session.attempts.map(a => a.duration || 0));
           const routePage = paginate(Object.keys(selected.routes).concat(session.attempts.map(a => String(a.routeIndex))).filter((key, index, keys) => keys.indexOf(key) === index), 'routePage');
           content = card([
-            button('Back to logbook', () => setView({ selected: null })),
+            button('Back to logbook', () => setView({ selected: null, editAttemptKey: null })),
             heading(human(session.mode)), text(new Date(session.startedAt).toLocaleString()),
             text(session.mode === 'Outdoor' ? `${totals.routes} routes · ${totals.pitches} pitches · ${totals.sends} sends` : `${session.attempts.length} attempts · ${totals.sends} sends`),
             text(`Hardest sent: ${Object.keys(totals.hardest).map(system => `${system} ${totals.hardest[system]}`).join(' / ') || 'No graded sends'}`),
             text(`Total ${duration(totals.totalDuration)} · climbing ${duration(totals.climb)} · rest ${duration(totals.rest)}`),
             text(`Approach ${duration(totals.approach)} · preparation ${duration(totals.prep)} · descent ${duration(totals.descent)}`),
-            text(`Ascent ${measure(totals.ascentM, 'm')} · ${totals.falls} falls · longest fall ${measure(totals.maxFallM, 'm')}`),
+            text(`Ascent ${ascent(totals.ascentM, totals.ascentCount, session.attempts.length)} · ${totals.falls} falls · longest fall ${measure(totals.maxFallM, 'm')}`),
             text(`HR average ${measure(totals.heartRateAvg, 'bpm')} · max ${measure(totals.heartRateMax, 'bpm')}`),
             recordedMetrics(session),
             ...(session.mode === 'Outdoor' ? [heading('Session sections'),
@@ -493,14 +542,15 @@ AppSettingsPage({
               text('Copy this session JSON into the offline Crux FIT HTML tool to create FIT. No upload. This includes heart-rate and location data when recorded.'),
               TextInput({ label: 'Session JSON', multiline: true, value: JSON.stringify(session), onChange: () => {} }),
             ] : []),
-            TextInput({ label: 'Effort (0–10)', value: selected.effort === undefined ? '' : String(selected.effort), onChange: value => act(() => setEffort(storage, session.startedAt, value)) }),
-            TextInput({ label: 'Session notes (phone only)', multiline: true, value: selected.notes || '', onChange: value => act(() => setSessionNotes(storage, session.startedAt, value)) }),
+            TextInput({ label: 'Effort (0–10)', value: selected.effort === undefined ? '' : String(selected.effort), onChange: value => act(() => { setEffort(storage, session.startedAt, value); setView({}); }) }),
+            TextInput({ label: 'Session notes (phone only)', multiline: true, value: selected.notes || '', onChange: value => act(() => { setSessionNotes(storage, session.startedAt, value); setView({}); }) }),
             text('Your perceived exertion for the whole session: 0 = no effort, 10 = maximal. Optional; leave blank to clear.'),
-            button('Clear effort', () => act(() => setEffort(storage, session.startedAt, null))),
+            button('Clear effort', () => act(() => { setEffort(storage, session.startedAt, null); setView({}); })),
             text(`Session load: ${loadText(sessionLoad(selected))}`), text(loadExplanation),
             heading('Grades · all attempts'), ...bars(stats.grades),
             heading('Styles'), ...bars(stats.styles),
             text('Pitch edits here are phone-only. They update this logbook, trends, route suggestions and exported JSON. Watch originals are preserved. Reset to watch version removes an entry’s phone edits.'),
+            text('Not a climb hides an entry from phone totals and exported attempts. The raw trace, watch data and route notes are kept. Restore it below to retain its prior phone edits.'),
             ...(['Outdoor', 'Boulder'].includes(session.mode) ? [
               ...(coordinates(session.gps?.start) ? [text(`Trailhead: ${coordinates(session.gps.start)}`)] : []),
               ...(session.gps?.pins || []).filter(point => coordinates(point)).map((point, index) => text(`Pin ${index + 1}: ${coordinates(point)}`)),
@@ -508,6 +558,7 @@ AppSettingsPage({
             ] : []),
             heading(session.mode === 'Outdoor' ? 'Pitch entries · in order' : 'Attempts · in order'),
             text('Bar length shows climbing duration relative to the longest entry.'),
+            ...(!session.attempts.length ? [text('No included climbs. Restore an excluded climb below if needed.')] : []),
             ...(session.mode === 'Outdoor' ? [text(`Difficulty timeline · 0 to ${duration(wallTime)} elapsed. Height is grade position within each named scale. Blank time includes rests and pauses. Elevation bars below use cyan for gain and coral for loss, scaled 0–${Math.round(elevationMax)} m across this session. Missing samples stay blank.`)] : []),
             ...attempts.items.map((a, index) => View({ style: { borderTop: '1px solid #334455', paddingTop: '10px', marginTop: '10px' } }, [
               text(`${attempts.offset + index + 1}. ${selected.routes[a.routeIndex]?.name ?? a.routeName ?? `Route ${a.routeIndex}`}`),
@@ -531,12 +582,19 @@ AppSettingsPage({
               text(`${duration(a.duration)} · ascent ${measure(a.ascentM, 'm')} · ${a.falls || 0} falls · longest fall ${measure(a.maxFallM, 'm')}`),
               text(`HR average ${measure(a.avgHeartRate, 'bpm')} · max ${measure(a.maxHeartRate, 'bpm')}`),
               ...(() => {
+                const absoluteIndex = attempts.offset + index;
+                const reviewKey = JSON.stringify([session.startedAt, absoluteIndex, a.startedAt, a.finishedAt]);
+                const open = view.reviewAttemptKey === reviewKey;
+                const review = open ? attemptView(session, absoluteIndex) : null;
+                return [button(open ? 'Close review' : 'Review climb', () => setView({ reviewAttemptKey: open ? null : reviewKey, editAttemptKey: null, editRoute: null })), ...(review ? [review] : [])];
+              })(),
+              ...(() => {
                 const key = attemptKey(session, attempts.offset + index);
                 if (!key) return [text('Phone editing unavailable for ambiguous or missing attempt timestamps.')];
                 if (view.editAttemptKey !== key) return [button('Edit', () => setView({ editAttemptKey: key, editRoute: null }))];
                 const ladder = (session.mode === 'Outdoor' && a.discipline === 'rock' ? outdoorGrades[a.system] : grades[a.system]) || [];
                 const rank = ladder.indexOf(a.grade);
-                const edit = changes => act(() => editAttempt(storage, session.startedAt, key, changes));
+                const edit = changes => act(() => { editAttempt(storage, session.startedAt, key, changes); setView({}); });
                 return [
                   button('Done', () => setView({ editAttemptKey: null })),
                   row([
@@ -544,17 +602,42 @@ AppSettingsPage({
                     ...(rank < ladder.length - 1 ? [button('Grade +', () => edit({ grade: ladder[rank + 1] }))] : []),
                   ]),
                   chips(styles, a.style, style => edit({ style })),
+                  TextInput({ label: 'Ascent (m, blank if unknown)', value: Number.isFinite(a.ascentM) ? String(a.ascentM) : '', onChange: value => {
+                    act(() => {
+                      const raw = value.trim();
+                      if (raw !== '' && (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) || !Number.isFinite(Number(raw)))) throw new Error('Ascent needs a nonnegative decimal in metres, or blank for unknown.');
+                      editAttempt(storage, session.startedAt, key, { ascentM: raw === '' ? null : Number(raw) });
+                      setView({});
+                    });
+                  } }),
                   ...(['lead', 'rock'].includes(a.discipline) ? [
                     TextInput({ label: 'Lead falls', value: String(a.falls || 0), onChange: value => edit({ falls: Number(value) }) }),
                     TextInput({ label: 'Longest fall (m, blank if unknown)', value: Number.isFinite(a.maxFallM) ? String(a.maxFallM) : '', onChange: value => edit({ maxFallM: value.trim() === '' ? null : Number(value) }) }),
                   ] : []),
                   ...(session.mode === 'Outdoor' ? [TextInput({ label: 'Linked outdoor pitches', value: String(a.pitchCount || 1), onChange: value => edit({ pitchCount: Number(value) }) })] : []),
                   text(selected.edits[key] ? 'Phone overrides active.' : 'Watch version.'),
-                  button('Reset to watch version', () => act(() => resetAttempt(storage, session.startedAt, key))),
+                  button('Reset to watch version', () => act(() => { resetAttempt(storage, session.startedAt, key); setView({}); })),
+                  ...(view.confirmExcludeKey === key ? [
+                    text('Exclude this entry from phone totals and exported attempts? Raw trace, watch data and route notes stay unchanged.'),
+                    button('Confirm not a climb', () => act(() => {
+                      editAttempt(storage, session.startedAt, key, { excluded: true });
+                      setView({ editAttemptKey: null });
+                    })),
+                    button('Cancel not a climb', () => setView({ confirmExcludeKey: null })),
+                  ] : [button('Not a climb', () => setView({ confirmExcludeKey: key }))]),
                 ];
               })(),
             ])),
             attempts.controls,
+            ...((selected.excluded || []).length ? [
+              heading(`Excluded climbs · ${selected.excluded.length}`),
+              ...excluded.items.map(({ key, attempt }) => View({ style: { marginBottom: '12px' } }, [
+                text(`${new Date(attempt.startedAt).toLocaleString()} · ${attempt.system || ''} ${attempt.grade || 'Ungraded'} · ${attempt.style}`),
+                text(`${duration(attempt.duration)} · ascent ${measure(attempt.ascentM, 'm')}`),
+                button('Restore climb', () => act(() => { editAttempt(storage, session.startedAt, key, { excluded: false }); setView({ editAttemptKey: null }); })),
+              ])),
+              excluded.controls,
+            ] : []),
             heading('Route names and notes'),
             ...routePage.items.map(key => {
               const routeIndex = Number(key);
@@ -590,7 +673,7 @@ AppSettingsPage({
               ] : []),
             ] : [text(memoError ? 'Stored memo could not be read: ' + memoError : 'No voice memo transferred yet.')]),
             ...(memo || memoError ? [button('Clear memo', () => act(() => { clearMemo(storage); setView({ showMemo: false }); }))] : []),
-            ...page.items.map(({ session }) => button(`${new Date(session.startedAt).toLocaleString()} · ${human(session.mode)} · ${session.mode === 'Outdoor' ? `${getTotals(session, session.finishedAt).pitches} pitches` : `${session.attempts.length} attempts`}`, () => setView({ selected: session.startedAt, attemptPage: 0, routePage: 0, editAttemptKey: null, editRoute: null }))),
+            ...page.items.map(({ session }) => button(`${new Date(session.startedAt).toLocaleString()} · ${human(session.mode)} · ${session.mode === 'Outdoor' ? `${getTotals(session, session.finishedAt).pitches} pitches` : `${session.attempts.length} attempts`}`, () => setView({ selected: session.startedAt, attemptPage: 0, excludedPage: 0, routePage: 0, editAttemptKey: null, editRoute: null }))),
             ...(history.length ? [page.controls] : [text('Connect your watch to Zepp, finish a Crux session and sync it. Keep Zepp connected until the watch confirms the save.')]),
             text('The newest 100 sessions are stored on this phone. Older sessions and their route notes are removed as new sessions arrive.'),
           ]);

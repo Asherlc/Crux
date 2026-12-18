@@ -151,3 +151,36 @@ test('next-sample impact confirms rapid lowering and idle hand motion stays at r
   detect(idle, 1000, 5.1, 'boulder', hands);
   assert.equal(idle.activity, 'rest');
 });
+
+test('motion-confirmed early starts finish at baseline without a second height threshold', () => {
+  for (const [kind, height] of [['boulder', 0.9], ['rope', 1.9]]) {
+    const state = {};
+    const motion = { accel: 0.2, gyro: 20 };
+    detect(state, 0, 0, kind, motion);
+    detect(state, 1000, height * 0.45, kind, motion);
+    assert.equal(detect(state, 2000, height, kind, motion).start, true);
+    assert.deepEqual(detect(state, 3000, 0.2, kind), {});
+    assert.deepEqual(detect(state, 4000, 0.1, kind), { finish: true });
+  }
+});
+
+test('duplicate and older timestamps leave active detector state intact', () => {
+  const state = {};
+  const motion = { accel: 0.2, gyro: 20 };
+  detect(state, 0, 0, 'boulder', motion);
+  detect(state, 1000, 0.4, 'boulder', motion);
+  detect(state, 2000, 0.9, 'boulder', motion);
+  const snapshot = { ...state };
+  assert.deepEqual(detect(state, 2000, 20, 'boulder'), {});
+  assert.deepEqual(state, snapshot);
+  assert.deepEqual(detect(state, 1500, 20, 'boulder'), {});
+  assert.deepEqual(state, snapshot);
+});
+
+test('noisy motion without a sustained altitude rise does not start an attempt', () => {
+  const state = {};
+  const motion = { accel: 0.3, gyro: 25 };
+  const events = [[0, 10], [1, 10.2], [2, 10.1], [3, 10.3], [4, 10.15], [5, 10.25]]
+    .map(([seconds, altitude]) => detect(state, seconds * 1000, altitude, 'boulder', motion));
+  assert.equal(events.some(event => event.start || event.finish || event.fallM), false);
+});

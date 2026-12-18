@@ -8,16 +8,21 @@ import * as grades from '../common/grades.js';
 import * as session from '../common/session.js';
 import * as areas from '../common/areas.js';
 import * as areaSettings from '../setting/areas.js';
+import * as training from '../common/training.js';
 
 function storage() {
   const values = new Map();
   return { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
 }
 
-function page(storage, trackView = () => null) {
+function page(storage, trackView = () => null, attemptView = null) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, trackView,
+  if (!attemptView) {
+    const source = readFileSync(new URL('../setting/attempt.js', import.meta.url), 'utf8').replace(/export /g, '');
+    attemptView = new Function('View', 'Text', source + '\nreturn attemptView;')(node('View'), node('Text'));
+  }
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, trackView, attemptView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -31,7 +36,11 @@ function page(storage, trackView = () => null) {
     const button = render().find(value => value.type === 'Button' && value.props.label === label);
     assert.ok(button, `Missing ${label}`); button.props.onClick();
   };
-  return { render, click };
+  const input = (label, value) => {
+    const field = render().find(node => node.type === 'TextInput' && node.props.label === label);
+    assert.ok(field, `Missing ${label}`); field.props.onChange(value);
+  };
+  return { render, click, input };
 }
 
 test('native paginated phone editors change effective data and exported JSON, then reset to watch', () => {
@@ -202,4 +211,340 @@ test('legacy, missing and invalid zone values do not create a chart or fabricate
   for (const calorieDelta of [undefined, null, -1, NaN, Infinity, '12']) {
     assert.ok(!recordedLabels({ calorieDelta }).some(value => typeof value === 'string' && value.startsWith('Estimated recorded energy:')));
   }
+});
+
+function reviewSession(mode, count) {
+  const system = mode === 'Boulder' ? 'V' : 'YDS';
+  const grade = mode === 'Boulder' ? 'V2' : '5.9';
+  const climb = session.createSession(mode, 1000, { system });
+  for (let i = 0; i < count; i++) {
+    session.startAttempt(climb, 2000 + i * 2000, { system, grade });
+    session.finishAttempt(climb, 3000 + i * 2000, { style: 'Flash', ascentM: 10 });
+  }
+  session.finishSession(climb, 20000 + count * 2000);
+  climb.trace = [[1, 100, 10, 37.12345, -122.54321], [2, 110, 11, 37.12346, -122.54322]];
+  return climb;
+}
+
+test('Review climb opens only one native review in every mode and passes absolute included index', () => {
+  for (const mode of ['Indoor', 'Outdoor', 'Boulder']) {
+    const store = storage();
+    const climb = reviewSession(mode, 7);
+    companion.saveClimb(store, climb);
+    store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+    const calls = [];
+    const ui = page(store, () => null, (value, index) => {
+      calls.push({ session: value, index });
+      return { type: 'Text', props: {}, children: ['Review native ' + index] };
+    });
+    const reviews = () => ui.render().filter(node => node.type === 'Text' && node.children.some(value => typeof value === 'string' && value.startsWith('Review native ')));
+    assert.equal(reviews().length, 0);
+    ui.click('Review climb');
+    assert.equal(reviews().length, 1); assert.equal(calls.at(-1).index, 0);
+    assert.deepEqual(JSON.parse(JSON.parse(store.getItem('crux.view')).reviewAttemptKey), [1000, 0, 2000, 3000]);
+    assert.equal(store.getItem('crux.view').includes('37.12345'), false);
+    ui.click('Review climb');
+    assert.equal(reviews().length, 1); assert.equal(calls.at(-1).index, 1);
+    ui.click('Close review'); assert.equal(reviews().length, 0);
+    ui.click('Next'); ui.click('Review climb');
+    assert.equal(reviews().length, 1); assert.equal(calls.at(-1).index, 5);
+    assert.equal(calls.at(-1).session.mode, mode);
+    ui.click('Edit'); assert.equal(reviews().length, 0);
+    ui.click('Done'); ui.click('Review climb');
+    ui.click('Previous'); assert.equal(reviews().length, 0);
+    ui.click('Review climb');
+    ui.click('Back to logbook'); assert.equal(JSON.parse(store.getItem('crux.view')).reviewAttemptKey, null);
+  }
+});
+
+test('review identity cannot follow a shifted attempt after watch resync', () => {
+  const store = storage();
+  const climb = reviewSession('Indoor', 2);
+  companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store);
+  ui.click('Review climb');
+  climb.attempts.shift(); companion.saveClimb(store, climb);
+  assert.ok(!ui.render().some(node => node.props.label === 'Close review'));
+});
+
+test('actual native review closes across sessions and phone editing without leaking expanded state', () => {
+  const store = storage();
+  const first = reviewSession('Outdoor', 1);
+  const second = reviewSession('Boulder', 1);
+  second.startedAt = 500;
+  companion.saveClimb(store, first); companion.saveClimb(store, second);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store);
+  ui.click('Review climb');
+  assert.ok(ui.render().some(node => node.type === 'Text' && node.children.some(value => typeof value === 'string' && value.startsWith('Climb 1 ·'))));
+  ui.render().find(node => node.props.label === 'Session notes (phone only)').props.onChange('Changed notes');
+  assert.ok(!ui.render().some(node => node.props.label === 'Close review'));
+  ui.click('Review climb');
+  ui.click('Back to logbook');
+  const button = ui.render().find(node => node.type === 'Button' && String(node.props.label || '').includes('Bouldering') && String(node.props.label || '').includes('attempts'));
+  assert.ok(button); button.props.onClick();
+  assert.equal(JSON.parse(store.getItem('crux.view')).selected, 500);
+  assert.ok(!ui.render().some(node => node.props.label === 'Close review'));
+  assert.equal(ui.render().filter(node => node.props.label === 'Review climb').length, 1);
+});
+
+test('Ascent editor accepts zero, finite nonnegative decimal and blank, rejects malformed input', () => {
+  const store = storage();
+  const climb = reviewSession('Indoor', 1);
+  companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store);
+  ui.click('Edit');
+  const change = value => ui.render().find(node => node.props.label === 'Ascent (m, blank if unknown)').props.onChange(value);
+  for (const [input, expected] of [['0', 0], ['12.75', 12.75], ['.5', 0.5]]) {
+    change(input); assert.equal(companion.readHistory(store)[0].session.attempts[0].ascentM, expected);
+  }
+  for (const input of ['-1', '1e2', '0xff', 'Infinity', 'no', '+2']) {
+    change(input); assert.equal(companion.readHistory(store)[0].session.attempts[0].ascentM, 0.5);
+    assert.match(store.getItem('crux.message'), /nonnegative decimal/);
+  }
+  change(''); assert.equal(companion.readHistory(store)[0].session.attempts[0].ascentM, null);
+  ui.click('Reset to watch version');
+  assert.equal(companion.readHistory(store)[0].session.attempts[0].ascentM, 10);
+});
+
+test('Not a climb confirms exclusion, keeps trace/notes and restores prior overrides across resync', () => {
+  const store = storage();
+  const climb = reviewSession('Indoor', 1);
+  companion.saveClimb(store, climb);
+  companion.nameRoute(store, 1000, 1, { name: 'Corner', notes: 'Route notes' });
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store);
+  ui.click('Edit'); ui.click('Grade +');
+  ui.render().find(node => node.props.label === 'Ascent (m, blank if unknown)').props.onChange('15.25');
+  const edited = companion.readHistory(store)[0].session.attempts[0];
+  ui.click('Not a climb');
+  assert.equal(companion.readHistory(store)[0].session.attempts.length, 1);
+  ui.click('Cancel not a climb');
+  assert.equal(companion.readHistory(store)[0].session.attempts.length, 1);
+  ui.click('Not a climb'); ui.click('Confirm not a climb');
+  let entry = companion.readHistory(store)[0];
+  assert.equal(entry.session.attempts.length, 0);
+  assert.equal(entry.excluded.length, 1);
+  assert.equal(entry.excluded[0].attempt.grade, edited.grade);
+  assert.equal(entry.routes[1].notes, 'Route notes');
+  assert.deepEqual(entry.session.trace, climb.trace);
+  assert.equal(JSON.parse(store.getItem(companion.historyKey))[0].session.attempts.length, 1);
+  assert.ok(ui.render().some(node => node.children.includes('No included climbs. Restore an excluded climb below if needed.')));
+  ui.click('Export FIT');
+  const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
+  assert.equal(exported.attempts.length, 0); assert.deepEqual(exported.trace, climb.trace);
+  companion.saveClimb(store, climb);
+  ui.click('Restore climb');
+  entry = companion.readHistory(store)[0];
+  assert.equal(entry.excluded.length, 0);
+  assert.equal(entry.session.attempts[0].grade, edited.grade);
+  assert.equal(entry.session.attempts[0].ascentM, 15.25);
+  assert.equal(entry.routes[1].notes, 'Route notes');
+});
+
+test('excluding the last page clamps active and excluded pages, restores by identity and protects ambiguities', () => {
+  const store = storage();
+  const climb = reviewSession('Outdoor', 7);
+  companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000, attemptPage: 1 }));
+  const ui = page(store);
+  for (let i = 0; i < 2; i++) { ui.click('Edit'); ui.click('Not a climb'); ui.click('Confirm not a climb'); }
+  assert.equal(companion.readHistory(store)[0].session.attempts.length, 5);
+  assert.equal(ui.render().filter(node => node.props.label === 'Edit').length, 5);
+  const entry = companion.readHistory(store)[0];
+  for (const attempt of entry.session.attempts) companion.editAttempt(store, 1000, companion.attemptKey(entry.session, entry.session.attempts.indexOf(attempt)), { excluded: true });
+  assert.equal(companion.readHistory(store)[0].excluded.length, 7);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000, excludedPage: 1 }));
+  assert.equal(ui.render().filter(node => node.props.label === 'Restore climb').length, 2);
+  ui.click('Restore climb'); ui.click('Restore climb');
+  assert.equal(ui.render().filter(node => node.props.label === 'Restore climb').length, 5);
+  const merged = companion.readHistory(store)[0].session;
+  ui.click('Review climb');
+  const key = JSON.parse(JSON.parse(store.getItem('crux.view')).reviewAttemptKey);
+  assert.equal(key[2], merged.attempts[0].startedAt);
+  const duplicate = reviewSession('Indoor', 1);
+  duplicate.attempts.push({ ...duplicate.attempts[0] });
+  companion.saveClimb(store, duplicate);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  assert.ok(!ui.render().some(node => node.props.label === 'Edit'));
+  assert.ok(!ui.render().some(node => node.props.label === 'Not a climb'));
+});
+
+function setPlan(count = 4) {
+  return { exercises: Array.from({ length: count }, (_, index) => ({ discipline: 'lead', system: 'YDS', grade: grades.grades.YDS[index + 6], reps: 1, restSeconds: 30, climbSeconds: 0, offset: 0 })), rounds: 2 };
+}
+
+test('native sets apply deliberately, save compactly, change runs and round-trip through library/calendar', () => {
+  const store = storage();
+  const plan = setPlan();
+  store.setItem('crux.planDraft', JSON.stringify(plan));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', exerciseIndex: 1 }));
+  const ui = page(store);
+  const draft = () => JSON.parse(store.getItem('crux.planDraft'));
+  ui.render(); assert.deepEqual(draft(), plan);
+  ui.click('End at 3'); ui.click('More set runs');
+  assert.deepEqual(draft(), plan);
+  ui.click('Apply set');
+  assert.deepEqual(draft().sets, [{ start: 2, end: 3, repeats: 3 }]);
+  assert.deepEqual(workouts.targets(draft()).map(value => value.grade), [plan.exercises[0].grade, plan.exercises[1].grade, plan.exercises[2].grade, plan.exercises[1].grade, plan.exercises[2].grade, plan.exercises[1].grade, plan.exercises[2].grade, plan.exercises[3].grade]);
+  assert.ok(!ui.render().some(node => node.props.label === 'Apply set'));
+  ui.click('Set 2–3 more runs');
+  assert.equal(draft().sets[0].repeats, 4);
+  ui.click('Set 2–3 fewer runs');
+  assert.equal(draft().sets[0].repeats, 3);
+  ui.click('Save default');
+  assert.deepEqual(companion.readDefaultPlan(store).sets, draft().sets);
+  ui.input('Workout name (1–40 characters)', 'Set circuit'); ui.click('Save named workout');
+  assert.deepEqual(training.readWorkout(store, 'Set circuit').sets, draft().sets);
+  ui.click('Library'); ui.click('Load Set circuit');
+  assert.deepEqual(draft().sets, [{ start: 2, end: 3, repeats: 3 }]);
+  ui.click('Library'); ui.click('Schedule Set circuit');
+  ui.input('Dates (YYYY-MM-DD, comma separated)', '2026-12-18'); ui.click('Schedule selected plan');
+  assert.deepEqual(companion.readCalendar(store)['2026-12-18'].sets, draft().sets);
+  const summary = ui.render().filter(node => node.type === 'Text').flatMap(node => node.children).find(value => typeof value === 'string' && value.includes('2026-12-18 ·'));
+  assert.ok(summary.includes('Exercises 2–3 ×3 per round'));
+  assert.equal(summary.split('\n').filter(line => /^\d+\./.test(line)).length, 3); // first source line follows the date prefix
+});
+
+test('sets stay on fixed positions when moving, duplicating and removing source exercises', () => {
+  const store = storage();
+  const plan = { ...setPlan(6), sets: [{ start: 2, end: 4, repeats: 3 }, { start: 5, end: 6, repeats: 2 }] };
+  store.setItem('crux.planDraft', JSON.stringify(plan));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', exerciseIndex: 1 }));
+  const ui = page(store);
+  const draft = () => JSON.parse(store.getItem('crux.planDraft'));
+  ui.click('Move earlier');
+  assert.deepEqual(draft().sets, plan.sets);
+  assert.equal(draft().exercises[0].grade, plan.exercises[1].grade);
+  ui.click('Duplicate exercise');
+  assert.equal(draft().exercises.length, 7);
+  assert.deepEqual(draft().sets, plan.sets);
+  ui.click('Remove exercise'); // appended copy outside both sets
+  assert.deepEqual(draft().sets, plan.sets);
+  ui.click('Remove exercise'); // position 6 shrinks second set to one and drops it
+  assert.deepEqual(draft().sets, [{ start: 2, end: 4, repeats: 3 }]);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', exerciseIndex: 0 }));
+  ui.click('Remove exercise'); // removing before set shifts both bounds
+  assert.deepEqual(draft().sets, [{ start: 1, end: 3, repeats: 3 }]);
+  ui.click('Remove exercise');
+  assert.deepEqual(draft().sets, [{ start: 1, end: 2, repeats: 3 }]);
+  ui.click('Remove exercise');
+  assert.equal(Object.hasOwn(draft(), 'sets'), false);
+  ui.click('Save default');
+  assert.equal(Object.hasOwn(companion.readDefaultPlan(store), 'sets'), false);
+});
+
+test('set removal, overlap prevention and pending controls stay safe when switching exercise or plan', () => {
+  const store = storage();
+  const plan = setPlan(4);
+  store.setItem('crux.planDraft', JSON.stringify(plan));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout' }));
+  training.saveWorkout(store, 'Other plan', setPlan(2));
+  const ui = page(store);
+  ui.click('End at 4'); ui.click('More set runs');
+  ui.click('Library'); ui.click('Load Other plan');
+  assert.equal(JSON.parse(store.getItem('crux.view')).setEnd, null);
+  assert.equal(JSON.parse(store.getItem('crux.view')).setRuns, null);
+  assert.equal(Object.hasOwn(JSON.parse(store.getItem('crux.planDraft')), 'sets'), false);
+  ui.click('Apply set');
+  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')).sets, [{ start: 1, end: 2, repeats: 2 }]);
+  ui.click('Remove set 1–2');
+  assert.equal(Object.hasOwn(JSON.parse(store.getItem('crux.planDraft')), 'sets'), false);
+  store.setItem('crux.planDraft', JSON.stringify({ ...plan, sets: [{ start: 2, end: 3, repeats: 2 }] }));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', exerciseIndex: 0 }));
+  assert.ok(!ui.render().some(node => node.props.label === 'Apply set'));
+  assert.ok(!ui.render().some(node => node.props.label === 'End at 4'));
+});
+
+test('maximal repeated plan summaries show eight source steps, not eighty expanded targets', () => {
+  const store = storage();
+  const plan = { ...setPlan(8), sets: [{ start: 1, end: 8, repeats: 10 }], rounds: 10 };
+  store.setItem('crux.planDraft', JSON.stringify(plan));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout' }));
+  const ui = page(store);
+  const summary = ui.render().filter(node => node.type === 'Text').flatMap(node => node.children).find(value => typeof value === 'string' && value.startsWith('Resolved targets:'));
+  assert.equal(workouts.targets(plan).length, 80);
+  assert.equal(summary.split('\n').length, 10);
+  assert.ok(summary.includes('Exercises 1–8 ×10 per round'));
+  assert.ok(summary.endsWith('10 rounds'));
+  ui.click('Save default');
+  const before = store.getItem(companion.planKey);
+  store.setItem('crux.planDraft', JSON.stringify({ ...plan, sets: [{ start: 1, end: 8, repeats: 11 }] }));
+  ui.click('Save default');
+  assert.equal(store.getItem(companion.planKey), before);
+});
+
+test('phone ascent summaries distinguish unknown, measured zero and partial data without changing sums', () => {
+  const cases = [
+    { values: [null], sum: 0, count: 0, label: 'Unavailable' },
+    { values: [0], sum: 0, count: 1, label: '0 m' },
+    { values: [12, null], sum: 12, count: 1, label: '12 m (partial)' },
+    { values: [0, null], sum: 0, count: 1, label: '0 m (partial)' },
+    { values: [2, 3], sum: 5, count: 2, label: '5 m' },
+    { values: [], sum: 0, count: 0, label: '0 m' },
+  ];
+  for (const { values, sum, count, label } of cases) {
+    const store = storage();
+    const climb = reviewSession('Indoor', values.length);
+    climb.attempts.forEach((attempt, i) => { attempt.ascentM = values[i]; });
+    companion.saveClimb(store, climb);
+    const history = companion.readHistory(store);
+    const totals = companion.aggregate(history);
+    assert.equal(totals.ascentM, sum);
+    assert.equal(totals.ascentCount, count);
+    const daily = totals.trend[analytics.localDay(climb.startedAt)];
+    assert.equal(daily.ascentM, sum);
+    assert.equal(daily.ascentCount, count);
+    store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+    const labels = () => page(store).render().filter(node => node.type === 'Text').flatMap(node => node.children);
+    assert.ok(labels().some(value => typeof value === 'string' && value.startsWith(`Ascent ${label} ·`)), label);
+    store.setItem('crux.view', JSON.stringify({ tab: 'Trends' }));
+    assert.equal(labels().filter(value => typeof value === 'string' && value.endsWith(`· ${label} ascent`)).length, 2, label);
+  }
+});
+
+test('blank ascent edit and exclusion update summary availability while entry text stays unchanged', () => {
+  const store = storage();
+  const climb = reviewSession('Indoor', 2);
+  climb.attempts[1].ascentM = 0;
+  companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+  const ui = page(store);
+  const labels = () => ui.render().filter(node => node.type === 'Text').flatMap(node => node.children);
+  ui.click('Edit');
+  ui.input('Ascent (m, blank if unknown)', '');
+  assert.ok(labels().some(value => typeof value === 'string' && value.startsWith('Ascent 0 m (partial) ·')));
+  assert.ok(labels().some(value => typeof value === 'string' && value.includes('· ascent Unavailable ·')));
+  ui.click('Not a climb'); ui.click('Confirm not a climb');
+  assert.ok(labels().some(value => typeof value === 'string' && value.startsWith('Ascent 0 m ·')));
+  let totals = companion.aggregate(companion.readHistory(store));
+  assert.equal(totals.ascentM, 0); assert.equal(totals.ascentCount, 1);
+  ui.click('Restore climb');
+  assert.ok(labels().some(value => typeof value === 'string' && value.startsWith('Ascent 0 m (partial) ·')));
+  ui.click('Edit'); ui.input('Ascent (m, blank if unknown)', '0');
+  assert.ok(labels().some(value => typeof value === 'string' && value.startsWith('Ascent 0 m ·')));
+  totals = companion.aggregate(companion.readHistory(store));
+  assert.equal(totals.ascentCount, 2);
+});
+
+test('daily ascent availability is counted independently for each filtered day', () => {
+  const store = storage();
+  for (const [day, ascentM] of [[1, null], [2, 0]]) {
+    const startedAt = new Date(2026, 0, day, 12).getTime();
+    const climb = session.createSession('Indoor', startedAt, { system: 'YDS' });
+    session.startAttempt(climb, startedAt + 1000, { system: 'YDS', grade: '5.9' });
+    session.finishAttempt(climb, startedAt + 2000);
+    climb.attempts[0].ascentM = ascentM;
+    session.finishSession(climb, startedAt + 3000);
+    companion.saveClimb(store, climb);
+  }
+  const totals = companion.aggregate(companion.readHistory(store), 'all', 'Indoor', new Date(2026, 0, 3).getTime());
+  assert.equal(totals.ascentCount, 1);
+  assert.equal(totals.trend['2026-01-01'].ascentCount, 0);
+  assert.equal(totals.trend['2026-01-02'].ascentCount, 1);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Trends' }));
+  const labels = page(store).render().filter(node => node.type === 'Text').flatMap(node => node.children);
+  for (const label of ['Unavailable', '0 m', '0 m (partial)']) assert.ok(labels.some(value => typeof value === 'string' && value.endsWith(`· ${label} ascent`)));
 });

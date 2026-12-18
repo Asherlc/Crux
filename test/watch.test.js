@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validPlan, planProgress, autoSample, applyPlan, movePlan } from '../common/watch.js';
 import { detect } from '../common/detection.js';
-import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession, getTotals } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession, getTotals, recordSample } from '../common/session.js';
 
 const plan = { discipline: 'boulder', system: 'V', grade: 'V2', reps: 2, restSeconds: 10 };
 
@@ -165,6 +165,143 @@ test('outdoor pitch finish and lead falls can operate independently while legacy
     assert.equal(s.phase, finish ? 'rest' : 'climb');
     assert.equal((s.current || s.attempts[0]).falls, finish ? 0 : 1);
   }
+});
+
+test('auto detector preserves the original ground through pause gaps and detector resets', () => {
+  const s = createSession('Boulder', 0); s.auto = true;
+  let state = {};
+  const motion = { accel: 0.2, gyro: 20 };
+  const sample = (at, altitude) => {
+    recordSample(s, { altitude });
+    return autoSample(s, state, at, altitude, detect, motion);
+  };
+  sample(0, 100); sample(1000, 100.4);
+  assert.equal(sample(2000, 100.9).start, true);
+  assert.equal(s.current.startAltitude < 100.1, true);
+  pauseSession(s, 3000); resumeSession(s, 10000);
+  assert.deepEqual(sample(10000, 100.2), {});
+  assert.equal(s.phase, 'climb');
+  assert.deepEqual(sample(11000, 100.1), { finish: true });
+  assert.equal(s.phase, 'rest');
+
+  const resumed = createSession('Boulder', 0); resumed.auto = true;
+  state = {};
+  const feed = (at, altitude) => {
+    recordSample(resumed, { altitude });
+    return autoSample(resumed, state, at, altitude, detect, motion);
+  };
+  feed(0, 50); feed(1000, 50.4); feed(2000, 50.9); feed(3000, 53);
+  state = {}; // Same empty detector state installed by resetDetector().
+  assert.deepEqual(feed(4000, 52.8), {});
+  assert.equal(resumed.phase, 'climb');
+  assert.equal(resumed.current.falls, 0);
+});
+
+test('manual start without a measured climb cannot finish, while a reset retains its original ground', () => {
+  const s = createSession('Boulder', 0); s.auto = true;
+  startAttempt(s, 0, { discipline: 'boulder' });
+  let state = {};
+  const sample = (at, altitude) => {
+    recordSample(s, { altitude });
+    return autoSample(s, state, at, altitude, detect);
+  };
+  sample(0, 10); sample(1000, 10.2);
+  assert.deepEqual(sample(2000, 10.1), {});
+  assert.equal(s.phase, 'climb');
+  assert.equal(s.attempts.length, 0);
+
+  sample(3000, 12);
+  state = { lastAt: 3000, lastAltitude: 12, base: 12, phase: 'idle', riseCount: 0, returnCount: 0, fall: null };
+  assert.deepEqual(sample(4000, 11.8), {});
+  assert.deepEqual(sample(5000, 10.2), {});
+  assert.deepEqual(sample(6000, 10.1), { finish: true });
+  assert.equal(s.attempts.length, 1);
+  assert.equal(s.attempts[0].startAltitude, 10);
+});
+
+test('real watch sampling ignores noisy motion and duplicate timestamps during an active climb', () => {
+  const idle = createSession('Boulder', 0); idle.auto = true;
+  const idleState = {};
+  const motion = { accel: 0.3, gyro: 25 };
+  for (const [at, altitude] of [[0, 10], [1000, 10.2], [2000, 10.1], [3000, 10.3], [4000, 10.15]]) {
+    recordSample(idle, { altitude }); autoSample(idle, idleState, at, altitude, detect, motion);
+  }
+  assert.equal(idle.phase, 'rest');
+  assert.equal(idle.attempts.length, 0);
+
+  const s = createSession('Boulder', 0); s.auto = true;
+  const state = {};
+  const sample = (at, altitude) => {
+    recordSample(s, { altitude });
+    return autoSample(s, state, at, altitude, detect, motion);
+  };
+  sample(0, 0); sample(1000, 0.4);
+  assert.equal(sample(2000, 0.9).start, true);
+  const activeState = { ...state };
+  assert.deepEqual(sample(2000, 0), {});
+  assert.deepEqual(state, activeState);
+  assert.equal(s.phase, 'climb');
+});
+
+test('lead local peaks allow a distinct post-pause fall without counting the stale descent', () => {
+  const s = createSession('Indoor', 0, { discipline: 'lead' }); s.auto = true;
+  startAttempt(s, 0, { discipline: 'lead' });
+  const state = {};
+  const sample = (at, altitude) => {
+    recordSample(s, { altitude });
+    return autoSample(s, state, at, altitude, detect);
+  };
+  for (const [at, altitude] of [[0, 0], [1000, 1], [2000, 3.2], [3000, 3.5], [4000, 6], [5000, 3], [6000, 4.6]]) sample(at, altitude);
+  assert.equal(s.current.falls, 1);
+  pauseSession(s, 7000); resumeSession(s, 12000);
+  assert.deepEqual(sample(13000, 4.6), {});
+  assert.equal(s.current.falls, 1);
+  sample(14000, 6); sample(15000, 3); sample(16000, 4.6);
+  assert.equal(s.current.falls, 2);
+  assert.equal(s.current.maxFallM, 3);
+});
+
+test('lead starts a new local peak after a wall pause longer than the fall window', () => {
+  const s = createSession('Indoor', 0, { discipline: 'lead' }); s.auto = true;
+  startAttempt(s, 0, { discipline: 'lead' });
+  const state = {};
+  const sample = (at, altitude) => {
+    recordSample(s, { altitude });
+    return autoSample(s, state, at, altitude, detect);
+  };
+  [[0, 0], [1000, 1], [2000, 3.2], [3000, 5], [4000, 10]].forEach(([at, altitude]) => sample(at, altitude));
+  pauseSession(s, 5000); resumeSession(s, 9000);
+  assert.deepEqual(sample(9000, 8), {});
+  assert.equal(s.current.falls, 0);
+  sample(10000, 8.5); sample(11000, 5.5); sample(12000, 7);
+  assert.equal(s.current.falls, 1);
+  assert.equal(s.current.maxFallM, 3);
+});
+
+test('Outdoor non-lead disciplines auto-finish single pitches without counting lead falls', () => {
+  for (const discipline of ['ice', 'mixed', 'alpine', 'aid']) {
+    const s = createSession('Outdoor', 0, { discipline });
+    s.autoPitchFinish = true; s.leadFalls = true;
+    startAttempt(s, 1); recordSample(s, { altitude: 20 });
+    let kind;
+    autoSample(s, {}, 1000, 20, (_, _now, _altitude, detectedKind) => {
+      kind = detectedKind; return { fallM: 3, finish: true };
+    });
+    assert.equal(kind, 'rope');
+    assert.equal(s.phase, 'rest');
+    assert.equal(s.attempts[0].falls, 0);
+    assert.equal(s.attempts[0].singlePitch, true);
+  }
+});
+
+test('linked outdoor pitches stay open after a real detector finish event', () => {
+  const s = createSession('Outdoor', 0, { discipline: 'rock' }); s.autoPitchFinish = true;
+  startAttempt(s, 1); s.current.linkedPitch = true; recordSample(s, { altitude: 10 });
+  const state = {};
+  autoSample(s, state, 1000, 10, () => ({ finish: true }));
+  assert.equal(s.phase, 'climb');
+  assert.equal(s.current.linkedPitch, true);
+  assert.equal(s.attempts.length, 0);
 });
 
 test('any-grade steps accept other scales in discipline, while open steps require one manual entry', () => {

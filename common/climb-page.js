@@ -26,6 +26,7 @@ import { nearbySectors, nearbySectorNames } from './sector-store.js';
 import { displayViews } from './display-view.js';
 import { compassViews } from './compass-view.js';
 import { activityAlert, resetAlertContinuity } from './alerts.js';
+import { readyViews } from './ready-view.js';
 
 const C = { bg: 0x090d10, white: 0xf4f7fa, lime: 0xc5fa45, slate: 0x25323e, muted: 0x9aaaba, cyan: 0x72dce8, coral: 0xff887a };
 function clock(ms) {
@@ -33,6 +34,11 @@ function clock(ms) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 function cycle(list, value) { return list[(list.indexOf(value) + 1) % list.length]; }
+function ascentText(totals, count) {
+  if (count > 0 && totals.ascentCount === 0) return '—';
+  const partial = totals.ascentCount < count;
+  return `${partial ? '≥' : ''}${partial ? Math.floor(totals.ascentM) : Math.round(totals.ascentM)}`;
+}
 const preferenceKeys = ['auto', 'autoPitchFinish', 'leadFalls', 'gpsEnabled', 'startPhase', 'autoLock', 'backClimb', 'backOther', 'pressureAlert'];
 function title(value) { return value.replace(/(^|[- ])\w/g, letter => letter.toUpperCase()); }
 
@@ -44,6 +50,7 @@ return BasePage({
   ...sectorViews,
   ...displayViews,
   ...compassViews,
+  ...readyViews,
   build() {
     this.alive = true;
     this.isWorkout = Boolean(workout);
@@ -78,11 +85,9 @@ return BasePage({
     try { this.vibrator = new Vibrator(); } catch (_) {}
     try {
       this.heart = new HeartRate();
-      this.hrListener = () => this.sample({ heartRate: this.heart.getCurrent() });
     } catch (_) { this.sensorNotice = 'HR unavailable'; }
     try {
       this.barometer = new Barometer();
-      this.altListener = () => this.altitudeChanged(this.barometer.getAltitude());
     } catch (_) { this.sensorNotice = 'Altitude: use manual'; }
     if (!workout) {
       try { display.setWakeUpRelaunch({ relaunch: true }); } catch (_) {}
@@ -95,11 +100,21 @@ return BasePage({
     if (!this.foreground()) return;
     if (!this.session || ['paused', 'finished'].includes(this.session.phase)) return;
     const now = Date.now();
-    if (Number.isFinite(sample.heartRate) && sample.heartRate > 0) this.hrAt = now;
-    if (Number.isFinite(sample.altitude)) this.altAt = now;
-    if (Number.isFinite(sample.heartRate) && sample.heartRate > 0) this.hr = sample.heartRate;
+    const clean = { ...sample };
+    if ('heartRate' in sample) {
+      const valid = Number.isFinite(sample.heartRate) && sample.heartRate > 0 && sample.heartRate <= 254;
+      this.hrAt = valid ? now : null;
+      this.hr = valid ? sample.heartRate : null;
+      if (!valid) delete clean.heartRate;
+    }
+    if ('altitude' in sample) {
+      const valid = Number.isFinite(sample.altitude) && sample.altitude >= -500 && sample.altitude <= 9000;
+      this.altAt = valid ? now : null;
+      this.lastAltitude = valid ? sample.altitude : null;
+      if (!valid) delete clean.altitude;
+    }
     if (this.session && this.session.phase !== 'finished') {
-      recordSample(this.session, sample);
+      recordSample(this.session, clean);
       this.dirty = true;
     }
   },
@@ -161,6 +176,7 @@ return BasePage({
     }
   },
   onPause() {
+    this.stopReady();
     this.displayRequest = null;
     this.closeCompass();
     this.resetActivityAlerts();
@@ -174,8 +190,7 @@ return BasePage({
     this.stopMotion();
     this.stopGps();
     this.endNote();
-    try { if (this.heart) this.heart.offCurrentChange(this.hrListener); } catch (_) {}
-    try { if (this.barometer) this.barometer.offChange(this.altListener); } catch (_) {}
+    this.stopTrackingSensors();
     try { if (this.vibrator) this.vibrator.stop(); } catch (_) {}
     this.sensorsActive = false;
     this.hrAt = null;
@@ -187,6 +202,7 @@ return BasePage({
     if (!this.alive) return;
     if (this.focusLost === false && this.workoutForeground === true && this.timer != null) return;
     this.stopMotion();
+    this.stopTrackingSensors();
     this.focusLost = false;
     this.workoutForeground = Boolean(workout);
     this.hrAt = null;
@@ -312,11 +328,14 @@ return BasePage({
   },
   altitudeChanged(altitude) {
     if (!this.foreground()) return;
+    if (!this.session || ['paused', 'finished'].includes(this.session.phase)) return;
+    const now = Date.now();
+    if (Number.isFinite(this.altSampleAt) && now <= this.altSampleAt) return;
     this.sample({ altitude });
-    if (!this.session || !Number.isFinite(altitude)) return;
-    this.lastAltitude = altitude;
+    if (!this.session || !Number.isFinite(altitude) || altitude < -500 || altitude > 9000) return;
+    this.altSampleAt = now;
     const previousPhase = this.session.phase;
-    autoSample(this.session, this.detector, Date.now(), altitude, detect, consumeMotion(this.motionWindow || {}, Date.now()));
+    autoSample(this.session, this.detector, now, altitude, detect, consumeMotion(this.motionWindow || {}, now));
     if (previousPhase !== this.session.phase) {
       if (this.session.phase === 'climb') this.stampAttemptPoint();
       this.persist();
@@ -437,6 +456,9 @@ return BasePage({
     if (!workout && s.autoLock && this.view === 'live' && !this.locked && now - this.lastInteraction >= 10000) this.lockWrist('auto');
   },
   persist(savedEdit = false) {
+    if (this.session && ['paused', 'finished'].includes(this.session.phase)) {
+      this.stopTrackingSensors(); this.stopMotion(); this.stopGps();
+    }
     if (this.session && ['paused', 'finished'].includes(this.session.phase)) this.resetActivityAlerts();
     if (this.session && ['paused', 'finished'].includes(this.session.phase)) this.closeData();
     if (workout && this.session && ['paused', 'finished'].includes(this.session.phase)) workout.reset();
@@ -506,13 +528,8 @@ return BasePage({
     if (!active) { this.hrAt = null; this.altAt = null; }
     if (Boolean(active) !== Boolean(this.sensorsActive)) {
       if (!active) this.resetActivityAlerts();
-      this.sensorsActive = Boolean(active);
-      if (this.heart) {
-        try { active ? this.heart.onCurrentChange(this.hrListener) : this.heart.offCurrentChange(this.hrListener); } catch (_) { this.sensorNotice = 'HR unavailable'; }
-      }
-      if (this.barometer) {
-        try { active ? this.barometer.onChange(this.altListener) : this.barometer.offChange(this.altListener); } catch (_) { this.sensorNotice = 'Altitude: use manual'; }
-      }
+      if (active) this.startTrackingSensors();
+      else this.stopTrackingSensors();
     }
     if (workout) return;
     try {
@@ -524,6 +541,45 @@ return BasePage({
         display.resetDropWristScreenOff();
       }
     } catch (_) { /* Tracking and manual input still work with standard screen timeout. */ }
+  },
+  trackingCurrent(token) {
+    return this.alive && this.foreground() && token && this.trackingToken === token && this.session === token.session &&
+      !['paused', 'finished'].includes(this.session.phase);
+  },
+  startTrackingSensors() {
+    if (this.trackingToken) this.stopTrackingSensors();
+    const token = { session: this.session };
+    this.trackingToken = token;
+    this.sensorsActive = true;
+    this.hrListener = () => {
+      if (!this.trackingCurrent(token)) return;
+      let heartRate = null;
+      try { heartRate = this.heart.getCurrent(); } catch (_) {}
+      this.sample({ heartRate });
+    };
+    this.altListener = () => {
+      if (!this.trackingCurrent(token)) return;
+      this.readTrackingAltitude(token);
+    };
+    try { if (this.heart) this.heart.onCurrentChange(this.hrListener); } catch (_) { this.sensorNotice = 'HR unavailable'; }
+    try { if (this.barometer) this.barometer.onChange(this.altListener); } catch (_) { this.sensorNotice = 'Altitude: use manual'; }
+  },
+  stopTrackingSensors() {
+    this.trackingToken = null;
+    this.sensorsActive = false;
+    try { if (this.heart) this.heart.offCurrentChange(this.hrListener); } catch (_) {}
+    try { if (this.barometer) this.barometer.offChange(this.altListener); } catch (_) {}
+    this.hrAt = null; this.altAt = null; this.hr = null; this.lastAltitude = null;
+    this.altReadAt = null; this.altSampleAt = null;
+  },
+  readTrackingAltitude(token) {
+    if (!this.trackingCurrent(token)) return;
+    const now = Date.now();
+    if (Number.isFinite(this.altReadAt) && now - this.altReadAt < 1000) return;
+    this.altReadAt = now;
+    let altitude = null;
+    try { altitude = this.barometer.getAltitude(); } catch (_) {}
+    this.altitudeChanged(altitude);
   },
   syncMotion() {
     const active = Boolean(this.foreground() && this.alive && this.session && autoEnabled(this.session) && ['rest', 'climb'].includes(this.session.phase));
@@ -561,6 +617,7 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState() {
+    this.stopTrackingSensors();
     this.resetActivityAlerts();
     this.activityProfile = null;
     this.activityMode = null;
@@ -595,6 +652,8 @@ return BasePage({
   },
   tick() {
     if (!this.foreground()) return;
+    if (this.view === 'ready') { this.pollReady(); return; }
+    if (this.session && autoEnabled(this.session)) this.readTrackingAltitude(this.trackingToken);
     if (this.view === 'compass') {
       if (this.session && !['paused', 'finished'].includes(this.session.phase)) this.updateCompass();
       else { this.closeCompass(); this.show('menu'); }
@@ -680,6 +739,7 @@ return BasePage({
       } });
   },
   show(view) {
+    if (this.view === 'ready' && view !== 'ready') this.stopReady();
     if (this.view === 'music' && view !== 'music') { this.musicLaunching = false; this.musicSession = null; }
     if (this.view === 'display' && view !== 'display') this.displayRequest = null;
     if (this.view === 'compass' && view !== 'compass') this.closeCompass();
@@ -694,6 +754,7 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'ready') { this.show('setup'); return; }
     if (this.view === 'music') { this.show('live'); return; }
     if (this.view === 'compass') { this.show('menu'); return; }
     if (this.view === 'display') { this.closeDisplay(); return; }
@@ -758,6 +819,7 @@ return BasePage({
       return;
     }
     if (this.view === 'home') this.home();
+    else if (this.view === 'ready') this.readyView();
     else if (this.view === 'setup') this.setupView();
     else if (this.view === 'setupControls') this.setupControls();
     else if (this.view === 'setupExtra') this.setupExtra();
@@ -855,30 +917,8 @@ return BasePage({
       this.defaultGrade(); this.render();
     });
     this.gradeControls(this.setup, 212);
-    this.button(this.session ? 'Save setup' : 'Begin session', 274, () => {
-      const creating = !this.session;
-      if (!this.session) {
-        this.resetSessionState();
-        this.session = createSession(this.setup.mode, Date.now(), this.setup);
-        this.loadActivityProfile(this.session.mode);
-        this.loadDataFields();
-        this.nextPitch = false;
-      }
-      this.session.discipline = this.setup.discipline;
-      this.session.system = this.setup.system;
-      this.session.grade = this.setup.grade;
-      preferenceKeys.forEach(key => { if (this.setup[key] !== undefined) this.session[key] = this.setup[key]; });
-      this.gpsEnabled = Boolean(this.session.gpsEnabled);
-      if (creating && this.session.mode === 'Outdoor' && this.session.startPhase === 'approach') setPhase(this.session, 'approach', Date.now());
-      if (this.setup.plan !== this.session.plan) {
-        this.planActionAt = null;
-        ['planCursor', 'planUndo', 'planManual', 'planFinishPause', 'planFinishPaused'].forEach(key => delete this.session[key]);
-        this.session.plan = this.setup.plan || null;
-        this.session.planStartedAt = Date.now();
-      }
-      this.detector = {};
-      this.persist(); this.show('live');
-    }, true);
+    this.button(this.session ? 'Save setup' : 'Begin session', 274, () => this.saveSetup(), true, 78, this.session ? 324 : 194);
+    if (!this.session) this.button('Signals', 274, () => this.openReady(), false, 282, 120);
     if (this.setup.mode !== 'Outdoor') this.button('Workout', 335, () => this.show('workout'), false, 80, 150);
     this.button('Controls', 335, () => {
       preferenceKeys.forEach(key => { if (this.setup[key] === undefined && this.session) this.setup[key] = this.session[key]; });
@@ -887,6 +927,39 @@ return BasePage({
     if (this.setup.mode === 'Outdoor') this.button('Routes', 335, () => this.openSectors(), false, 245, 155);
     this.button('Display', 398, () => this.openDisplay(), false, 125, 110);
     this.button('Back', 398, () => this.back(), false, 245, 110);
+  },
+  saveSetup(seed = null) {
+    const creating = !this.session;
+    if (!this.session) {
+      this.resetSessionState();
+      this.session = createSession(this.setup.mode, Date.now(), this.setup);
+      this.loadActivityProfile(this.session.mode);
+      this.loadDataFields();
+      this.nextPitch = false;
+    }
+    this.session.discipline = this.setup.discipline;
+    this.session.system = this.setup.system;
+    this.session.grade = this.setup.grade;
+    preferenceKeys.forEach(key => { if (this.setup[key] !== undefined) this.session[key] = this.setup[key]; });
+    this.gpsEnabled = Boolean(this.session.gpsEnabled);
+    if (creating && seed) {
+      const now = Date.now();
+      if (this.gpsEnabled && ['Outdoor', 'Boulder'].includes(this.session.mode) && freshFix(seed.point, seed.fixAt, now)) {
+        rememberFix(this.session, seed.point); this.position = { ...seed.point }; this.fixAt = seed.fixAt;
+      }
+      if (Number.isFinite(seed.altitude) && seed.altitude >= -500 && seed.altitude <= 9000 && Number.isFinite(seed.altAt) && now >= seed.altAt && now - seed.altAt <= 5000) {
+        this.lastAltitude = seed.altitude; this.altAt = seed.altAt;
+      }
+    }
+    if (creating && this.session.mode === 'Outdoor' && this.session.startPhase === 'approach') setPhase(this.session, 'approach', Date.now());
+    if (this.setup.plan !== this.session.plan) {
+      this.planActionAt = null;
+      ['planCursor', 'planUndo', 'planManual', 'planFinishPause', 'planFinishPaused'].forEach(key => delete this.session[key]);
+      this.session.plan = this.setup.plan || null;
+      this.session.planStartedAt = Date.now();
+    }
+    this.resetDetector();
+    this.persist(); this.show('live');
   },
   setupControls() {
     const s = this.setup;
@@ -944,7 +1017,7 @@ return BasePage({
     a.linkedPitch = Boolean(linked && s.attempts.length);
     this.attachRoute(a, a.linkedPitch);
     this.stampAttemptPoint();
-    if (Number.isFinite(this.lastAltitude) && Number.isFinite(this.altAt) && now >= this.altAt && now - this.altAt <= 5000) recordSample(s, { altitude: this.lastAltitude });
+    if (Number.isFinite(this.lastAltitude) && this.lastAltitude >= -500 && this.lastAltitude <= 9000 && Number.isFinite(this.altAt) && now >= this.altAt && now - this.altAt <= 5000) recordSample(s, { altitude: this.lastAltitude });
     this.nextPitch = false;
     this.resetDetector(); this.persist(); this.show('live');
   },
@@ -1060,8 +1133,9 @@ return BasePage({
   },
   resetDetector() {
     this.detector = {};
-    if (Number.isFinite(this.lastAltitude)) {
-      this.detector = { lastAt: Date.now(), lastAltitude: this.lastAltitude,
+    const now = Date.now();
+    if (Number.isFinite(this.lastAltitude) && this.lastAltitude >= -500 && this.lastAltitude <= 9000 && Number.isFinite(this.altAt) && now >= this.altAt && now - this.altAt <= 5000) {
+      this.detector = { lastAt: this.altAt, lastAltitude: this.lastAltitude,
         base: this.lastAltitude, phase: 'idle', riseCount: 0, returnCount: 0, fall: null };
     }
   },
@@ -1129,8 +1203,8 @@ return BasePage({
     const elapsed = s.current ? now - s.current.startedAt - s.current.pausedMs : now - s.phaseStartedAt;
     const totals = getTotals(s, Date.now());
     const current = s.current;
-    const ascent = current ? Number.isFinite(current.startAltitude) && Number.isFinite(current.highestAltitude) ?
-      Math.max(0, current.highestAltitude - current.startAltitude) : null : totals.ascentM;
+    const height = current ? Number.isFinite(current.startAltitude) && Number.isFinite(current.highestAltitude) ?
+      Math.round(Math.max(0, current.highestAltitude - current.startAltitude)) : '—' : ascentText(totals, s.attempts.length);
     const discipline = current ? current.discipline : s.discipline;
     const grade = current ? current.grade : s.grade;
     const fallMax = value => Number.isFinite(value) ? Math.round(value) : '—';
@@ -1143,7 +1217,7 @@ return BasePage({
     const progress = planProgress(s, now);
     const freshHR = s.phase !== 'paused' && Number.isFinite(this.hrAt) && Date.now() >= this.hrAt && Date.now() - this.hrAt <= 5000 && Number.isFinite(this.hr) && this.hr > 0;
     const activity = this.detector && this.detector.activity;
-    const values = { clock: clock(elapsed), stats: `${freshHR ? this.hr : '—'} bpm   ·   ${ascent === null ? '—' : Math.round(ascent)} m   ·   ${count}`,
+    const values = { clock: clock(elapsed), stats: `${freshHR ? this.hr : '—'} bpm   ·   ${height} m   ·   ${count}`,
       detail: `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${grade}  ${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${autoEnabled(s) ? ' · ' + (['rest', 'climbing', 'lowering', 'fall'].includes(activity) ? activity : 'Auto') : ''}`, falls,
       session: this.reminderText() || (workout ? 'Finish Crux + native log separately' : '') || (Date.now() < (this.backgroundNoticeUntil || 0) ? this.backgroundNotice : '') || this.sensorNotice || `Session ${clock(totals.totalDuration)}`,
       plan: progress ? progress.complete ? `${progress.done}/${progress.goal} · Complete${progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
@@ -1227,7 +1301,7 @@ return BasePage({
     const step = steps[index];
     if (step) {
       this.button(`Step ${index + 1}/${steps.length} · ${countLabel(plan.rounds || 1, 'round')}`, 94, () => { this.previewStep = index + 1; this.render(); });
-      this.text(`${step.reps} × ${step.grade} ${step.system}`, 153, 25);
+      this.text(`${step.reps} × ${step.grade}${step.system === 'V' ? '' : ' ' + step.system}`, 153, 25);
       this.text(`${step.category ? step.category + ' · ' : ''}${title(step.discipline)}`, 191, 21, C.muted);
       this.text(`${step.open ? 'Manual open climb' : step.climbSeconds ? 'Climb ' + step.climbSeconds + 's' : 'Open climb'} · Rest ${step.restSeconds}s`, 224, 19, C.muted);
     } else this.text('Load from Zepp settings', 137, 24, C.muted);
@@ -1309,7 +1383,9 @@ return BasePage({
     if (this.gpsRunning) return;
     try {
       if (!this.geolocation) this.geolocation = new Geolocation();
-      if (!this.gpsListener) this.gpsListener = () => this.receiveFix();
+      const token = {};
+      this.gpsToken = token;
+      this.gpsListener = () => { if (this.gpsToken === token) this.receiveFix(); };
       this.gpsRunning = true;
       this.gpsStatus = 'Finding satellites…';
       this.geolocation.onChange(this.gpsListener);
@@ -1320,6 +1396,7 @@ return BasePage({
     }
   },
   stopGps() {
+    this.gpsToken = null;
     this.position = null;
     this.fixAt = null;
     if (!this.gpsRunning) return;
@@ -1328,7 +1405,7 @@ return BasePage({
     try { this.geolocation.stop(); } catch (_) {}
   },
   receiveFix() {
-    if (!this.gpsRunning || !this.gpsEnabled || !this.alive || !this.session ||
+    if (!this.foreground() || !this.gpsRunning || !this.gpsEnabled || !this.alive || !this.session ||
         !['Outdoor', 'Boulder'].includes(this.session.mode) || ['paused', 'finished'].includes(this.session.phase)) return;
     try {
       if (this.geolocation.getStatus() !== 'A') throw new Error('No fix');
@@ -1673,7 +1750,7 @@ return BasePage({
     this.text(this.saved.mode.toUpperCase(), 51, 25, C.cyan);
     this.text(clock(totals.totalDuration), 97, 48);
     this.text(this.saved.mode !== 'Outdoor' ? countLabel(this.saved.attempts.length, 'climb') : `${countLabel(totals.routes, 'route')} · ${countLabel(totals.pitches, 'pitch', 'pitches')}`, 164, 25);
-    this.text(`${countLabel(totals.sends, 'send')} · ${Math.round(totals.ascentM)} m`, 203, 25);
+    this.text(`${countLabel(totals.sends, 'send')} · ${ascentText(totals, this.saved.attempts.length)} m`, 203, 25);
     const hardest = Object.keys(totals.hardest).map(system => `${totals.hardest[system]} ${system}`).join(' · ');
     this.text(hardest ? `Best ${hardest}` : 'No sent grade yet', 239, 21, C.muted);
     this.text(this.saved.syncedAt ? 'Synced' : 'Saved on watch', 274, 18, C.cyan, 'sync');
@@ -1727,6 +1804,7 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.stopReady();
     this.displayRequest = null;
     this.closeCompass();
     this.resetActivityAlerts();
@@ -1740,8 +1818,7 @@ return BasePage({
     this.endNote();
     this.stopGps();
     clearInterval(this.timer);
-    try { if (this.heart) this.heart.offCurrentChange(this.hrListener); } catch (_) {}
-    try { if (this.barometer) this.barometer.offChange(this.altListener); } catch (_) {}
+    this.stopTrackingSensors();
     try { if (this.vibrator) this.vibrator.stop(); } catch (_) {}
     try { if (this.session) saveCurrent(this.session); } catch (_) {}
     if (workout) return;

@@ -138,9 +138,9 @@ export function autoSample(session, state, now, altitude, detect, motion) {
   if (progress && !progress.complete && progress.target.open) return {};
   const discipline = session.current ? session.current.discipline : session.discipline;
   const kind = discipline === 'boulder' ? 'boulder' : discipline === 'top-rope' ? 'rope' :
-    ['lead', 'rock'].includes(discipline) ? 'lead' : null;
+    ['lead', 'rock'].includes(discipline) ? 'lead' : session.mode === 'Outdoor' && ['ice', 'mixed', 'alpine', 'aid'].includes(discipline) ? 'rope' : null;
   if (!kind) return {};
-  const result = detect(state, now, altitude, kind, motion);
+  const result = detect(state, now, altitude, kind, motion, session.current);
   if (result.start && session.phase === 'rest' && session.mode !== 'Outdoor') {
     const startedAt = Math.max(session.phaseStartedAt, Math.min(now, result.startedAt));
     const attempt = startAttempt(session, startedAt, { discipline, system: session.system, grade: session.grade });
@@ -148,7 +148,7 @@ export function autoSample(session, state, now, altitude, detect, motion) {
     attempt.highestAltitude = altitude;
     attempt.auto = true;
   }
-  const falls = session.mode !== 'Outdoor' || (session.leadFalls === undefined ? session.auto : session.leadFalls);
+  const falls = kind === 'lead' && (session.mode !== 'Outdoor' || (session.leadFalls === undefined ? session.auto : session.leadFalls));
   const finish = session.mode !== 'Outdoor' || (session.autoPitchFinish === undefined ? session.auto : session.autoPitchFinish);
   if (falls && session.phase === 'climb' && result.fallM) recordSample(session, { fallM: result.fallM });
   const current = session.current;

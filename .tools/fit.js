@@ -18,9 +18,10 @@ function validateSession(session) {
   check(elapsed <= MAX_DURATION && number(pausedMs, 0, elapsed * 1000), "Invalid session duration or pausedMs");
   check(Array.isArray(session.attempts), "Invalid attempts");
   let ascent = 0;
+  let hasAscent = session.attempts.length === 0;
   session.attempts.forEach(a => {
     check(a && typeof a === "object" && (a.ascentM == null || number(a.ascentM, 0, 65534)), "Invalid attempt ascent");
-    ascent += a.ascentM || 0;
+    if (Number.isFinite(a.ascentM)) { ascent += a.ascentM; hasAscent = true; }
   });
   check(ascent <= 65534, "Ascent exceeds FIT range");
   const pauses = session.pauses === undefined ? [] : session.pauses;
@@ -49,7 +50,7 @@ function validateSession(session) {
   check(avg === null || number(avg, 1, 254), "Invalid average heart rate");
   check(max === null || number(max, 1, 254), "Invalid maximum heart rate");
   check(avg === null || max === null || avg <= max, "Average heart rate exceeds maximum");
-  return { startedAt, finishedAt, elapsed, pausedMs, ascent, pauses, trace, avg, max };
+  return { startedAt, finishedAt, elapsed, pausedMs, ascent: hasAscent ? ascent : null, pauses, trace, avg, max };
 }
 
 function heartFields(avg, max) {
@@ -68,7 +69,7 @@ function sessionLaps(session, data) {
   // Missing legacy boundaries or unlocated pauses cannot be split accurately.
   const untimed = attempts.some(a => a.startedAt == null || a.finishedAt == null);
   const fallback = () => [{ from: startedAt, to: finishedAt, timer: data.elapsed - pausedMs / 1000,
-    ascent: Math.round(data.ascent), heart: heartFields(data.avg, data.max) }];
+    ascent: data.ascent === null ? null : Math.round(data.ascent), heart: heartFields(data.avg, data.max) }];
   if (!attempts.length || untimed) return fallback();
   let cursor = startedAt;
   const laps = [];
@@ -85,7 +86,7 @@ function sessionLaps(session, data) {
     const max = attempt && attempt.maxHeartRate != null ? attempt.maxHeartRate :
       (attempt && attempt.hrMax != null ? attempt.hrMax : (hr.length ? hr.reduce((a,b) => Math.max(a,b), 0) : null));
     laps.push({ from, to, timer: (to - from - overlap) / 1000, intensity: attempt ? "active" : "recovery",
-      ascent: attempt ? attempt.ascentM || 0 : 0, heart: heartFields(avg, max) });
+      ascent: attempt ? (Number.isFinite(attempt.ascentM) ? attempt.ascentM : null) : 0, heart: heartFields(avg, max) });
   };
   attempts.forEach(a => {
     check(number(a.startedAt, cursor, finishedAt) && number(a.finishedAt, a.startedAt + 1, finishedAt), "Invalid or overlapping attempt timestamps");
@@ -100,6 +101,7 @@ function sessionLaps(session, data) {
   let ascent = 0;
   let rounded = 0;
   laps.forEach(lap => {
+    if (lap.ascent === null) return;
     ascent += lap.ascent;
     const next = Math.round(ascent);
     lap.ascent = next - rounded;
@@ -136,12 +138,12 @@ export function encodeSession(session) {
   event(finishedAt, "stopAll");
   laps.forEach((lap, index) => timeline.push({ ms: lap.to, type: "LAP", data: {
     timestamp: date(lap.to), startTime: date(lap.from), sport: "rockClimbing", subSport: "generic",
-    totalElapsedTime: (lap.to - lap.from) / 1000, totalTimerTime: lap.timer, totalAscent: lap.ascent,
+    totalElapsedTime: (lap.to - lap.from) / 1000, totalTimerTime: lap.timer, ...(lap.ascent === null ? {} : { totalAscent: lap.ascent }),
     ...lap.heart, ...(lap.intensity ? { intensity: lap.intensity } : {}), messageIndex: index,
     event: "lap", eventType: "stop", lapTrigger: index === laps.length - 1 ? "sessionEnd" : "manual"
   } }));
   timeline.sort((a,b) => a.ms-b.ms).forEach(m => write(m.type, m.data));
-  const totals = { timestamp: date(finishedAt), startTime: date(startedAt), sport: "rockClimbing", subSport: "generic", totalElapsedTime: elapsed, totalTimerTime: elapsed - pausedMs / 1000, totalAscent: Math.round(ascent) };
+  const totals = { timestamp: date(finishedAt), startTime: date(startedAt), sport: "rockClimbing", subSport: "generic", totalElapsedTime: elapsed, totalTimerTime: elapsed - pausedMs / 1000, ...(ascent === null ? {} : { totalAscent: Math.round(ascent) }) };
   if (avg !== null) totals.avgHeartRate = Math.round(avg);
   if (max !== null) totals.maxHeartRate = Math.round(max);
   const calories = Number.isFinite(session.calorieDelta) ? Math.round(session.calorieDelta) : null;

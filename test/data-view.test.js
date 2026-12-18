@@ -4,6 +4,33 @@ import { dataViews } from '../common/data-view.js';
 import { createSession, startAttempt, finishAttempt, recordSample, pauseSession, resumeSession } from '../common/session.js';
 import { activityFields } from '../common/activity.js';
 
+test('Data ascent distinguishes missing, zero, partial and complete heights including the active climb', () => {
+  for (const [heights, expected] of [
+    [[], '0 m'], [[null], '—'], [[0], '0 m'], [[4.86, null], '≥4.8 m'], [[4.86], '4.9 m'], [[0, null], '≥0 m']
+  ]) {
+    const s = createSession('Indoor', 0);
+    heights.forEach((height, index) => {
+      startAttempt(s, index * 1000);
+      finishAttempt(s, (index + 1) * 1000, height === null ? {} : { ascentM: height });
+    });
+    const p = page(s);
+    p.dataPages(10000);
+    assert.equal(p.dataValues.ascent, expected);
+  }
+  const s = createSession('Indoor', 0);
+  startAttempt(s, 0);
+  const p = page(s); p.session = s; p.dataPages(1000);
+  assert.equal(p.dataValues.ascent, '—');
+  assert.equal(p.dataValues.nowAscent, '—');
+  recordSample(s, { altitude: 10 }); p.dataPages(1000);
+  assert.equal(p.dataValues.ascent, '0 m');
+  assert.equal(p.dataValues.nowAscent, '0 m');
+  finishAttempt(s, 1000); startAttempt(s, 1000); finishAttempt(s, 2000); startAttempt(s, 2000);
+  recordSample(s, { altitude: 0 }); recordSample(s, { altitude: 4.86 }); p.dataPages(3000);
+  assert.equal(p.dataValues.ascent, '≥4.8 m');
+  assert.equal(p.dataValues.nowAscent, '4.9 m');
+});
+
 const saved = {};
 function page(session = {}) {
   const target = { session: { ...createSession('Indoor', 0), ...session }, dataStorage: { getItem(key) { return saved[key] || null; }, setItem(key, value) { saved[key] = value; } }, view: 'data', fields: [], buttons: [], widgets: [], dynamic: {}, dataTextProperty: 'text', render() { this.renderCount = (this.renderCount || 0) + 1; }, show(view) { this.view = view; } };
@@ -68,7 +95,9 @@ test('session totals render actual current and completed attempt data', () => {
   const p = page(s); p.initDataSensors({}); p.dataState.page = 1;
   assert.match(p.dataPageFields(7000).join(' '), /Now route: #2 0:01/);
   assert.match(p.dataPageFields(7000).join(' '), /Last route: #1 0:04/);
-  p.dataState.page = 2; assert.match(p.dataPageFields(7000).join(' '), /Ascent total: 3 m/);
+  p.dataState.page = 2; assert.match(p.dataPageFields(7000).join(' '), /Ascent total: ≥3 m/);
+  recordSample(s, { altitude: 8 });
+  assert.match(p.dataPageFields(7000).join(' '), /Ascent total: 3 m/);
 });
 
 test('sensor failures are independent and training load and VO2 are validated separately', () => {

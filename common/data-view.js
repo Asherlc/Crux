@@ -65,6 +65,12 @@ export const dataViews = {
       ? Object.keys(s.phaseStats).reduce((sum, key) => sum + (s.phaseStats[key].distanceM || 0), 0) : null;
     const currentAscent = current && Number.isFinite(current.startAltitude) && Number.isFinite(current.highestAltitude)
       ? Math.max(0, current.highestAltitude - current.startAltitude) : null;
+    const ascentCount = totals.ascentCount + (currentAscent === null ? 0 : 1);
+    const climbCount = attempts.length + (current ? 1 : 0);
+    const partialAscent = ascentCount < climbCount;
+    const ascentM = totals.ascentM + (currentAscent || 0);
+    const ascent = climbCount > 0 && ascentCount === 0 ? '—' :
+      `${partialAscent ? '≥' : ''}${number(partialAscent ? Math.floor(ascentM * 10) / 10 : ascentM, ' m')}`;
     const freshHr = Number.isFinite(this.hrAt) && now >= this.hrAt && now - this.hrAt <= 5000
       && Number.isFinite(this.hr) && this.hr >= 1 && this.hr <= 254 ? this.hr : null;
     const freshAltitude = Number.isFinite(this.altAt) && now >= this.altAt && now - this.altAt <= 5000 ? this.lastAltitude : null;
@@ -73,7 +79,7 @@ export const dataViews = {
       routes: String(totals.routes), currentRoute: current ? `#${current.routeIndex} ${clock(currentMs)}` : '—',
       lastRoute: last ? `#${last.routeIndex} ${clock(last.duration)}` : '—', currentHR: current ? `${number(avg(current.hrSum, current.hrCount))}/${number(current.hrMax)}` : '—',
       lastHR: last ? `${number(last.avgHeartRate)}/${number(last.maxHeartRate)}` : '—', sessionHR: `${number(avg(s.hrSum, s.hrCount))}/${number(s.hrMax)}`,
-      ascent: number(totals.ascentM + (currentAscent || 0), ' m'), nowAscent: number(currentAscent, ' m'),
+      ascent, nowAscent: number(currentAscent, ' m'),
       falls: String((totals.falls || 0) + (current && current.falls || 0)), altitude: number(freshAltitude, ' m'), distance: number(distance, ' m'),
       phaseGain: phaseStats && phaseStats.altCount > 0 ? number(phaseStats.gainM, ' m') : '—',
       phaseLoss: phaseStats && phaseStats.altCount > 0 ? number(phaseStats.lossM, ' m') : '—', phase: phaseName,

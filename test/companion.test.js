@@ -347,3 +347,149 @@ test('outdoor rock edits and history round trips retain expanded grades while in
   editAttempt(store, 20000, indoorKey, { grade: '5.10a' });
   assert.equal(readHistory(store)[0].session.attempts[0].grade, '5.10a');
 });
+
+
+import { analyze, difficultyRows } from '../common/analytics.js';
+import { encodeSession } from '../.tools/fit.js';
+import { Decoder, Stream } from '@garmin/fitsdk';
+
+function measuredSession() {
+  const climb = session(Date.UTC(2026, 11, 18, 12), 'Outdoor', '5.8', 'Redpoint');
+  const first = climb.attempts[0];
+  climb.attempts = ['5.8', '5.11b/c', '5.12'].map((grade, index) => ({ ...first, grade,
+    startedAt: first.startedAt + index * 1100, finishedAt: first.finishedAt + index * 1100,
+    routeIndex: index < 2 ? 1 : 2, ascentM: (index + 1) * 10,
+    point: { lat: 37, lon: -122 }, routeName: index < 2 ? 'Corner' : 'Ridge' }));
+  climb.finishedAt = climb.startedAt + 6000;
+  climb.hrCount = 4; climb.hrSum = 520; climb.hrMax = 150;
+  climb.trace = [[0, 110, 100, 37, -122], [1, 120, 105, 37.0001, -122], [4, 140, 120, 37.0002, -122], [5, 150, 130, 37.0003, -122]];
+  climb.phaseStats = { climb: { hrCount: 4, hrSum: 520, hrMax: 150, gpsCount: 3, distanceM: 33, altCount: 4, gainM: 30, lossM: 0 } };
+  return climb;
+}
+
+test('ascent edits and exclusion correct summaries charts routes and FIT without removing measured traces', () => {
+  const store = storage(); const climb = measuredSession(); const startedAt = climb.startedAt;
+  saveClimb(store, climb);
+  const keys = climb.attempts.map((_, index) => attemptKey(climb, index));
+  editAttempt(store, startedAt, keys[0], { ascentM: 15 });
+  editAttempt(store, startedAt, keys[1], { excluded: true });
+  const entry = readHistory(store)[0];
+  assert.deepEqual(entry.session.attempts.map(a => a.grade), ['5.8', '5.12']);
+  assert.deepEqual(entry.excluded, [{ key: keys[1], attempt: climb.attempts[1] }]);
+  assert.equal(aggregate([entry]).attempts, 2); assert.equal(aggregate([entry]).ascentM, 45);
+  const totals = getTotals(entry.session, climb.finishedAt);
+  assert.equal(totals.pitches, 2); assert.equal(totals.sends, 2); assert.equal(totals.ascentM, 45);
+  assert.equal(totals.totalDuration, 6000);
+  assert.equal(analyze([entry]).attempts, 2);
+  assert.equal(difficultyRows(entry.session).length, 2);
+  assert.deepEqual(routeCatalog([entry]).flatMap(r => r.pitches.map(p => p.grade)), ['5.8', '5.12']);
+  assert.deepEqual(entry.session.trace, climb.trace); assert.deepEqual(entry.session.phaseStats, climb.phaseStats);
+  assert.equal(entry.session.hrSum, climb.hrSum); assert.equal(entry.session.finishedAt, climb.finishedAt);
+  assert.ok(entry.session.attempts.concat(entry.excluded.map(item => item.attempt)).every(a => !('excluded' in a)));
+  assert.equal('excluded' in entry.session, false);
+  const decoded = new Decoder(Stream.fromByteArray(encodeSession(entry.session))).read();
+  assert.deepEqual(decoded.errors, []);
+  assert.equal(decoded.messages.sessionMesgs[0].totalAscent, 45);
+  assert.equal(decoded.messages.sessionMesgs[0].totalElapsedTime, 6);
+  assert.equal(decoded.messages.recordMesgs.length, climb.trace.length);
+  const original = JSON.parse(store.getItem('crux.history'))[0];
+  assert.deepEqual(original.session, climb); assert.equal(original.excluded, undefined);
+});
+
+test('edit before and after exclusion retains overrides through annotations resync and restoration', () => {
+  const store = storage(); const climb = measuredSession(); const startedAt = climb.startedAt;
+  const key = attemptKey(climb, 1); saveClimb(store, climb);
+  editAttempt(store, startedAt, key, { grade: '5.12b/c', ascentM: 12.5 });
+  editAttempt(store, startedAt, key, { excluded: true });
+  editAttempt(store, startedAt, key, { ascentM: null, style: 'Repeat', falls: 2 });
+  nameRoute(store, startedAt, 1, { name: 'Renamed', notes: 'Feet' });
+  setEffort(store, startedAt, 5); setSessionNotes(store, startedAt, 'Keep this session note');
+  saveClimb(store, climb);
+  let entry = readHistory(store)[0];
+  assert.equal(entry.excluded[0].attempt.ascentM, null);
+  assert.equal(entry.excluded[0].attempt.grade, '5.12b/c');
+  assert.equal(entry.excluded[0].attempt.style, 'Repeat');
+  assert.equal(entry.excluded[0].attempt.falls, 2);
+  assert.deepEqual(entry.routes[1], { name: 'Renamed', notes: 'Feet' });
+  assert.equal(entry.effort, 5); assert.equal(entry.notes, 'Keep this session note');
+  editAttempt(store, startedAt, key, { excluded: false });
+  entry = readHistory(store)[0];
+  assert.equal(entry.session.attempts.length, 3); assert.equal(entry.excluded.length, 0);
+  assert.equal(entry.session.attempts[1].ascentM, null);
+  assert.equal(entry.session.attempts[1].grade, '5.12b/c');
+  assert.equal('excluded' in entry.edits[key], false);
+  const raw = store.getItem('crux.history');
+  assert.equal((raw.match(/"trace":/g) || []).length, 1);
+  assert.deepEqual(JSON.parse(raw)[0].session, climb);
+  resetAttempt(store, startedAt, key);
+  entry = readHistory(store)[0];
+  assert.deepEqual(entry.edits, {}); assert.deepEqual(entry.session, climb);
+  assert.equal(entry.notes, 'Keep this session note');
+});
+
+test('excluding and restoring all attempts preserves original order and clears exclusion-only edits', () => {
+  const store = storage(); const climb = measuredSession(); const startedAt = climb.startedAt;
+  const keys = climb.attempts.map((_, i) => attemptKey(climb, i)); saveClimb(store, climb);
+  for (const key of keys.slice().reverse()) editAttempt(store, startedAt, key, { excluded: true });
+  let entry = readHistory(store)[0];
+  assert.deepEqual(entry.session.attempts, []);
+  assert.deepEqual(entry.excluded.map(item => item.key), keys);
+  assert.equal(aggregate([entry]).attempts, 0); assert.equal(aggregate([entry]).ascentM, 0);
+  assert.equal(getTotals(entry.session, climb.finishedAt).totalDuration, 6000);
+  assert.equal(getTotals(entry.session, climb.finishedAt).pitches, 0);
+  assert.deepEqual(routeCatalog([entry]), []); assert.equal(analyze([entry]).attempts, 0);
+  keys.forEach(key => editAttempt(store, startedAt, key, { excluded: false }));
+  entry = readHistory(store)[0];
+  assert.deepEqual(entry.session, climb); assert.deepEqual(entry.edits, {});
+  assert.deepEqual(entry.excluded || [], []);
+  assert.deepEqual(JSON.parse(store.getItem('crux.history'))[0].edits, {});
+  editAttempt(store, startedAt, keys[0], { excluded: false });
+  assert.deepEqual(readHistory(store)[0].edits, {});
+  editAttempt(store, startedAt, keys[0], { excluded: true, ascentM: 0 });
+  resetAttempt(store, startedAt, keys[0]);
+  assert.deepEqual(readHistory(store)[0].session, climb);
+});
+
+test('exclusions follow original identities through reorder but drop on missing duplicate or incompatible resync', () => {
+  const store = storage(); const climb = measuredSession(); const startedAt = climb.startedAt;
+  const [a, b, c] = climb.attempts;
+  const keyA = attemptKey(climb, 0); const keyB = attemptKey(climb, 1); const keyC = attemptKey(climb, 2);
+  saveClimb(store, climb);
+  editAttempt(store, startedAt, keyB, { excluded: true, ascentM: 5 });
+  editAttempt(store, startedAt, keyC, { excluded: true });
+  climb.attempts = [c, b, a]; saveClimb(store, climb);
+  assert.deepEqual(readHistory(store)[0].excluded.map(item => item.key), [keyC, keyB]);
+  climb.attempts = [b, a]; saveClimb(store, climb);
+  assert.deepEqual(Object.keys(readHistory(store)[0].edits), [keyB]);
+  assert.throws(() => editAttempt(store, startedAt, keyC, { excluded: false }), /missing or ambiguous/);
+  b.system = 'French'; b.grade = '6a'; saveClimb(store, climb);
+  assert.deepEqual(readHistory(store)[0].edits, {}); assert.equal(readHistory(store)[0].session.attempts.length, 2);
+  editAttempt(store, startedAt, keyA, { excluded: true });
+  climb.attempts = [a, { ...a }]; saveClimb(store, climb);
+  assert.deepEqual(readHistory(store)[0].edits, {}); assert.equal(readHistory(store)[0].session.attempts.length, 2);
+  for (const key of [keyA, null, 'missing']) assert.throws(() => editAttempt(store, startedAt, key, { excluded: true }), /missing or ambiguous/);
+  climb.attempts = [{ ...a, finishedAt: null }]; saveClimb(store, climb);
+  assert.equal(attemptKey(climb, 0), null);
+  assert.throws(() => editAttempt(store, startedAt, null, { ascentM: 1 }), /missing or ambiguous/);
+  climb.attempts = [a]; saveClimb(store, climb); editAttempt(store, startedAt, keyA, { excluded: true });
+  a.discipline = 'ice'; saveClimb(store, climb);
+  assert.deepEqual(readHistory(store)[0].edits, {});
+});
+
+test('ascent and exclusion edits reject coercion or invalid values atomically', () => {
+  const store = storage(); const climb = measuredSession(); const key = attemptKey(climb, 0);
+  saveClimb(store, climb);
+  for (const ascentM of [null, 0, 0.5, 100000]) {
+    editAttempt(store, climb.startedAt, key, { ascentM });
+    assert.equal(readHistory(store)[0].session.attempts[0].ascentM, ascentM);
+  }
+  const before = store.getItem('crux.history');
+  for (const changes of [
+    ...[-1, NaN, Infinity, -Infinity, '12', '', false, undefined, {}, []].map(ascentM => ({ ascentM })),
+    ...[0, 1, 'true', null, undefined, {}, []].map(excluded => ({ excluded })),
+    { ascentM: 12, excluded: true, point: { lat: 38, lon: -120 } }
+  ]) {
+    assert.throws(() => editAttempt(store, climb.startedAt, key, changes));
+    assert.equal(store.getItem('crux.history'), before);
+  }
+});

@@ -263,3 +263,53 @@ test("FIT session includes bounded rounded calories and skips missing or invalid
     assert.equal(decode({ ...session(), calorieDelta: value }).messages.sessionMesgs[0].totalCalories, undefined);
   }
 });
+
+
+test("FIT omits unknown climb and session ascent while keeping recovery zero", () => {
+  const s = timedSession();
+  s.attempts[0].ascentM = null;
+  delete s.attempts[1].ascentM;
+  const { messages } = decode(s);
+  assert.equal(Object.hasOwn(messages.sessionMesgs[0], "totalAscent"), false);
+  assert.deepEqual(messages.lapMesgs.map(lap => lap.totalAscent), [0, undefined, 0, undefined, 0]);
+  for (const lap of messages.lapMesgs.filter(lap => lap.intensity === "active")) assert.equal(Object.hasOwn(lap, "totalAscent"), false);
+});
+
+test("FIT partial ascent rounds only available heights and preserves lap sums", () => {
+  const s = timedSession();
+  s.attempts[0].ascentM = 12.6;
+  delete s.attempts[1].ascentM;
+  const { messages } = decode(s);
+  assert.equal(messages.sessionMesgs[0].totalAscent, 13);
+  assert.deepEqual(messages.lapMesgs.map(lap => lap.totalAscent), [0, 13, 0, undefined, 0]);
+  const compact = { ...s, pausedMs: 0, pauses: [], attempts: [
+    { startedAt: start, finishedAt: start + 10000, ascentM: 0.4 },
+    { startedAt: start + 10000, finishedAt: start + 20000, ascentM: null },
+    { startedAt: start + 20000, finishedAt: start + 30000, ascentM: 0.4 },
+    { startedAt: start + 30000, finishedAt: s.finishedAt, ascentM: 0 }
+  ] };
+  const rounded = decode(compact).messages;
+  assert.equal(rounded.sessionMesgs[0].totalAscent, 1);
+  assert.deepEqual(rounded.lapMesgs.map(lap => lap.totalAscent), [0, undefined, 1, 0]);
+});
+
+test("FIT recorded zero remains explicit in active laps, session and legacy summaries", () => {
+  const s = timedSession(); s.attempts.forEach(a => { a.ascentM = 0; });
+  const { messages } = decode(s);
+  assert.equal(messages.sessionMesgs[0].totalAscent, 0);
+  assert.ok(messages.lapMesgs.every(lap => Object.hasOwn(lap, "totalAscent") && lap.totalAscent === 0));
+  for (const [attempts, expected] of [[[{ ascentM: null }, {}], undefined], [[{ ascentM: 12.6 }, {}], 13], [[{ ascentM: 0 }, {}], 0], [[], 0]]) {
+    const legacy = decode({ ...session(), attempts }).messages;
+    assert.equal(legacy.lapMesgs.length, 1);
+    assert.equal(legacy.lapMesgs[0].totalAscent, expected);
+    assert.equal(legacy.sessionMesgs[0].totalAscent, expected);
+    assert.equal(Object.hasOwn(legacy.sessionMesgs[0], "totalAscent"), expected !== undefined);
+    assert.equal(Object.hasOwn(legacy.lapMesgs[0], "totalAscent"), expected !== undefined);
+  }
+  const unlocatedPauses = timedSession(); delete unlocatedPauses.pauses;
+  unlocatedPauses.attempts.forEach(a => { a.ascentM = null; });
+  const fallback = decode(unlocatedPauses).messages;
+  assert.equal(fallback.lapMesgs.length, 1);
+  assert.equal(Object.hasOwn(fallback.lapMesgs[0], "totalAscent"), false);
+  for (const ascentM of [NaN, Infinity, -1, "12"]) assert.throws(() => encodeSession({ ...session(), attempts: [{ ascentM }] }), /Invalid attempt ascent/);
+});

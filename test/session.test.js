@@ -2,6 +2,28 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSession, startAttempt, finishAttempt, setPhase, pauseSession, resumeSession, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt, serializeSession, restoreSession } from '../common/session.js';
 
+test('ascent totals count completed known heights including zero without counting linked pitches or live climbs', () => {
+  const s = createSession('Outdoor', 0);
+  assert.equal(getTotals(s, 0).ascentCount, 0);
+  startAttempt(s, 0); finishAttempt(s, 1000);
+  startAttempt(s, 1000, { pitchCount: 3 }); finishAttempt(s, 2000, { ascentM: 0 });
+  startAttempt(s, 2000); recordSample(s, { altitude: 10 }); recordSample(s, { altitude: 14.8 }); finishAttempt(s, 3000);
+  startAttempt(s, 3000); recordSample(s, { altitude: 20 });
+  const before = serializeSession(s);
+  const totals = getTotals(s, 4000);
+  assert.equal(totals.ascentCount, 2);
+  assert.ok(Math.abs(totals.ascentM - 4.8) < 0.000001);
+  assert.equal(serializeSession(s), before);
+  assert.equal(getTotals(restoreSession(before), 4000).ascentCount, 2);
+  updateAttempt(s, 0, { ascentM: 0 });
+  assert.equal(getTotals(s, 4000).ascentCount, 3);
+  removeAttempt(s, 1);
+  assert.equal(getTotals(s, 4000).ascentCount, 2);
+  s.attempts[0].ascentM = Infinity;
+  assert.equal(getTotals(s, 4000).ascentCount, 1);
+  assert.ok(Number.isFinite(getTotals(s, 4000).ascentM));
+});
+
 test('session phases account for mid-session rest, pauses, and linked pitches', () => {
   const s = createSession('Outdoor', 0, { discipline: 'rock', system: 'YDS' });
   setPhase(s, 'approach', 1000); setPhase(s, 'rest', 3000);

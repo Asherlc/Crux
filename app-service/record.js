@@ -42,9 +42,9 @@ function collect() {
   if (now - pressureAt > 15000 || now < pressureAt) pressure = null;
   if ((now - lastAt >= 15000 || (pressure !== null && now > lastAt)) &&
       (heartRate !== null || altitude !== null || pressure !== null)) {
-    // A recent sensor event must not starve minute pressure checkpoints or
-    // double-count its HR when the minute arrives less than 15 seconds later.
-    const row = now - lastAt < 15000 ? [now, null, null] : [now, heartRate, altitude];
+    // Only fresh, unconsumed channels are buffered; pressure can flush them
+    // early without repeating HR already consumed by a recent sensor event.
+    const row = [now, heartRate, altitude];
     if (pressure !== null) row.push(pressure);
     checkpoint.samples.push(row);
     if (checkpoint.samples.length > 1440) checkpoint.samples.shift();
@@ -57,7 +57,7 @@ function collect() {
   }
   return false;
 }
-function pollHeart() {
+function onHeart() {
   if (!active) return;
   try {
     const value = heart.getCurrent();
@@ -66,6 +66,7 @@ function pollHeart() {
       heartAt = Date.now();
     }
   } catch (_) {}
+  collect();
 }
 function pollAltitude() {
   if (!active) return;
@@ -77,14 +78,12 @@ function pollAltitude() {
     }
   } catch (_) {}
 }
-function onHeart() { pollHeart(); collect(); }
 function onAltitude() { pollAltitude(); collect(); }
 function onMinute() {
   if (!active) return;
-  // Poll independently: these sensors may not emit change events in a service.
-  heartRate = null;
+  // HR is read only in onCurrentChange. Keep a fresh unconsumed measurement
+  // for coalescing; barometer channels can be polled independently.
   altitude = null;
-  pollHeart();
   pollAltitude();
   pressure = null;
   if (pressureEnabled) {

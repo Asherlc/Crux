@@ -73,13 +73,20 @@ function writeHistory(storage, entries) {
 function applyEdits(entry) {
   const edits = matchingEdits(entry);
   if (!Object.keys(edits).length) return { ...entry, edits };
-  const attempts = entry.session.attempts.map(a => {
-    const edit = edits[identity(a)];
-    if (!edit) return a;
-    const { system, discipline, ...changes } = edit;
-    return { ...a, ...changes, send: (changes.style || a.style) !== 'Attempt' };
+  const attempts = [];
+  const excluded = [];
+  entry.session.attempts.forEach(a => {
+    const key = identity(a);
+    const edit = edits[key];
+    let attempt = a;
+    if (edit) {
+      const { system, discipline, excluded: omit, ...changes } = edit;
+      attempt = { ...a, ...changes, send: (changes.style || a.style) !== 'Attempt' };
+      if (omit === true) { excluded.push({ key, attempt }); return; }
+    }
+    attempts.push(attempt);
   });
-  return { ...entry, edits, session: { ...entry.session, attempts } };
+  return { ...entry, edits, excluded, session: { ...entry.session, attempts } };
 }
 
 export function editAttempt(storage, startedAt, key, changes) {
@@ -89,18 +96,23 @@ export function editAttempt(storage, startedAt, key, changes) {
   const index = attemptKeys(entry.session).indexOf(key);
   if (!key || index < 0) throw new Error('Attempt identity is missing or ambiguous');
   const attempt = entry.session.attempts[index];
-  const allowed = ['grade', 'style', 'falls', 'maxFallM', 'pitchCount'];
+  const allowed = ['grade', 'style', 'falls', 'maxFallM', 'pitchCount', 'ascentM', 'excluded'];
   const rankGrade = entry.session.mode === 'Outdoor' && attempt.discipline === 'rock' ? gradeRank : gradeIndex;
   Object.keys(changes).forEach(field => {
     const value = changes[field];
     if (!allowed.includes(field)) throw new Error('Unsupported phone edit');
     if (field === 'grade' && rankGrade(attempt.system, value) < 0) throw new Error('Invalid grade');
+    if (field === 'ascentM' && value !== null && (!Number.isFinite(value) || value < 0)) throw new Error('Ascent must be a nonnegative number or null');
+    if (field === 'excluded' && typeof value !== 'boolean') throw new Error('Excluded must be true or false');
     if (field === 'style' && !styles.includes(value)) throw new Error('Invalid style');
     if (field === 'falls' && (!Number.isInteger(value) || value < 0)) throw new Error('Invalid falls');
     if (field === 'maxFallM' && value !== null && (!Number.isFinite(value) || value < 0)) throw new Error('Invalid longest fall');
     if (field === 'pitchCount' && (entry.session.mode !== 'Outdoor' || !Number.isInteger(value) || value < 1)) throw new Error('Invalid linked pitch count');
   });
-  entry.edits[key] = { ...entry.edits[key], ...changes, system: attempt.system, discipline: attempt.discipline };
+  const edit = { ...entry.edits[key], ...changes, system: attempt.system, discipline: attempt.discipline };
+  if (edit.excluded === false) delete edit.excluded;
+  if (Object.keys(edit).some(field => field !== 'system' && field !== 'discipline')) entry.edits[key] = edit;
+  else delete entry.edits[key];
   writeHistory(storage, history);
 }
 
@@ -240,14 +252,14 @@ export function aggregate(history, period = 'all', mode = 'all', now = Date.now(
     return (mode === 'all' || session.mode === mode) && session.startedAt <= now && (period === 'all' || session.startedAt >= start.getTime()) &&
       (!range || ((!range.from || date >= range.from) && (!range.to || date <= range.to)));
   });
-  const result = { entries, sessionLoad: 0, ratedSessions: 0, attempts: 0, indoorAttempts: 0, outdoorPitches: 0, climbMs: 0, ascentM: 0, sends: 0, grades: {}, styles: {}, hardest: {}, trend: {} };
+  const result = { entries, sessionLoad: 0, ratedSessions: 0, attempts: 0, indoorAttempts: 0, outdoorPitches: 0, climbMs: 0, ascentM: 0, ascentCount: 0, sends: 0, grades: {}, styles: {}, hardest: {}, trend: {} };
   entries.forEach(entry => {
     const { session } = entry;
     const load = sessionLoad(entry);
     if (load !== null) { result.sessionLoad += load; result.ratedSessions++; }
     const date = new Date(session.startedAt);
     const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-    const bucket = result.trend[day] || (result.trend[day] = { attempts: 0, indoorAttempts: 0, outdoorPitches: 0, climbMs: 0, ascentM: 0, sends: 0, grades: {}, styles: {} });
+    const bucket = result.trend[day] || (result.trend[day] = { attempts: 0, indoorAttempts: 0, outdoorPitches: 0, climbMs: 0, ascentM: 0, ascentCount: 0, sends: 0, grades: {}, styles: {} });
     session.attempts.forEach(a => {
       result.attempts++; bucket.attempts++;
       const sent = a.style !== 'Attempt';
@@ -258,6 +270,7 @@ export function aggregate(history, period = 'all', mode = 'all', now = Date.now(
         else target.indoorAttempts++;
         target.climbMs += a.duration || 0;
         target.ascentM += a.ascentM || 0;
+        if (Number.isFinite(a.ascentM)) target.ascentCount++;
         target.grades[key] = (target.grades[key] || 0) + 1;
         target.styles[a.style] = (target.styles[a.style] || 0) + 1;
       });
