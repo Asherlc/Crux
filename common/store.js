@@ -27,7 +27,7 @@ export function saveHistory(session) {
   index.unshift({ id, mode: session.mode, count: session.attempts.length });
   index.slice(LIMIT).forEach(item => {
     storage.removeItem(`session-${item.id}`);
-    deleteNote(item.id);
+    for (let pin = 0; pin <= 12; pin++) deleteNote(item.id, pin);
   });
   storage.setItem('history', JSON.stringify(index.slice(0, LIMIT)));
 }

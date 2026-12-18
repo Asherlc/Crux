@@ -5,6 +5,25 @@ import { validatePlan as companionValidate, readPlan, readDefaultPlan, scheduleP
 
 const legacy = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 5, restSeconds: 120 };
 const exercise = { ...legacy, offset: 2, climbSeconds: 30 };
+
+test('expanded categories and any-grade/open flags normalize and survive target resolution', () => {
+  const plan = { exercises: [
+    { ...exercise, category: 'Warm up', anyGrade: true },
+    { ...exercise, category: 'Training', open: true, anyGrade: false, reps: 9, climbSeconds: 100 },
+    { ...exercise, category: 'Cool down', open: false, anyGrade: false },
+  ], rounds: 2 };
+  const checked = validatePlan(plan);
+  assert.equal(checked.exercises[1].reps, 1);
+  assert.equal(checked.exercises[1].climbSeconds, 0);
+  assert.equal(checked.exercises[1].anyGrade, true);
+  assert.equal(checked.exercises[1].grade, '5.9');
+  assert.deepEqual(targets(plan)[1], { ...checked.exercises[1], grade: '5.10b' });
+  assert.equal(targets(plan)[0].category, 'Warm up');
+  assert.equal(targets(plan)[2].open, false);
+  assert.equal(Object.hasOwn(validatePlan({ exercises: [exercise], rounds: 1 }).exercises[0], 'open'), false);
+  for (const changes of [{ category: 'Other' }, { category: null }, { anyGrade: 1 }, { open: 'yes' }]) assert.throws(() => validatePlan({ exercises: [{ ...exercise, ...changes }], rounds: 1 }));
+  assert.deepEqual(validatePlan({ ...legacy, open: true, anyGrade: true, category: 'Warm up' }), legacy);
+});
 function storage() {
   const map = new Map();
   return { getItem: key => map.get(key), setItem: (key, value) => map.set(key, value) };

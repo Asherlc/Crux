@@ -2,6 +2,7 @@ import { queryPermission, requestPermission } from '@zos/app';
 import { start, stop } from '@zos/app-service';
 import { readFileSync } from '@zos/fs';
 import { recordSample, recordTrace } from './session.js';
+import { recordPressure } from './pressure.js';
 
 const file = 'app-service/record';
 const permissions = ['device:os.bg_service'];
@@ -33,7 +34,8 @@ export function startBackground(session, callback) {
     }
     try {
       const code = start({ url: file, file,
-        param: JSON.stringify({ startedAt: session.startedAt, from: Date.now() }),
+        param: JSON.stringify({ startedAt: session.startedAt, from: Date.now(), pressureAlert: session.mode === 'Outdoor' && session.pressureAlert === true,
+          pressure: session.mode === 'Outdoor' && session.pressureAlert === true ? session.pressure : undefined }),
         complete_func: info => {
           if (done || cancelled) return;
           finish(Boolean(info && info.result === true), info && info.result === true ?
@@ -72,15 +74,24 @@ export function resumeBackground(session) {
     let seen = Math.max(session.backgroundSeenAt || 0, session.traceSeenAt || 0, session.backgroundAt);
     const now = Date.now();
     for (const row of data.samples) {
-      if (!Array.isArray(row) || !Number.isFinite(row[0]) || row[0] <= seen ||
+      if (!Array.isArray(row) || !Number.isFinite(row[0]) ||
           row[0] < data.from || row[0] > now || row[0] - data.from > 86400000) continue;
       if (row[0] < session.phaseStartedAt || (session.pauses || []).some(p => row[0] >= p[0] && row[0] <= p[1])) continue;
+      const pressureFresh = row[0] >= now - 10800000 &&
+        (!session.pressure || !Number.isFinite(session.pressure.lastAt) || row[0] > session.pressure.lastAt);
+      const pressureValid = Number.isFinite(row[3]) && row[3] >= 100 && row[3] <= 1200 &&
+        session.mode === 'Outdoor' && session.pressureAlert === true;
+      if (pressureFresh && pressureValid) recordPressure(session, row[0], row[3]);
+      if (row[0] <= seen) continue;
       const sample = {};
       if (Number.isFinite(row[1]) && row[1] > 0 && row[1] <= 254) sample.heartRate = row[1];
       if (Number.isFinite(row[2])) sample.altitude = row[2];
-      if (sample.heartRate === undefined && sample.altitude === undefined) continue;
-      recordSample(session, sample);
-      recordTrace(session, row[0], sample);
+      if (sample.heartRate === undefined && sample.altitude === undefined) {
+        if (!pressureFresh || !pressureValid) continue;
+      } else {
+        recordSample(session, sample);
+        recordTrace(session, row[0], sample);
+      }
       seen = row[0];
       session.backgroundSeenAt = seen;
       imported++;

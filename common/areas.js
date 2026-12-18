@@ -93,6 +93,20 @@ export function validateArea(value) {
     if (total > 320) fail('Too many context points');
     return line.map(point => coordinate(point, false));
   });
+  if (value.contours !== undefined) {
+    if (!Array.isArray(value.contours) || value.contours.length > 40) fail('Too many contours');
+    let contourPoints = 0;
+    area.contours = value.contours.map(contour => {
+      if (!record(contour) || !Number.isFinite(contour.elevation) || contour.elevation < -500 || contour.elevation > 9000 ||
+        !Array.isArray(contour.points) || contour.points.length < 2) fail('Invalid contour');
+      contourPoints += contour.points.length;
+      if (contourPoints > 560) fail('Too many contour points');
+      return { elevation: contour.elevation, points: contour.points.map(point => {
+        if (!Array.isArray(point) || point.length !== 2) fail('Invalid contour coordinate');
+        return coordinate(point, false);
+      }) };
+    });
+  }
   if (!area.routes.length && !area.approach.length) fail('Area needs routes or an approach');
   if (bytes(JSON.stringify(area)) > MAX_BYTES) fail('Area exceeds 22 KB');
   return area;

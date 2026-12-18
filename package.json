@@ -1,20 +1,26 @@
 {
   "name": "crux",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test",
     "build": "zeus build",
     "preview": "zeus preview --local",
-    "fit": "node .tools/build-fit.js"
+    "fit": "node .tools/build-fit.js",
+    "terrain": "node .tools/build-terrain.js",
+    "workout": "cd .workout && zeus build",
+    "preview:workout": "cd .workout && zeus preview --local"
   },
   "devDependencies": {
-    "@zeppos/zeus-cli": "1.10.3",
     "@garmin/fitsdk": "21.223.0",
-    "esbuild": "0.25.12"
+    "@zeppos/zeus-cli": "1.10.3",
+    "d3-contour": "4.0.3",
+    "esbuild": "0.25.12",
+    "simplify-js": "1.2.4"
   },
   "dependencies": {
-    "@zeppos/zml": "0.0.43"
+    "@zeppos/zml": "0.0.43",
+    "base64-js": "1.5.1"
   }
 }

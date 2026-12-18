@@ -1,8 +1,9 @@
-import { HeartRate, Barometer, Time } from '@zos/sensor';
+import { HeartRate, Barometer, Time, Vibrator } from '@zos/sensor';
 import { getSettings } from '@zos/display';
 import { getScene, SCENE_AOD } from '@zos/app';
 import { readFileSync, writeFileSync } from '@zos/fs';
 import { exit } from '@zos/app-service';
+import { recordPressure } from '../common/pressure.js';
 
 let heart;
 let barometer;
@@ -14,6 +15,11 @@ let heartRate = null;
 let altitude = null;
 let heartAt = 0;
 let altitudeAt = 0;
+let pressure = null;
+let pressureAt = 0;
+let pressureEnabled = false;
+let pressureSession;
+let vibrator;
 
 function flush() {
   if (!active || !checkpoint) return;
@@ -33,12 +39,19 @@ function collect() {
   }
   if (now - heartAt > 15000 || now < heartAt) heartRate = null;
   if (now - altitudeAt > 15000 || now < altitudeAt) altitude = null;
-  if (now - lastAt >= 15000 && (heartRate !== null || altitude !== null)) {
-    checkpoint.samples.push([now, heartRate, altitude]);
+  if (now - pressureAt > 15000 || now < pressureAt) pressure = null;
+  if ((now - lastAt >= 15000 || (pressure !== null && now > lastAt)) &&
+      (heartRate !== null || altitude !== null || pressure !== null)) {
+    // A recent sensor event must not starve minute pressure checkpoints or
+    // double-count its HR when the minute arrives less than 15 seconds later.
+    const row = now - lastAt < 15000 ? [now, null, null] : [now, heartRate, altitude];
+    if (pressure !== null) row.push(pressure);
+    checkpoint.samples.push(row);
     if (checkpoint.samples.length > 1440) checkpoint.samples.shift();
     lastAt = now;
     heartRate = null;
     altitude = null;
+    pressure = null;
     flush();
     return true;
   }
@@ -73,12 +86,27 @@ function onMinute() {
   altitude = null;
   pollHeart();
   pollAltitude();
+  pressure = null;
+  if (pressureEnabled) {
+    try {
+      const value = barometer.getAirPressure();
+      if (Number.isFinite(value) && value >= 100 && value <= 1200) {
+        pressure = value;
+        pressureAt = Date.now();
+      }
+    } catch (_) {}
+  }
+  if (pressureEnabled && recordPressure(pressureSession, Date.now(), pressure)) {
+    // The default vibration is finite; no timer or notification is needed.
+    try { if (vibrator) vibrator.start(); } catch (_) {}
+  }
   if (!collect()) flush();
 }
 function cleanup() {
   active = false;
   try { if (heart) heart.offCurrentChange(onHeart); } catch (_) {}
   try { if (barometer) barometer.offChange(onAltitude); } catch (_) {}
+  try { if (vibrator) vibrator.stop(); } catch (_) {}
   // Time has no documented unsubscribe; active guards its callback until exit.
 }
 AppService({
@@ -107,6 +135,21 @@ AppService({
       heartRate = null;
       altitude = null;
       active = true;
+      pressure = null;
+      pressureEnabled = data.pressureAlert === true;
+      pressureSession = { mode: 'Outdoor', pressureAlert: pressureEnabled, phase: 'rest',
+        startedAt: data.startedAt, pressure: data.pressure };
+      // Rebuild silently so a service restart does not repeat a prior crossing.
+      if (pressureEnabled) {
+        for (const row of checkpoint.samples) {
+          if (row[0] >= Date.now() - 10800000 && Number.isFinite(row[3]) &&
+              (!pressureSession.pressure || !Number.isFinite(pressureSession.pressure.lastAt) || row[0] > pressureSession.pressure.lastAt)) {
+            recordPressure(pressureSession, row[0], row[3]);
+          }
+        }
+      }
+      vibrator = undefined;
+      if (pressureEnabled) { try { vibrator = new Vibrator(); } catch (_) {} }
       heart = undefined;
       barometer = undefined;
       try { heart = new HeartRate(); heart.onCurrentChange(onHeart); } catch (_) {}

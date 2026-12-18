@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSession, startAttempt, finishAttempt, setPhase, pauseSession, resumeSession, recordSample, getTotals, updateAttempt, removeAttempt, serializeSession, restoreSession } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, setPhase, pauseSession, resumeSession, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt, serializeSession, restoreSession } from '../common/session.js';
 
 test('session phases account for mid-session rest, pauses, and linked pitches', () => {
   const s = createSession('Outdoor', 0, { discipline: 'rock', system: 'YDS' });
@@ -91,4 +91,106 @@ test('rest and climb clocks freeze and session grade survives recovery', () => {
   resumeSession(s, 22000);
   finishAttempt(s, 23000);
   assert.equal(getTotals(s, 24000).climb, 2000);
+});
+
+test('phase stats aggregate repeated visits and keep sensor channels independent', () => {
+  const s = createSession('Outdoor', 0);
+  recordSample(s, { altitude: 100, heartRate: 100 });
+  recordSample(s, { altitude: 101, heartRate: 110 });
+  setPhase(s, 'approach', 1000);
+  recordSample(s, { altitude: 50, heartRate: 120 });
+  recordSample(s, { altitude: 52, heartRate: 130 });
+  setPhase(s, 'rest', 2000);
+  recordSample(s, { altitude: 48 });
+  setPhase(s, 'approach', 3000);
+  recordSample(s, { altitude: 40, heartRate: 140 });
+  recordSample(s, { altitude: 42 });
+  assert.equal(s.phaseStats.approach.gainM, 4);
+  assert.equal(s.phaseStats.approach.lossM, 0);
+  assert.equal(s.phaseStats.approach.hrSum, 390);
+  assert.equal(s.phaseStats.approach.hrCount, 3);
+  assert.equal(s.phaseStats.approach.hrMax, 140);
+  assert.equal(s.phaseStats.approach.altCount, 4);
+  assert.equal(s.phaseStats.rest.lossM, 0);
+});
+
+test('climb phase records attempt loss while retaining existing ascent calculation', () => {
+  const s = createSession('Outdoor', 0);
+  const attempt = startAttempt(s, 100);
+  recordSample(s, { altitude: -5 });
+  recordSample(s, { altitude: -2 });
+  recordSample(s, { altitude: -3 });
+  const done = finishAttempt(s, 1000);
+  assert.equal(done.ascentM, 3);
+  assert.equal(done.lossM, 1);
+  assert.equal(s.phaseStats.climb.gainM, 3);
+  assert.equal(s.phaseStats.climb.lossM, 1);
+});
+
+test('phase GPS distance filters jitter and jumps, and never bridges phase or pause gaps', () => {
+  const s = createSession('Outdoor', 0);
+  const point = lon => ({ lat: 40, lon });
+  recordTrace(s, 0, { point: point(-120) });
+  recordTrace(s, 5000, { point: point(-119.99999) });
+  recordTrace(s, 10000, { point: point(-119.9995) });
+  const approach = s.phaseStats.rest.distanceM;
+  assert.ok(approach > 30 && approach < 50);
+  setPhase(s, 'approach', 11000);
+  recordTrace(s, 11000, { point: point(-119.99) });
+  assert.equal(s.phaseStats.approach.distanceM, 0);
+  recordTrace(s, 16000, { point: point(-119.9895) });
+  assert.ok(s.phaseStats.approach.distanceM > 30);
+  pauseSession(s, 17000);
+  resumeSession(s, 30000);
+  recordTrace(s, 30000, { point: point(-119.98) });
+  assert.equal(s.phaseStats.approach.distanceM < 100, true);
+  recordTrace(s, 35000, {});
+  recordTrace(s, 40000, { point: point(-119.9795) });
+  assert.ok(s.phaseStats.approach.distanceM < 100);
+});
+
+test('legacy session restores safely and trace does not bridge stale points', () => {
+  const s = restoreSession(JSON.stringify({ mode: 'Outdoor', startedAt: 0, finishedAt: null, phase: 'rest', phaseStartedAt: 0, pausedAt: null, pausedMs: 0, durations: { approach: 0, prep: 0, descent: 0 }, attempts: [], current: null, hrSum: 0, hrCount: 0, hrMax: null }));
+  recordTrace(s, 0, { point: { lat: 40, lon: -120 } });
+  recordTrace(s, 20000, { point: { lat: 40, lon: -119.999 } });
+  assert.equal(s.phaseStats.rest.distanceM, 0);
+  recordSample(s, { altitude: -10, heartRate: 130 });
+  assert.equal(s.phaseStats.rest.altCount, 1);
+});
+
+test('trace phase labels stay parallel through transitions, pause, and serialization', () => {
+  const s = createSession('Outdoor', 0);
+  recordTrace(s, 0, { heartRate: 100 });
+  setPhase(s, 'approach', 5000);
+  recordTrace(s, 5000, { heartRate: 110 });
+  pauseSession(s, 10000);
+  resumeSession(s, 20000);
+  recordTrace(s, 20000, { heartRate: 120 });
+  setPhase(s, 'prep', 25000);
+  recordTrace(s, 25000, { heartRate: 130 });
+  const restored = restoreSession(serializeSession(s));
+  assert.deepEqual(restored.tracePhases, ['rest', 'approach', 'approach', 'prep']);
+  assert.equal(restored.trace.every(row => row.length === 5), true);
+  assert.equal(restored.trace.length, restored.tracePhases.length);
+});
+
+test('trace phases pad legacy rows and thin in lockstep', () => {
+  const s = createSession('Outdoor', 0);
+  s.trace = Array.from({ length: 240 }, (_, i) => [i * 5, null, null, null, null]);
+  recordTrace(s, 1200000, { heartRate: 100 });
+  assert.equal(s.trace.length, 121);
+  assert.equal(s.tracePhases.length, 121);
+  assert.equal(s.tracePhases[0], null);
+  assert.equal(s.tracePhases[120], 'rest');
+});
+
+test('altitude counts valid flat samples and measurable gain initializes zero loss', () => {
+  const s = createSession('Outdoor', 0);
+  startAttempt(s, 100);
+  recordSample(s, { altitude: -10 });
+  recordSample(s, { altitude: -9.8 });
+  const attempt = finishAttempt(s, 1000);
+  assert.equal(s.phaseStats.climb.altCount, 2);
+  assert.equal(s.phaseStats.climb.gainM, 0);
+  assert.equal(attempt.lossM, 0);
 });

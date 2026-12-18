@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel } from '../common/watch-gps.js';
+import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeMatches } from '../common/watch-gps.js';
 import { createSession, startAttempt, finishAttempt } from '../common/session.js';
 
 const point = { lat: 37.7, lon: -122.4 };
@@ -52,4 +52,13 @@ test('route prefills validate pitches and follow linked pitch counts after recov
   assert.equal(countLabel(1, 'climb'), '1 climb');
   assert.equal(countLabel(1, 'send'), '1 send');
   assert.equal(countLabel(2, 'pitch', 'pitches'), '2 pitches');
+});
+
+test('route prompts include all nearby matches and rank hardest pitch within scale', () => {
+  const easy = { ...route, name: 'Easy', pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.8' }] };
+  const hard = { ...route, name: 'Hard' };
+  const routes = [easy, hard, ...Array.from({ length: 7 }, (_, i) => ({ ...easy, name: String(i) }))];
+  assert.equal(routeMatches(routes, point).length, 9);
+  assert.equal(routeMatches(routes, point)[0].name, 'Hard');
+  assert.deepEqual(routeMatches(routes, null), []);
 });

@@ -1,4 +1,6 @@
 import { Encoder, Profile } from "@garmin/fitsdk";
+import { toByteArray } from "base64-js";
+import { memoPayload } from "../common/companion.js";
 
 const EPOCH = 631065600000;
 const MAX_DURATION = 4294967;
@@ -6,7 +8,7 @@ function check(ok, message) { if (!ok) throw new Error(message); }
 function number(value, min, max) { return Number.isFinite(value) && value >= min && value <= max; }
 
 // Browser/Node tool only: the watch never imports the SDK.
-export function encodeSession(session) {
+function validateSession(session) {
   check(session && typeof session === "object", "Paste a completed session object");
   const { startedAt, finishedAt } = session;
   check(number(startedAt, EPOCH, EPOCH + 4294967293 * 1000) && number(finishedAt, startedAt + 1, EPOCH + 4294967294 * 1000), "Invalid session timestamps");
@@ -47,6 +49,70 @@ export function encodeSession(session) {
   check(avg === null || number(avg, 1, 254), "Invalid average heart rate");
   check(max === null || number(max, 1, 254), "Invalid maximum heart rate");
   check(avg === null || max === null || avg <= max, "Average heart rate exceeds maximum");
+  return { startedAt, finishedAt, elapsed, pausedMs, ascent, pauses, trace, avg, max };
+}
+
+function heartFields(avg, max) {
+  check(avg == null || number(avg, 1, 254), "Invalid lap average heart rate");
+  check(max == null || number(max, 1, 254), "Invalid lap maximum heart rate");
+  check(avg == null || max == null || avg <= max, "Invalid lap heart rate summary");
+  const fields = {};
+  if (avg != null) fields.avgHeartRate = Math.round(avg);
+  if (max != null) fields.maxHeartRate = Math.round(max);
+  return fields;
+}
+
+function sessionLaps(session, data) {
+  const { startedAt, finishedAt, pausedMs, pauses, trace } = data;
+  const attempts = session.attempts;
+  // Missing legacy boundaries or unlocated pauses cannot be split accurately.
+  const untimed = attempts.some(a => a.startedAt == null || a.finishedAt == null);
+  const fallback = () => [{ from: startedAt, to: finishedAt, timer: data.elapsed - pausedMs / 1000,
+    ascent: Math.round(data.ascent), heart: heartFields(data.avg, data.max) }];
+  if (!attempts.length || untimed) return fallback();
+  let cursor = startedAt;
+  const laps = [];
+  const add = (from, to, attempt) => {
+    if (to <= from) return;
+    const overlap = pauses.reduce((total, p) => total + Math.max(0, Math.min(to, p[1]) - Math.max(from, p[0])), 0);
+    const hr = trace.filter(t => {
+      const at = startedAt + t[0] * 1000;
+      return at >= from && (at < to || (to === finishedAt && at === to)) && t[1] !== null &&
+        !pauses.some(p => at >= p[0] && at < p[1]);
+    }).map(t => t[1]);
+    const avg = attempt && attempt.avgHeartRate != null ? attempt.avgHeartRate :
+      (attempt && attempt.hrCount > 0 ? attempt.hrSum / attempt.hrCount : (hr.length ? hr.reduce((a,b) => a+b, 0) / hr.length : null));
+    const max = attempt && attempt.maxHeartRate != null ? attempt.maxHeartRate :
+      (attempt && attempt.hrMax != null ? attempt.hrMax : (hr.length ? hr.reduce((a,b) => Math.max(a,b), 0) : null));
+    laps.push({ from, to, timer: (to - from - overlap) / 1000, intensity: attempt ? "active" : "recovery",
+      ascent: attempt ? attempt.ascentM || 0 : 0, heart: heartFields(avg, max) });
+  };
+  attempts.forEach(a => {
+    check(number(a.startedAt, cursor, finishedAt) && number(a.finishedAt, a.startedAt + 1, finishedAt), "Invalid or overlapping attempt timestamps");
+    add(cursor, a.startedAt, null);
+    add(a.startedAt, a.finishedAt, a);
+    cursor = a.finishedAt;
+  });
+  add(cursor, finishedAt, null);
+  check(laps.length <= 65534, "Too many laps");
+  if (pausedMs > 0 && session.pauses === undefined) return fallback();
+  // Distribute metre rounding without changing the rounded session ascent sum.
+  let ascent = 0;
+  let rounded = 0;
+  laps.forEach(lap => {
+    ascent += lap.ascent;
+    const next = Math.round(ascent);
+    lap.ascent = next - rounded;
+    rounded = next;
+  });
+  return laps;
+}
+
+// Browser/Node tool only: the watch never imports the SDK.
+export function encodeSession(session) {
+  const data = validateSession(session);
+  const { startedAt, finishedAt, elapsed, pausedMs, ascent, pauses, trace, avg, max } = data;
+  const laps = sessionLaps(session, data);
   const encoder = new Encoder();
   const write = (type, data) => encoder.onMesg(Profile.MesgNum[type], data);
   const date = ms => new Date(ms);
@@ -68,12 +134,58 @@ export function encodeSession(session) {
     timeline.push({ ms, type: "RECORD", data });
   });
   event(finishedAt, "stopAll");
+  laps.forEach((lap, index) => timeline.push({ ms: lap.to, type: "LAP", data: {
+    timestamp: date(lap.to), startTime: date(lap.from), sport: "rockClimbing", subSport: "generic",
+    totalElapsedTime: (lap.to - lap.from) / 1000, totalTimerTime: lap.timer, totalAscent: lap.ascent,
+    ...lap.heart, ...(lap.intensity ? { intensity: lap.intensity } : {}), messageIndex: index,
+    event: "lap", eventType: "stop", lapTrigger: index === laps.length - 1 ? "sessionEnd" : "manual"
+  } }));
   timeline.sort((a,b) => a.ms-b.ms).forEach(m => write(m.type, m.data));
   const totals = { timestamp: date(finishedAt), startTime: date(startedAt), sport: "rockClimbing", subSport: "generic", totalElapsedTime: elapsed, totalTimerTime: elapsed - pausedMs / 1000, totalAscent: Math.round(ascent) };
   if (avg !== null) totals.avgHeartRate = Math.round(avg);
   if (max !== null) totals.maxHeartRate = Math.round(max);
-  write("LAP", { ...totals, messageIndex: 0, event: "lap", eventType: "stop", lapTrigger: "sessionEnd" });
-  write("SESSION", { ...totals, messageIndex: 0, event: "session", eventType: "stop", firstLapIndex: 0, numLaps: 1, trigger: "activityEnd" });
+  const calories = Number.isFinite(session.calorieDelta) ? Math.round(session.calorieDelta) : null;
+  const sessionCalories = number(calories, 0, 65534) ? { totalCalories: calories } : {};
+  write("SESSION", { ...totals, ...sessionCalories, messageIndex: 0, event: "session", eventType: "stop", firstLapIndex: 0, numLaps: laps.length, trigger: "activityEnd" });
   write("ACTIVITY", { timestamp: date(finishedAt), totalTimerTime: totals.totalTimerTime, numSessions: 1, type: "manual", event: "activity", eventType: "stop" });
   return encoder.close();
+}
+
+
+function xml(text) {
+  return String(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+
+// GPX contains only observed positions. No interpolation across loss or pauses.
+export function encodeGPX(session) {
+  const { startedAt, trace, pauses } = validateSession(session);
+  const segments = [];
+  let points = [];
+  let previous = null;
+  // Trace compaction raises the sample interval on long sessions.
+  const gap = Math.max(30, number(session.traceInterval, 1, 86400) ? session.traceInterval * 3 : 30) * 1000;
+  const flush = () => { if (points.length) segments.push("<trkseg>" + points.join("") + "</trkseg>"); points = []; };
+  trace.forEach(t => {
+    const at = startedAt + t[0] * 1000;
+    if (t[3] === null || pauses.some(p => at >= p[0] && at < p[1])) { flush(); previous = null; return; }
+    if (previous !== null && (at - previous > gap || pauses.some(p => p[0] >= previous && p[0] < at))) flush();
+    let point = '<trkpt lat="' + t[3] + '" lon="' + (t[4] === 180 ? -180 : t[4]) + '">';
+    if (t[2] !== null) point += "<ele>" + t[2] + "</ele>";
+    point += "<time>" + new Date(at).toISOString() + "</time>";
+    if (t[1] !== null) point += "<extensions><gpxtpx:TrackPointExtension><gpxtpx:hr>" + Math.round(t[1]) + "</gpxtpx:hr></gpxtpx:TrackPointExtension></extensions>";
+    points.push(point + "</trkpt>");
+    previous = at;
+  });
+  flush();
+  check(segments.length > 0, "No recorded GPS positions available for GPX");
+  const name = typeof session.name === "string" ? session.name.slice(0, 200) : "Crux climbing session";
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Crux" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1"><trk><name>' + xml(name) + "</name>" + segments.join("") + "</trk></gpx>";
+}
+
+
+// Firmware memo bytes are raw OPUS, not necessarily an Ogg container.
+export function decodeVoiceMemo(memo) {
+  check(memo && typeof memo === "object" && !Array.isArray(memo), "Paste a voice memo object");
+  return toByteArray(memoPayload(memo).opus);
 }

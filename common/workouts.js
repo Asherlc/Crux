@@ -9,10 +9,21 @@ function exercise(value, extended) {
   if (!value || !['lead', 'top-rope', 'boulder'].includes(value.discipline) ||
       !systemsByDiscipline[value.discipline].includes(value.system) || gradeIndex(value.system, value.grade) < 0) throw new Error('Choose a valid discipline, scale and grade');
   const result = { discipline: value.discipline, system: value.system, grade: value.grade,
-    reps: integer(value.reps, 1, 99, 'Repetitions'), restSeconds: integer(value.restSeconds, 0, 900, 'Rest seconds') };
+    reps: extended && value.open === true ? 1 : integer(value.reps, 1, 99, 'Repetitions'), restSeconds: integer(value.restSeconds, 0, 900, 'Rest seconds') };
   if (extended) {
-    result.climbSeconds = integer(value.climbSeconds === undefined ? 0 : value.climbSeconds, 0, 3600, 'Climb seconds');
+    result.climbSeconds = value.open === true ? 0 : integer(value.climbSeconds === undefined ? 0 : value.climbSeconds, 0, 3600, 'Climb seconds');
     result.offset = integer(value.offset === undefined ? 0 : value.offset, -10, 10, 'Grade offset');
+    if (value.category !== undefined) {
+      if (!['Warm up', 'Training', 'Cool down'].includes(value.category)) throw new Error('Invalid exercise category');
+      result.category = value.category;
+    }
+    for (const flag of ['anyGrade', 'open']) {
+      if (value[flag] !== undefined) {
+        if (typeof value[flag] !== 'boolean') throw new Error(`Invalid ${flag} flag`);
+        result[flag] = value[flag];
+      }
+    }
+    if (value.open === true) result.anyGrade = true;
   }
   return result;
 }

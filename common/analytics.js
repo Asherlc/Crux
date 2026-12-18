@@ -1,4 +1,53 @@
-import { gradeIndex } from './grades.js';
+import { gradeIndex, grades } from './grades.js';
+import { getTotals } from './session.js';
+
+export function phaseSections(session) {
+  const totals = getTotals(session, session.finishedAt);
+  const phases = session.phaseStats || {};
+  const metrics = names => {
+    const values = names.map(name => phases[name]).filter(Boolean);
+    const measured = (count, field) => {
+      const available = values.filter(value => value[count] > 0 && Number.isFinite(value[field]));
+      return available.length ? available.reduce((sum, value) => sum + value[field], 0) : null;
+    };
+    const hrCount = values.reduce((sum, value) => sum + (value.hrCount || 0), 0);
+    const maxima = values.filter(value => value.hrCount > 0 && Number.isFinite(value.hrMax)).map(value => value.hrMax);
+    return { gainM: measured('altCount', 'gainM'), lossM: measured('altCount', 'lossM'), distanceM: measured('gpsCount', 'distanceM'),
+      avgHR: hrCount ? values.reduce((sum, value) => sum + (value.hrSum || 0), 0) / hrCount : null,
+      maxHR: maxima.length ? Math.max(...maxima) : null };
+  };
+  return [
+    { name: 'Overall', duration: totals.totalDuration, ...metrics(['approach', 'prep', 'descent', 'rest', 'climb']) },
+    ...['approach', 'prep', 'climb', 'rest', 'descent'].map(name => ({ name, duration: totals[name], ...metrics([name]) })),
+  ];
+}
+
+export function difficultyRows(session) {
+  const pauses = session.pauses || [];
+  return session.attempts.map(a => {
+    const elevation = [];
+    let segments = [[a.startedAt, a.finishedAt]];
+    pauses.forEach(([start, end]) => {
+      segments = segments.flatMap(([left, right]) => end <= left || start >= right ? [[left, right]] :
+        [[left, Math.min(start, right)], [Math.max(end, left), right]].filter(([x, y]) => y > x));
+    });
+    segments = segments.filter(([left, right]) => Number.isFinite(left) && Number.isFinite(right) && right > left).map(([left, right]) => {
+      let gain = 0, loss = 0, count = 0;
+      const trace = session.trace || [];
+      for (let i = 1; i < trace.length; i++) {
+        const before = trace[i - 1], after = trace[i];
+        const t0 = session.startedAt + before[0] * 1000, t1 = session.startedAt + after[0] * 1000;
+        if (t0 < left || t1 > right || t1 <= t0 || t1 - t0 > Math.max(15000, (session.traceInterval || 5) * 2000) || !Number.isFinite(before[2]) || !Number.isFinite(after[2])) continue;
+        const delta = after[2] - before[2];
+        gain += Math.max(0, delta); loss += Math.max(0, -delta); count++;
+        elevation.push({ start: t0 - session.startedAt, end: t1 - session.startedAt, gainM: Math.max(0, delta), lossM: Math.max(0, -delta) });
+      }
+      return { start: left - session.startedAt, end: right - session.startedAt, gainM: count ? gain : null, lossM: count ? loss : null };
+    });
+    return { system: a.system, grade: a.grade, rank: gradeIndex(a.system, a.grade), levels: (grades[a.system] || []).length,
+      gainM: Number.isFinite(a.ascentM) ? a.ascentM : null, lossM: Number.isFinite(a.lossM) ? a.lossM : null, segments, elevation };
+  });
+}
 
 export function localDay(timestamp) {
   const date = new Date(timestamp);
@@ -27,7 +76,7 @@ export function heartBuckets(session) {
 
 // The caller supplies entries from the existing period/mode filter.
 export function analyze(entries) {
-  const result = { attempts: 0, onsights: 0, pyramids: {}, progression: {}, hardestFlash: {}, hardestOnsight: {}, maxDailySends: null, longestClimb: null, greatestAscent: null };
+  const result = { attempts: 0, onsights: 0, pyramids: {}, mostSent: {}, progression: {}, hardestFlash: {}, hardestOnsight: {}, maxDailySends: null, longestClimb: null, greatestAscent: null };
   const attempts = [];
   const daily = {};
   entries.forEach(({ session }) => session.attempts.forEach(a => attempts.push({ a, at: Number.isFinite(a.finishedAt) ? a.finishedAt : session.startedAt })));
@@ -55,5 +104,9 @@ export function analyze(entries) {
     if (target && (!target[a.system] || rank > gradeIndex(a.system, target[a.system].grade))) target[a.system] = { grade: a.grade, at };
   });
   Object.keys(result.pyramids).forEach(system => result.pyramids[system].sort((a, b) => gradeIndex(system, a.grade) - gradeIndex(system, b.grade)));
+  Object.keys(result.pyramids).forEach(system => {
+    const maximum = Math.max(...result.pyramids[system].map(item => item.count));
+    result.mostSent[system] = result.pyramids[system].filter(item => item.count === maximum).map(item => ({ ...item }));
+  });
   return result;
 }

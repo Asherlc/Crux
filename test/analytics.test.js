@@ -1,5 +1,59 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { validateRange } from '../common/companion.js';
+
+test('inclusive arbitrary local date ranges intersect calendar and mode filters', () => {
+  const entries = [
+    { session: { startedAt: new Date(2026, 11, 18, 0).getTime(), attempts: [], mode: 'Indoor' } },
+    { session: { startedAt: new Date(2026, 11, 18, 23, 59, 59).getTime(), attempts: [], mode: 'Indoor' } },
+    { session: { startedAt: new Date(2026, 11, 19, 0).getTime(), attempts: [], mode: 'Indoor' } },
+    { session: { startedAt: new Date(2026, 10, 18).getTime(), attempts: [], mode: 'Outdoor' } },
+  ];
+  const now = new Date(2026, 11, 20).getTime();
+  assert.equal(aggregate(entries, 'all', 'all', now, { from: '2026-12-18', to: '2026-12-18' }).entries.length, 2);
+  assert.equal(aggregate(entries, 'all', 'all', now, { to: '2026-12-18' }).entries.length, 3);
+  assert.equal(aggregate(entries, 'month', 'all', now, { from: '2026-11-01', to: '2026-12-18' }).entries.length, 2);
+  assert.equal(aggregate(entries, 'all', 'Outdoor', now, { from: '2026-12-01' }).entries.length, 0);
+  assert.deepEqual(validateRange({ from: '', to: '' }), null);
+  assert.equal(aggregate(entries, 'all', 'all', now, {}).entries.length, 4);
+  for (const range of [{ from: '2026-02-30' }, { to: '2026-2-2' }, { from: '2026-12-20', to: '2026-12-18' }, { from: null }, [], 'bad']) assert.throws(() => validateRange(range));
+  const dst = [{ session: { startedAt: new Date(2026, 2, 8, 23, 59).getTime(), attempts: [], mode: 'Indoor' } }];
+  assert.equal(aggregate(dst, 'all', 'all', now, { from: '2026-03-08', to: '2026-03-08' }).entries.length, 1);
+});
+import { difficultyRows, phaseSections } from '../common/analytics.js';
+import { createSession, finishSession } from '../common/session.js';
+
+test('outdoor chart aligns real readings to pitch time, splits pauses and preserves elevation gaps', () => {
+  const s = { startedAt: 1000, finishedAt: 31000, pauses: [[11000, 16000]], attempts: [{ startedAt: 1000, finishedAt: 31000, system: 'YDS', grade: '5.9', ascentM: 8, lossM: 3 }], trace: [[0, 100, 10], [5, 105, 15], [10, 100, 12], [15, 110, 90], [20, 100, null], [25, 110, 100], [30, 110, 102]] };
+  const row = difficultyRows(s)[0];
+  assert.equal(row.rank, 9);
+  assert.deepEqual(row.segments, [{ start: 0, end: 10000, gainM: 5, lossM: 3 }, { start: 15000, end: 30000, gainM: 2, lossM: 0 }]);
+  assert.equal(row.lossM, 3);
+  assert.deepEqual(row.elevation.map(value => [value.start, value.end]), [[0, 5000], [5000, 10000], [25000, 30000]]);
+  s.trace = [[0, 100, 10], [30, 100, 30]];
+  assert.equal(difficultyRows(s)[0].segments[0].gainM, null);
+  delete s.trace;
+  assert.equal(difficultyRows(s)[0].segments[1].lossM, null);
+});
+
+test('phase summaries use sensor counts and weighted HR without inventing legacy zeros', () => {
+  const s = createSession('Outdoor', 0);
+  finishSession(s, 60000);
+  assert.equal(phaseSections(s)[0].gainM, null);
+  s.phaseStats = { approach: { gainM: 12, lossM: 2, distanceM: 100, altCount: 3, gpsCount: 2, hrSum: 300, hrCount: 3, hrMax: 120 }, climb: { gainM: 20, lossM: 0, distanceM: 0, altCount: 2, gpsCount: 0, hrSum: 150, hrCount: 1, hrMax: 150 }, descent: { gainM: 0, lossM: 0, altCount: 0, gpsCount: 0, hrCount: 0 } };
+  const sections = phaseSections(s);
+  assert.equal(sections[0].gainM, 32);
+  assert.equal(sections[0].lossM, 2);
+  assert.equal(sections[0].avgHR, 112.5);
+  assert.equal(sections[0].distanceM, 100);
+  assert.equal(sections.find(value => value.name === 'descent').lossM, null);
+});
+
+test('most sent grade stays per scale and retains ties in grade order', () => {
+  const stats = analyze([{ session: { startedAt: 1, attempts: [{ system: 'YDS', grade: '5.9', style: 'Flash' }, { system: 'YDS', grade: '5.10a', style: 'Onsight' }, { system: 'YDS', grade: '5.15d', style: 'Attempt' }, { system: 'V', grade: 'V1', style: 'Repeat' }] } }]);
+  assert.deepEqual(stats.mostSent.YDS.map(value => value.grade), ['5.9', '5.10a']);
+  assert.deepEqual(stats.mostSent.V, [{ grade: 'V1', count: 1 }]);
+});
 import { readFileSync } from 'node:fs';
 import { heartBuckets, analyze, localDay } from '../common/analytics.js';
 import { aggregate } from '../common/companion.js';

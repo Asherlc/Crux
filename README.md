@@ -1,76 +1,82 @@
-# Crux 0.2.0
+# Crux 0.3.0
 
-A Zepp OS climbing logbook with phone review in Crux’s Zepp settings. The private repository is [Asherlc/Crux](https://github.com/Asherlc/Crux).
+Crux is a Zepp OS climbing logbook with watch recording and phone review in its Zepp settings. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
 
-Targets are **Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm**. Their exact CLI targets have been checked for preview. Hardware behavior still needs paired-device validation. The temporary development app ID is **1142837**.
+## Install and preview
 
-## Setup and preview
-
-Development uses Node **26.7** and npm **11.19**. Zeus requires Node **22+**. Zeus CLI is pinned to **1.10.3** and ZML to **0.0.43**. Omit our preferred `rtk proxy` prefix if RTK is unavailable.
+Use Node **22+**, npm **9+**, and the pinned dependencies. The commands below use RTK. Omit `rtk proxy` if unavailable.
 
 ```sh
 rtk proxy npm ci
 rtk proxy npm test
 rtk proxy npm run build
 rtk proxy npm run fit
-rtk proxy npm run preview
-```
-
-Tests terminate automatically. Both build and preview clear `dist/`. Run **fit after build** to create `dist/Crux-FIT.html`. Copy the `.zab` package and FIT HTML elsewhere before preview, or regenerate afterward with build followed by fit. Choose the exact preview model, or use an explicit target.
-
-```sh
+rtk proxy npm run terrain
 rtk proxy npm run preview -- --target "Amazfit T-Rex 3"
 ```
 
-Keep computer and phone on the same Wi-Fi and **keep preview running**. In Zepp, open **Profile → Settings → About**, tap the Zepp icon seven times, then use developer mode’s Scan function on the QR code. See [Zepp watch preview](https://docs.zepp.com/docs/guides/quick-start/preview/).
+Normal build/preview clear `dist/`. Generate the standalone `dist/Crux-FIT.html` and `dist/Crux-Terrain.html` **after build**, and copy them elsewhere before preview or regenerate afterward. Tests are noninteractive. Keep preview running and computer/phone on the same Wi-Fi. Enable Zepp developer mode through Profile → Settings → About by tapping the Zepp icon seven times, then scan the preview QR code. See [watch preview instructions](https://docs.zepp.com/docs/guides/quick-start/preview/).
 
-## Track and edit
+**Normal Crux**, temporary development app ID **1142837**, runs from the watch app list and records its own logbook.
 
-- Choose **Indoor**, **Bouldering** or **Outdoor**, set discipline, scale and grade, then **Begin session**. Outdoor includes rock, ice, mixed, alpine and aid.
-- **Start climb / End climb** or live-screen **SELECT** records manually. In **Options → Auto / wrist lock**, leave **Auto** off for Manual operation. Auto combines motion and barometer estimates for climbing, rest, lowering and lead falls. Review detections, grades and results. Outdoor starts remain manual.
-- **Options → Previous climbs** opens entries. Choose Onsight, Flash, Redpoint, Repeat or Attempt. Successful styles count as sends. Open **Height / falls / pitches**, tap the height label to cycle fields, then use **− / +**. **Undo edits** restores the entry. **Discard** removes it after confirmation.
-- Use Pause/Resume as needed. Optional auto-lock activates after 10 seconds on the inactive live screen. Unlock with **BACK**, then **SELECT** within three seconds. Manual wrist lock unlocks with BACK.
-- Outdoor phases separate approach, preparation, rest and descent. End the climb before switching. **Next pitch** creates a separate entry in the same route, with its own grade, prefilled when available. **New route** separates routes. Grouping several pitches into one entry records their count with a single grade.
-- **Save & finish** saves locally and attempts sync. Retry **Sync** from watch Logbook when connected. Sync again after edits.
+**Crux Workout** is an optional, separate install built from `.workout`, with temporary development app ID **1142838**.
 
-Outdoor controls offer optional nutrition timers and BACK shortcuts. **Voice note → Record** captures one local memo per Outdoor session where audio hardware works. Tap **Stop**, or recording ends at 20 seconds. **Play / Delete memo** manages it. Delete before re-recording. Audio stays on the watch.
+```sh
+rtk proxy npm run workout
+rtk proxy npm run preview:workout -- --target "Amazfit T-Rex 3"
+```
 
-## Phone review and circuits
+It requires **API 3.6+ and compatible firmware offering Workout Extensions**. Install each app separately. On a real watch, add/open the extension inside a supported native climbing Workout. Start the native workout and the Crux session separately. Save/finish Crux and stop/save the native workout separately too. Their clocks and records are independent.
 
-Crux’s Zepp settings provide **Logbook**, **Trends**, **Workout** and **Areas**.
+The extension collects Crux samples and reads available native workout fields only while focused. Leaving its page stops Crux collection. Returning starts a new measurement interval. Normal Crux and Crux Workout have independent watch and phone-settings storage, including history, workouts and areas. Configure the app you actually use. Neither can retroactively write a Crux session into native Zepp activity history. See the [official Workout Extension guide](https://docs.zepp.com/docs/guides/workout-extension/quick-start/) for compatibility and focus restrictions.
 
-Logbook has paginated entries, HR graphs with gaps, grade/style bars, route names, notes and independent **Effort (0–10)**. Phone annotations survive watch resync. Trends filter retained history by mode and local calendar week/month/year/all. Weeks start Monday. View sends, time, ascent, send-only pyramids by scale, Redpoint improvements and records. Onsight percentage uses all recorded attempts/pitch entries. Linked-pitch volume uses pitch counts.
+## Record a climb
 
-Session load is effort × session minutes in arbitrary units, following [session-RPE](https://pmc.ncbi.nlm.nih.gov/articles/PMC8229966/). Pauses are excluded. Rest and outdoor phases are included. Blank effort is omitted and zero remains rated.
+Choose Indoor, Bouldering or Outdoor, then discipline, grade scale and grade. Outdoor also supports ice, mixed, alpine and aid. Review controls before beginning.
 
-Workout supports 1–8 exercises, 1–10 rounds, 1–99 repetitions and 0–900 seconds rest. Reference grades accept offsets of −10 to +10 scale rungs, clamped at scale ends. Climb targets allow 0 for count-only or 1–3600 seconds.
+- Record manually with the climb start/end controls. Normal Crux also supports SELECT on the live screen. Indoor/Bouldering Auto uses motion and barometer estimates. Outdoor starts stay manual. Pitch auto-finish and lead-fall detection are separate options. In Indoor/Bouldering Auto, BACK during a live climb ends it and opens the result. Choose **Not a climb** and confirm to remove a false detection. Review detected entries and results.
+- Outdoor separates approach, preparation, rest, climb and descent. Choose the starting phase. Next pitch finishes the current pitch and starts a linked entry. Switching route starts a new route. Each linked entry can have its own grade. A grouped entry carries one grade and a pitch count.
+- Outdoor BACK shortcuts are configurable separately during climbing and other phases. Actions include climb/transition, GPS pin, pitch recording, route switching and phase menu. Nearby downloaded-area routes can be suggested when starting/switching a route with fresh GPS. Choose explicitly or continue unlisted. Confirm the route before selecting it.
+- Pause/resume as needed. Save and finish stores locally and attempts phone sync. Retry Sync from the watch logbook when connected. Sync again after watch edits. Previous-climb editing supports results, grades, height, falls, pitch counts, undo and discard.
 
-**Schedule saved default** copies the saved plan onto up to 16 local dates. Later default edits leave copies unchanged. Today’s copy takes priority. On Indoor/Bouldering setup, use **Workout → Load workout**. Steps advance in order only when completed attempts match discipline, scale, resolved grade and minimum target time. Send style does not affect repetition counting. Rest and climb countdowns guide the circuit.
+Normal Crux offers manual wrist lock and optional auto-lock after ten seconds of live-screen inactivity. To unlock Outdoor auto-lock, **hold BACK, then press SELECT within three seconds**. Indoor/Bouldering auto-lock uses a BACK tap followed by SELECT within three seconds. Manual lock unlocks with BACK. The two-step touch alternative is Unlock, then Confirm within three seconds. The Workout Extension uses touch controls because native workout pages restrict hardware-button handling.
 
-## Areas and maps
+Live data pages include clocks, climb/rest times, route counts, current/last/session HR, ascent, falls, altitude and recorded phase distance/gain/loss. Cycle Data pages to the tap-to-customize page and tap fields to choose them. Selected fields persist per mode. Battery, skin temperature, calorie-counter changes and device Load/VO₂ appear when supported. Skin readings describe surface temperature. Missing values remain unavailable. The extension additionally shows supported native duration, calories, altitude and ascent while focused.
 
-In **Areas**, search an [OpenBeta](https://github.com/OpenBeta/openbeta-graphql) name such as **Aggro Gully**, enter an HTTPS JSON/GeoJSON pack URL, or paste JSON and tap **Validate pasted pack** offline. Only **Download** contacts a provider. Sessions and device location are excluded from requests. Review source limitations, then **Select for watch**. [examples/demo-area.json](examples/demo-area.json) contains fictional routes and terrain.
+On compatible **Zepp API 4.2+** devices, [getUserHrZoneSettings](https://docs.zepp.com/docs/reference/device-app-api/newAPI/sensor/Workout/#getuserhrzonesettings) supplies device HR thresholds. When available, Crux shows measured HR zone times on watch and phone, skipping missing samples and gaps. Device Load/VO₂ and manual session-RPE are separate measures. Crux has no proprietary Training Effect calculation.
 
-A JSON area has `name`, `source`, `routes`, `approach` and `lines`. Routes contain `name`, `point` with `lat/lon`, and `pitches` with `discipline/system/grade`. Path coordinates use **[longitude, latitude, optional elevation metres]**. GeoJSON FeatureCollection uses named Point features with pitch properties, one LineString marked `properties.kind = "approach"`, and other LineStrings for context. Top-level name is required.
+Outdoor pressure alerts are optional and run only during an active, unpaused Outdoor session. A fall of **4 hPa from a sampled high within three hours** triggers an advisory. This uses raw barometer pressure without elevation compensation. Ascending can trigger it. Treat it as a pressure-drop advisory, unreliable when elevation changes. Weather and safety forecasts are unavailable.
 
-Each area allows 22 KB, 30 routes, 24 pitch entries per route, 160 approach points, 12 context lines and 320 context points. URL packs allow 1–6 areas. OpenBeta imports approximate rock YDS routes, sometimes using area coordinates or overall grades. Missing climbs are omitted. Source text reports limitations.
+## Phone logbook and workouts
 
-On watch GPS, open **Maps → Load area** while paired. One validated area stays offline until replaced or cleared. **Routes** permits choosing a route while resting in Outdoor. Personal nearby matching remains separate, using named retained sessions, up to 30 routes and five matches within 150 m.
+Open the chosen app’s Zepp settings. Logbook supports session notes, route names/notes and effort, plus phone-only attempt edits for grade, style, falls, longest fall and linked-pitch count. These edits sit over the watch original, survive matching resyncs and affect phone summaries, trends, route suggestions and exported session JSON. **Reset to watch version** removes an entry’s phone edits. The watch copy stays unchanged.
 
-GPS requires opt-in for Outdoor or Bouldering. Save up to 12 pins. Fixes expire after 15 seconds. **Maps** offers **Track**, **Approach**, **Return** and a **Profile** toggle. Track uses recorded GPS. Approach and context lines come from the pack. Elevation comes from supplied approach heights or recorded barometer values. Return reverses a frozen recorded-path snapshot. **Restart** refreshes it. These are simplified drawings and waypoint cues. Turn-by-turn directions and real topographic tiles are unavailable.
+Session detail includes phase time/distance/gain/loss where recorded, HR graphs, difficulty summaries, and an offline GPS overview with phase colors and a full-session elevation profile. Pauses and missing samples remain gaps. Trends offer mode and week/month/year/all filters, plus an inclusive local date range intersected with the selected period. Weeks start Monday. View sends, volume, pyramids, progression and records without mixing grade scales.
 
-## Recording, export and limits
+Effort is optional, 0–10. Session load is effort × unpaused session minutes in arbitrary units. Rest and Outdoor phase time are included. Blank effort is omitted. Zero is a rating. This follows [session-RPE](https://pmc.ncbi.nlm.nih.gov/articles/PMC8229966/).
 
-Foreground `session.trace` holds up to **240 rows**, initially spaced five seconds apart and progressively thinned. Paused samples are omitted. Rows contain elapsed wall seconds, HR, altitude and optional latitude/longitude.
+Workout settings offer an editor, named library, grade preferences and calendar. Save a default or named plan. Overwriting an existing name is explicit. Categories are Warm up, Training and Cool down. Choose a resolved grade target, any grade in the discipline, or an open attempt. For an open workout step, start and finish the attempt manually. It counts one attempt without a minimum time or send requirement. Plans support 1–8 exercises, 1–10 rounds, repetitions, rest and optional minimum climb times. Reference-grade offsets are clamped to the scale.
 
-**Options → Auto / wrist lock → Background → Start background** requests explicit permission and exits the foreground page. Background captures only HR and altitude in sensor-driven snapshots, no more frequently than every 15 seconds. It polls once a minute when sensor events are silent. Screen-off/AOD checkpoints retain the last **1440 entries**. The service expires after **24 hours** and can lose unflushed data. Some models permit one service at a time and Zepp service settings may require choosing one app. Continuous recording depends on those restrictions. Reopen Crux to resume foreground operation. See [App Service](https://docs.zepp.com/docs/guides/framework/device/app-service/).
+Set onsight-grade preferences per discipline/scale. They seed new exercises. Saved plans keep their grades. On watch setup, sync grades explicitly. For Indoor/Bouldering, load today’s/default workout or open the library, fetch the phone list, download a named plan and choose Use workout. Downloads remain usable offline. Dated plans are separate copies, up to 16 local dates. Later library/default edits do not change them. Repetitions advance only for matching discipline/grade rules and minimum time, regardless of send style.
 
-In phone session detail, tap **Export FIT**, select/copy **Session JSON**, and paste into the offline `dist/Crux-FIT.html` tool. Convert and download locally. JSON includes session details and available heart/location data. FIT encodes timestamps, pauses, time/ascent totals, HR and recorded position/altitude. Phone-only annotations and audio are excluded. No upload occurs. Handle copied files as personal data.
+## Areas, terrain and guidance
 
-Watch storage retains **12 sessions** plus the current session. Phone storage retains the newest **100**. Eviction removes associated annotations and watch memos. Shutdown, storage failures or clearing data can lose records. Cloud backup is unavailable.
+In phone Areas, explicitly download an OpenBeta area or HTTPS JSON/GeoJSON pack, or validate pasted JSON offline. Review attribution and approximations, then select an area for the watch. OpenBeta may substitute area coordinates or overall grades and omit unsupported climbs. [The demo pack](examples/demo-area.json) is fictional.
 
-The documented [Zepp Workout API](https://docs.zepp.com/docs/reference/device-app-api/newAPI/sensor/Workout/) reads workout status/history. No native activity-write API was found. Crux sessions remain in its settings logbook, with no native activity sync.
+For real terrain, open the generated **Crux-Terrain.html** locally. Optionally import a GPX track/route and select one segment, or paste existing area JSON from Areas’ **Copy selected JSON** field. Prepare offline. Optionally download terrain. Then copy the generated JSON back into Areas, validate and select it. On watch, open GPS → Maps and load the selected area while paired. One validated area stays cached across sessions. A failed load preserves it. Cached routes can be chosen manually at Outdoor rest without GPS.
 
-## Scope
+Only clicking Download terrain requests public [Mapzen terrain tiles hosted on AWS](https://registry.opendata.aws/terrain-tiles/). Tile locations reveal the requested area to AWS. GPX contents, route names and pasted JSON are not uploaded. Local preparation needs no network. Attribution stays in the output. Downloads cover at most nine tiles. Contours are simplified and can be reduced/omitted to fit. Terrain fills missing approach elevations, preserving supplied heights. The tool requires latitude within 85° and rejects areas crossing the date line. Split those first. Heights and contours provide simplified terrain context with limited precision.
 
-COROS [Indoor Climb](https://support.coros.com/hc/en-us/articles/11216429256084-Indoor-Climb-mode), [Bouldering](https://support.coros.com/hc/en-us/articles/50595889332628-Bouldering-Mode) and [Outdoor Climb](https://support.coros.com/hc/en-us/articles/4405798535060-Using-Outdoor-Climb-Mode) provide feature references. Crux makes no hardware-parity claim. Sensor estimates, audio, vibration, screen behavior, background capture and sync depend on model, firmware and permissions. Review estimates. Storm alerts, proprietary training algorithms and coaching are unavailable.
+Each area allows 22 KB, 30 routes, 24 pitches per route, 160 approach points, 12 context lines/320 points, and 40 contours/560 contour points. Coordinates use longitude, latitude, optional elevation metres.
+
+GPS is opt-in for Outdoor/Bouldering. Fixes expire after 15 seconds and up to 12 pins can be saved. Track shows recorded positions. Approach follows downloaded waypoints forward or reversed. Return freezes a reversed recorded trail. Restart deliberately refreshes it. Guidance shows true bearing, waypoint/remaining distance, arrival and deviation. Advance waypoints manually if needed. Profile shows known heights, measured ascent/descent and progress. Heading-up requires recent reliable GPS movement. Otherwise the explicit north-up fallback applies. Optional deviation alerts repeat no more than once a minute while actively viewing guidance. Contours provide offline relief. Online basemap tiles and turn-by-turn directions are unavailable.
+
+## Export, memos and retention
+
+Build the FIT tool after the watch build. In phone session detail, copy Session JSON from Export FIT into **Crux-FIT.html**. Create FIT with climb/recovery laps, timestamps, pauses, HR, position, altitude and recorded calorie delta where measured, or GPX from observed GPS. GPX splits at pauses and missing/long gaps. Conversion is local. Nothing is uploaded. Notes and audio are separate from FIT metadata.
+
+With supported audio hardware, Outdoor offers one session memo and up to one per saved pin, limited to 20 seconds each. Delete before re-recording. Audio stays on watch unless explicitly sent. Sending replaces **one separate phone export slot** holding up to **128 KiB of original audio**. The slot survives session eviction until manually cleared or replaced. In phone Logbook, copy Voice memo JSON into Crux-FIT.html, prepare the memo and download the original `.opus` file. Playback depends on firmware codec/browser support.
+
+Watch retention is 12 saved sessions plus the current one. Phone retention is 100. Eviction removes associated notes/annotations and watch memos. The separate phone memo slot survives eviction. Foreground traces hold 240 rows and thin progressively. Normal Crux’s optional background service captures HR/altitude, with up to 1440 checkpoints and a 24-hour limit. GPS and motion collection require the foreground. Firmware restrictions and unflushed data can leave gaps. See [App Service](https://docs.zepp.com/docs/guides/framework/device/app-service/).
+
+Storage failure, app removal or clearing data can lose records. There is no cloud backup. Review sensor estimates and keep exported files private. Optional hardware, native workout fields and firmware behavior vary by device. COROS hardware and training-algorithm parity is unverified.

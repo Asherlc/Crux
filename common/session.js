@@ -1,4 +1,18 @@
 import { gradeIndex } from './grades.js';
+import { rangeTo } from './outdoor.js';
+
+const SECTION_PHASES = ['approach', 'prep', 'rest', 'climb', 'descent'];
+function phaseStat(session, phase = session.phase) {
+  if (!session.phaseStats) session.phaseStats = {};
+  if (!session.phaseStats[phase]) session.phaseStats[phase] = { gainM: 0, lossM: 0, distanceM: 0, hrSum: 0, hrCount: 0, hrMax: null, altCount: 0, gpsCount: 0 };
+  return session.phaseStats[phase];
+}
+function resetPhaseSamples(session, phase) {
+  session.phaseAltitude = null;
+  session.phaseGpsPoint = null;
+  session.phaseGpsAt = null;
+  session.phaseGpsPhase = phase;
+}
 
 export const modes = { Indoor: ['lead', 'top-rope', 'boulder'], Boulder: ['boulder'], Outdoor: ['rock', 'ice', 'mixed', 'alpine', 'aid'] };
 export const styles = ['Onsight', 'Flash', 'Redpoint', 'Repeat', 'Attempt'];
@@ -7,7 +21,7 @@ export function createSession(mode, now, options = {}) {
   if (!modes[mode]) throw new Error('Invalid session mode');
   return { mode, startedAt: now, finishedAt: null, phase: 'rest', phaseStartedAt: now, pausedAt: null, pausedMs: 0,
     attempts: [], current: null, discipline: options.discipline || modes[mode][0], system: options.system || null, grade: options.grade || null,
-    durations: { approach: 0, prep: 0, descent: 0 }, hrSum: 0, hrCount: 0, hrMax: null };
+    durations: { approach: 0, prep: 0, descent: 0 }, phaseStats: {}, hrSum: 0, hrCount: 0, hrMax: null };
 }
 
 function activeElapsed(session, now) {
@@ -21,6 +35,7 @@ function transition(session, phase, now) {
   }
   session.phase = phase;
   session.phaseStartedAt = now;
+  resetPhaseSamples(session, phase);
 }
 function assertPhase(session, ...phases) {
   if (!phases.includes(session.phase)) {
@@ -51,6 +66,7 @@ export function startAttempt(session, now, options = {}) {
   session.system = session.current.system;
   session.phase = 'climb';
   session.phaseStartedAt = now;
+  resetPhaseSamples(session, 'climb');
   return session.current;
 }
 
@@ -59,6 +75,7 @@ export function pauseSession(session, now) {
   session.pausedAt = now;
   session.pausedPhase = session.phase;
   session.phase = 'paused';
+  resetPhaseSamples(session, 'paused');
 }
 export function resumeSession(session, now) {
   assertPhase(session, 'paused');
@@ -70,6 +87,7 @@ export function resumeSession(session, now) {
   if (session.current) session.current.pausedMs += gap;
   session.phase = session.pausedPhase;
   session.phaseStartedAt += gap;
+  resetPhaseSamples(session, session.phase);
   session.pausedAt = null;
   delete session.pausedPhase;
 }
@@ -91,6 +109,7 @@ export function finishAttempt(session, now, options = {}) {
   session.current = null;
   session.phase = 'rest';
   session.phaseStartedAt = now;
+  resetPhaseSamples(session, 'rest');
   return attempt;
 }
 export function finishSession(session, now) {
@@ -107,6 +126,20 @@ export function recordSample(session, sample) {
     if (!Number.isFinite(current.startAltitude)) current.startAltitude = sample.altitude;
     if (!Number.isFinite(current.highestAltitude) || sample.altitude > current.highestAltitude) current.highestAltitude = sample.altitude;
   }
+  if (SECTION_PHASES.includes(session.phase) && Number.isFinite(sample.altitude)) {
+    const stats = phaseStat(session);
+    stats.altCount += 1;
+    const last = session.phaseAltitude;
+    const change = Number.isFinite(last) ? sample.altitude - last : 0;
+    if (!Number.isFinite(last) || Math.abs(change) >= 0.5) {
+      if (change > 0) stats.gainM += change;
+      else stats.lossM += -change;
+      session.phaseAltitude = sample.altitude;
+      if (session.phase === 'climb' && session.current) {
+        session.current.lossM = (session.current.lossM || 0) + Math.max(0, -change);
+      }
+    }
+  }
   if (session.current && Number.isFinite(sample.fallM) && sample.fallM > 0) {
     session.current.falls = (session.current.falls || 0) + 1;
     session.current.maxFallM = Math.max(session.current.maxFallM || 0, sample.fallM);
@@ -116,6 +149,12 @@ export function recordSample(session, sample) {
   session.hrSum += hr;
   session.hrCount += 1;
   session.hrMax = session.hrMax === null ? hr : Math.max(session.hrMax, hr);
+  if (SECTION_PHASES.includes(session.phase)) {
+    const stats = phaseStat(session);
+    stats.hrSum += hr;
+    stats.hrCount += 1;
+    stats.hrMax = stats.hrMax === null ? hr : Math.max(stats.hrMax, hr);
+  }
   if (session.current) {
     session.current.hrSum += hr;
     session.current.hrCount += 1;
@@ -134,14 +173,44 @@ export function recordTrace(session, now, sample = {}) {
   const p = sample.point;
   const geo = p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 &&
     Math.abs(p.lon) <= 180 && (p.lat !== 0 || p.lon !== 0);
-  if (hr === null && altitude === null && !geo) return false;
+  const phase = session.phase;
+  if (hr === null && altitude === null && !geo) {
+    session.phaseGpsPoint = null;
+    session.phaseGpsAt = null;
+    return false;
+  }
+  const stats = SECTION_PHASES.includes(phase) ? phaseStat(session, phase) : null;
+  if (geo && stats) {
+    const previous = session.phaseGpsPoint;
+    const fresh = Number.isFinite(session.phaseGpsAt) && now - session.phaseGpsAt <= 15000;
+    if (previous && session.phaseGpsPhase === phase && fresh) {
+      const range = rangeTo(previous, p);
+      if (range && range.metres >= 3 && range.metres <= 100) {
+        stats.distanceM += range.metres;
+        stats.gpsCount += 1;
+        session.phaseGpsPoint = { lat: p.lat, lon: p.lon };
+        session.phaseGpsAt = now;
+      }
+    } else {
+      session.phaseGpsPoint = { lat: p.lat, lon: p.lon };
+      session.phaseGpsAt = now;
+      session.phaseGpsPhase = phase;
+    }
+  } else if (!geo) {
+    session.phaseGpsPoint = null;
+    session.phaseGpsAt = null;
+  }
   const trace = session.trace || (session.trace = []);
+  const tracePhases = session.tracePhases || (session.tracePhases = []);
+  while (tracePhases.length < trace.length) tracePhases.push(null);
   const seconds = (now - session.startedAt) / 1000;
   const interval = session.traceInterval || 5;
   if (trace.length && seconds - trace[trace.length - 1][0] < interval) return false;
   trace.push([seconds, hr, altitude, geo ? Math.round(p.lat * 1e6) / 1e6 : null, geo ? Math.round(p.lon * 1e6) / 1e6 : null]);
+  tracePhases.push(SECTION_PHASES.includes(phase) ? phase : null);
   if (trace.length > 240) {
     session.trace = trace.filter((_, index) => index % 2 === 0);
+    session.tracePhases = tracePhases.filter((_, index) => index % 2 === 0);
     session.traceInterval = interval * 2;
   }
   return true;

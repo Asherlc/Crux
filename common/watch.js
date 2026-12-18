@@ -27,14 +27,16 @@ export function planProgress(session, now) {
     while (rep >= steps[step].reps) { rep -= steps[step].reps; step++; }
     return { target: steps[step], round: Math.floor(index / perRound) + 1, step: step + 1, rep };
   };
-  const matches = (a, target) => a.discipline === target.discipline && a.system === target.system && a.grade === target.grade;
+  const matches = (a, target) => a.discipline === target.discipline &&
+    (target.anyGrade || (a.system === target.system && a.grade === target.grade));
   let done = 0;
   let lastMatched = null;
   let lastTarget = null;
   for (const a of session.attempts) {
     if (done >= goal) break;
     const target = position(done).target;
-    if (a.startedAt >= session.planStartedAt && matches(a, target) && (!target.climbSeconds || a.duration >= target.climbSeconds * 1000)) {
+    if (a.startedAt >= session.planStartedAt && matches(a, target) && (!target.open || !a.auto || a.manualEnd) &&
+        (!target.climbSeconds || a.duration >= target.climbSeconds * 1000)) {
       done++;
       lastMatched = a;
       lastTarget = target;
@@ -64,9 +66,15 @@ export function applyPlan(session, now) {
 }
 
 // The detector owns its mutable state; session edits always retain their objects.
+export function autoEnabled(session) {
+  return session.mode === 'Outdoor' ? Boolean((session.autoPitchFinish === undefined ? session.auto : session.autoPitchFinish) ||
+    (session.leadFalls === undefined ? session.auto : session.leadFalls)) : Boolean(session.auto);
+}
+
 export function autoSample(session, state, now, altitude, detect, motion) {
-  if (!session.auto || !Number.isFinite(altitude) || !['rest', 'climb'].includes(session.phase)) return {};
-  applyPlan(session, now);
+  if (!autoEnabled(session) || !Number.isFinite(altitude) || !['rest', 'climb'].includes(session.phase)) return {};
+  const progress = applyPlan(session, now);
+  if (progress && !progress.complete && progress.target.open) return {};
   const discipline = session.current ? session.current.discipline : session.discipline;
   const kind = discipline === 'boulder' ? 'boulder' : discipline === 'top-rope' ? 'rope' :
     ['lead', 'rock'].includes(discipline) ? 'lead' : null;
@@ -79,9 +87,11 @@ export function autoSample(session, state, now, altitude, detect, motion) {
     attempt.highestAltitude = altitude;
     attempt.auto = true;
   }
-  if (session.phase === 'climb' && result.fallM) recordSample(session, { fallM: result.fallM });
+  const falls = session.mode !== 'Outdoor' || (session.leadFalls === undefined ? session.auto : session.leadFalls);
+  const finish = session.mode !== 'Outdoor' || (session.autoPitchFinish === undefined ? session.auto : session.autoPitchFinish);
+  if (falls && session.phase === 'climb' && result.fallM) recordSample(session, { fallM: result.fallM });
   const current = session.current;
-  if (result.finish && current && (session.mode !== 'Outdoor' ||
+  if (finish && result.finish && current && (session.mode !== 'Outdoor' ||
       (current.pitchCount === 1 && !current.linkedPitch))) {
     const attempt = finishAttempt(session, now, { style: 'Attempt' });
     attempt.unreviewed = true;

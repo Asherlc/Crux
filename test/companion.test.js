@@ -1,12 +1,176 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { saveMemo, readMemo, clearMemo, memoKey } from '../common/companion.js';
+import { setSessionNotes } from '../common/companion.js';
+import { attemptKey, editAttempt, resetAttempt, getTotals } from '../common/companion.js';
+import { routeCatalog } from '../common/outdoor.js';
 import { createSession, startAttempt, finishAttempt, finishSession } from '../common/session.js';
 import { saveClimb, readHistory, nameRoute, setEffort, sessionLoad, routeHardest, aggregate, validatePlan, readPlan, planKey, historyLimit } from '../common/companion.js';
 
 function storage() {
   const data = new Map();
-  return { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) };
+  return { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
 }
+
+test('memo slot accepts strict canonical Base64 and enforces exact audio byte limit', () => {
+  const store = storage();
+  for (const opus of ['TQ==', 'TWE=', 'TWFu', '+/8=']) {
+    assert.deepEqual(saveMemo(store, { startedAt: 0, pin: 0, opus }), { saved: true });
+    assert.deepEqual(readMemo(store), { startedAt: 0, pin: 0, opus });
+  }
+  const maximum = Buffer.alloc(131072).toString('base64');
+  saveMemo(store, { startedAt: Number.MAX_SAFE_INTEGER, pin: 12, opus: maximum });
+  const original = store.getItem(memoKey);
+  for (const opus of ['', 'TQ', 'TQ=', 'TR==', 'TWF=', 'TW=F', '====', 'A===', 'TQ==\n', 'T WFu', '-_8=', 'éAAA', Buffer.alloc(131073).toString('base64')]) {
+    assert.throws(() => saveMemo(store, { startedAt: 0, pin: 0, opus }));
+    assert.equal(store.getItem(memoKey), original);
+  }
+  for (const changes of [{ startedAt: -1 }, { startedAt: 0.5 }, { startedAt: '1' }, { startedAt: Number.MAX_SAFE_INTEGER + 1 }, { pin: -1 }, { pin: 13 }, { pin: 1.5 }, { pin: '1' }, { opus: null }]) assert.throws(() => saveMemo(store, { startedAt: 0, pin: 0, opus: 'TQ==', ...changes }));
+});
+
+test('explicit memo transfer replaces only its slot, survives history eviction and is removable', () => {
+  const store = storage();
+  saveMemo(store, { startedAt: 0, pin: 2, opus: 'TQ==' });
+  assert.equal(store.getItem('crux.history'), undefined);
+  for (let i = 1; i <= 101; i++) saveClimb(store, session(i));
+  assert.equal(readMemo(store).pin, 2);
+  saveMemo(store, { startedAt: 5, pin: 0, opus: 'TWFu', extra: 'omitted' });
+  assert.deepEqual(readMemo(store), { startedAt: 5, pin: 0, opus: 'TWFu' });
+  assert.equal(JSON.stringify(readHistory(store)).includes('opus'), false);
+  clearMemo(store);
+  assert.equal(store.getItem(memoKey), undefined);
+  assert.equal(readMemo(store), null);
+  clearMemo(store);
+  store.setItem(memoKey, '{bad');
+  assert.throws(() => readMemo(store));
+  clearMemo(store);
+});
+
+test('climbMemo side request replies success only after persistence, without history or network', () => {
+  let side;
+  const code = readFileSync(new URL('../app-side/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
+  new Function('AppSideService', 'BaseSideService', 'saveMemo', code)(value => { side = value; }, value => value, saveMemo);
+  side.settings = storage();
+  const call = req => {
+    const responses = [];
+    side.onRequest(req, (error, data) => responses.push({ error, data }));
+    assert.equal(responses.length, 1);
+    return responses[0];
+  };
+  assert.deepEqual(call({ method: 'climbMemo', startedAt: 0, pin: 12, opus: 'TQ==' }), { error: null, data: { saved: true } });
+  assert.ok(call({ method: 'climbMemo', startedAt: 0, pin: 13, opus: 'TQ==' }).error);
+  side.settings = { setItem() { throw Error('Storage full'); } };
+  assert.match(call({ method: 'climbMemo', startedAt: 0, pin: 0, opus: 'TQ==' }).error.message, /Storage full/);
+});
+
+test('phone overrides preserve watch source, annotations and effective summary/catalog/export on resync', () => {
+  const store = storage();
+  const climb = session(1000, 'Outdoor', '5.9', 'Attempt');
+  climb.attempts[0].point = { lat: 37, lon: -122 };
+  saveClimb(store, climb);
+  nameRoute(store, 1000, 1, { name: 'Corner', notes: 'Feet' });
+  setEffort(store, 1000, 7);
+  const key = attemptKey(climb, 0);
+  editAttempt(store, 1000, key, { grade: '5.10a', style: 'Flash', falls: 2, maxFallM: 3.5, pitchCount: 3 });
+  saveClimb(store, climb);
+  const entry = readHistory(store)[0];
+  const original = JSON.parse(store.getItem('crux.history'))[0].session;
+  assert.equal(original.attempts[0].grade, '5.9');
+  assert.equal(original.attempts[0].style, 'Attempt');
+  assert.equal(entry.session.attempts[0].grade, '5.10a');
+  assert.equal(entry.effort, 7);
+  assert.equal(entry.routes[1].notes, 'Feet');
+  const totals = getTotals(entry.session, entry.session.finishedAt);
+  assert.equal(totals.sends, 1); assert.equal(totals.pitches, 3); assert.equal(totals.falls, 2);
+  assert.equal(aggregate([entry]).hardest.YDS, '5.10a');
+  assert.equal(routeCatalog([entry])[0].pitches[0].grade, '5.10a');
+  assert.equal(JSON.parse(JSON.stringify(entry.session)).attempts[0].maxFallM, 3.5);
+  resetAttempt(store, 1000, key);
+  assert.equal(readHistory(store)[0].session.attempts[0].style, 'Attempt');
+  assert.equal(getTotals(readHistory(store)[0].session, climb.finishedAt).sends, 0);
+});
+
+test('overrides never move when attempts are removed or reordered and duplicate identities are safe', () => {
+  const store = storage();
+  const climb = session(1000);
+  const a = climb.attempts[0];
+  const b = { ...a, startedAt: a.startedAt + 10, finishedAt: a.finishedAt + 10, routeIndex: 2 };
+  climb.attempts.push(b);
+  saveClimb(store, climb);
+  const key = attemptKey(climb, 1);
+  editAttempt(store, 1000, key, { grade: '5.11a' });
+  climb.attempts.reverse(); saveClimb(store, climb);
+  assert.equal(readHistory(store)[0].session.attempts[0].grade, '5.11a');
+  climb.attempts = [a]; saveClimb(store, climb);
+  assert.deepEqual(readHistory(store)[0].edits, {});
+  assert.equal(readHistory(store)[0].session.attempts[0].grade, a.grade);
+  climb.attempts = [a, { ...a, finishedAt: a.finishedAt + 1 }];
+  assert.notEqual(attemptKey(climb, 0), attemptKey(climb, 1));
+  climb.attempts = [a, { ...a }]; saveClimb(store, climb);
+  assert.equal(attemptKey(climb, 0), null);
+  assert.throws(() => editAttempt(store, 1000, null, { grade: '5.10a' }), /ambiguous/);
+});
+
+test('phone edit validation rejects invalid scales/styles/values and drops incompatible resync edits', () => {
+  const store = storage();
+  const climb = session(1000);
+  saveClimb(store, climb);
+  const key = attemptKey(climb, 0);
+  for (const changes of [{ grade: 'V2' }, { style: 'fake' }, { falls: -1 }, { falls: 1.5 }, { maxFallM: -1 }, { pitchCount: 2 }, { startedAt: 4 }]) assert.throws(() => editAttempt(store, 1000, key, changes));
+  editAttempt(store, 1000, key, { grade: '5.10a' });
+  climb.attempts[0].system = 'French'; climb.attempts[0].grade = '6a';
+  saveClimb(store, climb);
+  assert.deepEqual(readHistory(store)[0].edits, {});
+  assert.equal(readHistory(store)[0].session.attempts[0].grade, '6a');
+});
+
+test('every history mutation stores one original trace and small edits only', () => {
+  const store = storage();
+  const climb = session(1000, 'Outdoor');
+  climb.trace = [[0, 100, 12, 37, -122], [1, 110, 14, 37.1, -122.1]];
+  const key = attemptKey(climb, 0);
+  const verify = () => {
+    const raw = store.getItem('crux.history');
+    assert.equal((raw.match(/"trace":/g) || []).length, 1);
+    assert.equal(raw.includes('watchSession'), false);
+    const original = JSON.parse(raw)[0].session;
+    assert.deepEqual(original, climb);
+  };
+  saveClimb(store, climb); verify();
+  editAttempt(store, 1000, key, { grade: '5.10a', style: 'Flash' }); verify();
+  nameRoute(store, 1000, 1, { name: 'Corner' }); verify();
+  nameRoute(store, 1000, 1, { notes: 'High feet' }); verify();
+  setEffort(store, 1000, 5); verify();
+  setSessionNotes(store, 1000, 'Phone-only details'); verify();
+  setEffort(store, 1000, ''); verify();
+  assert.equal(readHistory(store)[0].session.attempts[0].grade, '5.10a');
+  saveClimb(store, climb); verify();
+  resetAttempt(store, 1000, key); verify();
+  assert.equal(readHistory(store)[0].session.attempts[0].grade, climb.attempts[0].grade);
+});
+
+test('session notes are independent phone metadata, survive edits/resync and clear explicitly', () => {
+  const store = storage();
+  const climb = session(1000);
+  saveClimb(store, climb);
+  setEffort(store, 1000, 8);
+  nameRoute(store, 1000, 1, { name: 'Corner', notes: 'Route notes' });
+  setSessionNotes(store, 1000, 'Whole session notes');
+  editAttempt(store, 1000, attemptKey(climb, 0), { style: 'Repeat' });
+  saveClimb(store, climb);
+  const entry = readHistory(store)[0];
+  assert.equal(entry.notes, 'Whole session notes');
+  assert.equal(entry.effort, 8);
+  assert.equal(entry.routes[1].notes, 'Route notes');
+  assert.equal(entry.session.notes, undefined);
+  assert.equal(JSON.parse(store.getItem('crux.history'))[0].session.notes, undefined);
+  assert.throws(() => setSessionNotes(store, 1000, null));
+  setSessionNotes(store, 1000, '');
+  saveClimb(store, climb);
+  assert.equal(readHistory(store)[0].notes, undefined);
+  assert.equal(readHistory(store)[0].effort, 8);
+});
 function session(startedAt, mode = 'Indoor', grade = '5.9', style = 'Flash') {
   const value = createSession(mode, startedAt, { system: 'YDS' });
   startAttempt(value, startedAt + 100);

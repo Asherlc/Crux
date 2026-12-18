@@ -1,5 +1,11 @@
 import { grades, systemsByDiscipline } from '../common/grades.js';
-import { heartBuckets, analyze, localDay } from '../common/analytics.js';
+import { heartBuckets, analyze, localDay, phaseSections, difficultyRows } from '../common/analytics.js';
+import { attemptKey, editAttempt, resetAttempt } from '../common/companion.js';
+import { styles } from '../common/session.js';
+import { trackView } from './track.js';
+import { setSessionNotes, validateRange } from '../common/companion.js';
+import { readMemo, clearMemo } from '../common/companion.js';
+import { readLibrary, readWorkout, saveWorkout, removeWorkout, readPreferences, setPreference, newExercise, preferenceDisciplines, libraryKey, preferencesKey } from '../common/training.js';
 import { targets, localDate } from '../common/workouts.js';
 import { readDefaultPlan, readCalendar, schedulePlan, clearScheduledPlan } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
@@ -25,14 +31,34 @@ const sendRate = stats => stats.attempts ? `${Math.round(stats.sends / stats.att
 const coordinates = point => point && Number.isFinite(point.lat) && Number.isFinite(point.lon) ? `${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}` : null;
 const loadExplanation = 'Session load = effort × session minutes, excluding pauses and including rest, approach and descent. Measured in arbitrary units (AU). Unrated sessions are omitted.';
 const loadText = value => value === null ? 'Not rated' : `${Math.round(value * 10) / 10} AU`;
-const bars = (values, keys = Object.keys(values)) => {
+const bars = (values, keys = Object.keys(values), format = value => value) => {
   const maximum = Math.max(1, ...Object.keys(values).map(key => values[key]));
   return keys.map(key => View({ style: { marginBottom: '10px' } }, [
-    text(`${key} · ${values[key]}`),
+    text(`${key} · ${format(values[key])}`),
     View({ style: { backgroundColor: '#304253', borderRadius: '4px', height: '8px' } }, [
       View({ style: { backgroundColor: '#b9f36b', borderRadius: '4px', height: '8px', width: `${values[key] / maximum * 100}%` } }, []),
     ]),
   ]));
+};
+
+const recordedMetrics = session => {
+  const zones = session.hrZones;
+  const range = zones && zones.range;
+  const times = zones && zones.ms;
+  const valid = Array.isArray(range) && range.length === 6 && Array.from(range).every((value, index) =>
+    Number.isInteger(value) && value >= 1 && value <= 254 && (index === 0 || value > range[index - 1])) &&
+    Array.isArray(times) && times.length === 5 && Array.from(times).every(value => Number.isFinite(value) && value >= 0) && times.some(value => value > 0);
+  const labels = ['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'];
+  const values = {};
+  if (valid) labels.forEach((label, index) => { values[`${label} · ≥${range[index]} bpm`] = times[index]; });
+  return View({}, [
+    ...(Number.isFinite(session.calorieDelta) && session.calorieDelta >= 0 ? [text(`Estimated recorded energy: ${session.calorieDelta} kcal`), text('Recorded portions only.')] : []),
+    ...(valid ? [
+      heading('Time in heart-rate zones'),
+      text('Measured active time from a compatible Zepp watch profile. Gaps excluded. Labels show lower BPM boundaries.'),
+      ...bars(values, Object.keys(values), ms => `${Math.floor(ms / 60000)}m ${(ms % 60000) / 1000}s`),
+    ] : [text('No measured zone times available.')]),
+  ]);
 };
 
 const heartGraph = session => {
@@ -97,6 +123,11 @@ AppSettingsPage({
             button('Validate pasted pack', () => areaAction(() => importArea(storage, storage.getItem(pasteKey) || ''))),
             text(storage.getItem(statusKey) || ''),
             text(selected ? `Selected for watch offline copy: ${selected.name} · ${selected.source}` : 'No area selected for the watch.'),
+            ...(selected ? [
+              text(`${(selected.contours || []).length} selected contour lines · ${selected.attribution || selected.source}`),
+              TextInput({ label: 'Copy selected JSON', multiline: true, value: JSON.stringify(selected), onChange: () => {} }),
+              text('Copy this pack into the offline terrain tool. Source attribution is included when supplied.'),
+            ] : []),
             button('Clear stored areas', () => areaAction(() => clearAreas(storage))),
             heading('Results'),
             ...resultPage.items.map(area => View({ style: { marginBottom: '12px' } }, [
@@ -131,74 +162,178 @@ AppSettingsPage({
         const saved = readDefaultPlan(storage);
         const active = readPlan(storage);
         const calendar = readCalendar(storage);
-        const initial = JSON.parse(storage.getItem(draftKey) || 'null') || saved || { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 5, restSeconds: 120 };
-        const draft = initial.exercises ? initial : { exercises: [{ ...initial, offset: 0, climbSeconds: 0 }], rounds: 1 };
-        const index = Math.max(0, Math.min(view.exerciseIndex || 0, draft.exercises.length - 1));
-        const selected = draft.exercises[index];
-        const update = changes => storage.setItem(draftKey, JSON.stringify({ ...draft, ...changes }));
-        const edit = changes => update({ exercises: draft.exercises.map((value, i) => i === index ? { ...value, ...changes } : value) });
-        const scale = grades[selected.system];
-        const gradeIndex = Math.max(0, scale.indexOf(selected.grade));
-        const scheduled = paginate(Object.keys(calendar).sort(), 'calendarPage');
+        const section = view.workoutSection || 'Editor';
         const summary = plan => {
           if (!plan) return 'None';
-          const count = plan.exercises ? plan.exercises.length : 1;
-          const rounds = plan.rounds || 1;
-          return `${count} ${count === 1 ? 'exercise' : 'exercises'} × ${rounds} ${rounds === 1 ? 'round' : 'rounds'} · ${targets(plan).map(value => `${human(value.discipline)} ${value.system} ${value.grade}, ${value.reps} reps, ${value.climbSeconds || 0}s target, ${value.restSeconds}s rest`).join(' / ')}`;
+          return targets(plan).map(value => `${value.category || 'Training'} · ${human(value.discipline)} · ${value.open ? 'Open attempt, any grade, no minimum time' : value.anyGrade ? `Any grade · ${value.reps} reps · ${value.climbSeconds}s minimum` : `${value.system} ${value.grade} · ${value.reps} reps · ${value.climbSeconds}s minimum`} · ${value.restSeconds}s rest`).join(' / ') + ` · ${plan.rounds || 1} round${(plan.rounds || 1) === 1 ? '' : 's'}`;
         };
-        let resolved = 'Save requires valid fields.';
-        try { resolved = summary(draft); } catch (_) {}
+        let body;
+        if (section === 'Library') {
+          try {
+            const library = readLibrary(storage);
+            const page = paginate(library, 'libraryPage');
+            body = [
+              heading('Named workouts'),
+              text(`${library.length}/100 saved. Names are unique after trimming, up to 40 characters.`),
+              ...page.items.map(item => View({ style: { marginBottom: '12px' } }, [
+                text(item.name), text(summary(item.plan)),
+                row([
+                  button('Load ' + item.name, () => {
+                    storage.setItem(draftKey, JSON.stringify(item.plan));
+                    setView({ workoutSection: 'Editor', exerciseIndex: 0, libraryName: item.name });
+                  }),
+                  button('Schedule ' + item.name, () => setView({ workoutSection: 'Calendar', scheduleName: item.name })),
+                  button('Remove ' + item.name, () => act(() => removeWorkout(storage, item.name))),
+                ]),
+              ])),
+              ...(!library.length ? [text('No named workouts. Save one from the editor.')] : []), page.controls,
+            ];
+          } catch (error) {
+            body = [text('Library could not be read: ' + error.message), button('Clear workout library', () => act(() => storage.setItem(libraryKey, '[]')))];
+          }
+        } else if (section === 'Grades') {
+          try {
+            const preferences = readPreferences(storage);
+            const discipline = preferenceDisciplines.includes(view.preferenceDiscipline) ? view.preferenceDiscipline : 'lead';
+            const fallback = { system: systemsByDiscipline[discipline][0], grade: grades[systemsByDiscipline[discipline][0]][0] };
+            const selected = view.preferenceDraft && view.preferenceDraft.discipline === discipline ? view.preferenceDraft : preferences[discipline] || fallback;
+            const update = changes => setView({ preferenceDraft: { ...selected, ...changes, discipline } });
+            const scale = grades[selected.system];
+            const rank = scale.indexOf(selected.grade);
+            body = [
+              heading('Preferred scales and onsight grades'),
+              chips(preferenceDisciplines, discipline, preferenceDiscipline => setView({ preferenceDiscipline, preferenceDraft: null })),
+              text(preferences[discipline] ? `Saved: ${preferences[discipline].system} ${preferences[discipline].grade}` : 'Unset'),
+              chips(systemsByDiscipline[discipline], selected.system, system => update({ system, grade: grades[system][0] })),
+              text(`Onsight reference: ${selected.system} ${selected.grade}`),
+              row([
+                ...(rank > 0 ? [button('Easier onsight', () => update({ grade: scale[rank - 1] }))] : []),
+                ...(rank < scale.length - 1 ? [button('Harder onsight', () => update({ grade: scale[rank + 1] }))] : []),
+              ]),
+              button('Save grade preference', () => act(() => setPreference(storage, discipline, selected))),
+              button('Unset grade preference', () => act(() => { setPreference(storage, discipline, null); setView({ preferenceDraft: null }); })),
+              text('New exercises start from this preference. Use saved onsight in an existing exercise to copy its reference. Saved workouts keep their grades when preferences change. Rock preferences are available to the watch.'),
+            ];
+          } catch (error) {
+            body = [text('Preferences could not be read: ' + error.message), button('Clear grade preferences', () => act(() => { storage.setItem(preferencesKey, '{}'); setView({ preferenceDraft: null }); }))];
+          }
+        } else if (section === 'Calendar') {
+          const page = paginate(Object.keys(calendar).sort(), 'calendarPage');
+          body = [
+            heading('Calendar'),
+            text(view.scheduleName ? `Scheduling library copy: ${view.scheduleName}` : 'Scheduling saved default'),
+            button('Use saved default', () => setView({ scheduleName: null })),
+            button('Choose from library', () => setView({ workoutSection: 'Library' })),
+            text('Up to 16 local dates. Each saves a separate copy. Later library/default edits or removal leave dated copies unchanged.'),
+            TextInput({ label: 'Dates (YYYY-MM-DD, comma separated)', value: view.scheduleDates || '', onChange: scheduleDates => setView({ scheduleDates }) }),
+            button('Schedule selected plan', () => act(() => {
+              const plan = view.scheduleName ? readWorkout(storage, view.scheduleName) : saved;
+              if (!plan) throw new Error('Save a default or select a library workout first.');
+              schedulePlan(storage, (view.scheduleDates || '').split(',').map(value => value.trim()), plan);
+            })),
+            ...page.items.map(date => View({ style: { marginBottom: '12px' } }, [
+              text(`${date} · ${summary(calendar[date])}`), button('Clear ' + date, () => act(() => clearScheduledPlan(storage, date))),
+            ])),
+            ...(!page.items.length ? [text('No dated workouts.')] : []), page.controls,
+          ];
+        } else {
+          try {
+            const initial = JSON.parse(storage.getItem(draftKey) || 'null') || saved || { exercises: [newExercise(storage)], rounds: 1 };
+            const draft = initial.exercises ? initial : { exercises: [{ ...initial, offset: 0, climbSeconds: 0 }], rounds: 1 };
+            const index = Math.max(0, Math.min(view.exerciseIndex || 0, draft.exercises.length - 1));
+            const selected = draft.exercises[index];
+            const update = changes => storage.setItem(draftKey, JSON.stringify({ ...draft, ...changes }));
+            const edit = changes => update({ exercises: draft.exercises.map((value, i) => i === index ? { ...value, ...changes } : value) });
+            const scale = grades[selected.system];
+            const rank = Math.max(0, scale.indexOf(selected.grade));
+            const move = delta => {
+              const exercises = draft.exercises.slice();
+              [exercises[index], exercises[index + delta]] = [exercises[index + delta], exercises[index]];
+              update({ exercises }); setView({ exerciseIndex: index + delta });
+            };
+            let resolved = 'Save requires valid fields.';
+            try { resolved = summary(draft); } catch (_) {}
+            body = [
+              heading('Plan editor'),
+              text(`Saved default: ${summary(saved)}`),
+              TextInput({ label: 'Rounds (1–10)', value: String(draft.rounds), onChange: value => update({ rounds: Number(value) }) }),
+              chips(draft.exercises.map((_, i) => String(i + 1)), String(index + 1), value => setView({ exerciseIndex: Number(value) - 1 })),
+              text(`Exercise ${index + 1} of ${draft.exercises.length}`),
+              chips(['Unspecified', 'Warm up', 'Training', 'Cool down'], selected.category || 'Unspecified', value => {
+                const exercises = draft.exercises.map((exercise, i) => {
+                  if (i !== index) return exercise;
+                  const next = { ...exercise }; if (value === 'Unspecified') delete next.category; else next.category = value; return next;
+                }); update({ exercises });
+              }),
+              chips(['lead', 'top-rope', 'boulder'], selected.discipline, discipline => act(() => {
+                const reference = newExercise(storage, discipline);
+                edit({ discipline, system: reference.system, grade: reference.grade });
+              })),
+              chips(['Grade target', 'Any grade', 'Open attempt'], selected.open ? 'Open attempt' : selected.anyGrade ? 'Any grade' : 'Grade target', value => edit({
+                open: value === 'Open attempt', anyGrade: value !== 'Grade target', ...(value === 'Open attempt' ? { reps: 1, climbSeconds: 0 } : {}),
+              })),
+              text(selected.open ? 'Open counts one successful or unsuccessful attempt in this discipline, any grade, with no minimum time.' : selected.anyGrade ? 'Any grade in this discipline counts when repetition/time targets are met.' : 'Attempts match the resolved grade in this scale.'),
+              chips(systemsByDiscipline[selected.discipline], selected.system, system => edit({ system, grade: grades[system][0] })),
+              text(`Starting / reference grade: ${selected.system} ${selected.grade}`),
+              row([
+                ...(rank > 0 ? [button('Easier reference', () => edit({ grade: scale[rank - 1] }))] : []),
+                ...(rank < scale.length - 1 ? [button('Harder reference', () => edit({ grade: scale[rank + 1] }))] : []),
+                button('Use saved onsight', () => act(() => {
+                  const preference = readPreferences(storage)[selected.discipline];
+                  if (!preference) throw new Error('Save an onsight preference for this discipline first.');
+                  edit(preference);
+                })),
+              ]),
+              ...(!selected.anyGrade && !selected.open ? [
+                TextInput({ label: 'Offset from reference / saved onsight (−10 to +10 rungs)', value: String(selected.offset), onChange: value => edit({ offset: Number(value) }) }),
+              ] : []),
+              ...(!selected.open ? [
+                TextInput({ label: 'Repetitions (1–99)', value: String(selected.reps), onChange: value => edit({ reps: Number(value) }) }),
+                TextInput({ label: 'Climb target seconds (0 count only, up to 3600)', value: String(selected.climbSeconds), onChange: value => edit({ climbSeconds: Number(value) }) }),
+              ] : []),
+              TextInput({ label: 'Rest between repetitions / exercises (0–900 seconds)', value: String(selected.restSeconds), onChange: value => edit({ restSeconds: Number(value) }) }),
+              row([
+                ...(draft.exercises.length < 8 ? [
+                  button('Add exercise', () => act(() => { update({ exercises: [...draft.exercises, newExercise(storage, selected.discipline)] }); setView({ exerciseIndex: draft.exercises.length }); })),
+                  button('Duplicate exercise', () => { update({ exercises: [...draft.exercises, { ...selected }] }); setView({ exerciseIndex: draft.exercises.length }); }),
+                ] : []),
+                ...(index > 0 ? [button('Move earlier', () => move(-1))] : []),
+                ...(index < draft.exercises.length - 1 ? [button('Move later', () => move(1))] : []),
+                ...(draft.exercises.length > 1 ? [button('Remove exercise', () => { update({ exercises: draft.exercises.filter((_, i) => i !== index) }); setView({ exerciseIndex: Math.max(0, index - 1) }); })] : []),
+              ]),
+              text(`Resolved targets: ${resolved}`),
+              text('Offset is captured from the reference grade and clamped within its scale. Send success is not required.'),
+              row([
+                button('Save default', () => act(() => storage.setItem(planKey, JSON.stringify(validatePlan(draft))))),
+                button('Clear default', () => act(() => storage.setItem(planKey, 'null'))),
+              ]),
+              TextInput({ label: 'Workout name (1–40 characters)', value: view.libraryName || '', onChange: libraryName => setView({ libraryName }) }),
+              button('Save named workout', () => act(() => saveWorkout(storage, view.libraryName, draft))),
+              button('Overwrite named workout', () => act(() => {
+                readWorkout(storage, view.libraryName);
+                saveWorkout(storage, view.libraryName, draft, true);
+              })),
+            ];
+          } catch (error) {
+            body = [text('Editor could not be read: ' + error.message),
+              button('Clear editor draft', () => act(() => storage.setItem(draftKey, 'null'))),
+              button('Open grade preferences', () => setView({ workoutSection: 'Grades' })),
+            ];
+          }
+        }
         content = card([
           heading('Workout'),
           text(`Active today (${localDate()}): ${summary(active)}`),
-          text(calendar[localDate()] ? 'Today’s scheduled copy is active. The editor below changes the default draft.' : 'The saved default is active today.'),
-          heading('Default plan editor'),
-          text(`Saved default: ${summary(saved)}`),
-          TextInput({ label: 'Rounds (1–10)', value: String(draft.rounds), onChange: value => update({ rounds: Number(value) }) }),
-          chips(draft.exercises.map((_, i) => String(i + 1)), String(index + 1), value => setView({ exerciseIndex: Number(value) - 1 })),
-          text(`Exercise ${index + 1} of ${draft.exercises.length}`),
-          chips(['lead', 'top-rope', 'boulder'], selected.discipline, discipline => {
-            const system = systemsByDiscipline[discipline][0];
-            edit({ discipline, system, grade: grades[system][0] });
-          }),
-          text('Grade scale'),
-          chips(systemsByDiscipline[selected.discipline], selected.system, system => edit({ system, grade: grades[system][0] })),
-          text(`Reference / onsight grade: ${selected.system} ${selected.grade}`),
-          row([
-            ...(gradeIndex > 0 ? [button('Easier reference', () => edit({ grade: scale[gradeIndex - 1] }))] : []),
-            ...(gradeIndex < scale.length - 1 ? [button('Harder reference', () => edit({ grade: scale[gradeIndex + 1] }))] : []),
-          ]),
-          TextInput({ label: 'Grade offset (−10 to +10 rungs, 0 uses reference)', value: String(selected.offset), onChange: value => edit({ offset: Number(value) }) }),
-          TextInput({ label: 'Repetitions (1–99)', value: String(selected.reps), onChange: value => edit({ reps: Number(value) }) }),
-          TextInput({ label: 'Climb target seconds (0 count only, up to 3600)', value: String(selected.climbSeconds), onChange: value => edit({ climbSeconds: Number(value) }) }),
-          TextInput({ label: 'Rest seconds (0–900)', value: String(selected.restSeconds), onChange: value => edit({ restSeconds: Number(value) }) }),
-          row([
-            ...(draft.exercises.length < 8 ? [button('Add exercise', () => { update({ exercises: [...draft.exercises, { ...selected }] }); setView({ exerciseIndex: draft.exercises.length }); })] : []),
-            ...(draft.exercises.length > 1 ? [button('Remove exercise', () => { update({ exercises: draft.exercises.filter((_, i) => i !== index) }); setView({ exerciseIndex: Math.max(0, index - 1) }); })] : []),
-          ]),
-          text(`Resolved targets: ${resolved}`),
-          text('Offsets move within the chosen scale and clamp at its ends. Reference grades stay unchanged.'),
-          row([
-            button('Save default', () => act(() => storage.setItem(planKey, JSON.stringify(validatePlan(draft))))),
-            button('Clear default', () => act(() => storage.setItem(planKey, 'null'))),
-          ]),
-          heading('Calendar'),
-          text('Schedule copies of the saved default on up to 16 local dates. Later default edits leave scheduled copies unchanged.'),
-          TextInput({ label: 'Dates (YYYY-MM-DD, comma separated)', value: view.scheduleDates || '', onChange: scheduleDates => setView({ scheduleDates }) }),
-          button('Schedule saved default', () => act(() => {
-            if (!saved) throw new Error('Save a default plan first.');
-            schedulePlan(storage, (view.scheduleDates || '').split(',').map(value => value.trim()), saved);
-          })),
-          ...scheduled.items.map(date => View({ style: { marginBottom: '12px' } }, [
-            text(`${date} · ${summary(calendar[date])}`),
-            button('Clear ' + date, () => act(() => clearScheduledPlan(storage, date))),
-          ])),
-          ...(!scheduled.items.length ? [text('No dated workouts.')] : []),
-          scheduled.controls,
-          text('On the watch, open Workout and tap Load workout to retrieve today’s scheduled plan or the saved default.'),
+          text(calendar[localDate()] ? 'Today’s scheduled copy is active.' : 'The saved default is active today.'),
+          chips(['Editor', 'Library', 'Grades', 'Calendar'], section, workoutSection => setView({ workoutSection })),
+          ...body,
+          text('On the watch, open Workout and tap Load workout for today’s plan, or load a named workout from its library.'),
         ]);
       } else if (view.tab === 'Trends') {
-        const stats = aggregate(history, view.period || 'all', view.mode || 'all');
+        let range = null;
+        let rangeError = '';
+        try { range = validateRange(view.dateRange); } catch (error) { rangeError = error.message; }
+        const stats = aggregate(history, view.period || 'all', view.mode || 'all', Date.now(), range);
         const days = paginate(Object.keys(stats.trend).sort().reverse(), 'trendPage');
         const analysis = analyze(stats.entries);
         const systems = Object.keys(analysis.pyramids);
@@ -212,6 +347,13 @@ AppSettingsPage({
           heading('Trends'),
           chips(['week', 'month', 'year', 'all'], view.period || 'all', period => setView({ period, trendPage: 0 })),
           chips(['all', 'Indoor', 'Boulder', 'Outdoor'], view.mode || 'all', mode => setView({ mode, trendPage: 0 })),
+          TextInput({ label: 'From local date (YYYY-MM-DD, optional)', value: view.rangeFrom || '', onChange: rangeFrom => setView({ rangeFrom }) }),
+          TextInput({ label: 'To local date (YYYY-MM-DD, optional)', value: view.rangeTo || '', onChange: rangeTo => setView({ rangeTo }) }),
+          row([
+            button('Apply date range', () => act(() => setView({ dateRange: validateRange({ from: (view.rangeFrom || '').trim(), to: (view.rangeTo || '').trim() }), trendPage: 0, pyramidPage: 0, progressPage: 0 }))),
+            button('Clear date range', () => setView({ dateRange: null, rangeFrom: '', rangeTo: '', trendPage: 0, pyramidPage: 0, progressPage: 0 })),
+          ]),
+          text(rangeError ? `Invalid saved date range ignored: ${rangeError}. Clear or reapply it.` : range ? `Inclusive local range: ${range.from || 'earliest'} through ${range.to || 'latest'}, intersected with the selected calendar period.` : 'No custom date range. Blank bounds are unlimited.'),
           text(`${stats.entries.length} sessions · ${stats.sends} sends · ${sendRate(stats)} send rate`),
           text(volume(stats)),
           text(`${duration(stats.climbMs)} climbing · ${measure(stats.ascentM, 'm')} ascent`),
@@ -223,6 +365,7 @@ AppSettingsPage({
           heading('Send-only grade pyramid'),
           chips(systems, scale, analysisScale => setView({ analysisScale, pyramidPage: 0, progressPage: 0 })),
           text(scale || 'No graded sends in this selection.'),
+          text(analysis.mostSent[scale] ? `Most sent (${scale}): ${analysis.mostSent[scale].map(item => `${item.grade} · ${item.count}`).join(' / ')}` : 'No most-sent grade.'),
           ...bars(pyramidCounts, pyramid.items.map(item => item.grade)), pyramid.controls,
           heading('Redpoint personal bests'),
           text('Chronological improvements within this selection and scale.'),
@@ -252,29 +395,44 @@ AppSettingsPage({
           const totals = getTotals(session, session.finishedAt);
           const stats = aggregate([selected], 'all', 'all', session.finishedAt);
           const attempts = paginate(session.attempts, 'attemptPage');
+          const difficulty = difficultyRows(session);
+          const elevationMax = Math.max(1, ...difficulty.flatMap(value => value.elevation.flatMap(segment => [segment.gainM, segment.lossM])));
+          const wallTime = Math.max(1, session.finishedAt - session.startedAt);
+          const terrain = trackView(session);
           const longest = Math.max(1, ...session.attempts.map(a => a.duration || 0));
           const routePage = paginate(Object.keys(selected.routes).concat(session.attempts.map(a => String(a.routeIndex))).filter((key, index, keys) => keys.indexOf(key) === index), 'routePage');
           content = card([
             button('Back to logbook', () => setView({ selected: null })),
             heading(human(session.mode)), text(new Date(session.startedAt).toLocaleString()),
             text(session.mode === 'Outdoor' ? `${totals.routes} routes · ${totals.pitches} pitches · ${totals.sends} sends` : `${session.attempts.length} attempts · ${totals.sends} sends`),
+            text(`Hardest sent: ${Object.keys(totals.hardest).map(system => `${system} ${totals.hardest[system]}`).join(' / ') || 'No graded sends'}`),
             text(`Total ${duration(totals.totalDuration)} · climbing ${duration(totals.climb)} · rest ${duration(totals.rest)}`),
             text(`Approach ${duration(totals.approach)} · preparation ${duration(totals.prep)} · descent ${duration(totals.descent)}`),
             text(`Ascent ${measure(totals.ascentM, 'm')} · ${totals.falls} falls · longest fall ${measure(totals.maxFallM, 'm')}`),
             text(`HR average ${measure(totals.heartRateAvg, 'bpm')} · max ${measure(totals.heartRateMax, 'bpm')}`),
+            recordedMetrics(session),
+            ...(session.mode === 'Outdoor' ? [heading('Session sections'),
+            text('Gain/loss and distance cover measured samples only. Unavailable means no recorded readings.'),
+            ...phaseSections(session).map(section => View({ style: { marginBottom: '10px' } }, [
+              text(`${human(section.name)} · ${duration(section.duration)}`),
+              text(`Gain ${measure(section.gainM, 'm')} · loss ${measure(section.lossM, 'm')} · distance ${measure(section.distanceM, 'm')}`),
+              text(`HR average ${measure(section.avgHR, 'bpm')} · max ${measure(section.maxHR, 'bpm')}`),
+            ]))] : []),
             heartGraph(session),
+            ...(terrain ? [terrain] : []),
             button('Export FIT', () => setView({ exportSession: view.exportSession === session.startedAt ? null : session.startedAt })),
             ...(view.exportSession === session.startedAt ? [
               text('Copy this session JSON into the offline Crux FIT HTML tool to create FIT. No upload. This includes heart-rate and location data when recorded.'),
               TextInput({ label: 'Session JSON', multiline: true, value: JSON.stringify(session), onChange: () => {} }),
             ] : []),
             TextInput({ label: 'Effort (0–10)', value: selected.effort === undefined ? '' : String(selected.effort), onChange: value => act(() => setEffort(storage, session.startedAt, value)) }),
+            TextInput({ label: 'Session notes (phone only)', multiline: true, value: selected.notes || '', onChange: value => act(() => setSessionNotes(storage, session.startedAt, value)) }),
             text('Your perceived exertion for the whole session: 0 = no effort, 10 = maximal. Optional; leave blank to clear.'),
             button('Clear effort', () => act(() => setEffort(storage, session.startedAt, null))),
             text(`Session load: ${loadText(sessionLoad(selected))}`), text(loadExplanation),
             heading('Grades · all attempts'), ...bars(stats.grades),
             heading('Styles'), ...bars(stats.styles),
-            text('Edit grades, styles and falls on the watch, then sync again.'),
+            text('Pitch edits here are phone-only. They update this logbook, trends, route suggestions and exported JSON. Watch originals are preserved. Reset to watch version removes an entry’s phone edits.'),
             ...(['Outdoor', 'Boulder'].includes(session.mode) ? [
               ...(coordinates(session.gps?.start) ? [text(`Trailhead: ${coordinates(session.gps.start)}`)] : []),
               ...(session.gps?.pins || []).filter(point => coordinates(point)).map((point, index) => text(`Pin ${index + 1}: ${coordinates(point)}`)),
@@ -282,14 +440,51 @@ AppSettingsPage({
             ] : []),
             heading(session.mode === 'Outdoor' ? 'Pitch entries · in order' : 'Attempts · in order'),
             text('Bar length shows climbing duration relative to the longest entry.'),
+            ...(session.mode === 'Outdoor' ? [text(`Difficulty timeline · 0 to ${duration(wallTime)} elapsed. Height is grade position within each named scale. Blank time includes rests and pauses. Elevation bars below use cyan for gain and coral for loss, scaled 0–${Math.round(elevationMax)} m across this session. Missing samples stay blank.`)] : []),
             ...attempts.items.map((a, index) => View({ style: { borderTop: '1px solid #334455', paddingTop: '10px', marginTop: '10px' } }, [
               text(`${attempts.offset + index + 1}. ${selected.routes[a.routeIndex]?.name ?? a.routeName ?? `Route ${a.routeIndex}`}`),
               text(`${human(a.discipline)} · ${a.system || ''} ${a.grade || 'Ungraded'} · ${a.style}`),
+              ...(session.mode === 'Outdoor' ? [
+                View({ style: { height: '56px', position: 'relative', backgroundColor: '#304253' } }, difficulty[attempts.offset + index].segments.map(segment => View({ style: {
+                  position: 'absolute', bottom: '0px', left: `${segment.start / wallTime * 100}%`, width: `${(segment.end - segment.start) / wallTime * 100}%`,
+                  height: difficulty[attempts.offset + index].rank < 0 ? '2px' : `${8 + 48 * (difficulty[attempts.offset + index].rank + 1) / difficulty[attempts.offset + index].levels}px`, backgroundColor: '#b9f36b',
+                } }, []))),
+                View({ style: { height: '32px', position: 'relative', backgroundColor: '#172330' } }, difficulty[attempts.offset + index].elevation.flatMap(segment => ['gainM', 'lossM'].map((field, i) => View({ style: {
+                  position: 'absolute', bottom: '0px', left: `${(segment.start + i * (segment.end - segment.start) / 2) / wallTime * 100}%`, width: `${(segment.end - segment.start) / wallTime * 50}%`,
+                  height: `${segment[field] === null ? 0 : segment[field] / elevationMax * 32}px`, backgroundColor: i === 0 ? '#72dce8' : '#ff887a',
+                } }, [])))),
+                text(`Entry gain ${measure(a.ascentM, 'm')} · loss ${measure(a.lossM, 'm')}`),
+                ...difficulty[attempts.offset + index].segments.slice(0, 3).map(segment => text(`${duration(segment.start)}–${duration(segment.end)} · sampled gain ${measure(segment.gainM, 'm')} / loss ${measure(segment.lossM, 'm')}`)),
+                ...(difficulty[attempts.offset + index].segments.length > 3 ? [text('First three unpaused intervals labelled.')] : []),
+              ] : []),
               View({ style: { backgroundColor: '#304253', height: '8px', borderRadius: '4px' } }, [View({ style: { backgroundColor: '#b9f36b', height: '8px', borderRadius: '4px', width: `${Math.max(0, a.duration || 0) / longest * 100}%` } }, [])]),
               ...(session.mode === 'Outdoor' ? [text(`${a.pitchCount} pitches`)] : []),
               ...(['Outdoor', 'Boulder'].includes(session.mode) && coordinates(a.point) ? [text(`Route start: ${coordinates(a.point)}`)] : []),
               text(`${duration(a.duration)} · ascent ${measure(a.ascentM, 'm')} · ${a.falls || 0} falls · longest fall ${measure(a.maxFallM, 'm')}`),
               text(`HR average ${measure(a.avgHeartRate, 'bpm')} · max ${measure(a.maxHeartRate, 'bpm')}`),
+              ...(() => {
+                const key = attemptKey(session, attempts.offset + index);
+                if (!key) return [text('Phone editing unavailable for ambiguous or missing attempt timestamps.')];
+                if (view.editAttemptKey !== key) return [button('Edit', () => setView({ editAttemptKey: key, editRoute: null }))];
+                const ladder = grades[a.system] || [];
+                const rank = ladder.indexOf(a.grade);
+                const edit = changes => act(() => editAttempt(storage, session.startedAt, key, changes));
+                return [
+                  button('Done', () => setView({ editAttemptKey: null })),
+                  row([
+                    ...(rank > 0 ? [button('Grade −', () => edit({ grade: ladder[rank - 1] }))] : []),
+                    ...(rank < ladder.length - 1 ? [button('Grade +', () => edit({ grade: ladder[rank + 1] }))] : []),
+                  ]),
+                  chips(styles, a.style, style => edit({ style })),
+                  ...(['lead', 'rock'].includes(a.discipline) ? [
+                    TextInput({ label: 'Lead falls', value: String(a.falls || 0), onChange: value => edit({ falls: Number(value) }) }),
+                    TextInput({ label: 'Longest fall (m, blank if unknown)', value: Number.isFinite(a.maxFallM) ? String(a.maxFallM) : '', onChange: value => edit({ maxFallM: value.trim() === '' ? null : Number(value) }) }),
+                  ] : []),
+                  ...(session.mode === 'Outdoor' ? [TextInput({ label: 'Linked outdoor pitches', value: String(a.pitchCount || 1), onChange: value => edit({ pitchCount: Number(value) }) })] : []),
+                  text(selected.edits[key] ? 'Phone overrides active.' : 'Watch version.'),
+                  button('Reset to watch version', () => act(() => resetAttempt(storage, session.startedAt, key))),
+                ];
+              })(),
             ])),
             attempts.controls,
             heading('Route names and notes'),
@@ -300,17 +495,34 @@ AppSettingsPage({
               return View({ style: { marginBottom: '12px' } }, [
                 text(`Route ${key}`),
                 ...(session.mode === 'Outdoor' ? [text(`Hardest recorded: ${Object.keys(hardest).map(system => `${system} ${hardest[system]}`).join(' · ') || 'Ungraded'}`)] : []),
-                TextInput({ label: 'Route name', value: selected.routes[key]?.name ?? attempt?.routeName ?? '', onChange: value => act(() => nameRoute(storage, session.startedAt, routeIndex, { name: value })) }),
-                TextInput({ label: 'Route notes', value: selected.routes[key]?.notes || '', onChange: value => act(() => nameRoute(storage, session.startedAt, routeIndex, { notes: value })) }),
+                ...(view.editRoute === key ? [
+                  button('Done', () => setView({ editRoute: null })),
+                  TextInput({ label: 'Route name', value: selected.routes[key]?.name ?? attempt?.routeName ?? '', onChange: value => act(() => nameRoute(storage, session.startedAt, routeIndex, { name: value })) }),
+                  TextInput({ label: 'Route notes', value: selected.routes[key]?.notes || '', onChange: value => act(() => nameRoute(storage, session.startedAt, routeIndex, { notes: value })) }),
+                ] : [button('Edit name / notes', () => setView({ editRoute: key, editAttemptKey: null }))]),
               ]);
             }),
             routePage.controls,
           ]);
         } else {
           const page = paginate(history, 'logPage');
+          let memo;
+          let memoError = '';
+          try { memo = readMemo(storage); } catch (error) { memoError = error.message; }
           content = card([
             heading('Logbook'),
-            ...page.items.map(({ session }) => button(`${new Date(session.startedAt).toLocaleString()} · ${human(session.mode)} · ${session.mode === 'Outdoor' ? `${getTotals(session, session.finishedAt).pitches} pitches` : `${session.attempts.length} attempts`}`, () => setView({ selected: session.startedAt, attemptPage: 0, routePage: 0 }))),
+            heading('Voice memo'),
+            text('One explicit audio transfer slot, independent of history. It survives session eviction until you clear or replace it.'),
+            ...(memo ? [
+              text(`${new Date(memo.startedAt).toLocaleString()} · ${memo.pin === 0 ? 'Session' : 'Pin ' + memo.pin}`),
+              button('Voice memo', () => setView({ showMemo: !view.showMemo })),
+              ...(view.showMemo ? [
+                TextInput({ label: 'Voice memo JSON', multiline: true, value: JSON.stringify(memo), onChange: () => {} }),
+                text('Select/copy this JSON into the offline Crux-FIT.html tool for audio download or playback where supported. Audio stays local. No upload.'),
+              ] : []),
+            ] : [text(memoError ? 'Stored memo could not be read: ' + memoError : 'No voice memo transferred yet.')]),
+            ...(memo || memoError ? [button('Clear memo', () => act(() => { clearMemo(storage); setView({ showMemo: false }); }))] : []),
+            ...page.items.map(({ session }) => button(`${new Date(session.startedAt).toLocaleString()} · ${human(session.mode)} · ${session.mode === 'Outdoor' ? `${getTotals(session, session.finishedAt).pitches} pitches` : `${session.attempts.length} attempts`}`, () => setView({ selected: session.startedAt, attemptPage: 0, routePage: 0, editAttemptKey: null, editRoute: null }))),
             ...(history.length ? [page.controls] : [text('Connect your watch to Zepp, finish a Crux session and sync it. Keep Zepp connected until the watch confirms the save.')]),
             text('The newest 100 sessions are stored on this phone. Older sessions and their route notes are removed as new sessions arrive.'),
           ]);

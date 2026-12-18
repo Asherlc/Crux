@@ -1,5 +1,5 @@
-import { validFix } from './outdoor.js';
-import { grades, systemsByDiscipline } from './grades.js';
+import { validFix, rangeTo } from './outdoor.js';
+import { grades, systemsByDiscipline, gradeIndex } from './grades.js';
 import { modes } from './session.js';
 
 export const FIX_MAX_AGE = 15000;
@@ -36,6 +36,8 @@ export function nextRoutePitch(session) {
   const selected = session.selectedRoute;
   if (!selected || !usableRoute(selected.route)) return null;
   if (selected.routeIndex === null) return selected.route.pitches[0];
+  const last = session.attempts[session.attempts.length - 1];
+  if (!last || last.routeIndex !== selected.routeIndex) return null;
   const done = session.attempts.filter(a => a.routeIndex === selected.routeIndex)
     .reduce((count, a) => count + (a.pitchCount || 1), 0);
   return selected.route.pitches[done] || null;
@@ -43,4 +45,12 @@ export function nextRoutePitch(session) {
 
 export function countLabel(count, singular, plural = singular + 's') {
   return `${count} ${count === 1 ? singular : plural}`;
+}
+
+export function routeMatches(routes, point) {
+  if (!validFix(point) || !Array.isArray(routes)) return [];
+  const rank = route => Math.max(...route.pitches.filter(p => p.system === route.pitches[0].system).map(p => gradeIndex(p.system, p.grade)));
+  return routes.filter(route => usableRoute(route) && rangeTo(point, route.point).metres <= 150)
+    .slice().sort((a, b) => a.pitches[0].system.localeCompare(b.pitches[0].system) ||
+      rank(b) - rank(a));
 }

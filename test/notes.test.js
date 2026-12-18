@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fromByteArray } from 'base64-js';
 
 function device(options = {}) {
   const files = new Map();
@@ -28,16 +29,23 @@ function device(options = {}) {
   };
   const statSync = ({ path }) => {
     if (options.fsError) throw Error('Storage unavailable');
-    return files.has(path) ? { size: files.get(path) } : undefined;
+    const value = files.get(path);
+    return files.has(path) ? { size: value instanceof ArrayBuffer ? value.byteLength : value } : undefined;
   };
   const rmSync = ({ path }) => {
     if (options.deleteError) return -1;
     files.delete(path);
     return 0;
   };
-  const api = new Function('create', 'codec', 'id', 'statSync', 'rmSync', 'setTimeout', 'clearTimeout',
-    source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn { hasNote, deleteNote, startNote };')(
-    create, { OPUS: 'opus' }, { RECORDER: 'recorder', PLAYER: 'player' }, statSync, rmSync,
+  const readAudio = ({ path }) => {
+    if (options.readError) throw Error('Read unavailable');
+    const result = Object.prototype.hasOwnProperty.call(options, 'readResult') ? options.readResult : files.get(path);
+    if (options.onRead) options.onRead(files, path);
+    return result;
+  };
+  const api = new Function('create' , 'codec', 'id', 'statSync', 'rmSync', 'readFileSync', 'fromByteArray', 'setTimeout', 'clearTimeout',
+    source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn { hasNote, deleteNote, startNote, readMemo };')(
+    create, { OPUS: 'opus' }, { RECORDER: 'recorder', PLAYER: 'player' }, statSync, rmSync, readAudio, fromByteArray,
     (callback, ms) => { const key = ++nextTimer; timers.set(key, { callback, ms }); return key; },
     key => timers.delete(key));
   return { ...api, files, timers, controllers };
@@ -164,9 +172,112 @@ test('watch history retention removes the evicted memo only', () => {
     removeItem(key) { values.delete(key); }
   }
   const { saveHistory } = new Function('LocalStorage', 'deleteNote',
-    source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn { saveHistory };')(LocalStorage, id => removed.push(id));
+    source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn { saveHistory };')(LocalStorage, (id, pin) => removed.push([id, pin]));
   for (let i = 1; i <= 13; i++) saveHistory({ startedAt: i, mode: 'Outdoor', attempts: [] });
-  assert.deepEqual(removed, ['1']);
+  assert.deepEqual(removed, Array.from({ length: 13 }, (_, pin) => ['1', pin]));
   assert.equal(values.has('session-1'), false);
   assert.equal(JSON.parse(values.get('history')).length, 12);
+});
+
+
+test('session and all twelve pin memos use isolated safe paths and preserve session filename', () => {
+  const d = device();
+  for (let pin = 0; pin <= 12; pin++) {
+    const path = pin === 0 ? 'crux-123.opus' : `crux-123-pin-${pin}.opus`;
+    const messages = [];
+    const stop = d.startNote('123', 'record', message => messages.push(message), pin);
+    const recorder = d.controllers[pin];
+    assert.equal(recorder.path, `data://${path}`);
+    recorder.emit('start', true); d.files.set(path, 10 + pin); stop();
+    assert.deepEqual(messages, ['Memo saved on watch']);
+    assert.equal(d.hasNote(123, pin), true);
+  }
+  assert.equal(d.files.size, 13);
+  d.deleteNote(123, 6);
+  assert.equal(d.hasNote(123, 6), false);
+  assert.equal(d.hasNote(123, 0), true);
+  assert.equal(d.hasNote(123, 5), true);
+  d.startNote(123, 'play', () => {}, 5);
+  const player = d.controllers[13];
+  assert.equal(player.path, 'data://crux-123-pin-5.opus');
+  player.emit('complete');
+  for (const pin of [-1, 13, 1.5, '1', NaN, Infinity, null]) {
+    assert.equal(d.hasNote(123, pin), false);
+    assert.equal(d.deleteNote(123, pin), false);
+    assert.throws(() => d.readMemo(123, pin), /Invalid memo pin/);
+    const count = d.controllers.length;
+    d.startNote(123, 'record', () => {}, pin);
+    assert.equal(d.controllers.length, count);
+  }
+});
+
+test('readMemo returns exact complete binary audio as direct base64 including the 128 KiB limit', () => {
+  const d = device();
+  for (const size of [1, 2, 3, 257, 128 * 1024]) {
+    const bytes = Uint8Array.from({ length: size }, (_, i) => i % 256);
+    d.files.set('crux-42-pin-12.opus', bytes.buffer);
+    const encoded = d.readMemo(42, 12);
+    assert.equal(typeof encoded, 'string');
+    assert.deepEqual(new Uint8Array(Buffer.from(encoded, 'base64')), bytes);
+  }
+  d.files.set('crux-42.opus', new Uint8Array([9, 8, 7]).buffer);
+  assert.equal(d.readMemo(42), 'CQgH');
+});
+
+test('readMemo rejects missing, empty, oversized, unsupported and partial reads', () => {
+  const missing = device(); assert.throws(() => missing.readMemo(1), /No memo/);
+  missing.files.set('crux-1.opus', 0); assert.throws(() => missing.readMemo(1), /No memo/);
+  missing.files.set('crux-1.opus', 128 * 1024 + 1); assert.throws(() => missing.readMemo(1), /128 KiB/);
+  for (const readResult of [undefined, 'abc', new Uint8Array([1, 2, 3]), new ArrayBuffer(2), new ArrayBuffer(4)]) {
+    const d = device({ readResult }); d.files.set('crux-1.opus', 3);
+    assert.throws(() => d.readMemo(1), /incomplete/);
+  }
+  for (const options of [{ readError: true }, { fsError: true }, { onRead: (files, path) => files.set(path, 9) }]) {
+    const d = device(options); d.files.set('crux-1.opus', new ArrayBuffer(3));
+    assert.throws(() => d.readMemo(1));
+  }
+});
+
+test('readMemo refuses any active recording or playback and recovers after stop', () => {
+  const d = device();
+  d.files.set('crux-1.opus', new Uint8Array([1]).buffer);
+  const stop = d.startNote(2, 'record', () => {}, 3);
+  assert.throws(() => d.readMemo(1), /active/);
+  stop(); assert.equal(d.readMemo(1), 'AQ==');
+  const stopPlayback = d.startNote(1, 'play', () => {});
+  assert.throws(() => d.readMemo(1), /active/);
+  stopPlayback(); assert.equal(d.readMemo(1), 'AQ==');
+});
+
+test('empty pin recordings clean up only their own file', () => {
+  const d = device();
+  d.files.set('crux-1.opus', 100); d.files.set('crux-1-pin-2.opus', 100);
+  const messages = [];
+  const stop = d.startNote(1, 'record', message => messages.push(message), 1);
+  d.controllers[0].emit('start', true); d.files.set('crux-1-pin-1.opus', 0); stop();
+  assert.deepEqual(messages, ['Recording unavailable or empty']);
+  assert.equal(d.hasNote(1, 1), false); assert.equal(d.hasNote(1), true); assert.equal(d.hasNote(1, 2), true);
+});
+
+test('history eviction deletes complete audio sets even with no recorded pin metadata', () => {
+  const d = device();
+  for (const id of [1, 2]) {
+    d.files.set(`crux-${id}.opus`, 0);
+    for (let pin = 1; pin <= 12; pin++) d.files.set(`crux-${id}-pin-${pin}.opus`, pin === 12 ? 0 : 10);
+  }
+  const values = new Map();
+  class LocalStorage {
+    getItem(key) { return values.get(key); }
+    setItem(key, value) { values.set(key, value); }
+    removeItem(key) { values.delete(key); }
+  }
+  const source = readFileSync(new URL('../common/store.js', import.meta.url), 'utf8');
+  const save = new Function('LocalStorage', 'deleteNote', source.replace(/^import .*;\n/gm, '').replace(/export /g, '') +
+    '\nreturn saveHistory;')(LocalStorage, d.deleteNote);
+  for (let id = 1; id <= 13; id++) save({ startedAt: id, mode: 'Outdoor', attempts: [] });
+  assert.equal(d.hasNote(1), false);
+  for (let pin = 1; pin <= 12; pin++) assert.equal(d.hasNote(1, pin), false);
+  assert.equal(d.hasNote(2), true);
+  for (let pin = 1; pin <= 12; pin++) assert.equal(d.hasNote(2, pin), true);
+  assert.equal(d.files.size, 13);
 });

@@ -3,14 +3,16 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { createSession, startAttempt, recordSample, recordTrace } from '../common/session.js';
+import { recordPressure } from '../common/pressure.js';
 
 function setup(failSensor) {
-  const state = { now: 1000, screen: 2, scene: 0, file: '', writes: 0, stops: 0, exits: 0, calls: [], permission: [2], startCode: 0 };
+  const state = { now: 1000, screen: 2, scene: 0, file: '', writes: 0, vibrations: 0, stops: 0, exits: 0, calls: [], permission: [2], startCode: 0 };
   const sensors = [];
   class Sensor {
     constructor() { sensors.push(this); this.value = undefined; }
     getCurrent() { return this.value; }
     getAltitude() { return this.value; }
+    getAirPressure() { return this.pressure; }
     onCurrentChange(fn) { this.hr = fn; }
     offCurrentChange(fn) { if (this.hr === fn) this.hr = null; }
     onChange(fn) { this.alt = fn; }
@@ -18,7 +20,7 @@ function setup(failSensor) {
     onPerMinute(fn) { this.minute = fn; }
   }
   const context = vm.createContext({
-    Date: { now: () => state.now }, HeartRate: class extends Sensor { constructor() { if (failSensor === 'heart') throw Error(); super(); } },
+    Date: { now: () => state.now }, Vibrator: class { start() { state.vibrations++; } stop() {} }, HeartRate: class extends Sensor { constructor() { if (failSensor === 'heart') throw Error(); super(); } },
     Barometer: class extends Sensor { constructor() { if (failSensor === 'altitude') throw Error(); super(); } }, Time: Sensor,
     getSettings: () => ({ screen: { status: state.screen } }), getScene: () => state.scene, SCENE_AOD: 3,
     writeFileSync: options => { if (state.unwritable) throw Error(); state.file = options.data; state.writes++; },
@@ -27,7 +29,7 @@ function setup(failSensor) {
     queryPermission: () => state.permission,
     requestPermission: options => { state.permissionCallback = options.callback; return state.permissionCode || 0; },
     start: options => { state.calls.push(options); return state.startCode; },
-    stop: () => { state.stops++; }, recordSample, recordTrace
+    stop: () => { state.stops++; }, recordSample, recordTrace, recordPressure
   });
   const load = path => vm.runInContext(readFileSync(new URL(path, import.meta.url), 'utf8')
     .replace(/^import .*;\n/gm, '').replace(/export /g, ''), context);
@@ -317,4 +319,99 @@ test('event buffers expire independently before later sensor updates', () => {
   sensors[1].value = 0;
   sensors[1].alt();
   assert.deepEqual(JSON.parse(state.file).samples, [[61000, null, 0]]);
+});
+
+
+test('opt-in pressure alone checkpoints periodically and recovers advisory once', () => {
+  const { state, sensors, context, session } = setup();
+  session.pressureAlert = true;
+  context.startBackground(session, () => {});
+  assert.equal(JSON.parse(state.calls[0].param).pressureAlert, true);
+  state.service.onInit(state.calls[0].param);
+  state.now = 61000;
+  sensors[1].pressure = 1000;
+  sensors[2].minute();
+  state.now = 121000;
+  sensors[1].pressure = 996;
+  sensors[2].minute();
+  assert.deepEqual(JSON.parse(state.file).samples, [[61000, null, null, 1000], [121000, null, null, 996]]);
+  assert.equal(state.writes, 2);
+  assert.equal(state.vibrations, 1);
+  assert.equal(context.resumeBackground(session), 2);
+  assert.equal(session.hrCount, 0);
+  assert.equal(session.trace, undefined);
+  assert.equal(session.pressure.lastAlertAt, 121000);
+  assert.equal(session.pressure.lastAlertDrop, 4);
+  assert.equal(context.resumeBackground(session), 0);
+  assert.equal(session.pressure.peaks.length, 2);
+});
+
+test('pressure capture stays opt-in and handles throwing or invalid pressure getters', () => {
+  const { state, sensors } = setup();
+  state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000 }));
+  sensors[1].pressure = 1000;
+  state.now = 61000;
+  sensors[2].minute();
+  assert.deepEqual(JSON.parse(state.file).samples, []);
+  state.service.onDestroy();
+  state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000, pressureAlert: true }));
+  sensors[4].getAirPressure = () => { throw Error(); };
+  sensors[3].value = 120;
+  state.now = 121000;
+  sensors[5].minute();
+  assert.deepEqual(JSON.parse(state.file).samples, [[121000, 120, null]]);
+});
+
+test('pressure replay rejects stale highs and works independently of trace watermark', () => {
+  const { state, context, session } = setup();
+  session.pressureAlert = true;
+  state.now = 11000000;
+  session.traceSeenAt = state.now;
+  checkpoint(state, [[61000, null, null, 1000], [10900000, null, null, 996]]);
+  context.resumeBackground(session);
+  assert.equal(session.pressure.drop, 0);
+  assert.equal(session.pressure.lastAlertAt, undefined);
+  checkpoint(state, [[10900000, null, null, 996], [11000000, null, null, 992]]);
+  context.resumeBackground(session);
+  assert.equal(session.pressure.lastAlertAt, 11000000);
+});
+
+
+test('background advisory uses foreground peaks and restart replay does not repeat vibration', () => {
+  const { state, context, sensors, session } = setup();
+  session.pressureAlert = true;
+  recordPressure(session, 0, 1000);
+  context.startBackground(session, () => {});
+  const param = state.calls[0].param;
+  state.service.onInit(param);
+  sensors[1].pressure = 996;
+  state.now = 61000;
+  sensors[2].minute();
+  assert.equal(state.vibrations, 1);
+  state.service.onDestroy();
+  state.service.onInit(param);
+  sensors[4].pressure = 995;
+  state.now = 121000;
+  sensors[5].minute();
+  assert.equal(state.vibrations, 1);
+  sensors[4].pressure = 999;
+  state.now = 181000;
+  sensors[5].minute();
+  sensors[4].pressure = 996;
+  state.now = 241000;
+  sensors[5].minute();
+  assert.equal(state.vibrations, 2);
+});
+
+
+test('recent HR events cannot starve minute pressure checkpoints or duplicate HR', () => {
+  const { state, sensors } = setup();
+  state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000, pressureAlert: true }));
+  sensors[0].value = 120;
+  sensors[1].pressure = 1000;
+  state.now = 60000;
+  sensors[0].hr();
+  state.now = 61000;
+  sensors[2].minute();
+  assert.deepEqual(JSON.parse(state.file).samples, [[60000, 120, null], [61000, null, null, 1000]]);
 });

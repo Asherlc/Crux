@@ -1,54 +1,166 @@
 import { gradeIndex } from './grades.js';
 import { validatePlan, validDate, localDate } from './workouts.js';
 export { validatePlan } from './workouts.js';
-import { getTotals } from './session.js';
+import { getTotals, styles } from './session.js';
 
 export const historyKey = 'crux.history';
 export const planKey = 'crux.plan';
 export const calendarKey = 'crux.calendar';
 export const historyLimit = 100;
+export const memoKey = 'crux.memo';
+
+export function memoPayload(value) {
+  if (!value || !Number.isSafeInteger(value.startedAt) || value.startedAt < 0 || !Number.isInteger(value.pin) || value.pin < 0 || value.pin > 12) throw new Error('Invalid memo timestamp or pin');
+  const opus = value.opus;
+  if (typeof opus !== 'string' || opus.length === 0 || opus.length % 4 !== 0 || opus.length > 174764) throw new Error('Memo must be padded Base64, up to 128 KiB');
+  const padding = opus.endsWith('==') ? 2 : opus.endsWith('=') ? 1 : 0;
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const end = opus.length - padding;
+  for (let i = 0; i < end; i++) if (alphabet.indexOf(opus[i]) < 0) throw new Error('Invalid memo Base64');
+  const last = alphabet.indexOf(opus[end - 1]);
+  if ((padding === 2 && last % 16 !== 0) || (padding === 1 && last % 4 !== 0) || opus.length / 4 * 3 - padding > 131072) throw new Error('Invalid memo Base64 padding or size');
+  return { startedAt: value.startedAt, pin: value.pin, opus };
+}
+
+export function saveMemo(storage, value) {
+  storage.setItem(memoKey, JSON.stringify(memoPayload(value)));
+  return { saved: true };
+}
+
+export function readMemo(storage) {
+  const raw = storage.getItem(memoKey);
+  if (!raw) return null;
+  if (raw.length > 175000) throw new Error('Stored memo exceeds size limit');
+  return memoPayload(JSON.parse(raw));
+}
+
+export function clearMemo(storage) { storage.removeItem(memoKey); }
+
+function identity(a) {
+  return a && Number.isFinite(a.startedAt) && Number.isFinite(a.finishedAt) ? JSON.stringify([a.startedAt, a.finishedAt]) : null;
+}
+
+function attemptKeys(session) {
+  const keys = session.attempts.map(identity);
+  const counts = new Map();
+  keys.forEach(key => counts.set(key, (counts.get(key) || 0) + 1));
+  return keys.map(key => key && counts.get(key) === 1 ? key : null);
+}
+
+export function attemptKey(session, index) { return attemptKeys(session)[index] || null; }
+
+function matchingEdits(entry) {
+  if (!entry.edits || !Object.keys(entry.edits).length) return {};
+  const edits = {};
+  attemptKeys(entry.session).forEach((key, index) => {
+    const a = entry.session.attempts[index];
+    const edit = key && entry.edits[key];
+    if (edit && edit.system === a.system && edit.discipline === a.discipline) edits[key] = edit;
+  });
+  return edits;
+}
+
+function readStoredHistory(storage) {
+  const entries = JSON.parse(storage.getItem(historyKey) || '[]');
+  if (!Array.isArray(entries)) throw new Error('Invalid phone history');
+  return entries.map(entry => ({ ...entry, edits: entry.edits || {} }));
+}
+
+function writeHistory(storage, entries) {
+  storage.setItem(historyKey, JSON.stringify(entries.map(entry => ({ ...entry, edits: matchingEdits(entry) }))));
+}
+
+function applyEdits(entry) {
+  const edits = matchingEdits(entry);
+  if (!Object.keys(edits).length) return { ...entry, edits };
+  const attempts = entry.session.attempts.map(a => {
+    const edit = edits[identity(a)];
+    if (!edit) return a;
+    const { system, discipline, ...changes } = edit;
+    return { ...a, ...changes, send: (changes.style || a.style) !== 'Attempt' };
+  });
+  return { ...entry, edits, session: { ...entry.session, attempts } };
+}
+
+export function editAttempt(storage, startedAt, key, changes) {
+  const history = readStoredHistory(storage);
+  const entry = history.find(value => value.session.startedAt === startedAt);
+  if (!entry) throw new Error('Session no longer retained');
+  const index = attemptKeys(entry.session).indexOf(key);
+  if (!key || index < 0) throw new Error('Attempt identity is missing or ambiguous');
+  const attempt = entry.session.attempts[index];
+  const allowed = ['grade', 'style', 'falls', 'maxFallM', 'pitchCount'];
+  Object.keys(changes).forEach(field => {
+    const value = changes[field];
+    if (!allowed.includes(field)) throw new Error('Unsupported phone edit');
+    if (field === 'grade' && gradeIndex(attempt.system, value) < 0) throw new Error('Invalid grade');
+    if (field === 'style' && !styles.includes(value)) throw new Error('Invalid style');
+    if (field === 'falls' && (!Number.isInteger(value) || value < 0)) throw new Error('Invalid falls');
+    if (field === 'maxFallM' && value !== null && (!Number.isFinite(value) || value < 0)) throw new Error('Invalid longest fall');
+    if (field === 'pitchCount' && (entry.session.mode !== 'Outdoor' || !Number.isInteger(value) || value < 1)) throw new Error('Invalid linked pitch count');
+  });
+  entry.edits[key] = { ...entry.edits[key], ...changes, system: attempt.system, discipline: attempt.discipline };
+  writeHistory(storage, history);
+}
+
+export function resetAttempt(storage, startedAt, key) {
+  const history = readStoredHistory(storage);
+  const entry = history.find(value => value.session.startedAt === startedAt);
+  if (!entry) throw new Error('Session no longer retained');
+  delete entry.edits[key];
+  writeHistory(storage, history);
+}
 
 export function readHistory(storage) {
-  const raw = storage.getItem(historyKey);
-  const entries = raw ? JSON.parse(raw) : [];
-  if (!Array.isArray(entries)) throw new Error('Invalid phone history');
-  return entries;
+  return readStoredHistory(storage).map(applyEdits);
 }
 
 export function saveClimb(storage, session) {
   if (!session || !Number.isFinite(session.startedAt) || !Number.isFinite(session.finishedAt) || session.finishedAt < session.startedAt || session.phase !== 'finished' || !Array.isArray(session.attempts)) {
     throw new Error('Expected a finished session');
   }
-  const history = readHistory(storage);
+  const history = readStoredHistory(storage);
   const previous = history.find(entry => entry.session.startedAt === session.startedAt);
   const entry = { session, routes: previous ? previous.routes : {} };
+  entry.edits = previous ? previous.edits : {};
   if (previous && previous.effort !== undefined) entry.effort = previous.effort;
+  if (previous && previous.notes !== undefined) entry.notes = previous.notes;
   const next = history.filter(item => item.session.startedAt !== session.startedAt);
   next.push(entry);
   next.sort((a, b) => b.session.startedAt - a.session.startedAt);
   if (next.findIndex(item => item.session.startedAt === session.startedAt) >= historyLimit) throw new Error('Session is older than the 100-session phone retention limit');
-  storage.setItem(historyKey, JSON.stringify(next.slice(0, historyLimit)));
+  writeHistory(storage, next.slice(0, historyLimit));
   return { ok: true };
 }
 
 export function nameRoute(storage, startedAt, routeIndex, changes) {
-  const history = readHistory(storage);
+  const history = readStoredHistory(storage);
   const entry = history.find(item => item.session.startedAt === startedAt);
   if (!entry) throw new Error('Session no longer retained');
   entry.routes[routeIndex] = { ...entry.routes[routeIndex], ...changes };
-  storage.setItem(historyKey, JSON.stringify(history));
+  writeHistory(storage, history);
 }
 
 export function setEffort(storage, startedAt, value) {
   const clear = value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
   const effort = clear ? null : Number(value);
   if (!clear && (!Number.isFinite(effort) || effort < 0 || effort > 10)) throw new Error('Effort must be between 0 and 10, or blank to clear.');
-  const history = readHistory(storage);
+  const history = readStoredHistory(storage);
   const entry = history.find(item => item.session.startedAt === startedAt);
   if (!entry) throw new Error('Session no longer retained');
   if (clear) delete entry.effort;
   else entry.effort = effort;
-  storage.setItem(historyKey, JSON.stringify(history));
+  writeHistory(storage, history);
+}
+
+export function setSessionNotes(storage, startedAt, notes) {
+  if (typeof notes !== 'string') throw new Error('Session notes must be text');
+  const history = readStoredHistory(storage);
+  const entry = history.find(value => value.session.startedAt === startedAt);
+  if (!entry) throw new Error('Session no longer retained');
+  if (notes === '') delete entry.notes;
+  else entry.notes = notes;
+  writeHistory(storage, history);
 }
 
 export function sessionLoad(entry) {
@@ -105,13 +217,28 @@ export function readPlan(storage, now = Date.now()) {
   return calendar[localDate(now)] || readDefaultPlan(storage);
 }
 
-export function aggregate(history, period = 'all', mode = 'all', now = Date.now()) {
+export function validateRange(range) {
+  if (range === null || range === undefined) return null;
+  if (typeof range !== 'object' || Array.isArray(range)) throw new Error('Invalid date range');
+  const from = range.from === undefined ? '' : range.from;
+  const to = range.to === undefined ? '' : range.to;
+  if ((from !== '' && !validDate(from)) || (to !== '' && !validDate(to))) throw new Error('Use valid local YYYY-MM-DD dates, or leave a bound blank');
+  if (from && to && from > to) throw new Error('From date must be on or before To date');
+  return from || to ? { from, to } : null;
+}
+
+export function aggregate(history, period = 'all', mode = 'all', now = Date.now(), range = null) {
+  range = validateRange(range);
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
   if (period === 'week') start.setDate(start.getDate() - (start.getDay() + 6) % 7);
   if (period === 'month') start.setDate(1);
   if (period === 'year') start.setMonth(0, 1);
-  const entries = history.filter(({ session }) => (mode === 'all' || session.mode === mode) && session.startedAt <= now && (period === 'all' || session.startedAt >= start.getTime()));
+  const entries = history.filter(({ session }) => {
+    const date = localDate(session.startedAt);
+    return (mode === 'all' || session.mode === mode) && session.startedAt <= now && (period === 'all' || session.startedAt >= start.getTime()) &&
+      (!range || ((!range.from || date >= range.from) && (!range.to || date <= range.to)));
+  });
   const result = { entries, sessionLoad: 0, ratedSessions: 0, attempts: 0, indoorAttempts: 0, outdoorPitches: 0, climbMs: 0, ascentM: 0, sends: 0, grades: {}, styles: {}, hardest: {}, trend: {} };
   entries.forEach(entry => {
     const { session } = entry;

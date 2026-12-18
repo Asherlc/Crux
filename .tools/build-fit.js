@@ -1,26 +1,47 @@
 import { build } from "esbuild";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 const result = await build({
-  stdin: { contents: `import { encodeSession } from "./.tools/fit.js";
+  stdin: { contents: `import { encodeSession, encodeGPX, decodeVoiceMemo } from "./.tools/fit.js";
 const input = document.querySelector("textarea");
 const status = document.querySelector("#status");
-const link = document.querySelector("#download");
-let url;
-function clear() { if (url) URL.revokeObjectURL(url); url = null; link.hidden = true; link.removeAttribute("href"); }
-input.addEventListener("input", () => { clear(); status.textContent = "Ready to convert."; });
-document.querySelector("button").addEventListener("click", () => {
-  clear();
+const links = { fit: document.querySelector("#download"), gpx: document.querySelector("#download-gpx"), opus: document.querySelector("#download-opus") };
+const audio = document.querySelector("#memo-audio");
+const urls = {};
+function clear(kind) {
+  if (kind === "opus") {
+    audio.pause();
+    audio.hidden = true;
+    audio.removeAttribute("src");
+    audio.load();
+  }
+  if (urls[kind]) URL.revokeObjectURL(urls[kind]);
+  delete urls[kind];
+  links[kind].hidden = true;
+  links[kind].removeAttribute("href");
+}
+function clearAll() { clear("fit"); clear("gpx"); clear("opus"); }
+input.addEventListener("input", () => { clearAll(); status.textContent = "Ready to convert."; });
+function convert(kind, encode, type) {
+  clear(kind);
   try {
     const session = JSON.parse(input.value);
-    const bytes = encodeSession(session);
-    url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
-    link.href = url;
-    link.download = "Crux-" + new Date(session.startedAt).toISOString().replace(/[:.]/g, "-") + ".fit";
-    link.hidden = false;
-    status.textContent = "FIT ready. Save it with the download link below.";
+    const bytes = encode(session);
+    urls[kind] = URL.createObjectURL(new Blob([bytes], { type }));
+    links[kind].href = urls[kind];
+    links[kind].download = kind === "opus" ? "Crux-memo-" + session.startedAt + "-pin-" + session.pin + ".opus" :
+      "Crux-" + new Date(session.startedAt).toISOString().replace(/[:.]/g, "-") + "." + kind;
+    links[kind].hidden = false;
+    status.textContent = kind.toUpperCase() + " ready. Save it with the download link below.";
+    if (kind === "opus") { audio.src = urls.opus; audio.hidden = false; }
   } catch (error) { status.textContent = error.message; }
+}
+document.querySelector("#create-fit").addEventListener("click", () => convert("fit", encodeSession, "application/octet-stream"));
+document.querySelector("#create-gpx").addEventListener("click", () => convert("gpx", encodeGPX, "application/gpx+xml"));
+document.querySelector("#create-opus").addEventListener("click", () => convert("opus", decodeVoiceMemo, "audio/opus"));
+audio.addEventListener("error", () => {
+  if (!audio.hidden && urls.opus) status.textContent = "This browser cannot play this firmware codec. The original .opus file is still downloadable.";
 });
-window.addEventListener("pagehide", clear);`, resolveDir: process.cwd() },
+window.addEventListener("pagehide", clearAll);`, resolveDir: process.cwd() },
   bundle: true, minify: true, write: false, platform: "browser", format: "iife", target: "es2020", legalComments: "inline"
 });
 const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");

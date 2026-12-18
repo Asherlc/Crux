@@ -155,3 +155,50 @@ test('Auto finishes advance mixed targets and complete circuits while keeping tr
   assert.equal(s.phase, 'rest');
   assert.ok(s.attempts.every(a => a.style === 'Attempt' && a.unreviewed));
 });
+
+test('outdoor pitch finish and lead falls can operate independently while legacy auto still works', () => {
+  for (const finish of [false, true]) {
+    const s = createSession('Outdoor', 0, { discipline: 'rock' });
+    s.autoPitchFinish = finish; s.leadFalls = !finish;
+    startAttempt(s, 1);
+    autoSample(s, {}, 1000, 100, () => ({ fallM: 3, finish: true }));
+    assert.equal(s.phase, finish ? 'rest' : 'climb');
+    assert.equal((s.current || s.attempts[0]).falls, finish ? 0 : 1);
+  }
+});
+
+test('any-grade steps accept other scales in discipline, while open steps require one manual entry', () => {
+  const s = createSession('Indoor', 0);
+  s.plan = { rounds: 1, exercises: [
+    { discipline: 'lead', system: 'YDS', grade: '5.9', anyGrade: true, category: 'Warm up', reps: 1, restSeconds: 0 },
+    { discipline: 'boulder', system: 'V', grade: 'V2', open: true, category: 'Cool down', restSeconds: 0 }
+  ] };
+  s.planStartedAt = 0;
+  startAttempt(s, 1000, { discipline: 'boulder', system: 'Font', grade: '6A' }); finishAttempt(s, 2000);
+  assert.equal(planProgress(s, 2000).done, 0);
+  startAttempt(s, 3000, { discipline: 'lead', system: 'French', grade: '6a' }); finishAttempt(s, 4000);
+  assert.equal(planProgress(s, 4000).target.category, 'Cool down');
+  startAttempt(s, 5000, { discipline: 'boulder', system: 'Font', grade: '6A' });
+  s.current.auto = true; finishAttempt(s, 6000);
+  assert.equal(planProgress(s, 6000).done, 1);
+  startAttempt(s, 7000, { discipline: 'boulder', system: 'Font', grade: '6B' }); finishAttempt(s, 8000);
+  assert.equal(planProgress(s, 8000).complete, true);
+  assert.equal(s.attempts[3].style, 'Attempt');
+});
+
+test('open manual steps do not invoke detector; manual confirmation can count an Auto-origin entry', () => {
+  const s = createSession('Boulder', 0);
+  s.auto = true; s.planStartedAt = 0;
+  s.plan = { exercises: [{ discipline: 'boulder', system: 'V', grade: 'V2', open: true, restSeconds: 0 }] };
+  let calls = 0;
+  autoSample(s, {}, 1000, 100, () => { calls++; return { start: true }; });
+  assert.equal(calls, 0);
+  startAttempt(s, 2000, { discipline: 'boulder', system: 'Font', grade: '6B' });
+  s.current.auto = true;
+  autoSample(s, {}, 3000, 100, () => { calls++; return { finish: true }; });
+  assert.equal(calls, 0);
+  assert.equal(s.phase, 'climb');
+  s.current.manualEnd = true;
+  finishAttempt(s, 4000);
+  assert.equal(planProgress(s, 4000).complete, true);
+});

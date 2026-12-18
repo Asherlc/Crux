@@ -133,3 +133,26 @@ test('download errors and Zepp status variants', async () => {
   for (const input of ['ab', 'a'.repeat(61), 'ftp://example.org']) await assert.rejects(downloadAreas(input, fetchBody(beta([]))));
   await assert.rejects(downloadAreas('Gully', async () => { throw new Error('offline'); }), /offline/);
 });
+
+
+test('optional elevation contours project safely and preserve absent schema', () => {
+  assert.equal('contours' in validateArea(area()), false);
+  const input = { ...area(), contours: [{ elevation: 1200, points: [[-120, 38], [-120.1, 38.1]], extra: 'ignored' }] };
+  const result = validateArea(input);
+  assert.deepEqual(result.contours, [{ elevation: 1200, points: [[-120, 38], [-120.1, 38.1]] }]);
+  result.contours[0].points[0][0] = -121;
+  assert.equal(input.contours[0].points[0][0], -120);
+});
+
+test('contour elevations coordinates counts and bytes are bounded', () => {
+  const contour = { elevation: 1000, points: [[-120, 38], [-120.1, 38.1]] };
+  for (const contours of [null, Array(41).fill(contour), [{ ...contour, points: Array(561).fill([-120, 38]) }],
+    [{ ...contour, points: [[-120, 38]] }], [{ ...contour, points: [[-120, 91], [-120, 38]] }],
+    [{ ...contour, points: [[-120, 38, 10], [-120, 38]] }],
+    ...[NaN, Infinity, -501, 9001, null, '100'].map(elevation => [{ ...contour, elevation }])]) {
+    assert.throws(() => validateArea({ ...area(), contours }));
+  }
+  assert.equal(validateArea({ ...area(), contours: [{ ...contour, points: Array(560).fill([-120, 38]) }] }).contours[0].points.length, 560);
+  const huge = { ...area(), contours: [{ ...contour, points: Array(560).fill([-120.12345678901234, 38.12345678901234]) }] };
+  assert.throws(() => validateArea(huge), /22 KB/);
+});
