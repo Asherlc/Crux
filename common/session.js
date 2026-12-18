@@ -1,0 +1,169 @@
+import { gradeIndex } from './grades.js';
+
+export const modes = { Indoor: ['lead', 'top-rope', 'boulder'], Boulder: ['boulder'], Outdoor: ['rock', 'ice', 'mixed', 'alpine', 'aid'] };
+export const styles = ['Onsight', 'Flash', 'Redpoint', 'Repeat', 'Attempt'];
+
+export function createSession(mode, now, options = {}) {
+  if (!modes[mode]) throw new Error('Invalid session mode');
+  return { mode, startedAt: now, finishedAt: null, phase: 'rest', phaseStartedAt: now, pausedAt: null, pausedMs: 0,
+    attempts: [], current: null, discipline: options.discipline || modes[mode][0], system: options.system || null, grade: options.grade || null,
+    durations: { approach: 0, prep: 0, descent: 0 }, hrSum: 0, hrCount: 0, hrMax: null };
+}
+
+function activeElapsed(session, now) {
+  return now - session.startedAt - session.pausedMs;
+}
+function transition(session, phase, now) {
+  const elapsed = now - session.phaseStartedAt;
+  if (elapsed < 0) throw new Error('Time must be monotonic');
+  if (['approach', 'prep', 'descent'].includes(session.phase)) {
+    session.durations[session.phase] += elapsed;
+  }
+  session.phase = phase;
+  session.phaseStartedAt = now;
+}
+function assertPhase(session, ...phases) {
+  if (!phases.includes(session.phase)) {
+    throw new Error(`Invalid transition from ${session.phase}`);
+  }
+}
+
+export function setPhase(session, phase, now) {
+  assertPhase(session, 'rest', 'approach', 'prep', 'descent');
+  if (!['rest', 'approach', 'prep', 'descent'].includes(phase)) throw new Error('Invalid phase');
+  if (phase === 'rest' && session.phase === 'rest') return session;
+  transition(session, phase, now);
+  return session;
+}
+
+export function startAttempt(session, now, options = {}) {
+  assertPhase(session, 'rest');
+  const discipline = options.discipline || session.discipline;
+  if (!modes[session.mode].includes(discipline)) throw new Error('Invalid discipline for session');
+  if (options.style && !styles.includes(options.style)) throw new Error('Invalid style');
+  const nextPitch = Boolean(options.nextPitch && session.attempts.length);
+  const previous = session.attempts[session.attempts.length - 1];
+  const routeIndex = nextPitch ? previous.routeIndex : (previous ? previous.routeIndex + 1 : 1);
+  session.current = { routeIndex, pitchCount: options.pitchCount || 1, discipline, system: options.system || session.system, grade: options.grade || null,
+    style: options.style || 'Attempt', startedAt: now, finishedAt: null, pausedMs: 0,
+    hrSum: 0, hrCount: 0, hrMax: null, ascentM: null, falls: 0, maxFallM: null };
+  session.discipline = discipline;
+  session.system = session.current.system;
+  session.phase = 'climb';
+  session.phaseStartedAt = now;
+  return session.current;
+}
+
+export function pauseSession(session, now) {
+  assertPhase(session, 'rest', 'approach', 'prep', 'descent', 'climb');
+  session.pausedAt = now;
+  session.pausedPhase = session.phase;
+  session.phase = 'paused';
+}
+export function resumeSession(session, now) {
+  assertPhase(session, 'paused');
+  const gap = now - session.pausedAt;
+  if (gap < 0) throw new Error('Time must be monotonic');
+  session.pausedMs += gap;
+  if (session.current) session.current.pausedMs += gap;
+  session.phase = session.pausedPhase;
+  session.phaseStartedAt += gap;
+  session.pausedAt = null;
+  delete session.pausedPhase;
+}
+export function finishAttempt(session, now, options = {}) {
+  assertPhase(session, 'climb');
+  if (options.style && !styles.includes(options.style)) throw new Error('Invalid style');
+  const attempt = session.current;
+  attempt.finishedAt = now;
+  attempt.duration = now - attempt.startedAt - attempt.pausedMs;
+  attempt.style = options.style || attempt.style;
+  attempt.send = attempt.style !== 'Attempt';
+  if (Number.isFinite(options.ascentM)) attempt.ascentM = options.ascentM;
+  if (attempt.ascentM === null && Number.isFinite(attempt.startAltitude) && Number.isFinite(attempt.highestAltitude)) {
+    attempt.ascentM = Math.max(0, attempt.highestAltitude - attempt.startAltitude);
+  }
+  attempt.avgHeartRate = attempt.hrCount ? attempt.hrSum / attempt.hrCount : null;
+  attempt.maxHeartRate = attempt.hrMax;
+  session.attempts.push(attempt);
+  session.current = null;
+  session.phase = 'rest';
+  session.phaseStartedAt = now;
+  return attempt;
+}
+export function finishSession(session, now) {
+  assertPhase(session, 'rest');
+  session.finishedAt = now;
+  session.phase = 'finished';
+  return session;
+}
+
+export function recordSample(session, sample) {
+  if (session.phase === 'paused' || session.phase === 'finished') return false;
+  if (session.current && Number.isFinite(sample.altitude)) {
+    const current = session.current;
+    if (!Number.isFinite(current.startAltitude)) current.startAltitude = sample.altitude;
+    if (!Number.isFinite(current.highestAltitude) || sample.altitude > current.highestAltitude) current.highestAltitude = sample.altitude;
+  }
+  if (session.current && Number.isFinite(sample.fallM) && sample.fallM > 0) {
+    session.current.falls = (session.current.falls || 0) + 1;
+    session.current.maxFallM = Math.max(session.current.maxFallM || 0, sample.fallM);
+  }
+  const hr = sample.heartRate;
+  if (!Number.isFinite(hr) || hr <= 0) return false;
+  session.hrSum += hr;
+  session.hrCount += 1;
+  session.hrMax = session.hrMax === null ? hr : Math.max(session.hrMax, hr);
+  if (session.current) {
+    session.current.hrSum += hr;
+    session.current.hrCount += 1;
+    session.current.hrMax = session.current.hrMax === null ? hr : Math.max(session.current.hrMax, hr);
+  }
+  return true;
+}
+export function updateAttempt(session, index, changes) {
+  const attempt = session.attempts[index];
+  if (!attempt) throw new Error('Attempt not found');
+  if (changes.style !== undefined && !styles.includes(changes.style)) throw new Error('Invalid style');
+  if (changes.ascentM !== undefined && !Number.isFinite(changes.ascentM)) throw new Error('Invalid ascent');
+  Object.assign(attempt, changes);
+  if (changes.style !== undefined) attempt.send = changes.style !== 'Attempt';
+  return attempt;
+}
+export function removeAttempt(session, index) {
+  if (index < 0 || index >= session.attempts.length) throw new Error('Attempt not found');
+  return session.attempts.splice(index, 1)[0];
+}
+export function getTotals(session, now) {
+  if (session.phase === 'paused') now = session.pausedAt;
+  const totalDuration = activeElapsed(session, session.finishedAt === null ? now : session.finishedAt);
+  const completedClimbTime = session.attempts.reduce((sum, attempt) => sum + attempt.duration, 0);
+  const currentClimbTime = session.current ? now - session.current.startedAt - session.current.pausedMs : 0;
+  const climbs = completedClimbTime + currentClimbTime;
+  const totals = { totalDuration, climb: climbs, approach: session.durations.approach, prep: session.durations.prep, descent: session.durations.descent,
+    rest: Math.max(0, totalDuration - climbs - session.durations.approach - session.durations.prep - session.durations.descent), routes: new Set(session.attempts.map(a => a.routeIndex)).size,
+    pitches: session.attempts.reduce((count, attempt) => count + attempt.pitchCount, 0), sends: 0, styles: {}, grades: {}, hardest: {}, ascentM: 0, falls: 0, maxFallM: null,
+    heartRateAvg: session.hrCount ? session.hrSum / session.hrCount : null, heartRateMax: session.hrMax };
+  const phase = session.phase === 'paused' ? session.pausedPhase : session.phase;
+  if (['approach', 'prep', 'descent'].includes(phase)) {
+    const elapsed = now - session.phaseStartedAt;
+    totals[phase] += elapsed;
+    totals.rest = Math.max(0, totals.rest - elapsed);
+  }
+  for (const attempt of session.attempts) {
+    if (attempt.send) totals.sends += 1;
+    totals.styles[attempt.style] = (totals.styles[attempt.style] || 0) + 1;
+    if (attempt.send && attempt.grade && attempt.system) {
+      const key = `${attempt.system}:${attempt.grade}`;
+      totals.grades[key] = (totals.grades[key] || 0) + 1;
+      const previous = totals.hardest[attempt.system];
+      if (!previous || gradeIndex(attempt.system, attempt.grade) > gradeIndex(attempt.system, previous)) totals.hardest[attempt.system] = attempt.grade;
+    }
+    totals.ascentM += attempt.ascentM || 0;
+    totals.falls += attempt.falls || 0;
+    if (Number.isFinite(attempt.maxFallM)) totals.maxFallM = Math.max(totals.maxFallM || 0, attempt.maxFallM);
+  }
+  return totals;
+}
+export function serializeSession(session) { return JSON.stringify(session); }
+export function restoreSession(json) { return JSON.parse(json); }

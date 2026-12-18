@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { validPlan, planProgress, autoSample } from '../common/watch.js';
+import { detect } from '../common/detection.js';
+import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession, getTotals } from '../common/session.js';
+
+const plan = { discipline: 'boulder', system: 'V', grade: 'V2', reps: 2, restSeconds: 10 };
+
+test('workout validation matches mode and progress survives recovery, pause and edits', () => {
+  assert.equal(validPlan(plan, 'Boulder'), true);
+  assert.equal(validPlan(plan, 'Outdoor'), false);
+  assert.equal(validPlan({ ...plan, discipline: 'lead' }, 'Boulder'), false);
+  assert.equal(validPlan({ ...plan, grade: '5.9' }, 'Indoor'), false);
+  assert.equal(validPlan({ ...plan, reps: 0 }, 'Boulder'), false);
+  assert.equal(validPlan({ ...plan, reps: 99, restSeconds: 900 }, 'Boulder'), true);
+  assert.equal(validPlan({ ...plan, reps: 100 }, 'Boulder'), false);
+  assert.equal(validPlan({ ...plan, restSeconds: 901 }, 'Boulder'), false);
+  const s = createSession('Boulder', 0, plan);
+  s.plan = plan;
+  s.planStartedAt = 0;
+  startAttempt(s, 1000, plan);
+  finishAttempt(s, 2000);
+  pauseSession(s, 5000);
+  assert.equal(planProgress(s, 50000).remaining, 7000);
+  resumeSession(s, 6000);
+  const recovered = JSON.parse(JSON.stringify(s));
+  assert.equal(planProgress(recovered, 13000).remaining, 0);
+  assert.equal(planProgress(recovered, 13000).done, 1);
+  startAttempt(recovered, 14000, plan);
+  finishAttempt(recovered, 15000);
+  assert.equal(planProgress(recovered, 16000).complete, true);
+  assert.equal(recovered.phase, 'rest');
+  recovered.attempts.pop();
+  assert.equal(planProgress(recovered, 16000).complete, false);
+});
+
+test('automatic boulder climb accounts for baseline and begins rest without replacing existing edits', () => {
+  const s = createSession('Boulder', 0, plan);
+  s.auto = true;
+  const state = {};
+  [[0, 100], [1000, 100], [2000, 102], [3000, 103], [4000, 104]].forEach(([at, altitude]) => autoSample(s, state, at, altitude, detect));
+  assert.equal(s.phase, 'climb');
+  assert.equal(s.current.startAltitude, 100);
+  autoSample(s, state, 5000, 100, detect);
+  autoSample(s, state, 6000, 100, detect);
+  assert.equal(s.phase, 'rest');
+  const edited = s.attempts[0];
+  assert.equal(edited.unreviewed, true);
+  assert.equal(edited.style, 'Attempt');
+  edited.grade = 'V3';
+  [[7000, 100], [8000, 102], [9000, 103], [10000, 104]].forEach(([at, altitude]) => autoSample(s, state, at, altitude, detect));
+  assert.equal(s.attempts[0], edited);
+  assert.equal(s.attempts[0].grade, 'V3');
+  const totals = getTotals(s, 10000);
+  assert.equal(totals.climb + totals.rest, totals.totalDuration);
+});
+
+test('auto skips disabled, paused and invalid samples; Outdoor never starts or ends linked pitches', () => {
+  const s = createSession('Outdoor', 0, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+  let calls = 0;
+  const emitStart = () => { calls++; return { start: true, base: 100, startedAt: 1000 }; };
+  autoSample(s, {}, 2000, 105, emitStart);
+  assert.equal(calls, 0);
+  s.auto = true;
+  autoSample(s, {}, 2000, NaN, emitStart);
+  assert.equal(calls, 0);
+  autoSample(s, {}, 2000, 105, emitStart);
+  assert.equal(s.phase, 'rest');
+  startAttempt(s, 3000);
+  s.current.linkedPitch = true;
+  autoSample(s, {}, 4000, 100, () => ({ finish: true }));
+  assert.equal(s.phase, 'climb');
+  pauseSession(s, 5000);
+  autoSample(s, {}, 6000, 100, emitStart);
+  assert.equal(calls, 1);
+  resumeSession(s, 7000);
+  s.current.linkedPitch = false;
+  autoSample(s, {}, 8000, 100, () => ({ finish: true }));
+  assert.equal(s.phase, 'rest');
+  assert.equal(s.attempts[0].singlePitch, true);
+});

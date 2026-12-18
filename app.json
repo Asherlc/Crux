@@ -1,0 +1,37 @@
+{
+  "configVersion": "v3",
+  "app": {
+    "appId": 1142837,
+    "appName": "Crux",
+    "appType": "app",
+    "version": { "code": 1, "name": "0.1.0" },
+    "icon": "icon.png",
+    "vender": "Crux",
+    "description": "Climb, recover, repeat."
+  },
+  "permissions": ["data:user.hd.heart_rate", "device:os.barometer", "device:os.local_storage", "device:os.geolocation"],
+  "runtime": { "apiVersion": { "compatible": "3.0.0", "target": "3.0.0", "minVersion": "3.0.0" } },
+  "targets": {
+    "round480": {
+      "module": {
+        "page": { "pages": ["page/index"] },
+        "setting": { "path": "setting/index" },
+        "app-side": { "path": "app-side/index" }
+      },
+      "platforms": [
+        { "name": "T-Rex 3", "deviceSource": 8716544 },
+        { "name": "T-Rex 3", "deviceSource": 8716545 },
+        { "name": "T-Rex 3", "deviceSource": 8716547 },
+        { "name": "Balance 2", "deviceSource": 9568512 },
+        { "name": "Balance 2", "deviceSource": 9568513 },
+        { "name": "Balance 2", "deviceSource": 9568515 },
+        { "name": "T-Rex 3 Pro", "deviceSource": 10551552 },
+        { "name": "T-Rex 3 Pro", "deviceSource": 10551553 },
+        { "name": "T-Rex 3 Pro", "deviceSource": 10551555 }
+      ],
+      "designWidth": 480
+    }
+  },
+  "i18n": { "en-US": { "appName": "Crux" } },
+  "defaultLanguage": "en-US"
+}

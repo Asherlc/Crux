@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel } from '../common/watch-gps.js';
+import { createSession, startAttempt, finishAttempt } from '../common/session.js';
+
+const point = { lat: 37.7, lon: -122.4 };
+const route = { name: 'Granite', point, pitches: [
+  { discipline: 'rock', system: 'YDS', grade: '5.9' },
+  { discipline: 'rock', system: 'YDS', grade: '5.10a' }
+] };
+
+test('live fixes expire, reject malformed points, and store only the first trailhead', () => {
+  assert.equal(freshFix(point, 1000, 16000), true);
+  assert.equal(freshFix(point, 1000, 16001), false);
+  assert.equal(freshFix(point, 1000, 999), false);
+  assert.equal(freshFix({ lat: 0, lon: 0 }, 1000, 1000), false);
+  const s = createSession('Outdoor', 0);
+  assert.equal(rememberFix(s, { lat: NaN, lon: 10 }), false);
+  assert.equal(s.gps, undefined);
+  rememberFix(s, point);
+  rememberFix(s, { lat: 37.8, lon: -122.4 });
+  assert.deepEqual(s.gps.start, point);
+  assert.equal(rememberFix(createSession('Indoor', 0), point), false);
+  const boulder = createSession('Boulder', 0);
+  assert.equal(rememberFix(boulder, point), true);
+  assert.equal(addPin(boulder, point), true);
+  assert.deepEqual(boulder.gps.start, point);
+});
+
+test('pins copy real coordinates and stop at twelve', () => {
+  const s = createSession('Outdoor', 0);
+  for (let i = 0; i < 12; i++) assert.equal(addPin(s, point), true);
+  assert.equal(addPin(s, point), false);
+  assert.equal(s.gps.pins.length, 12);
+  assert.notEqual(s.gps.pins[0], point);
+});
+
+test('route prefills validate pitches and follow linked pitch counts after recovery', () => {
+  assert.equal(usableRoute(route), true);
+  assert.equal(usableRoute({ ...route, pitches: [{ discipline: 'rock', system: 'V', grade: 'V2' }] }), false);
+  assert.equal(usableRoute({ ...route, pitches: [] }), false);
+  const s = createSession('Outdoor', 0);
+  s.selectedRoute = { route, routeIndex: null };
+  assert.deepEqual(nextRoutePitch(s), route.pitches[0]);
+  const a = startAttempt(s, 1000, route.pitches[0]);
+  s.selectedRoute.routeIndex = a.routeIndex;
+  finishAttempt(s, 2000);
+  assert.deepEqual(nextRoutePitch(JSON.parse(JSON.stringify(s))), route.pitches[1]);
+  startAttempt(s, 3000, { ...route.pitches[1], nextPitch: true });
+  finishAttempt(s, 4000);
+  assert.equal(nextRoutePitch(s), null);
+  assert.equal(countLabel(1, 'climb'), '1 climb');
+  assert.equal(countLabel(1, 'send'), '1 send');
+  assert.equal(countLabel(2, 'pitch', 'pitches'), '2 pitches');
+});
