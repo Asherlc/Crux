@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validateArea } from '../common/areas.js';
-import { navigation, returnPath, drawNavigation, formatDistance } from '../common/navigation.js';
+import { validFix } from '../common/outdoor.js';
+import { navigation, returnPath, returnLimited, drawNavigation, formatDistance } from '../common/navigation.js';
 
 const source = readFileSync(new URL('../common/map-view.js', import.meta.url), 'utf8');
 const route = i => ({ name: `Route ${i}`, point: {lat:40,lon:10 + i/1000}, pitches:[{discipline:'rock',system:'YDS',grade:'5.9'}] });
@@ -10,14 +11,18 @@ const area = {name:'Offline crag',source:'Test pack',routes:Array.from({length:3
 function harness(saved = null, sharedStorage = null) {
   const records = new Map(saved ? [['climb-area', JSON.stringify(saved)]] : []);
   const storage = sharedStorage || { getItem:k => records.get(k), setItem(k,v) { records.set(k,v); }, removeItem:k => records.delete(k) };
-  const calls = { navigation: 0 };
-  const views = new Function('ui','storage','validateArea','navigation','returnPath','drawNavigation','formatDistance',
+  const calls = { navigation: 0, readings: [], resets: 0, interrupts: 0, disposed: 0, pans: [], navArgs: [], draws: [] };
+  const views = new Function('ui','storage','validateArea','validFix','navigation','returnPath','returnLimited','drawNavigation','bindMapPan','formatDistance',
     source.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
-      {widget:{CANVAS:'canvas'}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,(...args) => { calls.navigation++; return navigation(...args); },returnPath,drawNavigation,formatDistance);
+      {widget:{CANVAS:'canvas'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance);
   const p = Object.assign({}, views, {
-    alive:true, session:{startedAt:1,mode:'Outdoor',phase:'rest',trace:[[0,null,10,40,10],[1,null,20,40,10.001],[2,null,30,40,10.002]]},
+    alive:true, gpsEnabled:true, setup:{mode:'Outdoor',gpsEnabled:true}, session:{startedAt:1,mode:'Outdoor',phase:'rest',trace:[[0,null,10,40,10],[1,null,20,40,10.001],[2,null,30,40,10.002]]},
     dynamic:{}, widgets:[], buttons:[], texts:[], fix:null, renders:0, chosen:[],
     liveFix() { return this.fix; },
+    courseReading(model,now) { calls.readings.push({model,now}); },
+    resetCourseReading() {calls.resets++;},
+    interruptCourseReading() {calls.interrupts++;},
+    openSavedCourses() {this.savedOpened=true;},
     chooseRoute(...args) { this.chosen.push(args); },
     show(v) { this.view=v; this.render(); },
     render() { this.renders++; this.buttons=[]; this.texts=[]; this.widgets=[]; this.dynamic={};
@@ -25,7 +30,7 @@ function harness(saved = null, sharedStorage = null) {
       if(this.view === 'map') this.mapView();
       if(this.view === 'areaRoutes') this.areaRoutesView();
     },
-    text(value,y,size,color,key) { this.texts.push(value); if(key) this.dynamic[key]={value, updates:0,setProperty(prop,v) {if(prop==='visible') this.visible=v; else {this.value=v;this.updates++;}}}; },
+    text(value,y,size,color,key) { this.texts.push(value); if(key) this.dynamic[key]={value, y, size, updates:0,setProperty(prop,v) {if(prop==='visible') this.visible=v; else {this.value=v;this.updates++;}}}; },
     button(label,y,action,primary,x,w) { this.buttons.push({label,y,action,x,w}); },
     add(type,props) { const c={props,clears:0,lines:[],clear(p) { assert.deepEqual(p,{x:0,y:0,w:328,h:206});this.clears++;this.lines=[]; },setPaint(p) {this.paint=p;},drawLine(l) {this.lines.push({...l,...this.paint});}}; this.widgets.push(c);return c; },
     request:async () => ({area})
@@ -229,11 +234,11 @@ test('shared storage preserves area and session data across interleaved writes a
 
 test('approach controls are centered while return retains its three-button row', () => {
   const h = harness(area), {p} = h;p.openMaps();h.click('Approach');
-  const approach = p.buttons.filter(b => b.y === 350);
+  const approach = p.buttons.filter(b => b.y === 345);
   assert.deepEqual(approach.map(b => b.label), ['Prev','Next']);
   assert.equal((approach[0].x + approach[1].x + approach[1].w) / 2,240);
   h.click('Back');h.click('Return');
-  assert.deepEqual(p.buttons.filter(b => b.y === 350).map(b => [b.label,b.x,b.w]),
+  assert.deepEqual(p.buttons.filter(b => b.y === 345).map(b => [b.label,b.x,b.w]),
     [['Prev',85,95],['Next',190,95],['Restart',295,100]]);
 });
 
@@ -255,36 +260,11 @@ test('heading indication expires when movement is stale even with an unchanged f
   assert.match(p.dynamic.mapCue.value,/North-up \(no course\)/);
 });
 
-test('deviation alert pulses once, repeats per minute, and stops on pause, missing fix and exit', t => {
-  let now=30001;t.mock.method(Date,'now',() => now);
-  const h=harness(area),{p}=h;let pulses=0,stops=0;
-  p.vibrator={start(options) {assert.equal(options,undefined);pulses++;},stop() {stops++;}};p.openMaps();h.click('Settings');h.click('Deviate alert: Off');h.click('Back');
-  p.fix={lat:40.0005,lon:10.001};h.click('Approach');assert.equal(pulses,1);
-  p.updateMap();assert.equal(pulses,1);now+=59999;p.updateMap();assert.equal(pulses,1);
-  now++;p.updateMap();assert.equal(pulses,2);
-  p.session.phase='paused';p.updateMap();assert.equal(p.mapAlertActive,false);assert.equal(pulses,2);
-  now+=60000;p.updateMap();assert.equal(pulses,2);
-  p.session.phase='rest';p.updateMap();assert.equal(pulses,3);
-  p.fix=null;p.updateMap();assert.equal(p.mapAlertActive,false);now+=60000;p.updateMap();assert.equal(pulses,3);
-  p.fix={lat:40,lon:10.001};p.updateMap();assert.equal(pulses,3);
-  p.fix={lat:40.0005,lon:10.001};p.updateMap();assert.equal(pulses,4);
-  h.click('Back');assert.equal(p.mapAlertActive,false);now+=60000;p.updateMap();assert.equal(pulses,4);
-  assert.ok(stops>=4);
-});
-
-test('default alert stays off and track/profile empty screens have no vibration side effects', t => {
-  t.mock.method(Date,'now',() => 30001);
-  const h=harness(area),{p}=h;let pulses=0;p.vibrator={start() {pulses++;},stop() {}};
-  p.openMaps();p.fix={lat:40.001,lon:10};h.click('Approach');assert.equal(pulses,0);
-  h.click('Back');h.click('Settings');h.click('Deviate alert: Off');h.click('Back');h.click('Track');assert.equal(pulses,0);
-  h.click('Back');p.session.trace=[];p.mapArea=null;h.click('Return');assert.equal(pulses,0);
-});
-
 test('map topo legend and profile totals and progress remain visible', () => {
   const h=harness(area),{p}=h;p.openMaps();
   p.mapArea.contours=[{elevation:100,points:[[9.99,40],[10.01,40]]},{elevation:120,points:[[9.99,40.0001],[10.01,40.0001]]}];
   p.fix={lat:40,lon:10};h.click('Approach');
-  assert.equal(p.dynamic.mapTopo.value,'Topo 100–120 m');
+  assert.match(p.dynamic.mapTopo.value,/^Topo 100–120 m · [\d.]+ m$/);
   assert.ok(p.dynamic.mapCanvas.lines.some(l => l.color===0x927553));
   h.click('Profile');assert.match(p.dynamic.mapSummary.value,/m · ↑10 ↓0 m/);assert.match(p.dynamic.mapCue.value,/%/);
   assert.equal(p.dynamic.mapTopo.value,'');
@@ -346,8 +326,200 @@ test('empty overlay hides as real GPS track arrives', () => {
 test('far map guidance and profile show compact distances, metres for ascent, and no progress percent', () => {
   const saved={...area,approach:[[10,40,100],[10.02,40,1600]]};
   const h=harness(saved),{p}=h;p.openMaps();p.fix={lat:37,lon:-122};h.click('Approach');
-  assert.match(p.dynamic.mapSummary.value,/^\d+ km/);assert.match(p.dynamic.mapCue.value,/\d+ km left/);
+  assert.match(p.dynamic.mapSummary.value,/^Off course · \d+ km/);assert.match(p.dynamic.mapCue.value,/\d+ km left/);
   assert.doesNotMatch(p.dynamic.mapSummary.value,/\d{7} m/);
   h.click('Profile');assert.match(p.dynamic.mapSummary.value,/^1\.7 km · ↑1500 ↓0 m$/);
   assert.doesNotMatch(p.dynamic.mapCue.value,/%/);assert.equal(p.dynamic.mapEmpty,undefined);
+});
+
+
+const namedArea = () => ({...area, approach:[[10,40,0],[10.001,40,20],[10.002,40,10],[10.003,40,40]],
+  waypoints:[{index:0,name:'Trailhead',alert:false},{index:1,name:'Water stop',alert:true},{index:3,name:'Summit finish',alert:true}]});
+
+test('prestart maps use no session, show valid choices, prepare follow flag and return to setup controls', async () => {
+  const h=harness(namedArea()),{p}=h;p.session=null;p.setup.gpsEnabled=false;p.openMaps();
+  assert.equal(p.view,'maps');assert.equal(p.session,null);assert.ok(p.texts.some(t=>t.includes('GPS off')));
+  assert.equal(p.buttons.some(b=>['Track','Return','Routes','End course'].includes(b.label)),false);
+  h.click('Follow at start: Off');assert.equal(p.setup.followCourse,true);assert.equal(p.gpsEnabled,true);assert.equal(p.setup.gpsEnabled,false);
+  h.click('Approach');assert.equal(p.view,'map');assert.equal(p.session,null);assert.equal(p.mapFollowing,null);
+  assert.equal(p.dynamic.mapStatus.value,'Course preview · no live GPS');assert.equal(p.buttons.some(b=>b.label==='Next'),false);
+  p.backMaps();assert.equal(p.view,'maps');p.backMaps();assert.equal(p.view,'setupControls');
+  p.openMaps();p.session={startedAt:500,mode:'Boulder',phase:'rest',trace:[]};
+  p.startPreparedCourse();assert.equal(p.mapFollowing,'approach');assert.equal(p.session.returnPath,undefined);assert.equal(p.session.followCourse,undefined);
+  assert.equal(p.setup.followCourse,true);
+});
+
+test('prestart downloads validate and preserve existing copy on failure and late session start', async () => {
+  const h=harness(namedArea()),{p,records}=h;p.session=null;p.openMaps();p.setup.followCourse=true;
+  p.request=async()=>({area:{...namedArea(),name:'New pack'}});await p.loadArea();
+  assert.equal(p.mapArea.name,'New pack');assert.equal(p.setup.followCourse,false);assert.equal(p.loadingArea,false);
+  let resolve;p.request=()=>new Promise(r=>{resolve=r;});const pending=p.loadArea();
+  p.session={startedAt:100,mode:'Outdoor',phase:'rest',trace:[]};resolve({area:{...namedArea(),name:'Late'}});await pending;
+  assert.equal(p.mapArea.name,'New pack');assert.equal(JSON.parse(records.get('climb-area')).name,'New pack');assert.equal(p.loadingArea,false);
+});
+
+test('sections page all names, cumulative distance, gain and alerts in travel order and open profile', () => {
+  const saved=namedArea();saved.approach=Array.from({length:7},(_,i)=>[10+i*.001,40,i*10]);
+  saved.waypoints=saved.approach.map((_,index)=>({index,name:`Section ${index+1}`,alert:index===2}));
+  const h=harness(saved),{p}=h;p.session=null;p.openMaps();h.click('Sections');
+  assert.equal(p.view,'maps');assert.ok(p.texts.includes('Section 1'));assert.ok(p.texts.some(t=>t.includes('0 m · ↑0 m')));
+  assert.ok(p.texts.some(t=>t.endsWith('· alert')));h.click('More');assert.ok(p.texts.includes('Section 4'));
+  h.click('More');assert.ok(p.texts.includes('Section 7'));p.backMaps();h.click('Settings');h.click('Approach: Forward');h.click('Back');h.click('Sections');
+  assert.ok(p.texts.includes('Section 7'));assert.ok(p.texts.includes('SECTIONS · REVERSE'));h.click('Profile');
+  assert.equal(p.view,'map');assert.equal(p.mapProfile,true);assert.equal(p.session,null);
+});
+
+test('active course follows off-screen on changed GPS only and calls the page reader every active tick', t => {
+  let now=30001;t.mock.method(Date,'now',()=>now);
+  const h=harness(namedArea()),{p,calls}=h;p.openMaps();p.fix={lat:40,lon:10.0015};h.click('Approach');
+  assert.equal(p.mapFollowing,'approach');assert.ok(p.mapCursors.approach>=2);p.backMaps();p.show('data');
+  p.session.trace.toJSON=()=>{throw Error('No trace serialization');};
+  Object.defineProperty(p.mapArea,'lines',{get(){throw Error('No context overlays off-screen');}});
+  p.tickCourse(now);const count=calls.navigation;const args=calls.navArgs.at(-1);
+  assert.equal(args[0].trace,undefined);assert.equal(args[1].lines,undefined);assert.equal(args[1].routes,undefined);assert.equal(args[5].follow,true);
+  for(let i=0;i<10;i++){now+=1000;p.tickCourse(now);}
+  assert.equal(calls.navigation,count);assert.equal(calls.readings.length,11);assert.ok(calls.readings.every(r=>r.model));
+  assert.equal(p.mapNextWaypoint.name,'Summit finish');p.fix={lat:40,lon:10.002};p.tickCourse(++now);assert.equal(calls.navigation,count+1);
+  assert.equal(p.mapFollowing,'approach');assert.equal(p.session.returnPath,undefined);
+});
+
+test('invalid GPS clears course data, rejoins with a fresh fix, and pause/focus loss interrupt without sensor side effects', () => {
+  const h=harness(namedArea()),{p,calls}=h;p.openMaps();p.fix={lat:40,lon:10.0015};h.click('Approach');p.show('live');p.tickCourse(1000);
+  for(const fix of [null,{lat:NaN,lon:10},{lat:0,lon:0}]){p.fix=fix;p.tickCourse(2000);assert.equal(calls.readings.at(-1).model,null);assert.equal(p.mapNextWaypoint,null);}
+  p.fix={lat:40,lon:10.002};p.tickCourse(3000);assert.equal(calls.navArgs.at(-1)[5].join,true);assert.ok(calls.readings.at(-1).model);
+  const readings=calls.readings.length;p.session.phase='paused';p.tickCourse(4000);p.tickCourse(5000);
+  assert.equal(calls.interrupts,1);assert.equal(calls.readings.length,readings);assert.equal(p.mapNextWaypoint,null);assert.equal(p.mapFollowing,'approach');
+  p.session.phase='rest';p.focusLost=true;p.tickCourse(6000);assert.equal(calls.interrupts,1);
+  p.focusLost=false;p.tickCourse(7000);assert.equal(calls.readings.length,readings+1);
+  p.gpsEnabled=false;p.tickCourse(8000);assert.equal(calls.readings.at(-1).model,null);assert.equal(p.gpsEnabled,false);
+  p.endCourse();const done=calls.readings.length;p.tickCourse(9000);assert.equal(calls.readings.length,done);assert.equal(p.mapFollowing,null);assert.equal(p.mapNextWaypoint,null);
+});
+
+test('manual cursor stays selected until a newer sensor fix, even with identical coordinates', () => {
+  const h=harness(namedArea()),{p,calls}=h;p.openMaps();p.fixAt=100;p.fix={lat:40,lon:10};h.click('Approach');
+  h.click('Prev');const cursor=p.mapCursors.approach;assert.equal(cursor,0);assert.match(p.dynamic.mapStatus.value,/next GPS/);
+  p.tickCourse(200);assert.equal(p.mapCursors.approach,cursor);assert.equal(calls.readings.at(-1).model,null);assert.equal(p.mapNextWaypoint,null);
+  p.fixAt=200;p.tickCourse(201);assert.equal(p.mapCursors.approach,1);assert.ok(calls.readings.at(-1).model);assert.equal(p.mapManualFix,null);
+});
+
+test('missing GPS while a map is visible does not recalculate unchanged geometry every tick', () => {
+  const h=harness(namedArea()),{p,calls}=h;p.openMaps();h.click('Approach');const count=calls.navigation;
+  for(let i=0;i<10;i++)p.tickCourse(1000+i*1000);
+  assert.equal(calls.navigation,count);assert.equal(calls.readings.length,10);assert.ok(calls.readings.every(r=>r.model===null));
+  p.session.phase='paused';p.tickCourse(20000);const pausedCount=calls.navigation;
+  p.tickCourse(21000);p.tickCourse(22000);assert.equal(calls.navigation,pausedCount);
+});
+
+test('End course and reversed direction reset page-owned guidance without direct vibration calls', () => {
+  const h=harness(namedArea()),{p,calls}=h;p.vibrator={start(){throw Error('Owned by page');},stop(){throw Error('Owned by page');}};
+  p.openMaps();h.click('Approach');assert.equal(p.mapFollowing,'approach');p.backMaps();assert.ok(p.buttons.some(b=>b.label==='End course'));
+  const resets=calls.resets;h.click('Settings');h.click('Approach: Forward');assert.ok(calls.resets>resets);assert.equal(p.mapCursors.approach,0);
+  h.click('Deviate alert: Off');assert.equal(p.mapDeviateAlert,true);h.click('Back');h.click('End course');assert.equal(p.mapFollowing,null);
+  assert.equal(p.buttons.some(b=>b.label==='End course'),false);assert.equal(p.stopMapAlert,undefined);assert.equal(p.updateMapAlert,undefined);
+});
+
+test('useMapArea is atomic on failure, resets prepared choice and course only after a durable commit, and Saved is reachable', () => {
+  const h=harness(namedArea()),{p,storage,calls}=h;p.openMaps();p.fix={lat:40,lon:10};h.click('Approach');p.setup.followCourse=true;
+  const previous=p.mapArea,reading=p.mapNextWaypoint,mode=p.mapFollowing,resets=calls.resets,renders=p.renders;
+  const set=storage.setItem;storage.setItem=()=>{throw Error('Full');};assert.throws(()=>p.useMapArea(validateArea({...namedArea(),name:'Saved replacement'})),/Full/);
+  assert.equal(p.mapArea,previous);assert.equal(p.mapFollowing,mode);assert.equal(p.mapNextWaypoint,reading);assert.equal(calls.resets,resets);assert.equal(p.renders,renders);assert.equal(p.setup.followCourse,true);
+  storage.setItem=set;p.useMapArea(validateArea({...namedArea(),name:'Saved replacement'}));assert.equal(p.mapArea.name,'Saved replacement');assert.equal(p.mapFollowing,null);assert.equal(p.setup.followCourse,false);assert.equal(p.renders,renders);assert.equal(p.mapCursors.approach,0);
+  p.backMaps();h.click('Settings');h.click('Saved');assert.equal(p.savedOpened,true);
+});
+
+test('zoom cycles, reset restores overview, scale and saved pins are supplied, and stale pan callbacks are inert', () => {
+  const h=harness(area),{p,calls}=h;p.session.gps={pins:[{lat:40,lon:10.001},{lat:0,lon:0},{lat:NaN,lon:10}]};
+  p.openMaps();h.click('Track');assert.deepEqual(calls.draws.at(-1)[1].savedPins,[[10.001,40]]);assert.equal(calls.draws.at(-1)[3].zoom,1);
+  const initial=calls.pans.at(-1);initial(30,10);assert.equal(p.mapViewport.panX,0);const count=calls.navigation;
+  h.click('Zoom');assert.equal(p.mapViewport.zoom,2);initial(10,-10);assert.equal(p.mapViewport.panX,10);assert.equal(p.mapViewport.panY,-10);
+  assert.equal(calls.navigation,count);assert.ok(p.dynamic.mapTopo.value.endsWith('m'));
+  for(let i=0;i<5;i++)h.click('Zoom');assert.deepEqual(p.mapViewport,{zoom:1,panX:0,panY:0});
+  h.click('Profile');const before={...p.mapViewport};initial(100,100);assert.deepEqual(p.mapViewport,before);
+  const current=calls.pans.at(-1);p.backMaps();current(100,100);assert.deepEqual(p.mapViewport,before);assert.ok(calls.disposed>=2);
+});
+
+test('new session and area changes clear active following without retaining old session objects', () => {
+  const h=harness(namedArea()),{p,calls}=h;p.openMaps();h.click('Return');const old=p.session;
+  p.session={startedAt:200,mode:'Outdoor',phase:'rest',trace:[]};p.tickCourse(300);assert.equal(p.mapFollowing,null);assert.equal(p.mapReturnPath,null);assert.equal(p.mapNextWaypoint,null);
+  assert.equal(p.mapSession,undefined);assert.equal(p.mapSessionId,200);assert.ok(!Object.values(p).includes(old));assert.ok(calls.resets>0);
+  p.openMaps();h.click('Approach');p.setup.followCourse=true;p.backMaps();h.click('Settings');h.click('Clear area');
+  assert.equal(p.mapFollowing,null);assert.equal(p.setup.followCourse,false);assert.equal(p.mapNextWaypoint,null);
+});
+
+
+test('map and profile display next named waypoint distance and gain, suppress it when off course or GPS is missing', () => {
+  const h=harness(namedArea()),{p}=h;p.openMaps();p.fix={lat:40,lon:10.0015};h.click('Approach');
+  assert.match(p.dynamic.mapSummary.value,/Summit finish · \d+ m/);assert.match(p.dynamic.mapCue.value,/↑30 m/);
+  h.click('Profile');assert.match(p.dynamic.mapCue.value,/Summit fi… · \d+ m · ↑30 m/);
+  h.click('Map');p.fix={lat:40.0003,lon:10.0015};p.tickCourse(30000);
+  assert.equal(p.mapNextWaypoint,null);assert.match(p.dynamic.mapSummary.value,/Off course/);
+  p.fix=null;p.tickCourse(31000);assert.equal(p.mapNextWaypoint,null);assert.doesNotMatch(p.dynamic.mapSummary.value,/Summit finish/);
+});
+
+test('limited return snapshot is disclosed and remains frozen until a deliberate restart', () => {
+  const h=harness(area),{p,calls}=h;p.session.trace=[[0,null,0,40,10],[5,null,10,40,10.0001],[10,null,null,null,null],[15,null,20,40,10.0002],[20,null,30,40,10.0003]];
+  p.openMaps();h.click('Return');assert.equal(p.mapReturnLimited,true);assert.ok(p.texts.includes('RETURN · LIMITED'));assert.equal(p.mapReturnPath.length,2);
+  const frozen=JSON.stringify(p.mapReturnPath);p.backMaps();p.session.trace=[[0,null,0,40,10],[5,null,10,40,10.0001],[10,null,20,40,10.0002]];
+  h.click('Return');assert.equal(JSON.stringify(p.mapReturnPath),frozen);assert.equal(p.mapReturnLimited,true);
+  assert.equal(calls.navArgs.at(-1)[0].returnLimited,true);
+  p.show('data');p.fix={lat:40,lon:10.0003};p.tickCourse(20000);
+  assert.equal(calls.navArgs.at(-1)[0].returnLimited,true);assert.equal(calls.navArgs.at(-1)[0].trace,undefined);
+  p.openMap('return');h.click('Restart');assert.equal(p.mapReturnLimited,false);assert.ok(p.texts.includes('RETURN'));assert.equal(p.mapReturnPath.length,3);assert.equal(p.session.returnPath,undefined);
+});
+
+test('temporary page course notices appear without forcing navigation and disappear by their deadline', () => {
+  const h=harness(namedArea()),{p,calls}=h;p.openMaps();p.fix={lat:40,lon:10};h.click('Approach');
+  const count=calls.navigation;p.courseNotice='Reached Water stop';p.courseNoticeUntil=2000;p.updateMap(1000);
+  assert.equal(p.dynamic.mapStatus.value,'Reached Water stop');p.updateMap(2000);assert.notEqual(p.dynamic.mapStatus.value,'Reached Water stop');
+  assert.equal(calls.navigation,count);p.fix=null;p.courseNoticeUntil=4000;p.updateMap(3000);assert.equal(p.dynamic.mapStatus.value,'Waiting for GPS');
+});
+
+
+test('map controls fit the round-screen clamp with a two-pixel row gap and profile hides Zoom', () => {
+  const h=harness(namedArea()),{p}=h;p.openMaps();h.click('Approach');
+  const footer=p.buttons.filter(b=>b.y===399);
+  assert.deepEqual(footer.map(b=>[b.label,b.x,b.w]),[['Profile',129,78],['Zoom',210,71],['Back',284,66]]);
+  assert.equal(399-(345+52),2);
+  const roundClamp=b=>{
+    const vertical=Math.max(Math.abs(b.y-240),Math.abs(b.y+52-240));
+    const half=Math.sqrt(Math.max(0,240*240-vertical*vertical))-3;
+    const x=Math.max(b.x,Math.ceil(240-half));return {...b,x,w:Math.min(b.w,Math.floor(240+half)-x)};
+  };
+  const clamped=footer.map(roundClamp);assert.ok(clamped[1].w>=71);
+  assert.ok(clamped[0].x+clamped[0].w<clamped[1].x);assert.ok(clamped[1].x+clamped[1].w<clamped[2].x);
+  h.click('Profile');assert.equal(p.buttons.some(b=>b.label==='Zoom'),false);
+  const profile=p.buttons.filter(b=>b.y===399);assert.deepEqual(profile.map(b=>b.label),['Map','Back']);
+  assert.equal((profile[0].x+profile[1].x+profile[1].w)/2,240);
+});
+
+test('setup previews and track use higher wide controls while setup summary counts only named stops', () => {
+  const saved={...area,approach:Array.from({length:16},(_,i)=>[10+i*.0006,40,i*2]),
+    waypoints:[0,5,10,15].map((index,i)=>({index,name:`Stop ${i+1}`,alert:false}))};
+  const h=harness(saved),{p}=h;p.session=null;p.openMaps();h.click('Approach');
+  assert.match(p.dynamic.mapSummary.value,/^[\d.]+ (?:m|km) · 4 stops$/);assert.doesNotMatch(p.dynamic.mapSummary.value,/16 waypoints/);
+  assert.deepEqual(p.buttons.filter(b=>b.y===370).map(b=>[b.label,b.w]),[['Profile',90],['Zoom',90],['Back',90]]);
+  h.click('Profile');assert.equal(p.buttons.some(b=>b.label==='Zoom'),false);assert.match(p.dynamic.mapSummary.value,/↑30 ↓0 m/);
+  h.click('Map');p.backMaps();p.session={startedAt:2,mode:'Outdoor',phase:'rest',trace:[]};p.openMaps();h.click('Track');
+  assert.deepEqual(p.buttons.filter(b=>b.y===370).map(b=>[b.label,b.w]),[['Profile',90],['Zoom',90],['Back',90]]);
+});
+
+
+test('Follow preparation uses current GPS settings and never retains the setup GPS-off hint after enabling and starting', () => {
+  const h=harness(namedArea()),{p}=h;p.session=null;p.setup.gpsEnabled=false;p.openMaps();
+  h.click('Follow at start: Off');assert.equal(p.setup.followCourse,true);
+  assert.ok(p.texts.some(text=>text.includes('GPS off')));assert.ok(!p.areaNotice || !p.areaNotice.includes('GPS off'));
+  p.backMaps();p.setup.gpsEnabled=true;p.gpsEnabled=true;
+  p.session={startedAt:200,mode:'Outdoor',phase:'rest',trace:[]};p.startPreparedCourse();
+  p.fix={lat:40,lon:10};p.show('gps');p.openMaps();
+  assert.equal(p.mapFollowing,'approach');assert.equal(p.texts.some(text=>text.includes('GPS off')),false);
+  h.click('Approach');assert.equal(p.dynamic.mapSummary.y,295);assert.equal(p.dynamic.mapCue.y,321);
+  assert.doesNotMatch(p.dynamic.mapStatus.value,/GPS off/);
+});
+
+test('Follow preparation preserves real area loading and failure messages', () => {
+  const h=harness(namedArea()),{p}=h;p.session=null;p.setup.gpsEnabled=false;p.openMaps();
+  for(const notice of ['Loading from phone','Load failed · saved area kept']){
+    p.areaNotice=notice;const label=`Follow at start: ${p.setup.followCourse?'On':'Off'}`;
+    h.click(label);assert.equal(p.areaNotice,notice);
+  }
 });

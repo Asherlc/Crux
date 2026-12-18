@@ -5,54 +5,66 @@ import { validFix, rangeTo } from './outdoor.js';
 
 const KEY = 'climb-sectors';
 const LIMIT = 24;
-function path(slot) {
-  if (!Number.isInteger(slot) || slot < 0 || slot > LIMIT) throw new Error('Invalid sector slot');
-  return `crux-sector-${slot}.json`;
+const COURSE_LIMIT = 12;
+function path(slot, course = false) {
+  const limit = course ? COURSE_LIMIT : LIMIT;
+  if (!Number.isInteger(slot) || slot < 0 || slot > limit) throw new Error('Invalid saved slot');
+  return `crux-${course ? 'course' : 'sector'}-${slot}.json`;
 }
-function manifest(strict = false) {
+function manifest(strict = false, course = false) {
+  const limit = course ? COURSE_LIMIT : LIMIT;
   try {
-    const raw = storage.getItem(KEY);
+    const raw = storage.getItem(course ? 'climb-courses' : KEY);
     if (!raw) return [];
     if (typeof raw !== 'string' || raw.length > 20000) throw new Error('Invalid sector index');
     const values = JSON.parse(raw);
-    if (!Array.isArray(values) || values.length > LIMIT) throw new Error('Invalid sector index');
+    if (!Array.isArray(values) || values.length > limit) throw new Error('Invalid sector index');
     const result = [];
     for (const item of values) {
       if (!item || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 120 ||
-          !Number.isInteger(item.count) || item.count < 1 || item.count > 30 ||
-          !Number.isInteger(item.slot) || item.slot < 0 || item.slot > LIMIT ||
-          !validFix(item.center) || !Number.isFinite(item.radius) || item.radius < 0 || item.radius > 20015116 ||
+          !Number.isInteger(item.count) || item.count < (course ? 2 : 1) || item.count > (course ? 160 : 30) ||
+          !Number.isInteger(item.slot) || item.slot < 0 || item.slot > limit ||
+          (!course && (!validFix(item.center) || !Number.isFinite(item.radius) || item.radius < 0 || item.radius > 20015116)) ||
           result.some(other => other.name === item.name || other.slot === item.slot)) throw new Error('Invalid sector index');
-      result.push({ name: item.name, count: item.count, slot: item.slot,
-        center: { lat: item.center.lat, lon: item.center.lon }, radius: item.radius });
+      const entry = { name: item.name, count: item.count, slot: item.slot };
+      if (!course) {
+        entry.center = { lat: item.center.lat, lon: item.center.lon };
+        entry.radius = item.radius;
+      }
+      result.push(entry);
     }
     return result;
   } catch (_) {
-    if (strict) throw new Error('Sector index unavailable; clear to recover');
+    if (strict) throw new Error(course ? 'Course index unavailable; clear to recover' : 'Sector index unavailable; clear to recover');
     return [];
   }
 }
-function canonical(value) {
+function canonical(value, course = false) {
   const area = validateArea(value);
+  if (course) {
+    if (area.approach.length < 2) throw new Error('Course needs at least two approach points');
+    return area;
+  }
   if (!area.routes.length) throw new Error('Sector needs routes');
   return { name: area.name, source: area.source, routes: area.routes, approach: [], lines: [] };
 }
-function read(item) {
+function read(item, course = false) {
   try {
-    const raw = readFileSync({ path: path(item.slot), options: { encoding: 'utf8' } });
+    const raw = readFileSync({ path: path(item.slot, course), options: { encoding: 'utf8' } });
     if (typeof raw !== 'string' || raw.length > 22 * 1024) return null;
-    const area = canonical(raw);
-    return area.name === item.name && area.routes.length === item.count ? area : null;
+    const area = canonical(raw, course);
+    return area.name === item.name && (course ? area.approach.length : area.routes.length) === item.count ? area : null;
   } catch (_) { return null; }
 }
-function commit(items) {
+function commit(items, course = false) {
+  const key = course ? 'climb-courses' : KEY;
   const raw = JSON.stringify(items);
-  storage.setItem(KEY, raw);
-  if (storage.getItem(KEY) !== raw) throw new Error('Sector index write failed');
+  storage.setItem(key, raw);
+  if (storage.getItem(key) !== raw) throw new Error(course ? 'Course index write failed' : 'Sector index write failed');
 }
-function remove(slot) {
-  const result = rmSync({ path: path(slot) });
-  if (result !== 0 && result !== undefined) throw new Error('Sector file deletion failed');
+function remove(slot, course = false) {
+  const result = rmSync({ path: path(slot, course) });
+  if (result !== 0 && result !== undefined) throw new Error(course ? 'Course file deletion failed' : 'Sector file deletion failed');
 }
 
 export function listSectors() {
@@ -62,56 +74,73 @@ export function readSector(name) {
   const item = manifest().find(entry => entry.name === name);
   return item ? read(item) : null;
 }
-export function saveSector(value) {
-  const area = canonical(value);
-  const items = manifest(true);
+function save(value, course = false) {
+  const area = canonical(value, course);
+  const items = manifest(true, course);
   const old = items.find(item => item.name === area.name);
-  if (!old && items.length >= LIMIT) throw new Error('24 sectors saved; delete one first');
+  if (!old && items.length >= (course ? COURSE_LIMIT : LIMIT)) throw new Error(course ? '12 courses saved; delete one first' : '24 sectors saved; delete one first');
   let slot = 0;
   while (items.some(item => item.slot === slot)) slot++;
-  const center = area.routes[0].point;
-  const radius = area.routes.reduce((maximum, route) => Math.max(maximum, rangeTo(center, route.point).metres), 0);
-  if (!Number.isFinite(radius)) throw new Error('Invalid sector extent');
+  const next = { name: area.name, count: course ? area.approach.length : area.routes.length, slot };
+  if (!course) {
+    next.center = area.routes[0].point;
+    next.radius = area.routes.reduce((maximum, route) => Math.max(maximum, rangeTo(next.center, route.point).metres), 0);
+    if (!Number.isFinite(next.radius)) throw new Error('Invalid sector extent');
+  }
   const raw = JSON.stringify(area);
   try {
-    writeFileSync({ path: path(slot), data: raw, options: { encoding: 'utf8' } });
-    if (readFileSync({ path: path(slot), options: { encoding: 'utf8' } }) !== raw) throw new Error('Sector file write incomplete');
+    writeFileSync({ path: path(slot, course), data: raw, options: { encoding: 'utf8' } });
+    if (readFileSync({ path: path(slot, course), options: { encoding: 'utf8' } }) !== raw) throw new Error(course ? 'Course file write incomplete' : 'Sector file write incomplete');
   } catch (error) {
-    try { remove(slot); } catch (_) {}
+    try { remove(slot, course); } catch (_) {}
     throw error;
   }
-  const next = { name: area.name, count: area.routes.length, slot, center, radius };
   // Keep both files if manifest storage fails: a write may have succeeded before
   // reporting an error. No indexed file is removed until commit is verified.
-  commit(old ? items.map(item => item === old ? next : item) : items.concat([next]));
-  if (old) remove(old.slot);
+  commit(old ? items.map(item => item === old ? next : item) : items.concat([next]), course);
+  if (old) remove(old.slot, course);
 }
-export function deleteSector(name) {
-  const items = manifest(true);
+function deleteSaved(name, course = false) {
+  const items = manifest(true, course);
   const item = items.find(entry => entry.name === name);
   if (!item) return;
-  commit(items.filter(entry => entry !== item));
-  removeIfPresent(item.slot);
+  commit(items.filter(entry => entry !== item), course);
+  removeIfPresent(item.slot, course);
 }
-function removeIfPresent(slot) {
-  try { remove(slot); }
+function removeIfPresent(slot, course = false) {
+  try { remove(slot, course); }
   catch (error) {
     // Firmware may signal absent files with undefined or a read exception.
     // Do not read packs on the normal successful removal path.
     let exists = false;
-    try { exists = readFileSync({ path: path(slot), options: { encoding: 'utf8' } }) !== undefined; } catch (_) {}
+    try { exists = readFileSync({ path: path(slot, course), options: { encoding: 'utf8' } }) !== undefined; } catch (_) {}
     if (exists) throw error;
   }
 }
-export function clearSectors() {
+function clear(course = false) {
   // Fixed slots recover orphaned writes and a broken or missing manifest.
-  commit([]);
+  commit([], course);
   let failure = false;
-  for (let slot = 0; slot <= LIMIT; slot++) {
-    try { removeIfPresent(slot); } catch (_) { failure = true; }
+  for (let slot = 0; slot <= (course ? COURSE_LIMIT : LIMIT); slot++) {
+    try { removeIfPresent(slot, course); } catch (_) { failure = true; }
   }
-  if (failure) throw new Error('Some sector files could not be cleared');
+  if (failure) throw new Error(course ? 'Some course files could not be cleared' : 'Some sector files could not be cleared');
 }
+
+export function saveSector(value) { return save(value); }
+export function deleteSector(name) { return deleteSaved(name); }
+export function clearSectors() { return clear(); }
+
+export function listCourses() {
+  return manifest(false, true).map(item => ({ name: item.name, count: item.count }));
+}
+export function readCourse(name) {
+  const item = manifest(false, true).find(entry => entry.name === name);
+  return item ? read(item, true) : null;
+}
+export function saveCourse(value) { return save(value, true); }
+export function deleteCourse(name) { return deleteSaved(name, true); }
+export function clearCourses() { return clear(true); }
 
 function nearbyEntries(point) {
   if (!validFix(point)) return [];

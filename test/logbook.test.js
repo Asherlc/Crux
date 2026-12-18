@@ -13,6 +13,7 @@ import * as hangboard from '../common/hangboard.js';
 import * as liveMap from '../common/live-map.js';
 import * as outdoor from '../common/outdoor.js';
 import { toByteArray, fromByteArray } from 'base64-js';
+import * as courseHelpers from '../setting/courses.js';
 
 function storage() {
   const values = new Map();
@@ -35,7 +36,8 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
   const liveTrackView = load('../setting/track.js', { ...native, ...outdoor }, 'liveTrackView');
   const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
   const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...liveMap, ...outdoor, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, trackView, attemptView, liveView, journalView, savedPinsView, ...extensions,
+  const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers }, 'courseView');
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, trackView, attemptView, liveView, journalView, savedPinsView, courseView, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -1057,4 +1059,86 @@ test('Saved pins ignores other modes and invalid GPS while retaining original pi
   assert.equal(JSON.parse(store.getItem('crux.view')).selected, 1000);
   assert.ok(texts(ui).includes('Pin 3 · Unnamed · Pin'));
   assert.ok(ui.render().some(node => node.props.label === 'Save pin details'));
+});
+
+function recordedCourseSession(mode = 'Outdoor', startedAt = 1000) {
+  const climb = session.createSession(mode, startedAt);
+  session.finishSession(climb, startedAt + 100000);
+  const times = [0, 5, 10, 15, 20, 25, 35, 40, 50, 55, 65, 70, 80, 85];
+  climb.trace = times.map(time => [time, null, time < 30 ? 100 + time : null, 37 + time / 100000, -122]);
+  climb.tracePhases = times.map(time => time <= 10 ? 'approach' : time <= 15 ? 'climb' : time <= 25 ? 'descent' : 'rest');
+  return climb;
+}
+
+test('Save as course pages real continuous sections and mixed/approach/descent choices without changing session or map', () => {
+  for (const mode of ['Outdoor', 'Boulder']) {
+    const store = storage(); const climb = recordedCourseSession(mode); companion.saveClimb(store, climb);
+    const selected = areas.validateArea({ name: 'Existing map', source: 'Local', approach: [[-122, 37], [-122, 37.001]] });
+    areaSettings.selectArea(store, selected); const map = store.getItem(areaSettings.areaKey);
+    store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
+    const history = store.getItem(companion.historyKey); const sections = courseHelpers.courseSegments(climb);
+    assert.ok(sections.length > 5); assert.ok(sections.some(value => value.phase === 'mixed'));
+    assert.ok(sections.some(value => value.phase === 'approach')); assert.ok(sections.some(value => value.phase === 'descent'));
+    ui.click('Save as course');
+    assert.equal(ui.render().filter(node => node.type === 'Button' && node.props.label.startsWith('Choose section')).length, 5);
+    assert.ok(texts(ui).some(value => typeof value === 'string' && value.includes('Section 1 · mixed · 0m 0s–0m 25s elapsed')));
+    ui.input('Course name', 'Recorded trail'); ui.click('Next sections'); ui.click('Choose section 6');
+    assert.equal(store.getItem(areaSettings.coursesKey), undefined);
+    ui.click('Save recorded course');
+    assert.deepEqual(areaSettings.readCourses(store), [courseHelpers.courseFromSegment(sections[5], 'Recorded trail')]);
+    assert.equal(store.getItem(companion.historyKey), history); assert.equal(store.getItem(areaSettings.areaKey), map);
+    assert.ok(!store.getItem('crux.view').includes('Recorded trail')); assert.ok(!store.getItem('crux.view').includes('37.000'));
+    ui.click('Save recorded course');
+    const original = store.getItem(areaSettings.coursesKey);
+    assert.ok(ui.render().some(node => node.props.label === 'Confirm course replacement'));
+    ui.click('Confirm course replacement'); assert.equal(store.getItem(areaSettings.coursesKey), original);
+  }
+});
+
+test('recorded-course stale save and replacement reject resynced GPS and cross-session callbacks; missing GPS is explicit', () => {
+  const store = storage(); const climb = recordedCourseSession(); companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
+  ui.click('Save as course'); ui.input('Course name', 'Trail'); ui.click('Choose section 1');
+  const stale = callback(ui, 'Save recorded course'); climb.trace[0][3] += 0.00001; companion.saveClimb(store, climb); stale();
+  assert.equal(store.getItem(areaSettings.coursesKey), undefined);
+  assert.ok(texts(ui).includes('Recorded section changed. Choose it again.'));
+  ui.click('✓ Choose section 1'); ui.click('Save recorded course'); const saved = store.getItem(areaSettings.coursesKey);
+  ui.click('Save recorded course'); const replace = callback(ui, 'Confirm course replacement');
+  climb.trace[0][3] += 0.00001; companion.saveClimb(store, climb); replace(); assert.equal(store.getItem(areaSettings.coursesKey), saved);
+  ui.click('Cancel course action'); ui.click('✓ Choose section 1'); const crossSession = callback(ui, 'Save recorded course');
+  const other = journalSession(200000); companion.saveClimb(store, other);
+  store.setItem('crux.view', JSON.stringify({ selected: 200000 })); ui.render(); crossSession();
+  assert.equal(store.getItem(areaSettings.coursesKey), saved);
+  ui.click('Save as course'); assert.ok(texts(ui).includes('No continuous GPS section with two recorded positions is available.'));
+});
+
+test('logbook waypoint visits show absolute visit time and active duration without fabricating missing records', () => {
+  const store = storage(); const climb = journalSession();
+  climb.waypointVisits = Array.from({ length: 7 }, (_, index) => ({ course: 'Trail', name: 'Point ' + index, at: 1000 + index * 100, durationMs: index * 1000 }));
+  climb.waypointVisits.push({ course: 'Trail', name: 'Unknown duration', at: 1100 });
+  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
+  assert.ok(texts(ui).includes('Waypoint visits'));
+  assert.equal(texts(ui).filter(value => typeof value === 'string' && value.startsWith('Trail ·')).length, 5);
+  assert.ok(texts(ui).some(value => typeof value === 'string' && value.includes('Point 0') && value.endsWith('0m 0s active time')));
+  assert.ok(!texts(ui).some(value => typeof value === 'string' && value.includes('Unknown duration')));
+});
+
+test('Indoor and Hangboard details reset course state outside native child arrays', () => {
+  for (const mode of ['Indoor', 'Hangboard']) {
+    const store = storage();
+    const climb = mode === 'Hangboard' ? hangSession() : journalSession();
+    climb.mode = mode; companion.saveClimb(store, climb);
+    store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+    const resets = [];
+    const ui = page(store, () => null, null, { courseView: (storage, options) => { resets.push({ storage, options }); return null; } });
+    const nodes = ui.render();
+    assert.equal(resets.length, 1);
+    assert.equal(resets[0].storage, store); assert.equal(resets[0].options, null);
+    for (const node of nodes.filter(node => node.type === 'View' || node.type === 'Section')) {
+      assert.ok(node.children.every(child => child !== null && child !== undefined), `${mode} native child arrays must omit null values`);
+    }
+    assert.ok(!nodes.some(node => node.props.label === 'Save as course'));
+    const labels = nodes.filter(node => node.type === 'Text').flatMap(node => node.children);
+    assert.ok(labels.includes(mode === 'Hangboard' ? 'Timed holds' : 'Grades · all attempts'));
+  }
 });

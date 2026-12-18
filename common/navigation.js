@@ -8,7 +8,56 @@ const valid = p => Array.isArray(p) && validFix(point(p));
 const elevation = n => Number.isFinite(n) ? n : null;
 const clean = path => (Array.isArray(path) ? path : []).filter(valid).map(p => [p[0], p[1], elevation(p[2])]);
 const distance = (a, b) => rangeTo(point(a), point(b)).metres;
-const tracePath = session => clean((session.trace || []).map(p => [p[4], p[3], p[2]]));
+export function locatedPauses(session) {
+  if (!session || typeof session !== 'object') return false;
+  if (!(session.pausedMs > 0)) return true;
+  if (!Number.isFinite(session.pausedMs)) return false;
+  if (!Number.isFinite(session.startedAt) || !Array.isArray(session.pauses) || !session.pauses.length) return false;
+  let total = 0, previousEnd = session.startedAt;
+  for (const pause of session.pauses) {
+    if (!Array.isArray(pause) || pause.length !== 2 || !Number.isFinite(pause[0]) || !Number.isFinite(pause[1])
+        || pause[0] < previousEnd || pause[1] <= pause[0]
+        || (Number.isFinite(session.finishedAt) && pause[1] > session.finishedAt)
+        || (Number.isFinite(session.pausedAt) && pause[1] > session.pausedAt)) return false;
+    total += pause[1] - pause[0];
+    previousEnd = pause[1];
+  }
+  return total === session.pausedMs;
+}
+
+function recordedTrack(session = {}) {
+  const rows = Array.isArray(session.trace) ? session.trace : [];
+  const interval = Number.isFinite(session.traceInterval) && session.traceInterval > 0 ? session.traceInterval
+    : Number.isFinite(session.startedAt) ? 5 : 10;
+  const pauseLocationsKnown = locatedPauses(session);
+  const path = [], gaps = [];
+  let previous = null, pendingGap = false, gapBeforeFirst = false;
+  rows.forEach(row => {
+    const geo = row && Array.isArray(row) ? { lat: row[3], lon: row[4] } : null;
+    if (!geo || !Number.isFinite(row[0]) || row[0] < 0 || !validFix(geo)) {
+      if (path.length) pendingGap = true;
+      else gapBeforeFirst = true;
+      return;
+    }
+    const current = { at: row[0], point: [row[4], row[3], elevation(row[2])] };
+    if (previous) {
+      const elapsed = current.at - previous.at;
+      if (!pauseLocationsKnown && session.pausedMs > 0) pendingGap = true;
+      const pauses = Array.isArray(session.pauses) ? session.pauses : [];
+      const startAt = Number.isFinite(session.startedAt) ? session.startedAt + previous.at * 1000 : null;
+      const endAt = Number.isFinite(session.startedAt) ? session.startedAt + current.at * 1000 : null;
+      const crossesPause = pauses.some(pause => Array.isArray(pause) && Number.isFinite(pause[0]) && Number.isFinite(pause[1])
+        && (startAt === null || (startAt < pause[1] && endAt > pause[0])));
+      if (elapsed <= 0 || elapsed > interval * 1.5 || crossesPause
+          || distance(previous.point, current.point) > Math.max(100, elapsed * 15)) pendingGap = true;
+    }
+    if (pendingGap && path.length) gaps.push(path.length);
+    path.push(current.point);
+    previous = current;
+    pendingGap = false;
+  });
+  return { path, gaps, gapBeforeFirst, trailingGap: pendingGap };
+}
 
 export function formatDistance(metres) {
   if (!Number.isFinite(metres) || metres < 0) return '—';
@@ -17,13 +66,28 @@ export function formatDistance(metres) {
 
 // Capture once on entering return mode; the caller persists this snapshot.
 export function returnPath(session = {}) {
-  const forward = [];
+  if (session.pausedMs > 0 && !locatedPauses(session)) return [];
+  const recorded = recordedTrack(session);
+  if (recorded.trailingGap) return [];
+  const lastGap = recorded.gaps.length ? recorded.gaps[recorded.gaps.length - 1] : 0;
+  const forward = recorded.path.slice(lastGap);
   const start = session.gps && session.gps.start;
-  if (validFix(start)) forward.push([start.lon, start.lat, elevation(start.altitude)]);
-  tracePath(session).forEach(p => {
-    if (!forward.length || distance(forward[forward.length - 1], p) >= 5) forward.push(p);
-  });
-  return forward.reverse();
+  if (!recorded.gaps.length && !recorded.gapBeforeFirst && validFix(start)) {
+    const trailhead = [start.lon, start.lat, elevation(start.altitude)];
+    if (!forward.length) forward.unshift(trailhead);
+    else if (distance(trailhead, forward[0]) < 5) forward[0] = trailhead;
+    else forward.unshift(trailhead);
+  }
+  const filtered = [];
+  forward.forEach(p => { if (!filtered.length || distance(filtered[filtered.length - 1], p) >= 5) filtered.push(p); });
+  return filtered.reverse();
+}
+
+export function returnLimited(session = {}) {
+  if (typeof session.returnLimited === 'boolean') return session.returnLimited;
+  if (session.pausedMs > 0 && !locatedPauses(session)) return true;
+  const track = recordedTrack(session);
+  return track.gaps.length > 0 || track.gapBeforeFirst || track.trailingGap;
 }
 
 function local(p, origin) {
@@ -31,16 +95,35 @@ function local(p, origin) {
     (p[1] - origin[1]) * 111195];
 }
 
-function nearest(path, fix) {
+function nearestSegment(path, fix, gaps = null, cumulative = [0], preferredIndex = null, follow = false) {
   if (!path.length || !fix) return null;
   const origin = [fix.lon, fix.lat];
-  if (path.length === 1) return distance(origin, path[0]);
-  let best = Infinity;
+  if (path.length === 1) {
+    const metres = distance(origin, path[0]);
+    return { metres, index: 0, fraction: 0, along: 0, startMetres: metres, endMetres: metres };
+  }
+  const active = preferredIndex === null ? null : Math.max(0, Math.min(path.length - 2, preferredIndex > 0 ? preferredIndex - 1 : 0));
+  const from = follow ? Math.max(0, active - 1) : 0;
+  const to = follow ? Math.min(path.length - 2, active + 8) : path.length - 2;
+  let best = null, current = null, adjacent = null;
   for (let i = 1; i < path.length; i++) {
+    const index = i - 1;
+    if (index < from || index > to || (gaps && gaps.has(i))) continue;
+    if (follow && cumulative[index] - cumulative[active] > 200) continue;
     const a = local(path[i - 1], origin), b = local(path[i], origin);
     const dx = b[0] - a[0], dy = b[1] - a[1];
-    const t = Math.max(0, Math.min(1, -(a[0] * dx + a[1] * dy) / (dx * dx + dy * dy || 1)));
-    best = Math.min(best, Math.hypot(a[0] + t * dx, a[1] + t * dy));
+    const rawT = -(a[0] * dx + a[1] * dy) / (dx * dx + dy * dy || 1);
+    const t = Math.max(0, Math.min(1, rawT));
+    const metres = Math.hypot(a[0] + t * dx, a[1] + t * dy);
+    const candidate = { metres, index, fraction: t, along: cumulative[index] + (cumulative[i] - cumulative[index]) * t,
+      startMetres: Math.hypot(a[0], a[1]), endMetres: Math.hypot(b[0], b[1]), inside: rawT >= 0 && rawT <= 1 };
+    if (index === active) current = candidate;
+    if (index === active + 1) adjacent = candidate;
+    if (!best || metres < best.metres - 0.01 || (Math.abs(metres - best.metres) <= 0.01 && index < best.index)) best = candidate;
+  }
+  if (follow && current && current.inside && current.metres <= 12) {
+    const leaving = current.fraction >= 1 && adjacent && adjacent.metres < current.metres && adjacent.metres <= 12;
+    if (!leaving) return current;
   }
   return best;
 }
@@ -72,47 +155,95 @@ function trackHeading(session, fix, elapsedSeconds) {
 export function navigation(session = {}, area = {}, fix = null, mode = 'track', cursor = 0, options = {}) {
   session = session || {};
   area = area || {};
-  const trail = tracePath(session);
+  const recorded = recordedTrack(session);
+  const trail = recorded.path;
   const path = mode === 'approach' ? clean(area.approach)
     : mode === 'return' ? clean(session.returnPath) : trail;
-  if (mode === 'approach' && options.reverseApproach) path.reverse();
+  const reversed = mode === 'approach' && options.reverseApproach === true;
+  if (reversed) path.reverse();
   // Fix freshness is confirmed by the caller; never substitute a historical fix.
   fix = validFix(fix) ? { lat: fix.lat, lon: fix.lon } : null;
   cursor = Math.max(0, Math.min(path.length - 1, Math.floor(Number(cursor) || 0)));
   if (!Number.isFinite(cursor)) cursor = 0;
-  if (fix && mode !== 'track') {
-    while (cursor < path.length - 1 && rangeTo(fix, point(path[cursor])).metres <= 12) cursor++;
+  const trailGaps = recorded.gaps;
+  const pathGaps = mode === 'track' ? trailGaps : [];
+  const gapSet = new Set(pathGaps);
+  const cumulative = [0];
+  let totalDistance = 0, totalAscent = 0, ascentKnown = !path.length || path[0][2] !== null;
+  const cumulativeAscent = [ascentKnown ? 0 : null];
+  for (let i = 1; i < path.length; i++) {
+    if (gapSet.has(i)) ascentKnown = false;
+    else {
+      totalDistance += distance(path[i - 1], path[i]);
+      if (path[i - 1][2] === null || path[i][2] === null) ascentKnown = false;
+      if (ascentKnown) totalAscent += Math.max(0, path[i][2] - path[i - 1][2]);
+    }
+    cumulative.push(totalDistance);
+    cumulativeAscent.push(ascentKnown ? totalAscent : null);
+  }
+  let routeProjection = nearestSegment(path, fix, gapSet, cumulative,
+    options.join === true || options.follow !== true ? null : cursor, options.follow === true && options.join !== true);
+  if (mode !== 'track' && routeProjection && routeProjection.metres <= 20) {
+    const step = routeProjection.fraction >= 0.999 ? 2 : 1;
+    const projectedCursor = Math.min(path.length - 1, routeProjection.index + step);
+    if (options.join === true) cursor = projectedCursor;
+    else if (options.follow === true) cursor = Math.max(cursor, projectedCursor);
+  }
+  if (fix && mode !== 'track' && options.join !== true && options.follow !== true && cursor < path.length - 1
+      && rangeTo(fix, point(path[cursor])).metres <= 12) {
+    cursor++;
   }
   const target = mode === 'track' ? null : path[cursor] || null;
   const range = fix && target ? rangeTo(fix, point(target)) : null;
   let remaining = range ? range.metres : null;
-  if (remaining !== null) for (let i = cursor + 1; i < path.length; i++) remaining += distance(path[i - 1], path[i]);
-  const offTrackMetres = nearest(path, fix);
+  if (remaining !== null) remaining += Math.max(0, cumulative[cumulative.length - 1] - cumulative[cursor]);
+  const offTrackMetres = routeProjection ? routeProjection.metres : null;
   const arrived = mode !== 'track' && !!range && cursor === path.length - 1 && range.metres <= 12;
-  const cumulative = [0];
-  for (let i = 1; i < path.length; i++) cumulative.push(cumulative[i - 1] + distance(path[i - 1], path[i]));
   const heights = path.map(p => p[2]).filter(n => n !== null);
   const min = heights.length ? heights.reduce((a, b) => Math.min(a, b)) : null;
   const max = heights.length ? heights.reduce((a, b) => Math.max(a, b)) : null;
-  const profileGaps = [];
-  if (mode === 'track') {
-    let index = 0, gap = false;
-    (session.trace || []).forEach(p => {
-      if (!validFix({ lat: p[3], lon: p[4] })) { gap = true; return; }
-      if (gap && index) profileGaps.push(index);
-      index++;
-      gap = false;
-    });
-  }
+  const profileGaps = pathGaps.slice();
   let ascent = 0, descent = 0;
   for (let i = 1; i < path.length; i++) {
-    if (profileGaps.includes(i) || path[i - 1][2] === null || path[i][2] === null) continue;
+    if (gapSet.has(i) || path[i - 1][2] === null || path[i][2] === null) continue;
     const rise = path[i][2] - path[i - 1][2];
     ascent += Math.max(0, rise);
     descent += Math.max(0, -rise);
   }
+  const sourceWaypoints = mode === 'approach' && Array.isArray(area.waypoints) ? area.waypoints : [];
+  const waypoints = sourceWaypoints.map(waypoint => {
+    const index = reversed ? path.length - 1 - waypoint.index : waypoint.index;
+    return { index, name: waypoint.name, alert: waypoint.alert,
+      metres: cumulative[index], ascent: cumulativeAscent[index] };
+  }).sort((a, b) => a.index - b.index);
+  let atWaypoint = null, nextWaypoint = null;
+  const onPath = !!fix && routeProjection && routeProjection.metres <= 20;
+  if (mode === 'approach' && onPath) {
+    atWaypoint = waypoints.find(waypoint => ((waypoint.index === routeProjection.index && routeProjection.startMetres <= 12)
+      || (waypoint.index === routeProjection.index + 1 && routeProjection.endMetres <= 12))
+      && Math.abs(routeProjection.along - cumulative[waypoint.index]) <= 12) || null;
+    nextWaypoint = atWaypoint || waypoints.find(waypoint => cumulative[waypoint.index] >= routeProjection.along - 0.01) || null;
+    if (nextWaypoint) {
+      const metres = atWaypoint ? 0 : Math.max(0, cumulative[nextWaypoint.index] - routeProjection.along);
+      let gain = null;
+      if (atWaypoint && path[nextWaypoint.index][2] !== null) gain = 0;
+      else if (routeProjection.index < path.length - 1 && nextWaypoint.index > routeProjection.index) {
+        const first = path[routeProjection.index][2], second = path[routeProjection.index + 1][2];
+        if (first !== null && second !== null) {
+          let height = first + (second - first) * routeProjection.fraction;
+          gain = 0;
+          for (let i = routeProjection.index + 1; i <= nextWaypoint.index; i++) {
+            if (path[i][2] === null) { gain = null; break; }
+            gain += Math.max(0, path[i][2] - height);
+            height = path[i][2];
+          }
+        }
+      } else if (nextWaypoint.index === 0 && path[0][2] !== null) gain = 0;
+      nextWaypoint = { index: nextWaypoint.index, name: nextWaypoint.name, alert: nextWaypoint.alert, metres, ascent: gain };
+    }
+  }
   const profileSummary = heights.length ? `Elevation ${Math.round(min)}–${Math.round(max)} m` : 'No elevation data available';
-  const totalDistance = cumulative[cumulative.length - 1] || 0;
+  totalDistance = cumulative[cumulative.length - 1] || 0;
   const outsideMap = offTrackMetres !== null && offTrackMetres > 250;
   const climbProgress = mode === 'track' || outsideMap ? null : !fix || !path.length ? null
     : arrived ? 1 : totalDistance ? Math.max(0, Math.min(1, (totalDistance - remaining) / totalDistance)) : 0;
@@ -131,19 +262,24 @@ export function navigation(session = {}, area = {}, fix = null, mode = 'track', 
   const hasContext = (area.routes || []).some(r => validFix(r.point)) || (area.lines || []).some(l => clean(l).length) || contourHeights.length > 0;
   const status = !path.length ? (mode === 'track' ? (hasContext ? 'Area overview' : 'No recorded track') : mode === 'return' ? 'No return track' : 'No approach path')
     : mode === 'track' ? 'Recorded track' : !fix ? 'Waiting for GPS' : arrived ? 'Arrived'
-      : outsideMap ? 'Outside map' : offTrackMetres > 30 ? `Off track · ${formatDistance(offTrackMetres)} away` : `Waypoint ${cursor + 1} of ${path.length}`;
+      : outsideMap ? 'Outside map' : offTrackMetres > 20 ? `Off track · ${formatDistance(offTrackMetres)} away` : `Waypoint ${cursor + 1} of ${path.length}`;
   const summary = mode === 'track' ? `${formatDistance(totalDistance)} · ${locationCount} locations`
     : !path.length ? 'No path available' : !fix ? `${path.length} waypoints` : `${formatDistance(range.metres)} · ${Math.round(range.bearing) % 360}° true`;
   return { path, cursor, status, summary, mode, fix, target, trail,
     lines: (area.lines || []).map(clean), pins: (area.routes || []).filter(r => validFix(r.point)).map(r => [r.point.lon, r.point.lat]),
     totalDistance, locationCount, outsideMap, ascent, descent, climbProgress, heading, orientationLabel, contours, contourSummary,
     distance: range ? range.metres : null, bearing: range ? range.bearing : null,
-    remaining, offTrackMetres, offTrack: mode !== 'track' && offTrackMetres !== null && offTrackMetres > 30, arrived,
-    cumulative, profileGaps, profileSummary, minElevation: min, maxElevation: max };
+    remaining, offTrackMetres, offTrack: mode !== 'track' && offTrackMetres !== null && offTrackMetres > 20, arrived,
+    cumulative, profileGaps, trailGaps, profileSummary, minElevation: min, maxElevation: max,
+    sections: waypoints, nextWaypoint, atWaypoint,
+    returnLimited: returnLimited(session) };
 }
 
-export function drawNavigation(canvas, model, profile = false) {
+export function drawNavigation(canvas, model, profile = false, viewport = {}) {
+  const sectionColor = 0x89b8ff;
+  const savedPinColor = 0xd5a7ff;
   const line = (a, b, color, width = 2) => {
+    if (![...a, ...b].every(Number.isFinite)) return;
     const dx = b[0] - a[0], dy = b[1] - a[1];
     let from = 0, to = 1;
     const edges = [[-dx, a[0] - 2], [dx, 325 - a[0]], [-dy, a[1] - 2], [dy, 203 - a[1]]];
@@ -160,48 +296,130 @@ export function drawNavigation(canvas, model, profile = false) {
     canvas.setPaint({ color, line_width: width });
     canvas.drawLine({ x1: Math.round(a[0]), y1: Math.round(a[1]), x2: Math.round(b[0]), y2: Math.round(b[1]) });
   };
+  const sections = (Array.isArray(model.sections) ? model.sections : []).slice(0, 24)
+    .filter(section => section && typeof section.name === 'string' && section.name.trim() &&
+      Number.isInteger(section.index) && valid(model.path[section.index]));
+  const trailGaps = new Set(model.trailGaps || []);
   if (profile) {
-    if (model.minElevation === null) return;
+    if (model.minElevation === null) return null;
     const total = model.cumulative[model.cumulative.length - 1] || 1;
     const span = model.maxElevation - model.minElevation || 1;
     const plot = i => [14 + model.cumulative[i] / total * 300, 190 - (model.path[i][2] - model.minElevation) / span * 174];
+    const gaps = new Set(model.profileGaps || []);
+    if (model.mode === 'track') trailGaps.forEach(index => gaps.add(index));
     line([14, 16], [14, 190], COLORS.context, 1);
     line([14, 190], [314, 190], COLORS.context, 1);
     model.path.forEach((p, i) => {
-      if (i && !(model.profileGaps || []).includes(i) && p[2] !== null && model.path[i - 1][2] !== null) line(plot(i - 1), plot(i), COLORS.path);
+      if (i && !gaps.has(i) && p[2] !== null && model.path[i - 1][2] !== null) line(plot(i - 1), plot(i), COLORS.path);
       if (p[2] !== null) line(plot(i), [plot(i)[0] + 1, plot(i)[1]], COLORS.path);
+    });
+    sections.forEach(section => {
+      const x = 14 + model.cumulative[section.index] / total * 300;
+      line([x, 184], [x, 198], sectionColor, 2);
     });
     if (model.climbProgress !== null && model.climbProgress !== undefined) {
       const x = 14 + model.climbProgress * 300;
       line([x, 16], [x, 190], COLORS.target, 1);
     }
-    return;
+    return null;
   }
-  const live = model.fix ? [model.fix.lon, model.fix.lat] : null;
+  const live = model.fix && validFix(model.fix) ? [model.fix.lon, model.fix.lat] : null;
+  const savedPins = (Array.isArray(model.savedPins) ? model.savedPins : []).filter(valid).slice(0, 12);
   // The selected path owns the viewport; remote overlays never shrink it.
   const all = model.path.length ? model.path.concat(live && !model.outsideMap ? [live] : [])
-    : model.pins.concat(...model.lines, ...(model.contours || []).map(c => c.points), live ? [live] : []);
-  if (!all.length) return;
+    : model.pins.concat(...model.lines, ...(model.contours || []).map(c => c.points), savedPins, live ? [live] : []);
+  if (!all.length) return null;
   const origin = all[0];
   const angle = (model.heading || 0) * RAD;
-  const rotate = p => { const xy = local(p, origin); return [xy[0] * Math.cos(angle) - xy[1] * Math.sin(angle), xy[0] * Math.sin(angle) + xy[1] * Math.cos(angle)]; };
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const rotate = p => { const xy = local(p, origin); return [xy[0] * cos - xy[1] * sin, xy[0] * sin + xy[1] * cos]; };
   const coords = all.map(rotate);
   let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
   coords.forEach(p => { xmin = Math.min(xmin, p[0]); xmax = Math.max(xmax, p[0]); ymin = Math.min(ymin, p[1]); ymax = Math.max(ymax, p[1]); });
   const scale = Math.min(300 / Math.max(1, xmax - xmin), 178 / Math.max(1, ymax - ymin));
-  const project = p => { const xy = rotate(p); return [164 + (xy[0] - (xmin + xmax) / 2) * scale, 103 - (xy[1] - (ymin + ymax) / 2) * scale]; };
-  const stroke = (path, color, width) => path.forEach((p, i) => { if (i) line(project(path[i - 1]), project(p), color, width); });
-  const marker = (p, color, size, cross) => {
+  const overview = p => { const xy = rotate(p); return [164 + (xy[0] - (xmin + xmax) / 2) * scale, 103 - (xy[1] - (ymin + ymax) / 2) * scale]; };
+  const inside = p => p[0] >= 8 && p[0] <= 319 && p[1] >= 8 && p[1] <= 197;
+  viewport = viewport || {};
+  const zoom = [1, 2, 4, 8, 16, 32].includes(viewport.zoom) ? viewport.zoom : 1;
+  const panX = Number.isFinite(viewport.panX) ? viewport.panX : 0;
+  const panY = Number.isFinite(viewport.panY) ? viewport.panY : 0;
+  const liveAnchor = live && !model.outsideMap ? overview(live) : null;
+  const anchor = liveAnchor && inside(liveAnchor) ? liveAnchor : valid(model.target) ? overview(model.target) : [164, 103];
+  const project = p => {
+    const xy = overview(p);
+    return [anchor[0] + (xy[0] - anchor[0]) * zoom + panX, anchor[1] + (xy[1] - anchor[1]) * zoom + panY];
+  };
+  const stroke = (path, color, width, gaps = null) => {
+    let previous = null;
+    path.forEach((p, index) => {
+      if (!valid(p)) { previous = null; return; }
+      const xy = project(p);
+      if (previous && (!gaps || !gaps.has(index))) line(previous, xy, color, width);
+      previous = xy;
+    });
+  };
+  const marker = (p, color, size, shape) => {
     const q = project(p), x = q[0], y = q[1];
-    if (x < 8 || x > 319 || y < 8 || y > 197) return;
-    if (cross) { line([x - size, y], [x + size, y], color); line([x, y - size], [x, y + size], color); }
-    else { line([x, y - size], [x + size, y], color); line([x + size, y], [x, y + size], color); line([x, y + size], [x - size, y], color); line([x - size, y], [x, y - size], color); }
+    if (!inside(q)) return;
+    if (shape === 'cross') { line([x - size, y], [x + size, y], color); line([x, y - size], [x, y + size], color); }
+    else if (shape === 'square') {
+      line([x - size, y - size], [x + size, y - size], color);
+      line([x + size, y - size], [x + size, y + size], color);
+      line([x + size, y + size], [x - size, y + size], color);
+      line([x - size, y + size], [x - size, y - size], color);
+    } else { line([x, y - size], [x + size, y], color); line([x + size, y], [x, y + size], color); line([x, y + size], [x - size, y], color); line([x - size, y], [x, y - size], color); }
   };
   (model.contours || []).forEach(c => stroke(c.points, c.elevation % 100 === 0 ? COLORS.major : COLORS.minor, c.elevation % 100 === 0 ? 2 : 1));
   model.lines.forEach(p => stroke(p, COLORS.context, 1));
-  stroke(model.trail, COLORS.trail, 2);
-  stroke(model.path, COLORS.path, 3);
-  model.pins.forEach(p => marker(p, COLORS.pins, 3, false));
-  if (model.target) marker(model.target, COLORS.target, 6, false);
-  if (live) marker(live, COLORS.live, 4, true);
+  stroke(model.trail, COLORS.trail, 2, trailGaps);
+  stroke(model.path, COLORS.path, 3, model.mode === 'track' ? trailGaps : null);
+  model.pins.forEach(p => marker(p, COLORS.pins, 3));
+  savedPins.forEach(p => marker(p, savedPinColor, 4, 'square'));
+  sections.forEach(section => marker(model.path[section.index], sectionColor, 4, 'square'));
+  if (model.target) marker(model.target, COLORS.target, 6);
+  if (live) marker(live, COLORS.live, 4, 'cross');
+  // A 1/2/5 scale no wider than 72 px, independent of pan and heading.
+  const maxMetres = 72 / (scale * zoom);
+  const power = 10 ** Math.floor(Math.log10(maxMetres));
+  const metres = (maxMetres / power >= 5 ? 5 : maxMetres / power >= 2 ? 2 : 1) * power;
+  const width = metres * scale * zoom;
+  line([14, 190], [14 + width, 190], COLORS.live, 2);
+  line([14, 186], [14, 194], COLORS.live, 2);
+  line([14 + width, 186], [14 + width, 194], COLORS.live, 2);
+  return metres;
+}
+
+// Widget-local events only. Returns an optional disposer for page teardown.
+export function bindMapPan(canvas, events, onPan) {
+  let enabled = false, start = null, last = null;
+  const bindings = [];
+  const position = info => info && Number.isFinite(info.x) && Number.isFinite(info.y) ? [info.x, info.y] : null;
+  const down = info => { if (enabled && !start) { start = position(info); last = start; } };
+  const move = info => { if (enabled && start && position(info)) last = position(info); };
+  const cancel = () => { start = last = null; };
+  const up = info => {
+    if (!enabled || !start) return;
+    const origin = start, end = position(info) || last;
+    cancel();
+    const dx = Math.max(-328, Math.min(328, end[0] - origin[0]));
+    const dy = Math.max(-206, Math.min(206, end[1] - origin[1]));
+    if (Math.hypot(dx, dy) >= 4) onPan(dx, dy);
+  };
+  const dispose = () => {
+    enabled = false; cancel();
+    if (canvas && typeof canvas.removeEventListener === 'function') bindings.forEach(([event, listener]) => {
+      try { canvas.removeEventListener(event, listener); } catch (_) {}
+    });
+    bindings.length = 0;
+  };
+  if (!canvas || typeof canvas.addEventListener !== 'function' || !events || typeof onPan !== 'function' ||
+      events.CLICK_DOWN == null || events.CLICK_UP == null) return dispose;
+  const add = (event, listener) => { canvas.addEventListener(event, listener); bindings.push([event, listener]); };
+  try { add(events.CLICK_DOWN, down); add(events.CLICK_UP, up); }
+  catch (_) { dispose(); return dispose; }
+  for (const [event, listener] of [[events.MOVE, move], [events.MOVE_OUT, cancel]]) {
+    if (event != null) { try { add(event, listener); } catch (_) {} }
+  }
+  enabled = true;
+  return dispose;
 }

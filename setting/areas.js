@@ -7,6 +7,7 @@ export const statusKey = 'crux.areaStatus';
 export const inputKey = 'crux.areaInput';
 export const pasteKey = 'crux.areaPaste';
 export const sectorsKey = 'crux.sectors';
+export const coursesKey = 'crux.courses';
 let lastNonce = 0;
 
 function resetAreaView(storage, area = null) {
@@ -58,6 +59,50 @@ export function removeSector(storage, name) {
 
 export function clearSectors(storage) { storage.setItem(sectorsKey, '[]'); }
 
+function course(value) {
+  const area = validateArea(value);
+  if (area.approach.length < 2) throw new Error('A course needs at least two approach points');
+  return area;
+}
+
+export function readCourses(storage) {
+  const saved = JSON.parse(storage.getItem(coursesKey) || '[]');
+  if (!Array.isArray(saved) || saved.length > 12) throw new Error('Invalid course library');
+  const names = new Set();
+  return saved.map(value => {
+    const area = course(value);
+    if (names.has(area.name)) throw new Error('Duplicate course names in library');
+    names.add(area.name); return area;
+  });
+}
+
+export function saveCourse(storage, value, replace = false) {
+  const area = course(value);
+  const saved = readCourses(storage);
+  if (!replace && saved.some(item => item.name === area.name)) throw new Error('Course name exists. Confirm replacement first.');
+  const next = saved.filter(item => item.name !== area.name).concat(area);
+  if (next.length > 12) throw new Error('Course library holds up to 12 names. Remove a course first.');
+  storage.setItem(coursesKey, JSON.stringify(next));
+}
+
+export function removeCourse(storage, name) {
+  storage.setItem(coursesKey, JSON.stringify(readCourses(storage).filter(area => area.name !== name)));
+}
+
+export function clearCourses(storage) { storage.setItem(coursesKey, '[]'); }
+
+export function editWaypoint(storage, expectedArea, previousIndex, waypoint) {
+  if (storage.getItem(areaKey) !== expectedArea) throw new Error('Selected map changed. Reopen the waypoint editor.');
+  const area = readArea(storage);
+  if (!area || area.approach.length < 2) throw new Error('Select a map with an approach first.');
+  const waypoints = (area.waypoints || []).filter(item => item.index !== previousIndex);
+  if (waypoint) {
+    if (waypoints.some(item => item.index === waypoint.index)) throw new Error('That approach point already has a waypoint.');
+    waypoints.push(waypoint);
+  }
+  selectArea(storage, { ...area, waypoints: waypoints.sort((a, b) => a.index - b.index) });
+}
+
 export function readArea(storage) {
   const value = JSON.parse(storage.getItem(areaKey) || 'null');
   return value === null ? null : validateArea(value);
@@ -99,5 +144,5 @@ export function clearAreas(storage) {
   storage.setItem(inputKey, '');
   storage.setItem(pasteKey, '');
   resetAreaView(storage);
-  storage.setItem(statusKey, 'Selected map, results and private inputs cleared. Saved route sectors kept.');
+  storage.setItem(statusKey, 'Selected map, results and private inputs cleared. Saved route sectors and courses kept.');
 }

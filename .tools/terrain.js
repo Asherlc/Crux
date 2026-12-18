@@ -2,6 +2,7 @@ import { contours as contourGenerator } from 'd3-contour';
 import simplify from 'simplify-js';
 import { validateArea } from '../common/areas.js';
 import { countLabel } from '../common/watch-gps.js';
+import { rangeTo } from '../common/outdoor.js';
 
 const TILE_ROOT = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 const credit = 'Mapzen terrain via AWS. Elevation contours simplified.';
@@ -16,18 +17,35 @@ export function checkPoint(point) {
   return point;
 }
 
-export function simplifyApproach(points, limit = 160) {
+function reducedApproach(points, limit, keep = []) {
   if (!Array.isArray(points) || points.length < 2 || points.length > 100000 || !Number.isInteger(limit) || limit < 2 || limit > 160) throw new Error('Invalid approach size');
   points.forEach(checkPoint);
+  const fixed = [...new Set([0, ...keep, points.length - 1])].sort((a,b) => a-b);
+  if (fixed.length > limit || fixed.some(i => !Number.isInteger(i) || i < 0 || i >= points.length)) throw new Error('Too many required approach vertices');
   const scale = Math.cos(points[0][1] * Math.PI / 180);
-  const projected = points.map(point => ({ x: point[0] * scale, y: point[1], point }));
+  const projected = points.map((point, index) => ({ x: point[0] * scale, y: point[1], point, index }));
   let tolerance = 0.000001;
   let reduced = projected;
   while (reduced.length > limit && tolerance < 1000) {
-    reduced = simplify(projected, tolerance, true);
+    reduced = [];
+    for (let i = 1; i < fixed.length; i += 1) {
+      const span = simplify(projected.slice(fixed[i - 1], fixed[i] + 1), tolerance, true);
+      (i === 1 ? span : span.slice(1)).forEach(vertex => reduced.push(vertex));
+    }
     tolerance *= 2;
   }
-  return reduced.map(({ point }) => [point[0], point[1], point[2] ?? null]);
+  return reduced;
+}
+
+export function simplifyApproach(points, limit = 160) {
+  return reducedApproach(points, limit).map(({ point }) => [point[0], point[1], point[2] ?? null]);
+}
+
+const nameLimit = 128;
+function stopName(value) {
+  if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) return null;
+  const name = value.trim();
+  return name.length > 0 && name.length <= 40 ? name : null;
 }
 
 export function parseGPX(text, Parser = globalThis.DOMParser) {
@@ -36,18 +54,78 @@ export function parseGPX(text, Parser = globalThis.DOMParser) {
   const doc = new Parser().parseFromString(text, 'application/xml');
   if (doc.getElementsByTagName('parsererror').length || doc.documentElement?.localName !== 'gpx') throw new Error('Invalid GPX XML');
   const elements = (root, name) => Array.from(root.getElementsByTagNameNS('*', name));
+  const child = (root, name) => elements(root, name).find(node => !node.parentNode || node.parentNode === root);
   const segments = [...elements(doc, 'trkseg'), ...elements(doc, 'rte')];
   if (!segments.length || segments.length > 100) throw new Error('GPX needs a track segment or route');
-  return segments.map((segment, index) => {
-    const points = elements(segment, segment.localName === 'rte' ? 'rtept' : 'trkpt').map(node => {
+  const saved = []; let malformed = 0; let excess = 0;
+  for (const node of elements(doc, 'wpt')) {
+    const title = child(node, 'name');
+    if (!title) { malformed += 1; continue; }
+    if (saved.length >= nameLimit) { excess += 1; continue; }
+    const name = stopName(title.textContent);
+    try {
+      const lon = node.getAttribute('lon'), lat = node.getAttribute('lat');
+      if (!name || !lon?.trim() || !lat?.trim()) throw new Error('Malformed waypoint');
+      saved.push({ name, point: checkPoint([Number(lon), Number(lat)]) });
+    } catch (_) { malformed += 1; }
+  }
+  let total = 0;
+  const result = segments.map((segment, index) => {
+    const nodes = elements(segment, segment.localName === 'rte' ? 'rtept' : 'trkpt');
+    total += nodes.length;
+    if (nodes.length < 2 || total > 100000) throw new Error('GPX needs 2 to 100000 total path points');
+    const names = []; let badNames = 0; let extraNames = 0; let named = 0;
+    const points = nodes.map((node, vertex) => {
+      const title = child(node, 'name');
+      if (title) {
+        named += 1;
+        const name = stopName(title.textContent);
+        if (!name) badNames += 1;
+        else if (names.length >= nameLimit) extraNames += 1;
+        else names.push({ name, index: vertex });
+      }
       const lon = node.getAttribute('lon'); const lat = node.getAttribute('lat');
-      const ele = elements(node, 'ele')[0];
+      const ele = child(node, 'ele');
       if (!lon?.trim() || !lat?.trim() || (ele && !ele.textContent.trim())) throw new Error('Missing GPX coordinate or elevation');
       return checkPoint([Number(lon), Number(lat), ele ? Number(ele.textContent.trim()) : null]);
     });
-    if (points.length < 2 || points.length > 100000) throw new Error('Each GPX segment needs 2 to 100000 points');
-    return { name: 'Segment ' + (index + 1) + ' · ' + points.length + ' points', points };
+    return { name: 'Segment ' + (index + 1) + ' · ' + points.length + ' points', points, names, saved,
+      omitted: { malformed: malformed + badNames, excess: excess + extraNames, far: 0, duplicate: 0, other: 0 }, named };
   });
+  const named = result.reduce((n, segment) => n + segment.named, 0);
+  result.forEach(segment => { segment.omitted.other = named - segment.named; });
+  return result;
+}
+
+export function prepareGPX(segment) {
+  const omitted = { ...segment.omitted };
+  const selected = new Map();
+  const add = (index, name) => {
+    if (selected.has(index)) omitted.duplicate += 1;
+    else if (selected.size >= 24) omitted.excess += 1;
+    else selected.set(index, name);
+  };
+  segment.names.forEach(stop => add(stop.index, stop.name));
+  for (const stop of segment.saved) {
+    let nearest = -1, metres = 30;
+    segment.points.forEach((point, index) => {
+      const distance = rangeTo({ lat: point[1], lon: point[0] }, { lat: stop.point[1], lon: stop.point[0] });
+      if (distance && distance.metres <= 30 && (nearest < 0 || distance.metres < metres)) { nearest = index; metres = distance.metres; }
+    });
+    if (nearest < 0) omitted.far += 1;
+    else add(nearest, stop.name);
+  }
+  const reduced = reducedApproach(segment.points, 160, [...selected.keys()]);
+  const waypoints = [];
+  reduced.forEach((vertex, index) => { if (selected.has(vertex.index)) waypoints.push({ index, name: selected.get(vertex.index), alert: false }); });
+  return { approach: reduced.map(({ point }) => [point[0], point[1], point[2] ?? null]), waypoints, omitted };
+}
+
+function importNotice(omitted, included) {
+  const reasons = Object.entries(omitted).filter(([,value]) => value > 0).map(([name,value]) => value + ' ' +
+    ({ malformed: 'malformed or unnamed', excess: 'over the name limit', far: 'farther than 30 m', duplicate: 'duplicate vertex', other: 'on other segments' }[name]));
+  if (!reasons.length) return included ? 'All ' + countLabel(included, 'named stop') + ' included.' : 'No named GPX stops found.';
+  return countLabel(included, 'named stop') + ' included. ' + reasons.join(' · ') + ' omitted.';
 }
 
 export function areaBounds(area) {
@@ -240,8 +318,27 @@ export async function downloadTerrain(area, interval, fetchFn = globalThis.fetch
   return { ...addTerrain(area, generated, sample), tiles: plan.tiles.length };
 }
 
-function draw(area) {
-  const canvas = document.querySelector('canvas'); const ctx = canvas.getContext('2d');
+export function editWaypoint(area, index, name, alert = false) {
+  const base = validateArea(area);
+  if (!Number.isInteger(index) || index < 0 || index >= base.approach.length) throw new Error('Choose an approach point first');
+  if (name !== null && (!stopName(name) || typeof alert !== 'boolean')) throw new Error('Stop name needs 1–40 printable characters');
+  const waypoints = (base.waypoints || []).filter(stop => stop.index !== index);
+  if (name !== null) waypoints.push({ index, name: stopName(name), alert });
+  waypoints.sort((a,b) => a.index-b.index);
+  const result = validateArea({ ...base, waypoints });
+  return result;
+}
+
+function approachDistances(area) {
+  let distance = 0;
+  return area.approach.map((point, i) => {
+    if (i) distance += rangeTo({ lat: point[1], lon: point[0] }, { lat: area.approach[i-1][1], lon: area.approach[i-1][0] }).metres;
+    return Math.round(distance);
+  });
+}
+
+function draw(area, selected = 0) {
+  const canvas = document.querySelector('#preview'); const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const bounds = areaBounds(area);
   const minX = bounds.west; const minY = bounds.south; const maxX = bounds.east; const maxY = bounds.north;
@@ -253,29 +350,100 @@ function draw(area) {
   const line = (points, color, width) => { ctx.beginPath(); points.map(xy).forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke(); };
   (area.contours || []).forEach(c => line(c.points, '#a58c67', 1));
   area.lines.forEach(l => line(l, '#61717a', 1.5)); line(area.approach, '#35d3b1', 3);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
   area.routes.forEach(r => { const [x, y] = xy([r.point.lon, r.point.lat]); ctx.fillStyle = '#ffb166'; ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill(); ctx.fillText(r.name, x + 9, y - 8); });
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = 'bold 14px system-ui';
+  (area.waypoints || []).forEach((stop, index) => {
+    const [x,y] = xy(area.approach[stop.index]);
+    ctx.fillStyle = stop.alert ? '#ffd166' : '#c7a5ff'; ctx.beginPath(); ctx.arc(x,y,12,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#101b20'; ctx.fillText(String(index+1),x,y);
+  });
+  if (area.approach[selected]) {
+    const [x,y] = xy(area.approach[selected]); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x,y,17,0,Math.PI*2); ctx.stroke();
+  }
+  return xy;
 }
 
-export function mount() {
+export function mount(mountPlanner) {
   const $ = selector => document.querySelector(selector);
-  let segments = []; let current; let url;
-  let gpxRevision = 0; let readingGPX = false;
+  let segments = []; let current = null; let draft = null; let url; let project;
+  let selected = 0; let editorDirty = false; let revision = 0;
+  let gpxRevision = 0; let readingGPX = false; let downloading = false; let planning = null;
   const status = text => { $('#status').textContent = text; };
-  const clear = () => { const canvas = $('canvas'); canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height); current = null; $('#size').textContent = ''; $('#output').value = ''; $('#copy').disabled = true; $('#save').hidden = true; $('#save').removeAttribute('href'); if (url) URL.revokeObjectURL(url); url = null; };
+  const scrollTo = selector => { $(selector)?.scrollIntoView?.({ block: 'start', behavior: 'auto' }); };
+  const release = () => {
+    const canvas = $('#preview'); canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+    $('#size').textContent = ''; $('#output').value = ''; $('#copy').disabled = true;
+    $('#save').hidden = true; $('#save').removeAttribute('href');
+    if (url) URL.revokeObjectURL(url); url = null;
+  };
+  const clear = () => {
+    release(); current = null; project = null; editorDirty = false;
+    $('#waypoint-editor').hidden = true; $('#restore').hidden = !draft;
+  };
+  const editor = () => {
+    $('#waypoint-editor').hidden = !current?.approach.length;
+    $('#point').replaceChildren(); $('#stops').replaceChildren();
+    if (!current?.approach.length) return;
+    const distances = approachDistances(current);
+    const describe = index => 'Point ' + (index+1) + ' · ' + distances[index] + ' m from start · ' +
+      (current.approach[index][2] === null ? 'height unavailable' : current.approach[index][2] + ' m high');
+    current.approach.forEach((_,index) => {
+      const option = document.createElement('option'); option.value = index; option.textContent = describe(index); $('#point').append(option);
+    });
+    selected = Math.min(selected, current.approach.length-1); $('#point').value = selected;
+    const stop = (current.waypoints || []).find(stop => stop.index === selected);
+    $('#waypoint-name').value = stop?.name || ''; $('#waypoint-alert').checked = stop?.alert || false;
+    $('#waypoint-remove').disabled = !stop;
+    (current.waypoints || []).forEach((stop,index) => {
+      const row = document.createElement('li');
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'studio-control secondary';
+      button.textContent = (index+1) + ' · ' + stop.name + ' · ' + describe(stop.index) + (stop.alert ? ' · Alert on' : ' · Alert off');
+      button.addEventListener('click', () => choose(stop.index)); row.append(button); $('#stops').append(row);
+    });
+    editorDirty = false;
+  };
   const show = area => {
-    clear(); current = area; const json = JSON.stringify(area); $('#output').value = json;
-    $('#copy').disabled = false; url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
-    $('#save').href = url; $('#save').hidden = false; draw(area);
+    const canonical = validateArea(area);
+    areaBounds(canonical);
+    release(); current = canonical; draft = canonical; const json = JSON.stringify(canonical);
+    $('#output').value = json; $('#copy').disabled = false;
+    url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    $('#save').href = url; $('#save').hidden = false; $('#restore').hidden = true;
+    $('#prepare').textContent = 'Replace prepared area';
+    project = draw(canonical, selected); editor();
     $('#size').textContent = new TextEncoder().encode(json).length.toLocaleString() + ' / 22,528 bytes';
+  };
+  const choose = index => {
+    if (planning) return;
+    if (editorDirty) { $('#point').value = selected; status('Save or discard the stop edit before choosing another point.'); return; }
+    if (!current || !Number.isInteger(index) || !current.approach[index]) return;
+    selected = index; project = draw(current, selected); editor();
   };
   const prepare = () => {
     if (readingGPX) throw new Error('Wait for the selected GPX file to finish reading.');
     let base = $('#existing').value.trim() ? validateArea($('#existing').value) : { name: $('#name').value.trim(), source: 'User GPX approach', routes: [], approach: [], lines: [] };
-    if (segments.length) base = { ...base, approach: simplifyApproach(segments[Number($('#segment').value)].points) };
-    return validateArea(base);
+    let notice = '';
+    if (segments.length) {
+      const imported = prepareGPX(segments[Number($('#segment').value)]);
+      // A new path never inherits indices from the previously selected map.
+      base = { ...base, approach: imported.approach, waypoints: imported.waypoints };
+      notice = importNotice(imported.omitted, imported.waypoints.length);
+    }
+    const area = validateArea(base);
+    return { area, notice };
+  };
+  const inputChanged = () => {
+    if (planning) return;
+    revision += 1;
+    if (editorDirty) { status('Save or discard the stop edit before preparing changed inputs.'); return; }
+    clear(); status(draft ? 'Inputs changed. Prepare replaces previous stop edits, or restore the prepared area.' : 'Prepare the area to preview it.');
   };
   $('#gpx').addEventListener('change', async () => {
-    const revision = ++gpxRevision;
+    if (planning) return;
+    const readRevision = ++gpxRevision; revision += 1; readingGPX = false;
+    if (editorDirty) { $('#gpx').value = ''; status('Save or discard the stop edit, then choose the GPX file again.'); return; }
     clear(); segments = []; readingGPX = false; $('#segment').replaceChildren();
     status('Choose a GPX file or paste an existing Crux area to begin.');
     try {
@@ -283,29 +451,112 @@ export function mount() {
       if (file.size > 10 * 1024 * 1024) throw new Error('GPX exceeds 10 MB');
       readingGPX = true; status('Reading selected GPX file…');
       const text = await file.text();
-      if (revision !== gpxRevision) return;
+      if (readRevision !== gpxRevision) return;
       segments = parseGPX(text);
-      segments.forEach((s, i) => { const option = document.createElement('option'); option.value = i; option.textContent = s.name; $('#segment').append(option); });
-      status('Choose one segment then prepare your area. Endpoints are retained during simplification.');
-    } catch (error) { if (revision === gpxRevision) status(error.message); }
-    finally { if (revision === gpxRevision) readingGPX = false; }
+      segments.forEach((s,i) => { const option = document.createElement('option'); option.value = i; option.textContent = s.name; $('#segment').append(option); });
+      status('Choose one segment then prepare. Endpoints and up to 24 accepted named vertices are retained. Other names are disclosed after Prepare.');
+    } catch (error) { if (readRevision === gpxRevision) status(error.message); }
+    finally { if (readRevision === gpxRevision) readingGPX = false; }
   });
-  ['#existing', '#name', '#segment', '#interval'].forEach(id => $(id).addEventListener('input', clear));
-  $('#prepare').addEventListener('click', () => { try { const area = prepare(); show(area); status('Area ready. Approach simplified to ' + area.approach.length + ' points. Terrain download is optional.'); } catch (error) { clear(); status(error.message); } });
+  ['#existing','#name','#segment'].forEach(id => $(id).addEventListener('input', inputChanged));
+  $('#interval').addEventListener('input', () => { revision += 1; });
+  $('#prepare').addEventListener('click', () => {
+    if (planning) return;
+    if (editorDirty) { status('Save or discard the stop edit before replacing the area.'); return; }
+    revision += 1;
+    try { const prepared = prepare(); selected = 0; show(prepared.area); status('Area ready with ' + current.approach.length + ' approach points. ' + prepared.notice); }
+    catch (error) { clear(); status(error.message); }
+  });
+  $('#restore').addEventListener('click', () => { if (draft && !planning) { revision += 1; show(draft); status('Prepared area restored with its stop edits. Prepare again only to replace it with the current inputs.'); } });
+  $('#point').addEventListener('change', () => choose(Number($('#point').value)));
+  ['#waypoint-name','#waypoint-alert'].forEach(id => $(id).addEventListener('input', () => { if (planning) return; editorDirty = true; revision += 1; status('Stop edit not saved yet. Save stop or discard the edit.'); }));
+  $('#waypoint-reset').addEventListener('click', () => { if (planning) return; editor(); status('Unsaved stop edit discarded.'); });
+  $('#waypoint-save').addEventListener('click', () => {
+    if (!current || planning) return;
+    try { const area = editWaypoint(current, selected, $('#waypoint-name').value, $('#waypoint-alert').checked); revision += 1; show(area); status('Stop saved in the JSON below.'); }
+    catch (error) { status(error.message); }
+  });
+  $('#waypoint-remove').addEventListener('click', () => {
+    if (!current || planning) return;
+    try { const area = editWaypoint(current, selected, null); revision += 1; show(area); status('Stop removed from the JSON below.'); }
+    catch (error) { status(error.message); }
+  });
+  $('#preview').addEventListener('click', event => {
+    if (!current?.approach.length || !project) return;
+    const canvas = $('#preview'), rect = canvas.getBoundingClientRect();
+    const x = (event.clientX-rect.left)*canvas.width/rect.width, y = (event.clientY-rect.top)*canvas.height/rect.height;
+    let nearest = 0, best = Infinity;
+    current.approach.forEach((point,index) => { const p = project(point); const distance = (p[0]-x)**2+(p[1]-y)**2; if (distance < best) { best = distance; nearest = index; } });
+    choose(nearest);
+  });
   $('#terrain').addEventListener('click', async () => {
+    if (downloading || planning) return;
+    downloading = true;
     const controls = Array.from(document.querySelectorAll('input, textarea, select, button'));
+    const token = ++revision;
     try {
-      const area = prepare(); const plan = planTiles(areaBounds(area));
-      clear(); controls.forEach(el => { el.disabled = true; });
+      if (editorDirty) throw new Error('Save or discard the stop edit before downloading terrain.');
+      if (readingGPX) throw new Error('Wait for the selected GPX file to finish reading.');
+      const area = current || prepare().area; const plan = planTiles(areaBounds(area));
+      controls.forEach(el => { el.disabled = true; });
       status('Downloading ' + countLabel(plan.tiles.length, 'public elevation tile') + ' from AWS…');
-      const result = await downloadTerrain(area, Number($('#interval').value)); show(result.area);
-      status('Terrain ready from ' + countLabel(result.tiles, 'tile') + '. ' + countLabel(result.omitted, 'contour line') + ' omitted. Only missing approach elevations were filled.');
-    } catch (error) { clear(); status(error.message); }
-    finally { controls.forEach(el => { el.disabled = false; }); $('#copy').disabled = !current; }
+      const result = await downloadTerrain(area, Number($('#interval').value));
+      if (token !== revision) return;
+      show(result.area);
+      status('Terrain ready from ' + countLabel(result.tiles, 'tile') + '. ' + countLabel(result.omitted, 'contour line') + ' omitted. Only missing elevations were filled. Stop edits retained.');
+    } catch (error) { if (token === revision) status(error.message); }
+    finally { downloading = false; controls.forEach(el => { el.disabled = false; }); $('#copy').disabled = !current; $('#waypoint-remove').disabled = !current?.waypoints?.some(stop => stop.index === selected); $('#draw-course').disabled = typeof mountPlanner !== 'function'; }
+  });
+  $('#draw-course').disabled = typeof mountPlanner !== 'function';
+  $('#draw-course').addEventListener('click', () => {
+    if (planning) return;
+    if (typeof mountPlanner !== 'function') { status('Course drawing is unavailable in this copy.'); return; }
+    if (readingGPX || downloading) { status('Wait for the current file or terrain download to finish before drawing.'); return; }
+    if (editorDirty) { status('Save or discard the stop edit before drawing a course.'); return; }
+    const state = { closed: false, cleanup: null };
+    planning = state;
+    const controls = Array.from(document.querySelectorAll('.studio-control')).filter(el => el !== $('#planner-cancel'));
+    const disabled = controls.map(el => el.disabled);
+    controls.forEach(el => { el.disabled = true; });
+    $('#planner').replaceChildren(); $('#planner').hidden = false; $('#planner-cancel').hidden = false;
+    $('#waypoint-editor').hidden = true;
+    const close = () => {
+      if (state.closed) return;
+      state.closed = true;
+      if (state.cleanup) { try { state.cleanup(); } catch (_) { /* Still restore the editor. */ } }
+      $('#planner').replaceChildren(); $('#planner').hidden = true; $('#planner-cancel').hidden = true;
+      planning = null;
+      controls.forEach((el,i) => { el.disabled = disabled[i]; });
+      $('#waypoint-editor').hidden = !current?.approach.length;
+    };
+    state.close = close;
+    try {
+      const cleanup = mountPlanner($('#planner'), current ? validateArea(current) : null, nextArea => {
+        if (state.closed || planning !== state) return;
+        try {
+          const area = validateArea(nextArea); areaBounds(area);
+          revision += 1; gpxRevision += 1;
+          show(area);
+          segments = []; $('#segment').replaceChildren(); $('#gpx').value = '';
+          $('#existing').value = JSON.stringify(area); $('#name').value = area.name;
+          close();
+          // Restore controls according to the new area, not the pre-planner state.
+          $('#copy').disabled = false; editor();
+          scrollTo('#preview');
+          status('Drawn course applied. Its stops and terrain are in the JSON below.');
+        } catch (error) { status(error.message); }
+      });
+      state.cleanup = typeof cleanup === 'function' ? cleanup : null;
+      if (state.closed && state.cleanup) state.cleanup();
+      if (!state.closed) { scrollTo('#planner'); $('#planner-cancel').focus?.({ preventScroll: true }); }
+    } catch (error) { close(); status(error.message); }
+  });
+  $('#planner-cancel').addEventListener('click', () => {
+    if (planning) { planning.close(); scrollTo('#draw-course'); $('#draw-course').focus?.({ preventScroll: true }); status('Course drawing cancelled. The prepared area and stop edits are unchanged.'); }
   });
   $('#copy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText($('#output').value); status('JSON copied. Paste it into the Zepp area settings.'); }
     catch { $('#output').focus(); $('#output').select(); status('Select and copy the JSON below.'); }
   });
-  window.addEventListener('pagehide', () => { if (url) URL.revokeObjectURL(url); });
+  window.addEventListener('pagehide', () => { if (planning) planning.close(); revision += 1; gpxRevision += 1; if (url) URL.revokeObjectURL(url); });
 }

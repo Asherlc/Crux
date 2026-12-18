@@ -112,6 +112,19 @@ export function validateArea(value) {
       }) };
     });
   }
+  if (value.waypoints !== undefined) {
+    if (!Array.isArray(value.waypoints) || value.waypoints.length > 24) fail('Choose up to 24 waypoints');
+    const waypoints = value.waypoints.map(waypoint => {
+      if (!record(waypoint) || Object.keys(waypoint).some(key => !['index', 'name', 'alert'].includes(key)) ||
+        !Number.isInteger(waypoint.index) || waypoint.index < 0 || waypoint.index >= area.approach.length ||
+        typeof waypoint.name !== 'string' || /[\x00-\x1f\x7f]/.test(waypoint.name) ||
+        !waypoint.name.trim() || waypoint.name.trim().length > 40 ||
+        (waypoint.alert !== undefined && typeof waypoint.alert !== 'boolean')) fail('Invalid approach waypoint');
+      return { index: waypoint.index, name: waypoint.name.trim(), alert: waypoint.alert === true };
+    }).sort((a, b) => a.index - b.index);
+    if (waypoints.some((waypoint, index) => index > 0 && waypoint.index === waypoints[index - 1].index)) fail('Waypoint indices must be unique');
+    if (waypoints.length) area.waypoints = waypoints;
+  }
   if (!area.routes.length && !area.approach.length) fail('Area needs routes or an approach');
   if (bytes(JSON.stringify(area)) > MAX_BYTES) fail('Area exceeds 22 KB');
   return area;

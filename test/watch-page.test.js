@@ -23,6 +23,7 @@ import { wallFix } from '../common/watch-gps.js';
 import { hangProgress } from '../common/hangboard.js';
 import { liveViews } from '../common/live.js';
 import { pinKinds, validatePinDetails } from '../common/live-map.js';
+import { courseTracking } from '../common/course-tracking.js';
 
 // Capture the stock Page definition without requiring device-only @zos modules.
 const source = readFileSync(new URL('../common/climb-page.js', import.meta.url), 'utf8');
@@ -31,6 +32,7 @@ const displaySource = readFileSync(new URL('../common/display-view.js', import.m
 const compassSource = readFileSync(new URL('../common/compass-view.js', import.meta.url), 'utf8');
 const readySource = readFileSync(new URL('../common/ready-view.js', import.meta.url), 'utf8');
 const hangSource = readFileSync(new URL('../common/hang-view.js', import.meta.url), 'utf8');
+const savedCoursesSource = readFileSync(new URL('../common/saved-courses.js', import.meta.url), 'utf8');
 
 function hangPage(options = {}) {
   const p = page({ ...options, createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; } });
@@ -116,6 +118,9 @@ function page(audio = {}) {
     hangSource.replace(/^import .*;\n/gm, '').replace('export const hangViews', 'const hangViews') + '\nreturn hangViews;')(
       hangProgress, targets, validatePlan, createSession, pauseSession, resumeSession, finishSession, saveHistory, saveCurrent,
       audio.playCue || (() => {}), audio.stopCue || (() => {}));
+  const savedCourseViews = new Function('listCourses', 'readCourse', 'saveCourse', 'deleteCourse', 'clearCourses',
+    savedCoursesSource.replace(/^import .*;\n/gm, '').replace('export const savedCourseViews', 'const savedCourseViews') + '\nreturn savedCourseViews;')(
+      () => [], () => null, () => {}, () => {}, () => {});
   new Function('Page', 'BasePage', 'saveHistory', 'saveCurrent', 'validPlan', 'planProgress',
     'freshFix', 'validFix', 'rememberFix', 'nearbyRoutes', 'usableRoute', 'countLabel',
     'startAttempt', 'finishAttempt', 'recordSample', 'loadSaved', 'getTotals', 'ui',
@@ -131,7 +136,7 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails',
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews',
     source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -144,7 +149,13 @@ function page(audio = {}) {
     audio.Gyroscope || class { constructor() { throw new Error('Unavailable'); } },
     (...args) => audio.background.start(...args), session => audio.background.resume(session),
     () => audio.background.stop(), () => audio.background.exit(), audio.applyPlan || applyPlan, targets, validatePlan,
-    { readAreaCache() {}, openMaps() { this.show('maps'); }, mapsView() {}, mapView() {}, areaRoutesView() {}, updateMap() {} },
+    { readAreaCache() {}, openMaps() { this.show('maps'); }, mapsView() {}, mapView() {}, areaRoutesView() {}, updateMap() {},
+      cancelAreaLoad() { this.areaRequest = null; },
+      backMaps() { this.show(this.view === 'maps' ? this.session ? 'gps' : 'setupControls' : 'maps'); },
+      endCourse() { this.mapFollowing = null; this.mapNextWaypoint = null; this.resetCourseReading(); },
+      startPreparedCourse() { audio.courseStarts = (audio.courseStarts || 0) + 1; this.mapFollowing = 'approach'; },
+      tickCourse(now) { if (audio.tickCourse) audio.tickCourse.call(this, now); else if (this.view === 'map') this.updateMap(); }
+    },
     nextRoutePitch, () => null, autoEnabled, routeMatches, modes, systemsByDiscipline, grades, createSession, setPhase,
     audio.workout || null, recordPressure, audio.setInterval || (() => 1), audio.clearInterval || (() => {}),
     () => audio.current || null, audio.HeartRate || class {}, audio.Barometer || class {}, audio.Vibrator || class {},
@@ -160,7 +171,7 @@ function page(audio = {}) {
     displayViews, compassViews,
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
-    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, () => audio.index || [], pinKinds, validatePinDetails);
+    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, () => audio.index || [], pinKinds, validatePinDetails, courseTracking, savedCourseViews);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -1314,12 +1325,12 @@ test('data sensors poll active ticks, update Data and clear calorie baselines on
   p.onDestroy();
 });
 
-test('0.9.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.10.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.9.0');
+  assert.equal(pkg.version, '0.10.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 9, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 10, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -2858,4 +2869,100 @@ test('watch journal pins share categories only inside Live map without promoting
   assert.equal(p.session.gps.pins[0].at, 1000);
   assert.equal(p.session.gps.pins[0].id, undefined);
   assert.equal(p.pinSession, undefined);
+});
+
+test('prelaunch Maps shares GPS row only in Outdoor/Boulder, preserves GPS choice and starts the chosen course once', () => {
+  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Boulder', 'Indoor']) {
+    const workout = () => {}; workout.reset = () => {};
+    const audio = { workout: extension ? workout : null,
+      createWidget(type, spec) { return { type, spec, setProperty() {} }; } };
+    const p = page(audio); p.render = p.renderPage;
+    p.setup = { mode, discipline: mode === 'Outdoor' ? 'rock' : mode === 'Boulder' ? 'boulder' : 'lead', system: 'YDS', grade: '5.9', gpsEnabled: false };
+    p.workoutForeground = extension;
+    p.show('setupControls');
+    assert.equal(p.widgets.some(w => w.spec.text === 'Maps'), mode !== 'Indoor');
+    if (mode !== 'Indoor') {
+      const gps = p.widgets.find(w => w.spec.text === 'GPS: Off').spec;
+      const maps = p.widgets.find(w => w.spec.text === 'Maps').spec;
+      assert.ok(gps.x + gps.w <= maps.x);
+      click(p, 'Maps'); assert.equal(p.view, 'maps');
+      p.setup.followCourse = true; p.back(); assert.equal(p.view, 'setupControls');
+      assert.equal(p.setup.gpsEnabled, false);
+      p.saveSetup();
+      assert.equal(audio.courseStarts, 1); assert.equal(p.session.followCourse, undefined);
+      assert.equal(p.session.gpsEnabled, false);
+      p.saveSetup(); assert.equal(audio.courseStarts, 1);
+    }
+    const q = page(); q.setup = { mode, followCourse: true }; q.view = 'setup';
+    q.show('home'); assert.equal(q.setup.followCourse, undefined);
+  }
+});
+
+test('course tick precedes Data outside map and active notices respect pressure/activity priority and expire on live/lock', t => {
+  let now = 0, buzzes = 0;
+  t.mock.method(Date, 'now', () => now);
+  const p = page({ tickCourse(at) {
+    this.courseReading({ fix: { lat: 40, lon: 10 }, offTrack: true, nextWaypoint: { name: 'Water', metres: 5, ascent: 1 } }, at);
+  } });
+  p.session = createSession('Outdoor', 0); p.gpsEnabled = true; p.fixAt = 0;
+  p.mapArea = { name: 'Crag', waypoints: [{ index: 1, name: 'Water' }] }; p.mapFollowing = 'approach'; p.mapDeviateAlert = true;
+  p.liveFix = () => ({ lat: 40, lon: 10 });
+  p.vibrator = { start() { buzzes++; }, stop() {} };
+  p.view = 'live'; p.sampleData = () => {}; p.updateData = () => { assert.ok(p.courseReadingAt === now); };
+  for (now = 0; now <= 11000; now += 1000) { p.fixAt = now; p.tick(); }
+  assert.equal(buzzes, 1); assert.equal(p.reminderText(), 'Off course · check map');
+  p.pressureNoticeUntil = now + 5000; assert.match(p.reminderText(), /Pressure/);
+  p.pressureNoticeUntil = 0; p.activityNotice = 'HR'; p.activityNoticeUntil = now + 5000;
+  assert.equal(p.reminderText(), 'HR'); p.activityNoticeUntil = 0;
+  p.locked = true; p.dynamic.lockNotice = { setProperty(_, value) { assert.equal(value, 'Off course · check map'); } }; p.updateLocked();
+  p.dynamic.lockNotice = null;
+  now = 17000; assert.equal(p.reminderText(), '');
+  p.view = 'data'; p.fixAt = now; p.tick();
+});
+
+test('course lifecycle clears pending readings and details, cancels loaders and delegates all map Back navigation', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const workout = () => {}; workout.reset = () => {};
+    const p = page({ workout: extension ? workout : null });
+    p.session = createSession('Outdoor', 0); p.workoutForeground = extension;
+    p.gpsEnabled = true; p.fixAt = now; p.mapFollowing = 'approach'; p.mapArea = { name: 'Crag' };
+    p.courseReading({ fix: { lat: 40, lon: 10 }, nextWaypoint: { name: 'Next' }, atWaypoint: { index: 0, name: 'Start', alert: true } }, now);
+    p.areaRequest = {}; p.onPause();
+    assert.equal(p.courseReadingAt, null); assert.equal(p.mapNextWaypoint, null); assert.equal(p.courseNotice, ''); assert.equal(p.areaRequest, null);
+    assert.equal(p.mapFollowing, 'approach');
+    p.onResume(); assert.equal(p.mapNextWaypoint, null);
+    p.areaRequest = {}; p.view = 'maps'; p.show('live'); assert.equal(p.areaRequest, null);
+    for (const view of ['maps', 'map', 'areaRoutes']) {
+      p.view = view; p.back(); assert.equal(p.view, view === 'maps' ? 'gps' : 'maps');
+    }
+    p.view = 'gps'; p.text = () => {}; p.updateGps = () => {};
+    let off;
+    p.button = (label, _, action) => { if (label === 'GPS: On') off = action; };
+    p.gpsView(); off(); assert.equal(p.mapFollowing, null);
+    p.mapFollowing = 'return'; p.onDestroy(); assert.equal(p.mapFollowing, null);
+  }
+});
+
+test('saved-course page cancels on navigation/blur/destroy and hardware Back follows selector levels in both variants', () => {
+  for (const extension of [false, true]) {
+    const workout = () => {}; workout.reset = () => {};
+    const p = page({ workout: extension ? workout : null,
+      createWidget(type, spec) { return { type, spec, setProperty() {} }; } });
+    p.render = p.renderPage; p.setup = { mode: 'Outdoor', discipline: 'rock', system: 'YDS', grade: '5.9' }; p.workoutForeground = extension;
+    p.openSavedCourses(); assert.equal(p.view, 'savedCourses');
+    const controls = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
+    for (const control of controls) for (const x of [control.x, control.x + control.w]) for (const y of [control.y, control.y + control.h]) {
+      assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
+    }
+    p.savedCourseName = 'Selected'; p.savedCourseConfirm = 'delete';
+    p.back(); assert.equal(p.savedCourseConfirm, null); assert.equal(p.savedCourseName, 'Selected');
+    p.back(); assert.equal(p.savedCourseName, null);
+    p.back(); assert.equal(p.view, 'maps'); assert.equal(p.savedCourseContext, null);
+    p.openSavedCourses(); p.show('setup'); assert.equal(p.savedCourseContext, null);
+    p.openSavedCourses(); p.onPause(); assert.equal(p.savedCourseContext, null);
+    p.onResume(); assert.equal(p.view, 'maps');
+    p.openSavedCourses(); p.onDestroy(); assert.equal(p.savedCourseContext, null);
+  }
 });

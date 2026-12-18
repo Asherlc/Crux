@@ -10,7 +10,7 @@ const pack = (name = 'Sector', routes = [route()]) => ({ name, source: 'Test', r
 function device(files = new Map(), values = new Map()) {
   const calls = [];
   const fail = {};
-  const safe = path => assert.match(path, /^crux-sector-(?:[0-9]|1[0-9]|2[0-4])\.json$/);
+  const safe = path => assert.match(path, /^crux-(?:sector-(?:[0-9]|1[0-9]|2[0-4])|course-(?:[0-9]|1[0-2]))\.json$/);
   const readFileSync = ({ path, options }) => {
     safe(path); assert.deepEqual(options, { encoding: 'utf8' }); calls.push(['read', path]);
     if (fail.read) throw Error('Read failed');
@@ -34,10 +34,11 @@ function device(files = new Map(), values = new Map()) {
       calls.push(['index', key]);
       if (fail.indexWrite) throw Error('Index write failed');
       if (!fail.silentIndex) values.set(key, value);
+      if (fail.afterIndex) throw Error('Index write reported failure after saving');
     }
   };
   const api = new Function('readFileSync', 'writeFileSync', 'rmSync', 'storage', 'validateArea', 'validFix', 'rangeTo',
-    source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {listSectors,saveSector,readSector,deleteSector,clearSectors,nearbySectors,nearbySectorNames};')(
+    source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {listSectors,saveSector,readSector,deleteSector,clearSectors,nearbySectors,nearbySectorNames,listCourses,readCourse,saveCourse,deleteCourse,clearCourses};')(
       readFileSync, writeFileSync, rmSync, storage, validateArea, validFix, rangeTo);
   return { ...api, files, values, calls, fail };
 }
@@ -235,4 +236,132 @@ test('candidate discovery shares extent and dateline eligibility and defers corr
   assert.deepEqual(reloaded.nearbySectorNames(point), []);
   assert.deepEqual(reloaded.nearbySectors(point, ['Dateline']), []);
   assert.equal(reloaded.calls.length, 0);
+});
+
+const COURSE_KEY = 'climb-courses';
+const course = (name = 'Course') => ({ ...pack(name),
+  approach: [[10, 40, -20], [10.001, 40, null], [10.002, 40, 9000]],
+  contours: [{ elevation: 100, points: [[10, 40], [10.001, 40.001]] }],
+  waypoints: [{ index: 1, name: 'Water', alert: true }] });
+
+test('courses retain the full validated area and list only index metadata without reads', () => {
+  const d = device(); const input = course();
+  d.saveCourse(input);
+  assert.deepEqual(JSON.parse(d.values.get(COURSE_KEY)), [{ name: 'Course', count: 3, slot: 0 }]);
+  d.calls.length = 0;
+  const listed = d.listCourses();
+  assert.deepEqual(listed, [{ name: 'Course', count: 3 }]);
+  assert.deepEqual(d.calls, []);
+  listed[0].name = 'Changed';
+  assert.deepEqual(d.readCourse('Course'), validateArea(input));
+  const saved = d.readCourse('Course'); saved.approach[0][2] = 42; saved.waypoints[0].name = 'Changed';
+  assert.deepEqual(device(d.files, d.values).readCourse('Course'), validateArea(input));
+  assert.equal(d.readCourse('course'), null);
+  assert.equal(d.readCourse('../file'), null);
+  assert.deepEqual(d.listSectors(), []);
+});
+
+test('12 courses fit independently of 24 sectors and replacement verifies spare slot 12 first', () => {
+  const d = device();
+  for (let i = 0; i < 24; i++) d.saveSector(pack('S' + i));
+  for (let i = 0; i < 12; i++) d.saveCourse(course('C' + i));
+  const sectors = d.values.get(KEY);
+  assert.throws(() => d.saveCourse(course('Extra')), /12 courses/);
+  const changed = course('C0'); changed.source = 'Updated';
+  d.calls.length = 0; d.saveCourse(changed);
+  assert.deepEqual(d.calls, [
+    ['write', 'crux-course-12.json'], ['read', 'crux-course-12.json'],
+    ['index', COURSE_KEY], ['remove', 'crux-course-0.json']
+  ]);
+  assert.equal(d.readCourse('C0').source, 'Updated');
+  assert.equal(d.files.size, 36); assert.equal(d.values.get(KEY), sectors);
+  d.deleteCourse('C1'); d.saveCourse(course('c0'));
+  assert.equal(d.listCourses().length, 12);
+  assert.ok(d.readCourse('C0')); assert.ok(d.readCourse('c0'));
+});
+
+test('course validation rejects missing trail and malformed metadata without writes', () => {
+  const d = device();
+  for (const value of [null, {}, { ...course(), approach: [] }, { ...course(), approach: [[10, 40]] },
+    { ...course(), approach: [[10, 91], [10, 40]] },
+    { ...course(), waypoints: [{ index: 8, name: 'Bad' }] }]) {
+    assert.throws(() => d.saveCourse(value));
+    assert.deepEqual(d.calls, []); assert.equal(d.values.size, 0); assert.equal(d.files.size, 0);
+  }
+  d.saveCourse({ name: 'Trail only', source: 'Recorded in Crux', approach: [[10, 40], [11, 40]] });
+  assert.equal(d.readCourse('Trail only').routes.length, 0);
+});
+
+test('course failed file/index writes preserve originals and sector storage', () => {
+  for (const failure of ['write', 'silentWrite', 'partial', 'read', 'indexWrite', 'silentIndex']) {
+    const d = device(); d.saveSector(pack()); d.saveCourse(course());
+    const oldIndex = d.values.get(COURSE_KEY), sectors = d.values.get(KEY);
+    const original = d.files.get('crux-course-0.json'), sectorFile = d.files.get('crux-sector-0.json');
+    d.calls.length = 0; d.fail[failure] = true;
+    assert.throws(() => d.saveCourse({ ...course(), source: 'Replacement' }));
+    assert.equal(d.values.get(COURSE_KEY), oldIndex); assert.equal(d.values.get(KEY), sectors);
+    assert.equal(d.files.get('crux-course-0.json'), original);
+    assert.equal(d.files.get('crux-sector-0.json'), sectorFile);
+    assert.equal(d.calls.some(c => c[0] === 'remove' && c[1] === 'crux-course-0.json'), false);
+    d.fail[failure] = false;
+    assert.deepEqual(d.readCourse('Course'), validateArea(course()));
+  }
+});
+
+test('course deletion and clearing are isolated and recover corrupt index and orphan files', () => {
+  const d = device(); d.saveSector(pack()); d.saveCourse(course('A')); d.saveCourse(course('B'));
+  const sectorFile = d.files.get('crux-sector-0.json'), sectors = d.values.get(KEY);
+  d.deleteCourse('a'); assert.equal(d.listCourses().length, 2);
+  d.fail.indexWrite = true; assert.throws(() => d.deleteCourse('A')); assert.ok(d.readCourse('A'));
+  assert.throws(() => d.clearCourses()); assert.ok(d.readCourse('B'));
+  d.fail.indexWrite = false; d.deleteCourse('A'); assert.equal(d.readCourse('A'), null);
+  assert.ok(d.readCourse('B'));
+  d.fail.remove = true; assert.throws(() => d.clearCourses(), /could not be cleared/);
+  assert.deepEqual(d.listCourses(), []);
+  d.fail.remove = false;
+  for (let slot = 0; slot <= 12; slot++) d.files.set(`crux-course-${slot}.json`, 'orphan');
+  d.values.set(COURSE_KEY, '{');
+  assert.throws(() => d.saveCourse(course()), /Course index unavailable/);
+  d.calls.length = 0; d.clearCourses();
+  assert.equal(d.calls.filter(c => c[0] === 'remove').length, 13);
+  assert.equal(d.files.size, 1); assert.equal(d.files.get('crux-sector-0.json'), sectorFile);
+  assert.equal(d.values.get(KEY), sectors);
+  d.saveCourse(course('Recovered')); d.clearSectors();
+  assert.ok(d.readCourse('Recovered')); assert.deepEqual(d.listSectors(), []);
+});
+
+test('course corrupt files and unsafe or inconsistent indexes fail safely', () => {
+  for (const damage of [undefined, '{', JSON.stringify(course('Wrong')), JSON.stringify({ ...course(), approach: [[10, 40], [10.1, 40]], waypoints: [] })]) {
+    const d = device(); d.saveCourse(course());
+    if (damage === undefined) d.files.delete('crux-course-0.json'); else d.files.set('crux-course-0.json', damage);
+    d.calls.length = 0;
+    assert.deepEqual(d.listCourses(), [{ name: 'Course', count: 3 }]); assert.deepEqual(d.calls, []);
+    assert.equal(d.readCourse('Course'), null);
+    d.fail.missingThrows = true; d.deleteCourse('Course'); assert.deepEqual(d.listCourses(), []);
+  }
+  for (const item of [{ slot: '../file' }, { slot: 13 }, { count: 1 }, { count: 161 }, { name: '' }]) {
+    const d = device(); d.saveCourse(course());
+    const index = JSON.parse(d.values.get(COURSE_KEY)); Object.assign(index[0], item);
+    d.values.set(COURSE_KEY, JSON.stringify(index)); d.calls.length = 0;
+    assert.deepEqual(d.listCourses(), []); assert.equal(d.readCourse('Course'), null);
+    assert.throws(() => d.saveCourse(course()), /index unavailable/);
+    assert.deepEqual(d.calls, []); d.clearCourses();
+  }
+});
+
+test('course removal failure after verified replacement retains new indexed full pack', () => {
+  const d = device(); d.saveCourse(course()); d.fail.remove = true;
+  assert.throws(() => d.saveCourse({ ...course(), source: 'New source' }));
+  assert.equal(d.readCourse('Course').source, 'New source');
+  assert.ok(d.files.has('crux-course-0.json')); assert.ok(d.files.has('crux-course-1.json'));
+  d.fail.remove = false; d.clearCourses(); assert.equal(d.files.size, 0);
+});
+
+
+test('ambiguous course index commit keeps both files and never invalidates the committed entry', () => {
+  const d = device(); d.saveCourse(course()); d.fail.afterIndex = true;
+  assert.throws(() => d.saveCourse({ ...course(), source: 'Committed replacement' }));
+  assert.equal(d.readCourse('Course').source, 'Committed replacement');
+  assert.equal(d.files.size, 2);
+  d.fail.afterIndex = false; d.clearCourses(); assert.equal(d.files.size, 0);
 });

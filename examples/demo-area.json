@@ -6,5 +6,6 @@
     {"name":"Made-up Corner","point":{"lat":37.7512,"lon":-119.5808},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.9"},{"discipline":"rock","system":"YDS","grade":"5.10a"}]}
   ],
   "approach":[[-119.583,37.749,1200],[-119.5825,37.75,1240],[-119.581,37.751,1310]],
+  "waypoints":[{"index":0,"name":"Demo trailhead","alert":false},{"index":2,"name":"Demo climb base","alert":true}],
   "lines":[[[-119.584,37.7505],[-119.582,37.7515],[-119.580,37.752]],[[-119.5835,37.749],[-119.583,37.751]]]
 }

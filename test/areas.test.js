@@ -284,3 +284,51 @@ test('ASCII and multibyte string input enforce the exact UTF8 byte boundary', ()
     assert.throws(() => validateArea({ ...input, padding: input.padding + 'x' }), /22 KB/);
   }
 });
+
+
+test('approach waypoints sort canonically, trim labels, default alerts and preserve legacy omission', () => {
+  const input = { ...area(), approach: [[-120, 38, -20], [-120.001, 38.001, null], [-120.002, 38.002, 10]],
+    waypoints: [{ index: 2, name: '  Finish  ', alert: true }, { index: 0, name: 'Start' }, { index: 1, name: 'Rest', alert: false }] };
+  const expected = [{ index: 0, name: 'Start', alert: false }, { index: 1, name: 'Rest', alert: false }, { index: 2, name: 'Finish', alert: true }];
+  const result = validateArea(input);
+  assert.deepEqual(result.waypoints, expected);
+  assert.deepEqual(validateArea(JSON.stringify(result)), result);
+  result.waypoints[0].name = 'Changed'; assert.equal(input.waypoints[1].name, 'Start');
+  assert.equal('waypoints' in validateArea(area()), false);
+  assert.equal('waypoints' in validateArea({ ...area(), waypoints: [] }), false);
+  assert.doesNotThrow(() => validateArea({ ...input, waypoints: [{ index: 0, name: '😀'.repeat(20) }] }));
+  const full = { ...area(), approach: Array(24).fill([-120, 38]), waypoints: Array.from({ length: 24 }, (_, index) => ({ index, name: 'W' + index })) };
+  assert.equal(validateArea(full).waypoints.length, 24);
+});
+
+test('waypoint shapes indices names alerts and unknown keys are validated strictly', () => {
+  const input = { ...area(), approach: [[-120, 38], [-120.001, 38.001]] };
+  const waypoint = { index: 0, name: 'Start' };
+  for (const waypoints of [null, {}, 'Start', [null], [[]], [{}], [{ name: 'Start' }], [{ index: 0 }],
+    [{ ...waypoint, index: -1 }], [{ ...waypoint, index: 2 }], [{ ...waypoint, index: 0.5 }], [{ ...waypoint, index: '0' }],
+    [{ ...waypoint, name: '' }], [{ ...waypoint, name: '  ' }], [{ ...waypoint, name: null }], [{ ...waypoint, name: 'a'.repeat(41) }],
+    [{ ...waypoint, name: '😀'.repeat(21) }], [{ ...waypoint, alert: 1 }], [{ ...waypoint, alert: null }],
+    [{ ...waypoint, note: 'Unknown' }], [waypoint, { index: 0, name: 'Duplicate' }], Array(25).fill(waypoint),
+    [JSON.parse('{"index":0,"name":"Start","__proto__":{}}')]]) assert.throws(() => validateArea({ ...input, waypoints }));
+  assert.throws(() => validateArea({ ...area(), waypoints: [waypoint] }));
+  for (const code of [...Array.from({ length: 32 }, (_, index) => index), 127]) {
+    assert.throws(() => validateArea({ ...input, waypoints: [{ index: 0, name: String.fromCharCode(code) + 'Start' }] }));
+  }
+});
+
+test('waypoints keep UTF8 limits before and after adding canonical defaults', () => {
+  const point = [-120.12345678901234, 38.12345678901234];
+  const input = { name: 'a'.repeat(120), source: 's'.repeat(500), routes: [], approach: Array(160).fill(point), lines: [[]],
+    waypoints: Array.from({ length: 24 }, (_, index) => ({ index, name: '界'.repeat(40) })) };
+  const available = 22 * 1024 - Buffer.byteLength(JSON.stringify(input));
+  const count = Math.floor((available + 1) / (Buffer.byteLength(JSON.stringify(point)) + 1));
+  assert.ok(count >= 2 && count <= 320);
+  input.lines[0] = Array(count).fill(point);
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) <= 22 * 1024);
+  const canonical = { ...input, approach: input.approach.map(p => [...p, null]), waypoints: input.waypoints.map(w => ({ ...w, alert: false })) };
+  assert.ok(Buffer.byteLength(JSON.stringify(canonical)) > 22 * 1024);
+  assert.throws(() => validateArea(input), /22 KB/);
+  assert.throws(() => validateArea(JSON.stringify(input)), /22 KB/);
+  input.padding = '界'.repeat(1000);
+  assert.throws(() => validateArea(input), /22 KB/);
+});

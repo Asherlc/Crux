@@ -278,3 +278,60 @@ test('auto-scroll remains on configured pages and pauses with the session', () =
   p.dataState.page = 0; p.session.phase = 'paused'; p.dataState.lastScroll = 1000; p.updateData(10000);
   assert.equal(p.dataState.page, 0);
 });
+
+test('named course Data page follows ordinary/HR pages, precedes custom fields and shows fresh distance/gain', () => {
+  const p = page(createSession('Outdoor', 0)); p.initDataSensors({});
+  p.mapFollowing = 'approach'; p.mapArea = { name: 'Crag approach', waypoints: [{ index: 0, name: 'Water' }] };
+  p.gpsEnabled = true; p.courseReadingAt = 1000; p.fixAt = 1000;
+  p.mapNextWaypoint = { name: 'Water', metres: 123.4, ascent: 45.6 };
+  p.activityProfile = { pages: [['hr']], autoScroll: 0 };
+  p.workoutForeground = true;
+  p.session.hrZones = { ms: [0, 0, 0, 0, 0] };
+  assert.equal(p.standardPageCount(), 7);
+  p.dataState.page = p.phonePageCount() + p.nativePageCount() + 6;
+  assert.equal(p.dataHeading(1000), 'WAYPOINT');
+  assert.deepEqual(p.displayedDataFields(1000), ['Crag approach', 'Water', 'Remaining: 123.4 m', 'Gain: 45.6 m']);
+  const pool = p.customFieldPool(1000);
+  assert.equal(pool.length, 27); assert.equal(pool.some(row => row.includes('Water')), false);
+  p.dataState.page += 1;
+  assert.equal(p.displayedDataFields(1000).length, 4);
+  assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
+  p.mapNextWaypoint.ascent = null; p.dataState.page -= 1;
+  assert.equal(p.displayedDataFields(1000)[3], 'Gain: —');
+});
+
+test('course Data never retains distances through pause, blur, stale fix, missing model or stopped following', () => {
+  const p = page(createSession('Boulder', 0)); p.initDataSensors({});
+  p.mapFollowing = 'approach'; p.mapArea = { name: 'W'.repeat(40), waypoints: [{ index: 0, name: 'Next' }] };
+  p.mapNextWaypoint = { name: 'W'.repeat(40), metres: 30, ascent: 0 };
+  p.courseReadingAt = 1000; p.fixAt = 1000; p.gpsEnabled = true; p.dataState.page = 5;
+  assert.ok(p.dataPageFields(1000)[0].length <= 17);
+  assert.equal(p.dataPageFields(1000)[3], 'Gain: 0 m');
+  for (const change of [() => { p.session.phase = 'paused'; p.session.pausedAt = 1000; },
+    () => { p.focusLost = true; }, () => { p.courseReadingAt = null; }, () => { p.fixAt = -15000; },
+    () => { p.gpsEnabled = false; }, () => { p.session.backgroundAt = 1000; }]) {
+    p.session.phase = 'rest'; delete p.session.backgroundAt;
+    p.focusLost = false; p.courseReadingAt = 1000; p.fixAt = 1000; p.gpsEnabled = true;
+    change(); assert.equal(p.dataPageFields(1000)[2], 'Remaining: —'); assert.equal(p.dataPageFields(1000)[3], 'Gain: —');
+  }
+  p.session.phase = 'rest'; delete p.session.backgroundAt; p.gpsEnabled = true;
+  p.courseReadingAt = 1000; p.fixAt = 1000; p.mapNextWaypoint = null;
+  assert.equal(p.dataPageFields(1000)[1], 'No next waypoint');
+  p.dataView(); p.mapFollowing = null; p.updateData(1001);
+  assert.equal(p.dataState.page, 0); assert.equal(p.renderCount, 1);
+  assert.equal(p.hasCoursePage(), false);
+});
+
+test('course page changes keep custom last and HR-zone insertion keeps the waypoint page selected', () => {
+  const p = page(createSession('Outdoor', 0)); p.initDataSensors({});
+  p.mapArea = { name: 'Crag', waypoints: [{ index: 0, name: 'Next' }] };
+  p.dataState.page = 5; p.dataView();
+  p.mapFollowing = 'approach'; p.updateData(1000);
+  assert.equal(p.dataState.page, 6);
+  p.dataView(); p.mapFollowing = null; p.updateData(2000);
+  assert.equal(p.dataState.page, 5);
+  p.mapFollowing = 'approach'; p.dataState.page = 5;
+  p.dataSensors.Workout = { getUserHrZoneSettings() { return { range: [100, 120, 140, 160, 180, 200] }; } };
+  p.sampleData(3000); assert.equal(p.dataState.page, 6);
+  assert.equal(p.dataHeading(3000), 'WAYPOINT');
+});

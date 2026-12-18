@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { navigation, returnPath, drawNavigation, formatDistance } from '../common/navigation.js';
+import { navigation, returnPath, returnLimited, drawNavigation, formatDistance } from '../common/navigation.js';
 
 const path = [[10, 40, 100], [10.001, 40, 120], [10.002, 40, null], [10.003, 40, 110]];
 const trace = path.map((p, i) => [i * 10, null, p[2], p[1], p[0]]);
@@ -234,8 +234,9 @@ test('map distance labels switch to decimal and whole kilometres without changin
   assert.ok(remote.distance>1000000);assert.ok(remote.remaining>=remote.distance);
   assert.match(remote.summary,/^\d+ km · \d+° true$/);assert.equal(remote.climbProgress,null);
   const recorded=navigation({trace:[[0,null,100,40,10],[10,null,1600,40,10.02]]});
-  assert.match(recorded.summary,/^1\.7 km · 2 locations$/);
-  assert.ok(recorded.totalDistance>1700 && recorded.totalDistance<1710);assert.equal(recorded.ascent,1500);
+  assert.match(recorded.summary,/^0 m · 2 locations$/);
+  assert.equal(recorded.totalDistance,0);assert.equal(recorded.ascent,0);
+  assert.deepEqual(recorded.trailGaps,[1]);
 });
 
 test('progress is missing off the map, without a fix, or without a path and never draws a false marker', () => {
@@ -246,4 +247,150 @@ test('progress is missing off the map, without a fix, or without a path and neve
   assert.equal(navigation({}, {},{lat:40,lon:10},'approach').climbProgress,null);
   const near=navigation({}, {approach:path},{lat:40,lon:10.001},'approach',1);
   assert.equal(near.outsideMap,false);assert.ok(near.climbProgress>0);
+});
+
+test('waypoint sections report cumulative distance and ascent and retain first-point arrival', () => {
+  const route=[[10,40,100],[10.00235,40,120],[10.0047,40,110],[10.00705,40,140]];
+  const area={approach:route,waypoints:[{index:0,name:'Start',alert:true},{index:2,name:'Mid',alert:false},{index:3,name:'Top',alert:true}]};
+  const first=navigation({},area,{lat:40,lon:10},'approach');
+  assert.equal(first.atWaypoint.name,'Start');
+  assert.equal(first.nextWaypoint.index,0);
+  assert.equal(first.nextWaypoint.metres,0);
+  assert.equal(first.nextWaypoint.ascent,0);
+  assert.deepEqual(first.sections.map(section=>section.index),[0,2,3]);
+  assert.ok(first.sections[2].metres>first.sections[1].metres);
+  assert.equal(first.sections[1].ascent,20);
+  assert.equal(first.sections[2].ascent,50);
+  const missing=navigation({}, {approach:[[10,40,100],[10.00235,40,null],[10.0047,40,120]],waypoints:[{index:2,name:'End',alert:false}]},
+    {lat:40,lon:10.001},'approach',0,{join:true});
+  assert.equal(missing.sections[0].ascent,null);
+  assert.equal(missing.nextWaypoint.ascent,null);
+});
+
+test('join projects fractional progress toward the next endpoint and reverse adjusts waypoint indexes', () => {
+  const route=[[10,40,100],[10.00235,40,120],[10.0047,40,110],[10.00705,40,140]];
+  const area={approach:route,waypoints:[{index:0,name:'Start',alert:false},{index:2,name:'Mid',alert:true},{index:3,name:'End',alert:false}]};
+  const quarterLon=10+0.00235*0.25;
+  const joined=navigation({},area,{lat:40,lon:quarterLon},'approach',0,{join:true});
+  assert.equal(joined.cursor,1);
+  assert.deepEqual(joined.target,route[1]);
+  assert.equal(joined.nextWaypoint.index,2);
+  assert.ok(joined.nextWaypoint.metres>100);
+  const reverse=navigation({},area,{lat:40,lon:10.00705},'approach',0,{reverseApproach:true,join:true});
+  assert.equal(reverse.atWaypoint.name,'End');
+  assert.deepEqual(reverse.sections.map(section=>section.index),[0,1,3]);
+  assert.equal(reverse.sections[0].name,'End');
+  const across=navigation({}, {approach:[[179.999,0,10],[-179.999,0,20]],waypoints:[{index:1,name:'Dateline',alert:false}]},
+    {lat:0,lon:180},'approach',0,{join:true});
+  assert.equal(across.nextWaypoint.name,'Dateline');
+  assert.ok(across.nextWaypoint.metres>100);
+});
+
+test('join and follow at the route start target one forward point without double-skipping', () => {
+  const short=[[10,40,1],[10.00001,40,2],[10.001,40,3]];
+  const area={approach:short};
+  for (const options of [{join:true},{follow:true}]) {
+    const start=navigation({},area,{lat:40,lon:10},'approach',0,options);
+    assert.equal(start.cursor,1);
+    assert.deepEqual(start.target,short[1]);
+    assert.ok(start.bearing>89&&start.bearing<91);
+  }
+  const reverse=navigation({},area,{lat:40,lon:10.001},'approach',0,{join:true,reverseApproach:true});
+  assert.equal(reverse.cursor,1);
+  assert.deepEqual(reverse.target,short[1]);
+  assert.ok(reverse.bearing>269&&reverse.bearing<271);
+  const afterPrev=navigation({},area,{lat:40,lon:10},'approach',0,{follow:true});
+  assert.equal(afterPrev.cursor,1);
+});
+
+test('follow is local on out-and-back and parallel legs while tracking a long segment', () => {
+  const outBack=[[10,40,0],[10.001,40,0],[10.002,40,0],[10.001,40,0],[10,40,0]];
+  const atTurn=navigation({}, {approach:outBack},{lat:40,lon:10.001},'approach',0,{follow:true});
+  assert.equal(atTurn.target[0],10.002);
+  assert.equal(atTurn.cursor,2);
+  const parallel=[[10,40,0],[10.001,40,0],[10.001,40.000018,0],[10,40.000018,0]];
+  const nearReturn=navigation({}, {approach:parallel},{lat:40.000018,lon:10.0005},'approach',0,{follow:true});
+  assert.equal(nearReturn.cursor,1);
+  assert.deepEqual(nearReturn.target,parallel[1]);
+  const long=[[10,40,0],[10.012,40,0]];
+  const fix={lat:40,lon:10.003};
+  const first=navigation({}, {approach:long},fix,'approach',0,{follow:true});
+  const next=navigation({}, {approach:long},fix,'approach',first.cursor,{follow:true});
+  assert.equal(first.cursor,1);
+  assert.equal(next.cursor,1);
+  assert.deepEqual(next.target,long[1]);
+  const outside=navigation({}, {approach:long},{lat:40.001,lon:10.003},'approach',0,{join:true});
+  assert.equal(outside.cursor,0);
+  assert.equal(outside.offTrack,true);
+  const tight=[[10,40,100],[10.001,40,125],[10.002,40,135],[10.002,40.00007,140],[10.001,40.00007,155],[10,40.00007,160]];
+  const jitter={lat:40.00006,lon:10.00145};
+  const held=navigation({}, {approach:tight,waypoints:[{index:3,name:'Turn',alert:false}]},jitter,'approach',2,{follow:true});
+  assert.equal(held.cursor,2);
+  assert.deepEqual(held.target,tight[2]);
+  assert.equal(held.atWaypoint,null);
+  assert.equal(held.nextWaypoint.index,3);
+  const turn=navigation({}, {approach:outBack},{lat:40,lon:10.002},'approach',1,{follow:true});
+  assert.equal(turn.cursor,3);
+  const leaving={lat:40.00001,lon:10.0015};
+  const returned=navigation({}, {approach:outBack},leaving,'approach',turn.cursor,{follow:true});
+  assert.equal(returned.cursor,3);
+  assert.deepEqual(returned.target,outBack[3]);
+});
+
+test('track gaps include pauses, missing and implausible samples and limit return to latest segment', () => {
+  const s={startedAt:1000,traceInterval:5,trace:[[0,null,100,40,10],[5,null,110,40,10.001],
+    [10,null,120,null,null],[15,null,130,40,10.003],[20,null,140,40,10.004]],
+    gps:{start:{lat:40,lon:10}}};
+  const model=navigation(s,{},null,'track');
+  assert.deepEqual(model.trailGaps,[2]);
+  assert.deepEqual(model.profileGaps,[2]);
+  assert.ok(model.totalDistance<200);
+  assert.equal(model.ascent,20);
+  assert.equal(returnLimited(s),true);
+  assert.deepEqual(returnPath(s),[[10.004,40,140],[10.003,40,130]]);
+  assert.deepEqual(navigation(s,{approach:path},null,'approach').profileGaps,[]);
+  const paused={...s,traceInterval:10,trace:[[0,null,100,40,10],[5,null,110,40,10.001],[15,null,120,40,10.002]],pauses:[[6000,12000]]};
+  assert.deepEqual(navigation(paused,{},null,'track').trailGaps,[2]);
+  const trailing={trace:[[0,null,100,40,10],[5,null,110,40,10.001],[10,null,null,null,null]],gps:s.gps};
+  assert.deepEqual(returnPath(trailing),[]);
+  assert.equal(returnLimited(trailing),true);
+  assert.deepEqual(returnPath({trace:[[0,null,null,null,null]],gps:s.gps}),[]);
+  const missingTime={trace:[[0,null,100,40,10],[null,null,110,40,10.001],[10,null,120,40,10.002]]};
+  assert.deepEqual(navigation(missingTime,{},null,'track').trailGaps,[1]);
+  const initialGap={trace:[[0,null,null,null,null],[5,null,100,40,10]],gps:s.gps};
+  assert.deepEqual(returnPath(initialGap),[[10,40,100]]);
+  assert.equal(returnLimited(initialGap),true);
+  const realDefault={startedAt:1000,trace:[[0,null,0,40,10],[10,null,0,40,10.00001]]};
+  assert.deepEqual(navigation(realDefault,{},null,'track').trailGaps,[1]);
+});
+
+test('frozen return snapshots and explicit return limitation survive later trace changes', () => {
+  const s={trace:[[0,null,100,40,10],[5,null,110,null,null],[10,null,120,40,10.002]],returnPath:[[10.002,40,120],[10.001,40,110]],returnLimited:false};
+  const before=JSON.stringify(s.returnPath);
+  const model=navigation(s,null,{lat:40,lon:10.002},'return');
+  assert.equal(model.returnLimited,false);
+  assert.equal(JSON.stringify(s.returnPath),before);
+  assert.deepEqual(model.path,s.returnPath);
+});
+
+test('unlocated legacy pause time breaks every trace edge and blocks return construction', () => {
+  const base={mode:'Outdoor',phase:'finished',startedAt:1000,finishedAt:21000,pausedMs:6000,traceInterval:10,
+    trace:[[0,null,100,40,10],[5,null,110,40,10.001],[15,null,120,40,10.002],[20,null,130,40,10.003]],
+    gps:{start:{lat:40,lon:10}}};
+  const incomplete=[{...base},{...base,pauses:[[6000,12000]],pausedMs:5000},
+    {...base,pauses:[[6000,10000],[9000,11000]]},{...base,pauses:[[6000,12000],null]}];
+  for (const session of incomplete) {
+    const model=navigation(session,{},null,'track');
+    assert.equal(model.trail.length,4);
+    assert.deepEqual(model.trailGaps,[1,2,3]);
+    assert.equal(model.totalDistance,0);
+    assert.deepEqual(returnPath(session),[]);
+    assert.equal(returnLimited(session),true);
+  }
+  const located={...base,traceInterval:10,pauses:[[6000,12000]]};
+  const model=navigation(located,{},null,'track');
+  assert.deepEqual(model.trailGaps,[2]);
+  assert.ok(model.totalDistance>150);
+  assert.deepEqual(returnPath(located),[[10.003,40,130],[10.002,40,120]]);
+  assert.equal(returnLimited({...located,returnLimited:false}),false);
 });

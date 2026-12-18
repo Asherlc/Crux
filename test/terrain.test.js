@@ -1,6 +1,7 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { checkPoint, simplifyApproach, parseGPX, areaBounds, planTiles, decodeTerrarium, deriveContours, addTerrain, downloadTerrain, cropTerrain, prioritizeContours, mount } from '../.tools/terrain.js';
+import { checkPoint, simplifyApproach, parseGPX, prepareGPX, editWaypoint, areaBounds, planTiles, decodeTerrarium, deriveContours, addTerrain, downloadTerrain, cropTerrain, prioritizeContours, mount } from '../.tools/terrain.js';
 import { validateArea } from '../common/areas.js';
 
 const area = () => ({ name: 'Trail', source: 'User GPX', routes: [{ name: 'Ridge', point: { lat: 38, lon: -120 }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.7' }] }],
@@ -173,7 +174,7 @@ test('a newer GPX selection wins over slow reads and stale failures, and clears 
   const previousDocument = globalThis.document; const previousWindow = globalThis.window; const previousParser = globalThis.DOMParser;
   const nodes = {};
   const context = Object.fromEntries(['clearRect', 'beginPath', 'lineTo', 'moveTo', 'stroke', 'arc', 'fill', 'fillText'].map(name => [name, () => {}]));
-  for (const name of ['gpx', 'segment', 'existing', 'name', 'interval', 'status', 'output', 'copy', 'save', 'size', 'prepare', 'terrain', 'canvas']) {
+  for (const name of ['gpx', 'segment', 'existing', 'name', 'interval', 'status', 'output', 'copy', 'save', 'size', 'prepare', 'terrain', 'canvas', 'waypoint-editor', 'point', 'stops', 'waypoint-name', 'waypoint-alert', 'waypoint-save', 'waypoint-remove', 'waypoint-reset', 'restore', 'draw-course', 'planner', 'planner-cancel']) {
     nodes[name] = { value: '', hidden: false, disabled: false, files: [], children: [], handlers: {}, width: 900, height: 720,
       addEventListener(event, callback) { this.handlers[event] = callback; },
       removeAttribute(name) { delete this[name]; }, replaceChildren() { this.children = []; this.value = ''; },
@@ -181,7 +182,7 @@ test('a newer GPX selection wins over slow reads and stale failures, and clears 
       getContext() { return context; } };
   }
   const parsed = [];
-  globalThis.document = { querySelector: selector => nodes[selector.replace('#', '')], createElement: () => ({}) };
+  globalThis.document = { querySelector: selector => nodes[selector === '#preview' ? 'canvas' : selector.replace('#', '')], createElement: () => ({}) };
   globalThis.window = { addEventListener() {} };
   globalThis.DOMParser = class {
     parseFromString(text) {
@@ -217,4 +218,242 @@ test('a newer GPX selection wins over slow reads and stale failures, and clears 
   } finally {
     globalThis.document = previousDocument; globalThis.window = previousWindow; globalThis.DOMParser = previousParser;
   }
+});
+
+
+// Small DOM-shaped fixtures exercise the real parser traversal without a new parser dependency.
+function xmlNode(localName, attributes = {}, children = [], textContent = '') {
+  const node = { localName, children, textContent, getAttribute: key => attributes[key] ?? null,
+    getElementsByTagNameNS(_namespace, name) {
+      return this.children.flatMap(child => (child.localName === name ? [child] : []).concat(child.getElementsByTagNameNS('*', name)));
+    } };
+  children.forEach(child => { child.parentNode = node; });
+  return node;
+}
+const namedPoint = (kind, lon, lat, name, elevation) => xmlNode(kind, { lon: String(lon), lat: String(lat) }, [
+  ...(name === undefined ? [] : [xmlNode('name', {}, [], name)]), ...(elevation === undefined ? [] : [xmlNode('ele', {}, [], String(elevation))])
+]);
+function parserFor(root) {
+  return class { parseFromString() { return { documentElement: root, getElementsByTagName: () => [], getElementsByTagNameNS: (_, name) => root.getElementsByTagNameNS('*', name) }; } };
+}
+
+test('GPX named vertices and nearby waypoints survive simplification with omission reasons', () => {
+  const points = Array.from({ length: 3000 }, (_, i) => namedPoint('trkpt', -120+i/100000, 38,
+    i === 333 ? '  Water & shade  ' : i === 1500 ? 'Summit' : undefined, i/10));
+  const root = xmlNode('gpx', {}, [xmlNode('trk', {}, [xmlNode('trkseg', {}, points)]),
+    namedPoint('wpt', -120+1000/100000, 38.00001, 'Camp'),
+    namedPoint('wpt', -120+333/100000, 38, 'Duplicate'),
+    namedPoint('wpt', -121, 38, 'Far'), namedPoint('wpt', -120, 38, 'x'.repeat(41)),
+    namedPoint('wpt', -120, 38, 'bad\u007fname'), namedPoint('wpt', -120, 38, undefined),
+    namedPoint('wpt', 'bad', 38, 'Malformed fix')]);
+  const [segment] = parseGPX('<gpx/>', parserFor(root));
+  const prepared = prepareGPX(segment);
+  assert.ok(prepared.approach.length <= 160);
+  assert.deepEqual(prepared.approach[0], [-120,38,0]); assert.deepEqual(prepared.approach.at(-1), [-119.97001,38,299.9]);
+  assert.deepEqual(prepared.waypoints.map(w => w.name), ['Water & shade','Camp','Summit']);
+  for (const stop of prepared.waypoints) assert.equal(stop.alert, false);
+  assert.deepEqual(prepared.approach[prepared.waypoints[0].index], [-119.99667,38,33.3]);
+  assert.deepEqual(prepared.approach[prepared.waypoints[1].index], [-119.99,38,100]);
+  assert.deepEqual(prepared.approach[prepared.waypoints[2].index], [-119.985,38,150]);
+  assert.equal(prepared.omitted.far,1); assert.equal(prepared.omitted.duplicate,1); assert.equal(prepared.omitted.malformed,4);
+  assert.deepEqual(validateArea({name:'Test',source:'GPX',routes:[],lines:[],approach:prepared.approach,waypoints:prepared.waypoints}).waypoints, prepared.waypoints);
+});
+
+test('GPX names are segment-specific, capped and preserve original repeated-vertex indices', () => {
+  const first = xmlNode('rte',{}, Array.from({length:200},(_,i) => namedPoint('rtept',-120+i/100000,38,'Stop '+i)));
+  const second = xmlNode('trkseg',{},[namedPoint('trkpt',-120,38,'Second'),namedPoint('trkpt',-119.9,38)]);
+  const segments = parseGPX('<gpx/>', parserFor(xmlNode('gpx',{},[second,first])));
+  const route = prepareGPX(segments[1]);
+  assert.equal(route.waypoints.length,24); assert.equal(route.omitted.excess,176); assert.equal(route.omitted.other,1);
+  assert.ok(route.waypoints.every((s,i) => s.name === 'Stop '+i));
+  const two = prepareGPX(segments[0]); assert.deepEqual(two.waypoints,[{index:0,name:'Second',alert:false}]); assert.equal(two.omitted.other,200);
+  const loop = { points:[[-120,38],[-119.9,38],[-120,38]], names:[{index:2,name:'Return'}], saved:[],omitted:{malformed:0,excess:0,far:0,duplicate:0,other:0} };
+  assert.deepEqual(prepareGPX(loop).waypoints,[{index:2,name:'Return',alert:false}]);
+  const large = xmlNode('trkseg',{},Array(100001).fill(namedPoint('trkpt',-120,38)));
+  assert.throws(() => parseGPX('<gpx/>',parserFor(xmlNode('gpx',{},[large]))), /100000/);
+});
+
+test('waypoint edits validate atomically and terrain retains every saved name and alert', () => {
+  const original = area(); const before = JSON.stringify(original);
+  const edited = editWaypoint(original,0,'  Water  ',true);
+  assert.deepEqual(edited.waypoints,[{index:0,name:'Water',alert:true}]); assert.equal(JSON.stringify(original),before);
+  const renamed = editWaypoint(edited,0,'Camp',false);
+  assert.deepEqual(renamed.waypoints,[{index:0,name:'Camp',alert:false}]);
+  for (const name of ['', 'x'.repeat(41), 'bad\nname']) assert.throws(() => editWaypoint(renamed,0,name,true));
+  assert.throws(() => editWaypoint(renamed,2,'No vertex',false));
+  assert.throws(() => editWaypoint(renamed,0,'Bad alert',1));
+  const terrain = addTerrain(renamed,{contours:[],interval:20},()=>1300).area;
+  assert.deepEqual(terrain.waypoints,renamed.waypoints); assert.equal(terrain.approach[0][2],1200.123);
+  assert.equal(terrain.approach[1][2],1300);
+  assert.equal(editWaypoint(terrain,0,null).waypoints,undefined);
+  const full = { ...area(), approach: Array.from({length:25},(_,i)=>[-120+i/10000,38,null]),waypoints:Array.from({length:24},(_,index)=>({index,name:'Stop '+index,alert:false})) };
+  assert.throws(() => editWaypoint(full,24,'Extra',true),/24/);
+});
+
+
+async function withTerrainUI(run, planner) {
+  const previous = Object.fromEntries(['document','window','DOMParser','fetch','createImageBitmap'].map(key => [key,globalThis[key]]));
+  const handlers = {};
+  const context = Object.fromEntries(['clearRect','beginPath','lineTo','moveTo','stroke','arc','fill','fillText','drawImage'].map(name => [name,()=>{}]));
+  const pixels = new Uint8ClampedArray(256*256*4); for(let i=0;i<pixels.length;i+=4) pixels.set([131,232,0,255],i);
+  context.getImageData = () => ({ data: pixels });
+  const node = () => ({ value:'',hidden:false,disabled:false,checked:false,files:[],children:[],handlers:{},className:'studio-control',width:900,height:720,
+    addEventListener(event,callback){this.handlers[event]=callback;}, removeAttribute(name){delete this[name];},
+    replaceChildren(){this.children=[];this.value='';}, append(child){this.children.push(child);if(this.children.length===1)this.value=child.value;},
+    getContext(){return context;}, getBoundingClientRect(){return {left:0,top:0,width:900,height:720};} });
+  const ids=['gpx','segment','existing','name','interval','status','output','copy','save','size','prepare','terrain','preview','waypoint-editor','point','stops','waypoint-name','waypoint-alert','waypoint-save','waypoint-remove','waypoint-reset','restore','draw-course','planner','planner-cancel'];
+  const nodes=Object.fromEntries(ids.map(id=>[id,node()])); nodes.interval.value='20'; nodes.name.value='My area';
+  const controls=ids.filter(id=>!['status','size','preview','waypoint-editor','stops','planner','save'].includes(id)).map(id=>nodes[id]);
+  globalThis.document={querySelector:selector=>nodes[selector.slice(1)],querySelectorAll:()=>controls,createElement:()=>node()};
+  globalThis.window={addEventListener:(event,fn)=>{handlers[event]=fn;}};
+  globalThis.DOMParser=parserFor(xmlNode('gpx',{},[xmlNode('trkseg',{},[namedPoint('trkpt',-121,39),namedPoint('trkpt',-120.99,39.01)])]));
+  const response={ok:true,blob:async()=>new Blob()};
+  globalThis.fetch=async()=>response;
+  globalThis.createImageBitmap=async()=>({width:256,height:256,close(){}});
+  try {
+    mount(planner);
+    await run({nodes,click:id=>nodes[id].handlers.click(),response});
+  } finally {handlers.pagehide?.(); Object.entries(previous).forEach(([key,value])=>{globalThis[key]=value;});}
+}
+
+const editableArea = () => ({name:'Local',source:'Recorded GPX',routes:[],lines:[],approach:[[-120,38,null],[-119.99995,38.00005,null],[-119.9999,38.0001,null]]});
+function saveStop(nodes,name='Water',index=1) {
+  nodes.point.value=index;nodes.point.handlers.change();nodes['waypoint-name'].value=name;nodes['waypoint-alert'].checked=true;
+  nodes['waypoint-name'].handlers.input();nodes['waypoint-save'].handlers.click();
+}
+
+test('offline stop editor saves, renames, removes, restores and rejects invalid edits without locks', async()=>{
+  await withTerrainUI(async({nodes:n,click})=>{
+    n.existing.value=JSON.stringify(editableArea());await click('prepare');
+    saveStop(n,'<Water & shade>');
+    const saved=JSON.parse(n.output.value);assert.deepEqual(saved.waypoints,[{index:1,name:'<Water & shade>',alert:true}]);
+    assert.match(n.stops.children[0].children[0].textContent, /<Water & shade>.*Point 2.*m from start.*height unavailable/);
+    n['waypoint-name'].value='x'.repeat(41);n['waypoint-name'].handlers.input();await click('waypoint-save');
+    assert.deepEqual(JSON.parse(n.output.value),saved);
+    n.point.value=2;n.point.handlers.change();assert.equal(Number(n.point.value),1);
+    await click('waypoint-reset');n.point.value=2;n.point.handlers.change();assert.equal(Number(n.point.value),2);
+    n.preview.handlers.click({clientX:1,clientY:719});assert.equal(Number(n.point.value),0);
+    n.existing.handlers.input();assert.equal(n.output.value,'');assert.equal(n.restore.hidden,false);
+    await click('restore');assert.deepEqual(JSON.parse(n.output.value),saved);
+    n.point.value=1;n.point.handlers.change();n['waypoint-name'].value='Camp';n['waypoint-alert'].checked=false;await click('waypoint-save');
+    assert.deepEqual(JSON.parse(n.output.value).waypoints,[{index:1,name:'Camp',alert:false}]);
+    await click('waypoint-remove');assert.equal(JSON.parse(n.output.value).waypoints,undefined);
+    saveStop(n);n.gpx.files=[{size:20,text:async()=>'<gpx/>'}];await n.gpx.handlers.change();await click('prepare');
+    assert.equal(JSON.parse(n.output.value).waypoints,undefined,'a new GPX path must not inherit saved stops');
+  });
+});
+
+test('terrain download retains edited stops and stale results cannot overwrite newer edits',async()=>{
+  await withTerrainUI(async({nodes:n,click,response})=>{
+    n.existing.value=JSON.stringify(editableArea());await click('prepare');saveStop(n);
+    await click('terrain');const terrain=JSON.parse(n.output.value);
+    assert.deepEqual(terrain.waypoints,[{index:1,name:'Water',alert:true}]);assert.equal(terrain.approach[1][2],1000);
+    let release;let first=true;
+    globalThis.fetch=()=>{if(first){first=false;return new Promise(resolve=>{release=resolve;});}return Promise.resolve(response);};
+    const pending=click('terrain');n['waypoint-name'].value='New name';n['waypoint-save'].handlers.click();
+    release(response);await pending;
+    assert.equal(JSON.parse(n.output.value).waypoints[0].name,'New name');
+    const before=n.output.value;globalThis.fetch=async()=>{throw new Error('Offline');};await click('terrain');
+    assert.equal(n.output.value,before);assert.match(n.status.textContent,/Offline/);assert.equal(n['waypoint-save'].disabled,false);
+  });
+});
+
+test('planner optional hook mounts once, cancel preserves edited pack and late applies are ignored',async()=>{
+  let calls=0,cleanup=0,apply;
+  await withTerrainUI(async({nodes:n,click})=>{
+    n.existing.value=JSON.stringify(editableArea());await click('prepare');saveStop(n);const before=n.output.value;
+    await click('draw-course');await click('draw-course');assert.equal(calls,1);
+    assert.equal(n.planner.hidden,false);assert.equal(n['waypoint-editor'].hidden,true);assert.equal(n['waypoint-save'].disabled,true);
+    await click('planner-cancel');assert.equal(cleanup,1);assert.equal(n.output.value,before);
+    assert.equal(n.planner.hidden,true);assert.equal(n['waypoint-editor'].hidden,false);assert.equal(n['waypoint-save'].disabled,false);
+    apply({...editableArea(),name:'Late'});assert.equal(n.output.value,before);
+  },(container,base,callback)=>{calls+=1;assert.equal(container.hidden,false);assert.equal(container.children.length,0);assert.equal(base.waypoints[0].name,'Water');base.waypoints[0].name='Do not mutate host';apply=callback;return()=>{cleanup+=1;};});
+  await withTerrainUI(async({nodes:n,click})=>{assert.equal(n['draw-course'].disabled,true);await click('draw-course');assert.match(n.status.textContent,/unavailable/);});
+});
+
+test('planner explicit apply detaches prior GPX, retains chosen pack and rejects invalid apply safely',async()=>{
+  let apply,cleanup=0;
+  await withTerrainUI(async({nodes:n,click})=>{
+    n.gpx.files=[{size:20,text:async()=>'<gpx/>'}];await n.gpx.handlers.change();await click('prepare');
+    await click('draw-course');const before=n.output.value;
+    apply({});assert.equal(n.output.value,before);assert.equal(n.planner.hidden,false);
+    const next=editWaypoint(editableArea(),2,'Finish',true);next.contours=[{elevation:100,points:[[-120,38],[-119.9999,38.0001]]}];
+    apply(next);assert.equal(cleanup,1);assert.deepEqual(JSON.parse(n.output.value),validateArea(next));
+    assert.equal(n.planner.hidden,true);assert.equal(n.segment.children.length,0);assert.equal(n.gpx.value,'');assert.equal(n.copy.disabled,false);
+    await click('prepare');assert.deepEqual(JSON.parse(n.output.value),validateArea(next),'Prepare cannot reintroduce the old GPX path');
+    await click('draw-course');await click('planner-cancel');assert.equal(cleanup,2);
+  },(_container,_base,callback)=>{apply=callback;return()=>{cleanup+=1;};});
+});
+
+test('planner guards pending GPX and unsaved edits and safely closes throwing or synchronous factories',async()=>{
+  let calls=0,cleanup=0;
+  await withTerrainUI(async({nodes:n,click})=>{
+    let resolve;n.gpx.files=[{size:20,text:()=>new Promise(done=>{resolve=done;})}];const read=n.gpx.handlers.change();
+    await click('draw-course');assert.equal(calls,0);assert.match(n.status.textContent,/finish/);
+    resolve('<gpx/>');await read;await click('prepare');
+    n['waypoint-name'].value='Unsaved';n['waypoint-name'].handlers.input();await click('draw-course');assert.equal(calls,0);
+    await click('waypoint-reset');await click('draw-course');assert.equal(calls,1);await click('planner-cancel');assert.equal(cleanup,1);
+  },()=>{calls+=1;return()=>{cleanup+=1;};});
+  await withTerrainUI(async({nodes:n,click})=>{await click('draw-course');assert.equal(n.planner.hidden,true);assert.equal(n.prepare.disabled,false);assert.match(n.status.textContent,/Factory failed/);},()=>{throw new Error('Factory failed');});
+  cleanup=0;
+  await withTerrainUI(async({nodes:n,click})=>{await click('draw-course');assert.equal(n.planner.hidden,true);assert.equal(n.copy.disabled,false);assert.equal(cleanup,1);},(_container,base,apply)=>{assert.equal(base,null);apply(editableArea());return()=>{cleanup+=1;};});
+});
+
+test('terrain controls and preview styles do not globally restyle Leaflet widgets',()=>{
+  const html=readFileSync(new URL('../.tools/terrain.html',import.meta.url),'utf8');
+  const css=html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.doesNotMatch(css,/(?:^|[},])\s*(?:canvas|button|input|textarea|select|a)\s*[{,:]/);
+  for(const control of html.matchAll(/<(?:input|textarea|select|button)([^>]*)>/g))assert.match(control[1],/class="[^"]*studio-control/);
+  assert.match(html,/<section id="planner"[^>]*><\/section>/);
+});
+
+
+test('planner scrolls after mounting and restores prior control states on cancel and reopen',async()=>{
+  let apply,mounted=false,cleanup=0;
+  await withTerrainUI(async({nodes:n,click})=>{
+    const scrolled=[];let focus=0;let network=0;
+    globalThis.fetch=async()=>{network+=1;throw new Error('Unexpected network');};
+    n.planner.scrollIntoView=options=>{assert.equal(mounted,true);assert.equal(n.planner.hidden,false);assert.equal(options.block,'start');scrolled.push('planner');};
+    n.preview.scrollIntoView=()=>scrolled.push('preview');
+    n['draw-course'].scrollIntoView=()=>scrolled.push('draw-course');
+    n['draw-course'].focus=options=>{assert.equal(options.preventScroll,true);focus+=1;};
+    n['planner-cancel'].focus=options=>assert.equal(options.preventScroll,true);
+    n.existing.value=JSON.stringify(editableArea());await click('prepare');saveStop(n);
+    const before=Object.fromEntries(Object.entries(n).map(([id,node])=>[id,node.disabled]));
+    const json=n.output.value;
+    for(let i=0;i<2;i+=1){
+      mounted=false;await click('draw-course');assert.equal(n['planner-cancel'].hidden,false);assert.equal(n['planner-cancel'].disabled,false);
+      await click('planner-cancel');assert.equal(n['planner-cancel'].hidden,true);
+      assert.deepEqual(Object.fromEntries(Object.entries(n).map(([id,node])=>[id,node.disabled])),before);
+      assert.equal(n.output.value,json);
+    }
+    assert.equal(focus,2);assert.equal(cleanup,2);
+    await click('draw-course');apply(editableArea());
+    assert.deepEqual(scrolled,['planner','draw-course','planner','draw-course','planner','preview']);
+    assert.equal(cleanup,3);assert.equal(network,0);
+  },(_container,_base,callback)=>{mounted=true;apply=callback;return()=>{cleanup+=1;};});
+});
+
+test('GPX name status reports successful inclusion and only nonzero omission reasons',async()=>{
+  await withTerrainUI(async({nodes:n,click})=>{
+    const path=()=>xmlNode('trkseg',{},Array.from({length:4},(_,i)=>namedPoint('trkpt',-120+i/1000,38,'Stop '+i)));
+    globalThis.DOMParser=parserFor(xmlNode('gpx',{},[path()]));
+    n.gpx.files=[{size:20,text:async()=>'<gpx/>'}];await n.gpx.handlers.change();await click('prepare');
+    assert.match(n.status.textContent,/All 4 named stops included\./);assert.doesNotMatch(n.status.textContent,/omitted/);
+    globalThis.DOMParser=parserFor(xmlNode('gpx',{},[path(),namedPoint('wpt',-121,38,'Far'),namedPoint('wpt',-120,38,'Duplicate'),namedPoint('wpt',-120,38,'x'.repeat(41))]));
+    await n.gpx.handlers.change();await click('prepare');
+    assert.match(n.status.textContent,/4 named stops included/);assert.match(n.status.textContent,/1 malformed or unnamed/);
+    assert.match(n.status.textContent,/1 farther than 30 m/);assert.match(n.status.textContent,/1 duplicate vertex/);
+    assert.doesNotMatch(n.status.textContent,/0 (?:malformed|over|farther|duplicate|on other)/);
+    globalThis.DOMParser=parserFor(xmlNode('gpx',{},[xmlNode('trkseg',{},[namedPoint('trkpt',-120,38),namedPoint('trkpt',-119.99,38)])]));
+    await n.gpx.handlers.change();await click('prepare');assert.match(n.status.textContent,/No named GPX stops found/);
+  });
+});
+
+test('planner cancel stays near the map and terrain controls fit narrow layouts',()=>{
+  const html=readFileSync(new URL('../.tools/terrain.html',import.meta.url),'utf8');
+  assert.equal((html.match(/id="planner-cancel"/g)||[]).length,1);assert.doesNotMatch(html,/Cancel planner/);
+  assert.match(html,/#planner-cancel\{[^}]*position:sticky/);assert.match(html,/#planner\{[^}]*scroll-margin-top:80px/);
+  assert.match(html,/grid-template-columns:380px minmax\(0,1fr\)/);assert.match(html,/.legend\{[^}]*flex-wrap:wrap/);
+  assert.match(html,/@media\(max-width:850px\)\{.layout\{grid-template-columns:1fr/);
 });

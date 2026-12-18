@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import * as activity from '../common/activity.js';
 import * as companion from '../common/companion.js';
 import { journalView, savedPinsView } from '../setting/journal.js';
+import { courseView } from '../setting/course-view.js';
 
 function storage() {
   const data = new Map();
@@ -23,7 +24,7 @@ function nativePage(store, root = false) {
   const activityView = new Function(...Object.keys(dependencies), source('../setting/activity.js') + '\nreturn activityView;')(...Object.values(dependencies));
   let definition;
   if (root) {
-    const imports = { ...native, ...companion, activityView, journalView, savedPinsView, AppSettingsPage: value => { definition = value; } };
+    const imports = { ...native, ...companion, activityView, journalView, savedPinsView, courseView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {

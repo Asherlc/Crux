@@ -107,6 +107,16 @@ export const dataViews = {
       ['battery', 'skin', 'skinRange', 'calories', 'load'],
     ].map(ids => ids.map(id => this.row(id, values[id])));
     if (s.hrZones) pages.push(['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'].map((name, index) => `${name}: ${clock(s.hrZones.ms[index])}`));
+    if (this.hasCoursePage()) {
+      const fresh = this.alive !== false && !this.focusLost && (!this.foreground || this.foreground()) &&
+        !['paused', 'finished'].includes(s.phase) && this.gpsEnabled && !Number.isFinite(s.backgroundAt) &&
+        !this.backgroundRequest && !this.backgroundLeaving && Number.isFinite(this.courseReadingAt) && now >= this.courseReadingAt &&
+        now - this.courseReadingAt <= 2500 && Number.isFinite(this.fixAt) && now >= this.fixAt && now - this.fixAt <= 15000;
+      const next = fresh && this.mapNextWaypoint;
+      const name = value => value.length > 16 ? value.slice(0, 16) + '…' : value;
+      pages.push([name(this.mapArea.name), next ? name(next.name) : fresh ? 'No next waypoint' : 'Waiting for GPS',
+        field('Remaining', number(next ? next.metres : null, ' m')), field('Gain', number(next ? next.ascent : null, ' m'))]);
+    }
     this.dataValues = values;
     return pages;
   },
@@ -126,7 +136,11 @@ export const dataViews = {
   standardPageIndex() {
     return this.dataState.page - this.phonePageCount() - this.nativePageCount();
   },
-  standardPageCount() { return PAGE_COUNT + (this.session && this.session.hrZones ? 1 : 0); },
+  hasCoursePage() {
+    return Boolean(this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) && this.mapFollowing === 'approach' &&
+      this.mapArea && this.mapArea.waypoints && this.mapArea.waypoints.length);
+  },
+  standardPageCount() { return PAGE_COUNT + (this.session && this.session.hrZones ? 1 : 0) + (this.hasCoursePage() ? 1 : 0); },
   displayedDataFields(now = Date.now(), data) {
     const result = data || this.dataPages(now);
     const nativeCount = this.nativePageCount();
@@ -180,13 +194,15 @@ export const dataViews = {
   },
   dataHeading(now) {
     const customPage = this.nativePageCount() + this.phonePageCount() + this.standardPageCount();
-    const notice = this.activityNotice && this.activityNoticeUntil > now ? this.activityNotice : null;
+    const notice = this.activityNotice && this.activityNoticeUntil > now ? this.activityNotice :
+      this.courseNotice && this.courseNoticeUntil > now ? this.courseNotice : null;
     const nativeNav = this.workoutForeground === true && this.dataState.page === this.phonePageCount() + 2;
     return notice || (this.dataState.page < this.phonePageCount() ? `PAGE ${this.dataState.page + 1} / ${this.phonePageCount()}`
       : this.dataState.page === customPage ? 'TAP TO CHANGE' : nativeNav ? 'NATIVE NAV'
-        : this.dataEffectPage() ? 'ZEPP EFFECT' : 'LIVE DATA');
+        : this.dataEffectPage() ? 'ZEPP EFFECT' : this.hasCoursePage() && this.standardPageIndex() === this.standardPageCount() - 1 ? 'WAYPOINT' : 'LIVE DATA');
   },
   dataView() {
+    this.dataCourseShown = this.hasCoursePage();
     const now = Date.now();
     this.dataState.lastScroll = now;
     const customPage = this.nativePageCount() + this.phonePageCount() + this.standardPageCount();
@@ -239,6 +255,13 @@ export const dataViews = {
   },
   updateData(now = Date.now()) {
     if (this.view !== 'data' || !this.dataState) return;
+    const course = this.hasCoursePage();
+    if (this.dataCourseShown !== undefined && this.dataCourseShown !== course) {
+      const oldCustom = this.nativePageCount() + this.phonePageCount() + PAGE_COUNT + (this.session.hrZones ? 1 : 0) + (this.dataCourseShown ? 1 : 0);
+      if (this.dataState.page === oldCustom) this.dataState.page += course ? 1 : -1;
+      else if (this.dataCourseShown && this.dataState.page === oldCustom - 1) this.dataState.page = 0;
+      this.dataCourseShown = course; this.render(); return;
+    }
     const pages = this.dataPages(now);
     const effectPage = this.dataEffectPage();
     if (effectPage) {
@@ -274,9 +297,10 @@ export const dataViews = {
     if (!this.session || !this.dataState) return;
     const hadZones = !!this.session.hrZones;
     const wasCustom = this.dataState.page === this.nativePageCount() + this.phonePageCount() + this.standardPageCount();
+    const wasCourse = this.hasCoursePage() && this.standardPageIndex() === this.standardPageCount() - 1;
     this.sampleHrZones(now);
     const zonesAppeared = !hadZones && !!this.session.hrZones;
-    if (zonesAppeared && wasCustom) this.dataState.page += 1;
+    if (zonesAppeared && (wasCustom || wasCourse)) this.dataState.page += 1;
     if (zonesAppeared && this.view === 'data') this.render();
     if (now - this.dataState.lastPoll < 60000) return;
     this.dataState.lastPoll = now;

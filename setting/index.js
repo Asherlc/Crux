@@ -8,6 +8,7 @@ import { activityView } from './activity.js';
 import { liveView } from './live.js';
 import { validatePinDetails } from '../common/live-map.js';
 import { journalView, savedPinsView } from './journal.js';
+import { courseView } from './course-view.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
@@ -98,6 +99,7 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
+      if (view.tab !== 'Areas' && (view.selected == null || (view.tab && view.tab !== 'Logbook'))) courseView(storage, null);
       if (!view.savedPins || view.selected != null || (view.tab && view.tab !== 'Logbook')) savedPinsView(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) journalView(storage, null);
       const setView = changes => storage.setItem(viewKey, JSON.stringify({ ...view, reviewAttemptKey: null, confirmExcludeKey: null, confirmNewHangboard: false, setEnd: null, setRuns: null, ...changes }));
@@ -121,6 +123,7 @@ AppSettingsPage({
         heading('CRUX'), chips(tabs, 'Live', tab => setView({ tab, selected: null })), liveView(storage),
       ]);
       const history = readHistory(storage);
+      if (view.tab !== 'Areas' && view.selected != null && !history.some(({ session }) => session.startedAt === view.selected && ['Outdoor', 'Boulder'].includes(session.mode))) courseView(storage, null);
       let content;
       if (view.tab === 'Watch') {
         content = card([activityView(storage)]);
@@ -167,7 +170,7 @@ AppSettingsPage({
               text('Copy this pack into the offline terrain tool. Source attribution is included when supplied.'),
             ] : []),
             button('Clear stored areas', () => areaAction(() => clearAreas(storage))),
-            text('Clear stored areas removes the selected map, results and private inputs. The saved route-sector library below is kept.'),
+            text('Clear stored areas removes the selected map, results and private inputs. Saved route sectors and courses are kept.'),
             heading('Results'),
             ...(results.length ? [button('Add all results', () => reviewed(() => {
               saveSectors(storage, results);
@@ -249,7 +252,7 @@ AppSettingsPage({
             ...clearSectorControls(),
           ]);
         }
-        content = View({}, [content, sectorPanel]);
+        content = View({}, [content, sectorPanel, card([courseView(storage, { history }, () => refreshJournal({}))])]);
       } else if (view.tab === 'Workout') {
         const hangEditor = view.planKind === 'Hangboard';
         const draftKey = hangEditor ? 'crux.hangboardDraft' : 'crux.planDraft';
@@ -572,6 +575,7 @@ AppSettingsPage({
           const terrain = trackView(session);
           const longest = Math.max(1, ...session.attempts.map(a => a.duration || 0));
           const routePage = paginate(Object.keys(selected.routes).concat(session.attempts.map(a => String(a.routeIndex))).filter((key, index, keys) => keys.indexOf(key) === index), 'routePage');
+          const waypointVisits = paginate((Array.isArray(session.waypointVisits) ? session.waypointVisits : []).filter(visit => visit && typeof visit.course === 'string' && typeof visit.name === 'string' && Number.isSafeInteger(visit.at) && visit.at >= 0 && Number.isFinite(visit.durationMs) && visit.durationMs >= 0), 'waypointVisitPage');
           content = card([
             button(view.savedPins ? 'Back to saved pins' : 'Back to logbook', () => setView({ selected: null, editAttemptKey: null, editRoute: null })),
             heading(human(session.mode)), text(new Date(session.startedAt).toLocaleString()),
@@ -595,6 +599,8 @@ AppSettingsPage({
             ]))] : []),
             heartGraph(session),
             ...(terrain ? [terrain] : []),
+            ...(['Outdoor', 'Boulder'].includes(session.mode) ? [courseView(storage, { history, session }, () => refreshJournal({}))] : []),
+            ...(waypointVisits.items.length ? [heading('Waypoint visits'), ...waypointVisits.items.map(visit => text(`${visit.course} · ${visit.name} · ${new Date(visit.at).toLocaleString()} · ${duration(visit.durationMs)} active time`)), waypointVisits.controls] : []),
             button('Export FIT', () => setView({ exportSession: view.exportSession === session.startedAt ? null : session.startedAt })),
             ...(view.exportSession === session.startedAt ? [
               text('Copy this session JSON into the offline Crux FIT HTML tool to create FIT. No upload. This includes heart-rate and location data when recorded.'),

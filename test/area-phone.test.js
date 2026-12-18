@@ -7,8 +7,10 @@ import * as companion from '../common/companion.js';
 import * as workouts from '../common/workouts.js';
 import * as analytics from '../common/analytics.js';
 import * as gradeData from '../common/grades.js';
-import { routeCatalog } from '../common/outdoor.js';
+import { routeCatalog, validFix, rangeTo } from '../common/outdoor.js';
 import { journalView, savedPinsView } from '../setting/journal.js';
+import * as courseHelpers from '../setting/courses.js';
+import * as sessionData from '../common/session.js';
 
 const pack = { name: 'Test crag', source: 'Test pack, approximate', routes: [{ name: 'Corner', point: { lat: 37, lon: -122 }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.9' }] }] };
 function storage() {
@@ -103,7 +105,9 @@ test('offline import validates before replacement and selection survives invalid
 function nativePage(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const dependencies = { ...companion, ...workouts, ...analytics, ...gradeData, ...areas, ...areaActions, journalView, savedPinsView,
+  const courseDependencies = { ...companion, ...areas, ...areaActions, ...courseHelpers, validFix, rangeTo, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const courseView = new Function(...Object.keys(courseDependencies), source('../setting/course-view.js').replace(/export /g, '') + '\nreturn courseView;')(...Object.values(courseDependencies));
+  const dependencies = { ...companion, ...workouts, ...analytics, ...gradeData, ...areas, ...areaActions, journalView, savedPinsView, courseView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
@@ -115,6 +119,96 @@ function nativePage(store) {
   };
   return render;
 }
+
+function courseUI(store) {
+  const render = nativePage(store);
+  const field = label => { const found = render().find(node => node.props.label === label); assert.ok(found, label); return found; };
+  return { render, click: label => field(label).props.onClick(), input: (label, value) => field(label).props.onChange(value),
+    callback: label => field(label).props.onClick, text: () => render().filter(node => node.type === 'Text').flatMap(node => node.children) };
+}
+
+const coursePack = name => ({ ...pack, name, approach: [[-122, 37, 100], [-122, 37.001, 110]],
+  contours: [{ elevation: 100, points: [[-122, 37], [-122, 37.001]] }], waypoints: [{ index: 1, name: 'Summit', alert: true }] });
+
+test('course library keeps complete canonical packs with case-sensitive names, atomic bounds and independent clear', () => {
+  const store = storage(); const original = coursePack('Course'); areaActions.selectArea(store, original);
+  areaActions.saveCourse(store, original);
+  assert.deepEqual(areaActions.readCourses(store)[0], areas.validateArea(original));
+  assert.throws(() => areaActions.saveCourse(store, original));
+  areaActions.saveCourse(store, { ...original, source: 'Replacement' }, true);
+  assert.equal(areaActions.readCourses(store)[0].source, 'Replacement');
+  areaActions.saveCourse(store, coursePack('course'));
+  for (let i = 2; i < 12; i++) areaActions.saveCourse(store, coursePack('Course ' + i));
+  const before = store.getItem(areaActions.coursesKey);
+  assert.throws(() => areaActions.saveCourse(store, coursePack('Overflow')));
+  assert.equal(store.getItem(areaActions.coursesKey), before);
+  assert.throws(() => areaActions.saveCourse(store, { ...original, approach: [] }, true));
+  assert.equal(store.getItem(areaActions.coursesKey), before);
+  areaActions.clearAreas(store); assert.equal(store.getItem(areaActions.coursesKey), before);
+  store.setItem(areaActions.coursesKey, '[{bad'); assert.throws(() => areaActions.readCourses(store));
+  areaActions.clearCourses(store); assert.deepEqual(areaActions.readCourses(store), []);
+});
+
+test('native courses explicitly save, confirm replacement/removal/clear, paginate and select for existing watch area', () => {
+  const store = storage(); areaActions.selectArea(store, coursePack('Trail'));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' })); const ui = courseUI(store);
+  assert.ok(ui.text().some(value => typeof value === 'string' && value.includes('111 m · ascent 10 m')));
+  ui.input('Course name', ''); ui.click('Save selected map as course'); assert.deepEqual(areaActions.readCourses(store), []);
+  ui.input('Course name', 'Trail copy'); const selected = store.getItem(areaActions.areaKey); ui.click('Save selected map as course');
+  assert.equal(areaActions.readCourses(store)[0].name, 'Trail copy'); assert.equal(store.getItem(areaActions.areaKey), selected);
+  assert.ok(!store.getItem('crux.view').includes('Trail copy'));
+  const library = store.getItem(areaActions.coursesKey); ui.click('Save selected map as course');
+  assert.equal(store.getItem(areaActions.coursesKey), library); ui.click('Cancel course action');
+  ui.click('Save selected map as course'); ui.click('Confirm course replacement');
+  ui.click('Remove course Trail copy'); assert.equal(areaActions.readCourses(store).length, 1); ui.click('Cancel course action');
+  ui.click('Remove course Trail copy'); ui.click('Confirm remove course'); assert.equal(areaActions.readCourses(store).length, 0);
+  for (let i = 0; i < 6; i++) areaActions.saveCourse(store, coursePack('Saved ' + i));
+  ui.click('Next courses'); assert.ok(ui.text().includes('courses page 2 of 2'));
+  ui.click('Select course Saved 5'); assert.equal(areaActions.readArea(store).name, 'Saved 5');
+  let reply;
+  side(store).onRequest({ method: 'climbArea' }, (error, value) => { assert.equal(error, null); reply = value; });
+  assert.deepEqual(reply, { area: areaActions.readArea(store) });
+  ui.click('Clear stored areas'); assert.equal(areaActions.readCourses(store).length, 6);
+  ui.click('Clear saved courses'); ui.click('Cancel course action'); assert.equal(areaActions.readCourses(store).length, 6);
+  ui.click('Clear saved courses'); ui.click('Confirm clear courses'); assert.equal(areaActions.readCourses(store).length, 0);
+});
+
+test('waypoint native editor uses one-based points and explicit nearby-pin conversion within thirty metres', () => {
+  const store = storage(); areaActions.selectArea(store, coursePack('Trail')); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const recorded = sessionData.createSession('Outdoor', 1000); sessionData.finishSession(recorded, 2000);
+  recorded.gps = { pins: [{ lat: 37.0001, lon: -122, at: 1500, kind: 'Water', name: 'Spring', note: '' }, { lat: 38, lon: -122, at: 1600 }] };
+  companion.saveClimb(store, recorded); const ui = courseUI(store);
+  ui.click('Add waypoint'); ui.click('Choose nearby saved pin');
+  assert.ok(ui.text().some(value => typeof value === 'string' && value.includes('11 m from point 1')));
+  assert.ok(!ui.render().some(node => node.props.label === 'Use saved pin 2'));
+  ui.click('Use saved pin 1'); assert.equal(areaActions.readArea(store).waypoints.length, 1);
+  assert.equal(ui.render().find(node => node.props.label === 'Waypoint name (1–40 characters)').props.value, 'Spring');
+  ui.click('Waypoint alert off'); ui.click('Save waypoint');
+  assert.deepEqual(areaActions.readArea(store).waypoints, [{ index: 0, name: 'Spring', alert: true }, { index: 1, name: 'Summit', alert: true }]);
+  assert.ok(!store.getItem('crux.view').includes('Spring')); assert.ok(!store.getItem('crux.view').includes('37.0001'));
+  ui.click('Edit waypoint 1'); ui.input('Approach point number (1–2)', '2'); ui.click('Save waypoint');
+  assert.equal(areaActions.readArea(store).waypoints.length, 2); // Duplicate destination is rejected.
+  ui.input('Approach point number (1–2)', '1e0'); ui.click('Save waypoint'); assert.equal(areaActions.readArea(store).waypoints.length, 2);
+  ui.input('Approach point number (1–2)', '1'); ui.input('Waypoint name (1–40 characters)', '  Fountain  '); ui.click('Save waypoint');
+  assert.equal(areaActions.readArea(store).waypoints[0].name, 'Fountain');
+  ui.click('Edit waypoint 1'); ui.click('Remove waypoint'); ui.click('Cancel course action'); assert.equal(areaActions.readArea(store).waypoints.length, 2);
+  ui.click('Remove waypoint'); ui.click('Confirm remove waypoint'); assert.equal(areaActions.readArea(store).waypoints.length, 1);
+});
+
+test('course and waypoint stale handlers preserve selected map and library, malformed courses remain clearable', () => {
+  const store = storage(); areaActions.selectArea(store, coursePack('Trail')); areaActions.saveCourse(store, coursePack('Saved'));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' })); const ui = courseUI(store);
+  const select = ui.callback('Select course Saved'); areaActions.saveCourse(store, coursePack('New')); const selected = store.getItem(areaActions.areaKey); select();
+  assert.equal(store.getItem(areaActions.areaKey), selected);
+  ui.click('Remove course Saved'); const remove = ui.callback('Confirm remove course');
+  areaActions.saveCourse(store, coursePack('Another')); const library = store.getItem(areaActions.coursesKey); remove(); assert.equal(store.getItem(areaActions.coursesKey), library);
+  ui.click('Add waypoint'); ui.input('Waypoint name (1–40 characters)', 'Stale'); const save = ui.callback('Save waypoint');
+  areaActions.selectArea(store, coursePack('Other')); const other = store.getItem(areaActions.areaKey); save(); assert.equal(store.getItem(areaActions.areaKey), other);
+  ui.click('Add waypoint'); const crossTab = ui.callback('Save waypoint'); store.setItem('crux.view', JSON.stringify({ tab: 'Trends' })); crossTab(); assert.equal(store.getItem(areaActions.areaKey), other);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' })); store.setItem(areaActions.coursesKey, '[{bad');
+  assert.ok(ui.text().some(value => typeof value === 'string' && value.startsWith('Course library unavailable')));
+  ui.click('Clear saved courses'); ui.click('Confirm clear courses'); assert.deepEqual(areaActions.readCourses(store), []);
+});
 
 test('native Areas controls keep typing and validation offline and expose explicit selection', () => {
   const store = storage();
