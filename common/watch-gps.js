@@ -1,5 +1,5 @@
 import { validFix, rangeTo } from './outdoor.js';
-import { grades, systemsByDiscipline, gradeIndex } from './grades.js';
+import { systemsByDiscipline, gradeRank } from './grades.js';
 import { modes } from './session.js';
 
 export const FIX_MAX_AGE = 15000;
@@ -28,7 +28,7 @@ export function usableRoute(route) {
     validFix(route.point) && Array.isArray(route.pitches) && route.pitches.length > 0 &&
     route.pitches.length <= 24 && route.pitches.every(pitch => pitch &&
       modes.Outdoor.includes(pitch.discipline) && systemsByDiscipline[pitch.discipline].includes(pitch.system) &&
-      grades[pitch.system].includes(pitch.grade)));
+      gradeRank(pitch.system, pitch.grade) >= 0));
 }
 
 // Count linked pitches only in the route that was actually started from this selection.
@@ -49,8 +49,30 @@ export function countLabel(count, singular, plural = singular + 's') {
 
 export function routeMatches(routes, point) {
   if (!validFix(point) || !Array.isArray(routes)) return [];
-  const rank = route => Math.max(...route.pitches.filter(p => p.system === route.pitches[0].system).map(p => gradeIndex(p.system, p.grade)));
   return routes.filter(route => usableRoute(route) && rangeTo(point, route.point).metres <= 150)
-    .slice().sort((a, b) => a.pitches[0].system.localeCompare(b.pitches[0].system) ||
-      rank(b) - rank(a));
+    .map((route, index) => {
+      const system = route.pitches[0].system;
+      let rank = -1;
+      route.pitches.forEach(p => { if (p.system === system) rank = Math.max(rank, gradeRank(p.system, p.grade)); });
+      return { route, system, rank, index };
+    }).sort((a, b) => a.system.localeCompare(b.system) || b.rank - a.rank || a.index - b.index)
+    .map(item => item.route);
+}
+
+export function routeKey(route) {
+  return JSON.stringify([route.name, route.point.lat, route.point.lon]);
+}
+
+export function routeSignature(route) {
+  return route.pitches.map(p => `${p.discipline}:${p.system}:${p.grade}`).join('|');
+}
+
+export function mergedRouteMatches(groups, point) {
+  const unique = new Map();
+  groups.forEach(routes => {
+    if (Array.isArray(routes)) routes.forEach(route => {
+      if (usableRoute(route) && !unique.has(routeKey(route))) unique.set(routeKey(route), route);
+    });
+  });
+  return routeMatches(Array.from(unique.values()), point);
 }

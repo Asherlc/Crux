@@ -2,18 +2,20 @@ import { BaseSideService } from '@zeppos/zml/base-side';
 import { saveClimb, readPlan, readHistory, saveMemo } from '../common/companion.js';
 import { routeCatalog } from '../common/outdoor.js';
 import { downloadAreas, validateArea } from '../common/areas.js';
-import { readArea, requestKey, resultsKey, statusKey } from '../setting/areas.js';
+import { readArea, readSectors, readSector, requestKey, resultsKey, statusKey } from '../setting/areas.js';
 import { readLibrary, readWorkout, readPreferences } from '../common/training.js';
 
 AppSideService(BaseSideService({
   onRequest(req, reply) {
-    if (!req || !['saveClimb', 'climbPlan', 'climbRoutes', 'climbArea', 'climbLibrary', 'climbWorkout', 'climbGrades', 'climbMemo'].includes(req.method)) return;
+    if (!req || !['saveClimb', 'climbPlan', 'climbRoutes', 'climbArea', 'climbLibrary', 'climbWorkout', 'climbGrades', 'climbMemo', 'climbSectors', 'climbSector'].includes(req.method)) return;
     try {
       let data;
       if (req.method === 'saveClimb') data = saveClimb(this.settings, req.session);
       else if (req.method === 'climbMemo') data = saveMemo(this.settings, req);
       else if (req.method === 'climbRoutes') data = { routes: routeCatalog(readHistory(this.settings)) };
       else if (req.method === 'climbArea') data = { area: readArea(this.settings) };
+      else if (req.method === 'climbSectors') data = { sectors: readSectors(this.settings).map(area => ({ name: area.name, count: area.routes.length })) };
+      else if (req.method === 'climbSector') data = { area: readSector(this.settings, req.name) };
       else if (req.method === 'climbLibrary') data = { names: readLibrary(this.settings).map(item => item.name) };
       else if (req.method === 'climbWorkout') data = { plan: readWorkout(this.settings, req.name) };
       else if (req.method === 'climbGrades') data = { preferences: readPreferences(this.settings) };
@@ -31,6 +33,7 @@ AppSideService(BaseSideService({
       // Only explicit Download actions write this request. Never include session or location data.
       const areas = await downloadAreas(request.input, fetch);
       if (this.settings.getItem(requestKey) !== newValue) return;
+      if (!Array.isArray(areas) || areas.length < 1 || areas.length > 24) throw new Error('Download must return 1–24 areas');
       this.settings.setItem(resultsKey, JSON.stringify(areas.map(validateArea)));
       this.settings.setItem(statusKey, 'Download complete. Select an area for the watch.');
     } catch (error) {

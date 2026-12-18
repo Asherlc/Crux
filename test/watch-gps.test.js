@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeMatches } from '../common/watch-gps.js';
+import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeMatches, mergedRouteMatches } from '../common/watch-gps.js';
 import { createSession, startAttempt, finishAttempt } from '../common/session.js';
 
 const point = { lat: 37.7, lon: -122.4 };
@@ -61,4 +61,27 @@ test('route prompts include all nearby matches and rank hardest pitch within sca
   assert.equal(routeMatches(routes, point).length, 9);
   assert.equal(routeMatches(routes, point)[0].name, 'Hard');
   assert.deepEqual(routeMatches(routes, null), []);
+});
+
+test('merged route prompts prefer active area duplicates and retain grade sorting and all sources', () => {
+  const area = { ...route, name: 'Duplicate' };
+  const download = { ...area, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.15a' }] };
+  const harder = { ...route, name: 'Harder', pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.12a' }] };
+  const phone = { ...route, name: 'Personal' };
+  const result = mergedRouteMatches([[area], [phone], [download, download, harder]], point);
+  assert.equal(result.length, 3);
+  assert.equal(result[0], harder);
+  assert.equal(result.find(r => r.name === 'Duplicate'), area);
+  assert.ok(result.includes(phone));
+});
+
+test('route rank is stable for same-system ties and orders mixed scales without replacing objects', () => {
+  const a = { ...route, name: 'A', pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.9' }, { discipline: 'rock', system: 'YDS', grade: '5.12a' }] };
+  const b = { ...route, name: 'B', pitches: a.pitches.slice().reverse() };
+  const frenchEasy = { ...route, name: 'French easy', pitches: [{ discipline: 'rock', system: 'French', grade: '5a' }] };
+  const frenchHard = { ...route, name: 'French hard', pitches: [{ discipline: 'rock', system: 'French', grade: '7a' }] };
+  const input = [a, frenchEasy, b, frenchHard];
+  assert.deepEqual(routeMatches(input, point), [frenchHard, frenchEasy, a, b]);
+  assert.equal(routeMatches(input, point)[2], a);
+  assert.deepEqual(input, [a, frenchEasy, b, frenchHard]);
 });

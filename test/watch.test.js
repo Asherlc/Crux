@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validPlan, planProgress, autoSample, applyPlan } from '../common/watch.js';
+import { validPlan, planProgress, autoSample, applyPlan, movePlan } from '../common/watch.js';
 import { detect } from '../common/detection.js';
 import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession, getTotals } from '../common/session.js';
 
@@ -201,4 +201,157 @@ test('open manual steps do not invoke detector; manual confirmation can count an
   s.current.manualEnd = true;
   finishAttempt(s, 4000);
   assert.equal(planProgress(s, 4000).complete, true);
+});
+
+test('manual plan waits on each completed repetition until next confirmation', () => {
+  const s = createSession('Boulder', 0);
+  s.plan = plan; s.planStartedAt = 0; s.planManual = true; s.auto = true;
+  startAttempt(s, 1000, plan); finishAttempt(s, 2000);
+  let progress = planProgress(s, 3000);
+  assert.equal(progress.done, 0);
+  assert.equal(progress.awaiting, true);
+  assert.equal(progress.rep, 0);
+  let calls = 0;
+  autoSample(s, {}, 3000, 100, () => { calls += 1; return { start: true }; });
+  assert.equal(calls, 0);
+  assert.equal(s.phase, 'rest');
+  assert.equal(movePlan(s, 3000, 'next'), true);
+  progress = planProgress(s, 3000);
+  assert.equal(progress.done, 1);
+  assert.equal(progress.awaiting, false);
+  assert.equal(progress.rep, 1);
+  assert.equal(progress.remaining, 9000);
+  assert.equal(s.attempts.length, 1);
+});
+
+test('manual cursor ignores earlier edits, advances/skips and backs from completion', () => {
+  const s = createSession('Boulder', 0);
+  s.plan = plan; s.planStartedAt = 0; s.planManual = true;
+  startAttempt(s, 100, plan); finishAttempt(s, 200);
+  assert.equal(planProgress(s, 500).done, 0);
+  assert.equal(movePlan(s, 600, 'next'), true);
+  assert.deepEqual(s.planCursor, { done: 1, at: 600, attemptCount: 1, lastStartedAt: 100, restSeconds: 10 });
+  assert.equal(planProgress(s, 700).complete, false);
+  startAttempt(s, 800, plan); finishAttempt(s, 900);
+  assert.equal(planProgress(s, 1000).awaiting, true);
+  assert.equal(movePlan(s, 1100, 'next'), true);
+  assert.equal(planProgress(s, 1101).complete, true);
+  assert.equal(movePlan(s, 1200, 'back'), true);
+  assert.equal(s.planCursor.done, 1);
+  assert.equal(planProgress(s, 1300).complete, false);
+  assert.equal(s.attempts.length, 2);
+});
+
+test('move undo is bounded, does not alter attempts, and is invalidated by a new attempt', () => {
+  const s = createSession('Indoor', 0);
+  s.plan = circuit; s.planStartedAt = 0; s.planManual = true;
+  assert.equal(movePlan(s, 1000, 'next'), true);
+  assert.equal(planProgress(s, 2000).done, 1);
+  assert.equal(planProgress(s, 5000).canUndo, true);
+  assert.equal(movePlan(s, 7000, 'undo'), false);
+  assert.equal(movePlan(s, 5000, 'undo'), true);
+  assert.equal(planProgress(s, 5001).done, 0);
+  assert.equal(s.attempts.length, 0);
+  assert.equal(movePlan(s, 6000, 'next'), true);
+  startAttempt(s, 6100, circuit.exercises[0]); finishAttempt(s, 6200);
+  assert.equal(planProgress(s, 6300).canUndo, false);
+});
+
+test('manual controls work paused in rest, toggling auto consumes pending, and reject invalid phases', () => {
+  const s = createSession('Boulder', 0);
+  s.plan = plan; s.planStartedAt = 0; s.planManual = true;
+  pauseSession(s, 1000);
+  assert.equal(movePlan(s, 1500, 'next'), true);
+  assert.equal(movePlan(s, 1500, 'toggle'), true);
+  assert.equal(s.planManual, false);
+  resumeSession(s, 2000);
+  assert.equal(movePlan(s, 3000, 'back'), true);
+  startAttempt(s, 4000);
+  assert.equal(movePlan(s, 4500, 'next'), false);
+  assert.equal(movePlan(s, 4500, 'nonsense'), false);
+});
+
+test('manual progress anchor survives serialization, timed rest, and a new plan start invalidates old cursor', () => {
+  const s = createSession('Indoor', 0);
+  s.plan = circuit; s.planStartedAt = 100; s.planManual = true;
+  assert.equal(movePlan(s, 1000, 'next'), true);
+  const recovered = JSON.parse(JSON.stringify(s));
+  assert.equal(planProgress(recovered, 2000).done, 1);
+  assert.equal(recovered.planCursor.at, 1000);
+  recovered.planStartedAt = 3000;
+  assert.equal(planProgress(recovered, 4000).done, 0);
+  assert.equal(planProgress(recovered, 7000).canUndo, false);
+});
+
+test('confirming a manual rep preserves its completed target rest through paused time', () => {
+  const s = createSession('Boulder', 0);
+  s.planStartedAt = 0; s.planManual = true;
+  s.plan = { exercises: [
+    { discipline: 'boulder', system: 'V', grade: 'V2', reps: 1, restSeconds: 60 },
+    { discipline: 'boulder', system: 'V', grade: 'V3', reps: 1, restSeconds: 0 },
+  ] };
+  startAttempt(s, 1000, { discipline: 'boulder', system: 'V', grade: 'V2' });
+  finishAttempt(s, 2000);
+  assert.equal(planProgress(s, 12000).remaining, 50000);
+  assert.equal(planProgress(s, 12000).awaiting, true);
+  assert.equal(movePlan(s, 12000, 'next'), true);
+  assert.equal(planProgress(s, 12000).remaining, 50000);
+  pauseSession(s, 15000);
+  assert.equal(planProgress(s, 50000).remaining, 47000);
+  resumeSession(s, 60000);
+  assert.equal(planProgress(s, 77000).remaining, 30000);
+});
+
+test('confirming during a rest pause does not restart the completed repetition countdown', () => {
+  const s = createSession('Boulder', 0); s.planStartedAt = 0; s.planManual = true;
+  s.plan = { ...plan, restSeconds: 60 };
+  startAttempt(s, 1000, plan); finishAttempt(s, 2000); pauseSession(s, 12000);
+  assert.equal(planProgress(s, 30000).remaining, 50000);
+  assert.equal(movePlan(s, 30000, 'next'), true);
+  assert.equal(planProgress(s, 30000).remaining, 50000);
+  resumeSession(s, 50000);
+  assert.equal(planProgress(s, 60000).remaining, 40000);
+});
+
+test('enabling manual mode anchors prior auto reps and leaves them confirmed', () => {
+  const s = createSession('Boulder', 0);
+  s.plan = plan; s.planStartedAt = 0;
+  startAttempt(s, 1000, plan); finishAttempt(s, 2000);
+  assert.equal(planProgress(s, 3000).done, 1);
+  assert.equal(movePlan(s, 3000, 'toggle'), true);
+  assert.equal(planProgress(s, 3000).done, 1);
+  assert.equal(planProgress(s, 3000).awaiting, false);
+  startAttempt(s, 4000, plan); finishAttempt(s, 5000);
+  assert.equal(planProgress(s, 6000).awaiting, true);
+});
+
+test('manual toggle cycles preserve the matched target rest countdown', () => {
+  const s = createSession('Boulder', 0);
+  s.planStartedAt = 0; s.planManual = true;
+  s.plan = { exercises: [
+    { discipline: 'boulder', system: 'V', grade: 'V2', reps: 1, restSeconds: 60 },
+    { discipline: 'boulder', system: 'V', grade: 'V3', reps: 1, restSeconds: 0 },
+  ] };
+  startAttempt(s, 1000, { discipline: 'boulder', system: 'V', grade: 'V2' });
+  finishAttempt(s, 2000);
+  assert.equal(movePlan(s, 12000, 'next'), true);
+  assert.equal(planProgress(s, 12000).remaining, 50000);
+  assert.equal(movePlan(s, 13000, 'toggle'), true);
+  assert.equal(planProgress(s, 13000).remaining, 49000);
+  assert.equal(movePlan(s, 14000, 'toggle'), true);
+  assert.equal(planProgress(s, 14000).remaining, 48000);
+  assert.equal(planProgress(s, 14000).done, 1);
+});
+
+test('manual cursor skips an already-counted zero-duration attempt at its timestamp', () => {
+  const s = createSession('Boulder', 0);
+  s.plan = { ...plan, reps: 2 }; s.planStartedAt = 0; s.planManual = true;
+  startAttempt(s, 1000, plan); finishAttempt(s, 1000);
+  assert.equal(planProgress(s, 1000).awaiting, true);
+  assert.equal(movePlan(s, 1000, 'next'), true);
+  assert.equal(planProgress(s, 1000).done, 1);
+  assert.equal(planProgress(s, 1000).awaiting, false);
+  startAttempt(s, 1000, plan); finishAttempt(s, 1000);
+  assert.equal(planProgress(s, 1000).done, 1);
+  assert.equal(planProgress(s, 1000).awaiting, true);
 });

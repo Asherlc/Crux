@@ -1,4 +1,4 @@
-import { gradeIndex } from './grades.js';
+import { gradeRank } from './grades.js';
 import { rangeTo } from './outdoor.js';
 
 const SECTION_PHASES = ['approach', 'prep', 'rest', 'climb', 'descent'];
@@ -251,7 +251,7 @@ export function getTotals(session, now) {
       const key = `${attempt.system}:${attempt.grade}`;
       totals.grades[key] = (totals.grades[key] || 0) + 1;
       const previous = totals.hardest[attempt.system];
-      if (!previous || gradeIndex(attempt.system, attempt.grade) > gradeIndex(attempt.system, previous)) totals.hardest[attempt.system] = attempt.grade;
+      if (!previous || gradeRank(attempt.system, attempt.grade) > gradeRank(attempt.system, previous)) totals.hardest[attempt.system] = attempt.grade;
     }
     totals.ascentM += attempt.ascentM || 0;
     totals.falls += attempt.falls || 0;

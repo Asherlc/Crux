@@ -104,22 +104,88 @@ test('OpenBeta uses variables, region labels, known pitch grades and route-grade
   assert.doesNotMatch(result.source, /[;:]/);
 });
 
-test('OpenBeta filters unsupported climbs, caps pitches and routes with disclosures', async () => {
-  const climbs = [ { ...climb(), type: { boulder: true } }, { ...climb(), grades: { yds: '5.10+' } },
+test('OpenBeta retains supported overflow and discloses unsupported climbs and truncated pitches', async () => {
+  const climbs = [ { ...climb(), type: { boulder: true } }, { ...climb(), grades: { yds: '5.16a' } },
     { ...climb(), pitches: Array(26).fill({ grades: { yds: '5.8' } }) }, ...Array.from({ length: 35 }, climb) ];
-  const [result] = await downloadAreas('Gully', fetchBody(beta(climbs)));
-  assert.equal(result.routes.length, 30); assert.equal(result.routes[0].pitches.length, 24);
-  assert.match(result.source, /8 climbs omitted/); assert.match(result.source, /2 pitches truncated/);
+  const results = await downloadAreas('Gully', fetchBody(beta(climbs)));
+  assert.deepEqual(results.map(a => a.routes.length), [30, 6]);
+  assert.equal(results[0].routes[0].pitches.length, 24);
+  assert.ok(results.every(a => /2 unsupported climbs omitted/.test(a.source)));
+  assert.match(results[0].source, /2 pitches truncated/); assert.match(results[1].source, /0 pitches truncated/);
 });
 
-test('OpenBeta removes routes one at a time to fit bytes with accurate counts', async () => {
-  const climbs = Array.from({ length: 30 }, () => ({ ...climb(), name: '界'.repeat(120), pitches: Array(24).fill({ grades: { yds: '5.10a' } }) }));
-  const [result] = await downloadAreas('Gully', fetchBody(beta(climbs)));
-  assert.ok(result.routes.length > 1 && result.routes.length < 30);
-  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 22 * 1024);
-  assert.match(result.source, new RegExp((30 - result.routes.length) + ' climbs omitted'));
-  const next = { ...result, routes: [...result.routes, result.routes[0]] };
-  assert.ok(Buffer.byteLength(JSON.stringify(next)) > 22 * 1024);
+test('31 and 61 climbs become consecutive canonical sectors without dropping duplicate route names', async () => {
+  for (const count of [31, 61]) {
+    const climbs = Array.from({ length: count }, (_, index) => ({ ...climb(), name: 'Same name', metadata: { lat: 38 + index / 10000, lng: -120 } }));
+    const results = await downloadAreas('Gully', fetchBody(beta(climbs)));
+    assert.deepEqual(results.map(a => a.routes.length), count === 31 ? [30, 1] : [30, 30, 1]);
+    assert.deepEqual(results.flatMap(a => a.routes.map(r => r.point.lat)), climbs.map(c => c.metadata.lat));
+    assert.equal(new Set(results.map(a => a.name)).size, results.length);
+    results.forEach((a, i) => {
+      assert.ok(a.name.endsWith(' [' + (i + 1) + '/' + results.length + ']'));
+      assert.deepEqual(validateArea(a), a);
+      assert.match(a.source, /0 unsupported climbs omitted/);
+    });
+  }
+});
+
+test('UTF8 byte overflow creates extra consecutive sectors and retains all long multipitch routes', async () => {
+  const climbs = Array.from({ length: 61 }, (_, i) => ({ ...climb(), name: String(i).padStart(2, '0') + '界'.repeat(118), pitches: Array(24).fill({ grades: { yds: '5.10a' } }) }));
+  const results = await downloadAreas('Gully', fetchBody(beta(climbs)));
+  assert.ok(results.length > 3);
+  assert.deepEqual(results.flatMap(a => a.routes.map(r => r.name)), climbs.map(c => c.name));
+  for (const result of results) {
+    assert.ok(result.routes.length <= 30);
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 22 * 1024);
+    assert.deepEqual(validateArea(result), result);
+    assert.match(result.source, /0 unsupported climbs omitted/);
+  }
+});
+
+test('single sector names stay unchanged and long multisector names leave room for distinct suffixes', async () => {
+  const body = beta([climb()]); body.data.areas[0].area_name = '界'.repeat(120); body.data.areas[0].pathTokens = [];
+  const [single] = await downloadAreas('Gully', fetchBody(body));
+  assert.equal(single.name, '界'.repeat(120));
+  body.data.areas[0].climbs = Array.from({ length: 61 }, climb);
+  const results = await downloadAreas('Gully', fetchBody(body));
+  assert.equal(results.length, 3);
+  assert.equal(new Set(results.map(a => a.name)).size, 3);
+  assert.ok(results.every(a => a.name.length <= 120 && Buffer.byteLength(JSON.stringify(a)) <= 22 * 1024));
+});
+
+test('fallback coordinates and overall grade disclosures count only routes in each sector', async () => {
+  const climbs = [...Array.from({ length: 30 }, climb), { ...climb(), metadata: {}, pitches: [{ grades: { yds: '5.6' } }, { grades: { yds: '5.8' } }] }];
+  const results = await downloadAreas('Gully', fetchBody(beta(climbs)));
+  assert.match(results[0].source, /0 climbs using area coordinates/);
+  assert.match(results[0].source, /30 climbs use overall route grades/);
+  assert.match(results[1].source, /1 climbs using area coordinates/);
+  assert.match(results[1].source, /0 climbs use overall route grades/);
+  assert.deepEqual(results[1].routes[0].pitches, [pitch('5.6'), pitch('5.8')]);
+});
+
+test('bad or absent grades are omitted rather than invented and remain disclosed across sectors', async () => {
+  const climbs = [...Array.from({ length: 31 }, climb),
+    { ...climb(), grades: {} }, { ...climb(), grades: { yds: '5.16a' } },
+    { ...climb(), pitches: [{ grades: { yds: '5.6' } }, { grades: {} }] }];
+  const results = await downloadAreas('Gully', fetchBody(beta(climbs)));
+  assert.equal(results.flatMap(a => a.routes).length, 31);
+  assert.ok(results.every(a => /3 unsupported climbs omitted/.test(a.source)));
+  assert.ok(results.flatMap(a => a.routes).every(r => r.pitches[0].grade === '5.9'));
+});
+
+test('24-sector limit applies across matched areas and rejects excess without returning a partial library', async () => {
+  const body = beta(Array.from({ length: 720 }, climb));
+  assert.equal((await downloadAreas('Gully', fetchBody(body))).length, 24);
+  body.data.areas[0].climbs.push(climb());
+  await assert.rejects(downloadAreas('Gully', fetchBody(body)), /exceeds 24 sectors/);
+  const matches = Array.from({ length: 6 }, (_, i) => ({ ...beta(Array.from({ length: 120 }, climb)).data.areas[0], pathTokens: ['Region ' + i, 'Gully'] }));
+  const results = await downloadAreas('Gully', fetchBody({ data: { areas: matches } }));
+  assert.equal(results.length, 24);
+  assert.equal(results.flatMap(a => a.routes).length, 720);
+  assert.equal(new Set(results.map(a => a.name)).size, 24);
+  matches[5].climbs.push(climb());
+  await assert.rejects(downloadAreas('Gully', fetchBody({ data: { areas: matches } })), /exceeds 24 sectors/);
+  await assert.rejects(downloadAreas('Gully', fetchBody({ data: { areas: Array(7).fill(matches[0]) } })), /more than 6/);
 });
 
 test('download errors and Zepp status variants', async () => {
@@ -155,4 +221,66 @@ test('contour elevations coordinates counts and bytes are bounded', () => {
   assert.equal(validateArea({ ...area(), contours: [{ ...contour, points: Array(560).fill([-120, 38]) }] }).contours[0].points.length, 560);
   const huge = { ...area(), contours: [{ ...contour, points: Array(560).fill([-120.12345678901234, 38.12345678901234]) }] };
   assert.throws(() => validateArea(huge), /22 KB/);
+});
+
+
+import { routeMatches, usableRoute, nextRoutePitch } from '../common/watch-gps.js';
+import { createSession, startAttempt, finishAttempt, serializeSession, restoreSession } from '../common/session.js';
+
+test('OpenBeta preserves real Aggro Gully and Gallery labels including mixed pitch grades', async () => {
+  const labels = ['5.11b/c', '5.12b/c', '5.9+', '5.8-', '5.10+', '5.12'];
+  const climbs = labels.map(grade => ({ ...climb(), name: grade, grades: { yds: grade } }));
+  climbs.push({ ...climb(), name: 'Linked', pitches: labels.map(grade => ({ grades: { yds: grade } })) });
+  const [result] = await downloadAreas('Aggro Gully', fetchBody(beta(climbs)));
+  assert.deepEqual(result.routes.slice(0, 6).map(r => r.pitches[0].grade), labels);
+  assert.deepEqual(result.routes[6].pitches.map(p => p.grade), labels);
+  assert.match(result.source, /0 unsupported climbs omitted/);
+  assert.deepEqual(validateArea(JSON.stringify(result)), result);
+  assert.ok(result.routes.every(usableRoute));
+  const ordered = routeMatches(result.routes, result.routes[0].point);
+  assert.equal(ordered[0].name, '5.12b/c');
+  const s = createSession('Outdoor', 0);
+  s.selectedRoute = { route: result.routes[6], routeIndex: null };
+  for (let i = 0; i < labels.length; i += 1) {
+    const pitch = nextRoutePitch(s);
+    assert.equal(pitch.grade, labels[i]);
+    const attempt = startAttempt(s, i * 2000 + 1000, { ...pitch, nextPitch: i > 0 });
+    s.selectedRoute.routeIndex = attempt.routeIndex;
+    finishAttempt(s, i * 2000 + 2000, { style: 'Redpoint' });
+    Object.assign(s, restoreSession(serializeSession(s)));
+  }
+  assert.equal(nextRoutePitch(s), null);
+  assert.deepEqual(s.attempts.map(a => a.grade), labels);
+});
+
+
+test('fresh JSON string validation rejects unsafe nested keys and overflowing numbers', () => {
+  const json = JSON.stringify(area());
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    const unsafe = json.slice(0, -1) + ',"unused":{"nested":[{"' + key + '":{}}]}}';
+    assert.throws(() => validateArea(unsafe), /Unsafe/);
+  }
+  for (const number of ['1e400', '-1e400']) {
+    assert.throws(() => validateArea(json.slice(0, -1) + ',"unused":{"number":' + number + '}}'), /Unsafe/);
+  }
+  for (const malformed of ['null', '[]', '{', '{"name":NaN}', '{"source":Infinity}']) assert.throws(() => validateArea(malformed));
+  const first = validateArea(json); const second = validateArea(json);
+  first.routes[0].pitches[0].grade = '5.8';
+  assert.equal(second.routes[0].pitches[0].grade, '5.7');
+});
+
+test('ASCII and multibyte string input enforce the exact UTF8 byte boundary', () => {
+  for (const character of ['x', 'é', '界', '😀']) {
+    const input = { ...area(), padding: '' };
+    const overhead = Buffer.byteLength(JSON.stringify(input));
+    const charBytes = Buffer.byteLength(character);
+    const count = Math.floor((22 * 1024 - overhead) / charBytes);
+    input.padding = character.repeat(count) + 'x'.repeat((22 * 1024 - overhead) % charBytes);
+    const json = JSON.stringify(input);
+    assert.equal(Buffer.byteLength(json), 22 * 1024);
+    assert.deepEqual(validateArea(json), area());
+    assert.deepEqual(validateArea(input), area());
+    assert.throws(() => validateArea(json + ' '), /22 KB/);
+    assert.throws(() => validateArea({ ...input, padding: input.padding + 'x' }), /22 KB/);
+  }
 });

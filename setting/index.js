@@ -1,4 +1,4 @@
-import { grades, systemsByDiscipline } from '../common/grades.js';
+import { grades, outdoorGrades, systemsByDiscipline } from '../common/grades.js';
 import { heartBuckets, analyze, localDay, phaseSections, difficultyRows } from '../common/analytics.js';
 import { attemptKey, editAttempt, resetAttempt } from '../common/companion.js';
 import { styles } from '../common/session.js';
@@ -9,7 +9,7 @@ import { readLibrary, readWorkout, saveWorkout, removeWorkout, readPreferences, 
 import { targets, localDate } from '../common/workouts.js';
 import { readDefaultPlan, readCalendar, schedulePlan, clearScheduledPlan } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
-import { readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey } from './areas.js';
+import { readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors } from './areas.js';
 import { readHistory, nameRoute, setEffort, sessionLoad, routeHardest, aggregate, getTotals, readPlan, validatePlan, planKey } from '../common/companion.js';
 
 const viewKey = 'crux.view';
@@ -100,6 +100,8 @@ AppSettingsPage({
       if (view.tab === 'Areas') {
         try {
           const selected = readArea(storage);
+          const resultsSnapshot = storage.getItem(resultsKey);
+          const selectedSnapshot = storage.getItem(areaKey);
           const results = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
           const resultPage = paginate(results, 'areaResultsPage');
           const shown = results.find(area => area.name === view.areaName && area.source === view.areaSource) || selected;
@@ -108,6 +110,15 @@ AppSettingsPage({
           const pitches = paginate(pitchRows, 'areaPitchPage');
           const areaAction = action => {
             try { action(); } catch (error) { storage.setItem(statusKey, error.message || String(error)); }
+          };
+          const reviewed = action => areaAction(() => {
+            if (storage.getItem(resultsKey) !== resultsSnapshot || storage.getItem(areaKey) !== selectedSnapshot) throw new Error('Area results changed. Review the current results before saving.');
+            action();
+          });
+          const saveReviewed = replace => {
+            saveSectors(storage, [shown], replace);
+            setView({ sectorConfirm: null, sectorPage: 0 });
+            storage.setItem(statusKey, 'Route sector saved. Selected map kept.');
           };
           content = card([
             heading('Areas'),
@@ -129,7 +140,13 @@ AppSettingsPage({
               text('Copy this pack into the offline terrain tool. Source attribution is included when supplied.'),
             ] : []),
             button('Clear stored areas', () => areaAction(() => clearAreas(storage))),
+            text('Clear stored areas removes the selected map, results and private inputs. The saved route-sector library below is kept.'),
             heading('Results'),
+            ...(results.length ? [button('Add all results', () => reviewed(() => {
+              saveSectors(storage, results);
+              setView({ sectorConfirm: null, sectorPage: 0 });
+              storage.setItem(statusKey, 'All route sectors saved. Selected map kept.');
+            }))] : []),
             ...resultPage.items.map(area => View({ style: { marginBottom: '12px' } }, [
               text(area.name), text(`Source: ${area.source}`),
               row([
@@ -141,6 +158,17 @@ AppSettingsPage({
             resultPage.controls,
             ...(shown ? [
               heading(shown.name), text(`Source: ${shown.source}`),
+              ...(shown.routes.length ? [
+                button('Save reviewed routes', () => reviewed(() => {
+                  if (readSectors(storage).some(area => area.name === shown.name)) setView({ sectorConfirm: JSON.stringify([shown.name, shown.source]) });
+                  else saveReviewed(false);
+                })),
+                ...(view.sectorConfirm === JSON.stringify([shown.name, shown.source]) ? [
+                  text(`Replace saved routes for ${shown.name}? The selected map stays unchanged.`),
+                  button('Confirm sector replacement', () => reviewed(() => saveReviewed(true))),
+                  button('Keep saved sector', () => setView({ sectorConfirm: null })),
+                ] : []),
+              ] : [text('This area has no routes to save as a sector.')]),
               text(`${shown.routes.length} routes · ${shown.approach.length} approach points · ${shown.lines.length} context lines`),
               text('Approximate coordinates and grades require review. OpenBeta may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. No complete route database or navigation guarantee.'),
               text('Pack limits: 22 KB, 30 routes, 24 pitch entries per route, 160 approach points, 12 context lines and 320 context points.'),
@@ -154,10 +182,47 @@ AppSettingsPage({
           content = card([
             heading('Areas'),
             text(`Stored area data could not be read: ${error.message || String(error)}`),
-            text('Clear area storage to recover. Session history and workouts are kept.'),
+            text('Clear the selected map, results and private inputs to recover. Saved sectors, session history and workouts are kept.'),
             button('Clear stored areas', () => clearAreas(storage)),
           ]);
         }
+        let sectorPanel;
+        const sectorAction = action => {
+          try { action(); } catch (error) { storage.setItem(statusKey, error.message || String(error)); }
+        };
+        const clearSectorControls = () => view.clearSectorsConfirm ? [
+          text('Clear all saved route sectors? The selected map stays unchanged.'),
+          button('Confirm clear saved sectors', () => sectorAction(() => {
+            clearSectors(storage); setView({ clearSectorsConfirm: false, sectorConfirm: null, sectorPage: 0 });
+            storage.setItem(statusKey, 'Saved sectors cleared. Selected map kept.');
+          })),
+          button('Cancel clear saved sectors', () => setView({ clearSectorsConfirm: false })),
+        ] : [button('Clear saved sectors', () => setView({ clearSectorsConfirm: true }))];
+        try {
+          const library = readSectors(storage);
+          const sectors = paginate(library, 'sectorPage');
+          sectorPanel = card([
+            heading('Saved route sectors'),
+            text(`${library.length}/24 sectors · unique case-sensitive names · independent of the selected map`),
+            text('Only route names, pitches, coordinates and source are saved here. Approach, context lines and contours stay in the navigation pack.'),
+            text(storage.getItem(statusKey) || ''),
+            ...sectors.items.map(area => View({ style: { marginBottom: '12px' } }, [
+              text(`${area.name} · ${area.routes.length} ${area.routes.length === 1 ? 'route' : 'routes'}`), text(`Source: ${area.source}`),
+              button('Remove sector ' + (area.name.length > 24 ? area.name.slice(0, 23) + '…' : area.name), () => sectorAction(() => {
+                removeSector(storage, area.name); setView({ sectorConfirm: null });
+                storage.setItem(statusKey, 'Sector removed. Selected map kept.');
+              })),
+            ])),
+            ...(!library.length ? [text('No saved sectors. Review a result above and save its routes, or add all route results.')] : []),
+            sectors.controls,
+            ...clearSectorControls(),
+          ]);
+        } catch (error) {
+          sectorPanel = card([heading('Saved route sectors'), text('Sector library could not be read: ' + error.message),
+            ...clearSectorControls(),
+          ]);
+        }
+        content = View({}, [content, sectorPanel]);
       } else if (view.tab === 'Workout') {
         const saved = readDefaultPlan(storage);
         const active = readPlan(storage);
@@ -466,7 +531,7 @@ AppSettingsPage({
                 const key = attemptKey(session, attempts.offset + index);
                 if (!key) return [text('Phone editing unavailable for ambiguous or missing attempt timestamps.')];
                 if (view.editAttemptKey !== key) return [button('Edit', () => setView({ editAttemptKey: key, editRoute: null }))];
-                const ladder = grades[a.system] || [];
+                const ladder = (session.mode === 'Outdoor' && a.discipline === 'rock' ? outdoorGrades[a.system] : grades[a.system]) || [];
                 const rank = ladder.indexOf(a.grade);
                 const edit = changes => act(() => editAttempt(storage, session.startedAt, key, changes));
                 return [

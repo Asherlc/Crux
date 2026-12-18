@@ -1,4 +1,4 @@
-import { gradeIndex } from './grades.js';
+import { gradeRank, gradeIndex } from './grades.js';
 import { validatePlan, validDate, localDate } from './workouts.js';
 export { validatePlan } from './workouts.js';
 import { getTotals, styles } from './session.js';
@@ -90,10 +90,11 @@ export function editAttempt(storage, startedAt, key, changes) {
   if (!key || index < 0) throw new Error('Attempt identity is missing or ambiguous');
   const attempt = entry.session.attempts[index];
   const allowed = ['grade', 'style', 'falls', 'maxFallM', 'pitchCount'];
+  const rankGrade = entry.session.mode === 'Outdoor' && attempt.discipline === 'rock' ? gradeRank : gradeIndex;
   Object.keys(changes).forEach(field => {
     const value = changes[field];
     if (!allowed.includes(field)) throw new Error('Unsupported phone edit');
-    if (field === 'grade' && gradeIndex(attempt.system, value) < 0) throw new Error('Invalid grade');
+    if (field === 'grade' && rankGrade(attempt.system, value) < 0) throw new Error('Invalid grade');
     if (field === 'style' && !styles.includes(value)) throw new Error('Invalid style');
     if (field === 'falls' && (!Number.isInteger(value) || value < 0)) throw new Error('Invalid falls');
     if (field === 'maxFallM' && value !== null && (!Number.isFinite(value) || value < 0)) throw new Error('Invalid longest fall');
@@ -174,7 +175,7 @@ export function sessionLoad(entry) {
 export function routeHardest(session, routeIndex) {
   const hardest = {};
   session.attempts.filter(a => a.routeIndex === routeIndex).forEach(a => {
-    if (gradeIndex(a.system, a.grade) >= 0 && (!hardest[a.system] || gradeIndex(a.system, a.grade) > gradeIndex(a.system, hardest[a.system]))) hardest[a.system] = a.grade;
+    if (gradeRank(a.system, a.grade) >= 0 && (!hardest[a.system] || gradeRank(a.system, a.grade) > gradeRank(a.system, hardest[a.system]))) hardest[a.system] = a.grade;
   });
   return hardest;
 }
@@ -260,7 +261,7 @@ export function aggregate(history, period = 'all', mode = 'all', now = Date.now(
         target.grades[key] = (target.grades[key] || 0) + 1;
         target.styles[a.style] = (target.styles[a.style] || 0) + 1;
       });
-      if (sent && gradeIndex(a.system, a.grade) >= 0 && (!result.hardest[a.system] || gradeIndex(a.system, a.grade) > gradeIndex(a.system, result.hardest[a.system]))) result.hardest[a.system] = a.grade;
+      if (sent && gradeRank(a.system, a.grade) >= 0 && (!result.hardest[a.system] || gradeRank(a.system, a.grade) > gradeRank(a.system, result.hardest[a.system]))) result.hardest[a.system] = a.grade;
     });
   });
   return result;

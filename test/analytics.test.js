@@ -26,7 +26,7 @@ import { createSession, finishSession } from '../common/session.js';
 test('outdoor chart aligns real readings to pitch time, splits pauses and preserves elevation gaps', () => {
   const s = { startedAt: 1000, finishedAt: 31000, pauses: [[11000, 16000]], attempts: [{ startedAt: 1000, finishedAt: 31000, system: 'YDS', grade: '5.9', ascentM: 8, lossM: 3 }], trace: [[0, 100, 10], [5, 105, 15], [10, 100, 12], [15, 110, 90], [20, 100, null], [25, 110, 100], [30, 110, 102]] };
   const row = difficultyRows(s)[0];
-  assert.equal(row.rank, 9);
+  assert.equal(row.rank, gradeRank('YDS', '5.9'));
   assert.deepEqual(row.segments, [{ start: 0, end: 10000, gainM: 5, lossM: 3 }, { start: 15000, end: 30000, gainM: 2, lossM: 0 }]);
   assert.equal(row.lossM, 3);
   assert.deepEqual(row.elevation.map(value => [value.start, value.end]), [[0, 5000], [5000, 10000], [25000, 30000]]);
@@ -122,4 +122,23 @@ test('personal records and local days respect filtered selection and missing val
   assert.equal(stats.hardestOnsight.YDS.grade, '5.9');
   assert.equal(analyze([]).longestClimb, null);
   assert.equal(analyze([]).maxDailySends, null);
+});
+
+import { gradeRank, outdoorGrades } from '../common/grades.js';
+
+
+test('expanded grades drive pyramids progression records and chart levels without label conversion', () => {
+  const labels = ['5.8-', '5.9+', '5.10+', '5.11b/c', '5.12', '5.12b/c'];
+  const attempts = labels.map((grade, i) => attempt(grade, 'Redpoint', at(18) + i * 1000));
+  const stats = analyze([entry(18, attempts, 'Outdoor')]);
+  assert.deepEqual(stats.progression.YDS.map(a => a.grade), labels);
+  assert.deepEqual(stats.pyramids.YDS.map(a => a.grade), labels);
+  assert.deepEqual(stats.mostSent.YDS.map(a => a.grade), labels);
+  const sends = analyze([entry(18, [attempt('5.11b/c', 'Flash', at(18)), attempt('5.12b/c', 'Flash', at(18)), attempt('5.10+', 'Onsight', at(18)), attempt('5.12', 'Onsight', at(18))], 'Outdoor')]);
+  assert.equal(sends.hardestFlash.YDS.grade, '5.12b/c');
+  assert.equal(sends.hardestOnsight.YDS.grade, '5.12');
+  const rows = difficultyRows({ startedAt: at(18), finishedAt: at(18) + 10000, attempts });
+  assert.deepEqual(rows.map(r => r.grade), labels);
+  assert.deepEqual(rows.map(r => r.rank), labels.map(grade => gradeRank('YDS', grade)));
+  assert.ok(rows.every(r => r.levels === outdoorGrades.YDS.length));
 });

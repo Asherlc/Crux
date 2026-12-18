@@ -315,3 +315,35 @@ test('hardest recorded route grades compare within each scale and route', () => 
   assert.deepEqual(routeHardest(climb, 1), { YDS: '5.10a', French: '6b' });
   assert.deepEqual(routeHardest(climb, 2), { YDS: '5.15d' });
 });
+
+
+test('outdoor rock edits and history round trips retain expanded grades while indoor edits stay canonical', () => {
+  const store = storage();
+  const s = createSession('Outdoor', 1000);
+  const labels = ['5.11b/c', '5.12b/c', '5.9+', '5.8-', '5.10+', '5.12'];
+  labels.forEach((grade, i) => {
+    startAttempt(s, 2000 + i * 2000, { discipline: 'rock', system: 'YDS', grade, nextPitch: i > 0 });
+    s.current.point = { lat: 38, lon: -120 }; s.current.routeName = 'Linked route';
+    finishAttempt(s, 3000 + i * 2000, { style: 'Redpoint' });
+  });
+  finishSession(s, 15000); saveClimb(store, s);
+  let entry = readHistory(store)[0];
+  assert.deepEqual(entry.session.attempts.map(a => a.grade), labels);
+  assert.equal(getTotals(entry.session, entry.session.finishedAt).hardest.YDS, '5.12b/c');
+  assert.equal(routeHardest(entry.session, 1).YDS, '5.12b/c');
+  assert.equal(aggregate([entry], 'all', 'all', 16000).hardest.YDS, '5.12b/c');
+  assert.deepEqual(routeCatalog([entry])[0].pitches.map(p => p.grade), labels);
+  const key = attemptKey(s, 0);
+  for (const grade of labels) {
+    editAttempt(store, 1000, key, { grade });
+    saveClimb(store, s);
+    entry = readHistory(store)[0];
+    assert.equal(entry.session.attempts[0].grade, grade);
+  }
+  assert.throws(() => editAttempt(store, 1000, key, { grade: '5.16a' }), /Invalid grade/);
+  const indoor = session(20000, 'Indoor'); saveClimb(store, indoor);
+  const indoorKey = attemptKey(indoor, 0);
+  for (const grade of labels) assert.throws(() => editAttempt(store, 20000, indoorKey, { grade }), /Invalid grade/);
+  editAttempt(store, 20000, indoorKey, { grade: '5.10a' });
+  assert.equal(readHistory(store)[0].session.attempts[0].grade, '5.10a');
+});

@@ -5,14 +5,14 @@ import { BasePage } from '@zeppos/zml/base-page';
 import * as display from '@zos/display';
 import { onKey, KEY_BACK, KEY_SELECT, KEY_EVENT_CLICK, KEY_EVENT_LONG_PRESS } from '@zos/interaction';
 import { detect } from './detection.js';
-import { autoSample, autoEnabled, validPlan, planProgress, applyPlan } from './watch.js';
+import { autoSample, autoEnabled, validPlan, planProgress, applyPlan, movePlan } from './watch.js';
 import { targets, validatePlan } from './workouts.js';
 import { validFix, nearbyRoutes, rangeTo } from './outdoor.js';
-import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeMatches } from './watch-gps.js';
+import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeKey, routeSignature, mergedRouteMatches } from './watch-gps.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase,
   pauseSession, resumeSession, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt,
   modes, styles } from './session.js';
-import { grades, systemsByDiscipline } from './grades.js';
+import { grades, outdoorGrades, systemsByDiscipline } from './grades.js';
 import { storage, loadCurrent, saveCurrent, loadIndex, loadSaved, saveHistory } from './store.js';
 import { hasNote, deleteNote, startNote, readMemo } from './notes.js';
 import { startBackground, resumeBackground, stopBackground } from './background.js';
@@ -21,6 +21,8 @@ import { mapViews } from './map-view.js';
 import { recordPressure } from './pressure.js';
 import { libraryViews } from './library-view.js';
 import { dataViews } from './data-view.js';
+import { sectorViews } from './sector-view.js';
+import { nearbySectors, nearbySectorNames } from './sector-store.js';
 
 const C = { bg: 0x090d10, white: 0xf4f7fa, lime: 0xc5fa45, slate: 0x25323e, muted: 0x9aaaba, cyan: 0x72dce8, coral: 0xff887a };
 function clock(ms) {
@@ -36,6 +38,7 @@ return BasePage({
   ...mapViews,
   ...libraryViews,
   ...dataViews,
+  ...sectorViews,
   build() {
     this.alive = true;
     this.workoutForeground = false;
@@ -60,7 +63,7 @@ return BasePage({
     this.setup = { mode: 'Indoor', discipline: 'lead', system: 'YDS', grade: '5.9' };
     if (this.session) this.setup = { mode: this.session.mode, discipline: this.session.discipline,
       system: this.session.system || systemsByDiscipline[this.session.discipline][0], grade: this.session.grade };
-    if (!grades[this.setup.system].includes(this.setup.grade)) this.defaultGrade();
+    if (!this.gradeLadder(this.setup).includes(this.setup.grade)) this.defaultGrade();
     this.advanceWorkout();
     this.hr = null;
     this.sensorNotice = '';
@@ -94,6 +97,7 @@ return BasePage({
   },
   foreground() { return this.alive !== false && !this.focusLost && (!workout || this.workoutForeground === true); },
   onPause() {
+    this.cancelSectors();
     this.closeData();
     this.focusLost = true;
     this.workoutForeground = false;
@@ -276,6 +280,15 @@ return BasePage({
     if (event !== KEY_EVENT_CLICK) return false;
     if (key === KEY_SELECT && this.view === 'live') { this.toggleClimb(); return true; }
     if (key !== KEY_BACK) return false;
+    if (this.view === 'live' && this.session && this.session.phase === 'rest' && this.planAtRest()) {
+      const progress = planProgress(this.session, now);
+      if (progress && (progress.awaiting || progress.canUndo) && Number.isFinite(this.planActionAt) && now - this.planActionAt < 350) return true;
+      if (progress && progress.awaiting) { this.planMove('next'); return true; }
+      if (progress && progress.canUndo) {
+        if (now - (this.planActionAt || 0) >= 350) this.planMove('undo');
+        return true;
+      }
+    }
     if (this.view === 'live' && this.session && this.session.mode !== 'Outdoor' && this.session.auto && this.session.phase === 'climb') {
       this.toggleClimb(); return true;
     }
@@ -363,10 +376,46 @@ return BasePage({
   advanceWorkout() {
     if (!this.session) return;
     const progress = applyPlan(this.session, Date.now());
-    if (this.session.phase === 'rest' && progress && !progress.complete && this.setup && !['setup', 'workout'].includes(this.view)) {
+    if (this.session.phase === 'rest' && progress && progress.complete && this.session.planFinishPause && !this.session.planFinishPaused) {
+      this.session.planFinishPaused = true;
+      pauseSession(this.session, Date.now());
+      this.closeData();
+      if (workout) workout.reset();
+      this.screenPower();
+      this.dirty = true;
+    }
+    if (this.planAtRest() && progress && !progress.complete && this.setup && !['setup', 'workout'].includes(this.view)) {
       const { discipline, system, grade } = progress.target;
+      Object.assign(this.session, { discipline, system, grade });
       Object.assign(this.setup, { discipline, system, grade, plan: this.session.plan });
     }
+  },
+  planAtRest() {
+    const s = this.session;
+    return Boolean(s && s.mode !== 'Outdoor' && s.plan && (s.phase === 'rest' || (s.phase === 'paused' && s.pausedPhase === 'rest')));
+  },
+  planMove(action) {
+    if (!this.planAtRest()) return;
+    if (movePlan(this.session, Date.now(), action)) {
+      this.planActionAt = Date.now();
+      this.resetDetector(); this.persist(); this.render();
+    }
+  },
+  planControls() {
+    if (!this.planAtRest()) { this.show('live'); return; }
+    const s = this.session;
+    const p = planProgress(s, Date.now());
+    if (!p) { this.show('live'); return; }
+    this.text('WORKOUT OPTIONS', 35, 23, C.cyan);
+    this.text(`Round ${p.round}/${p.rounds} · Step ${p.step}/${p.steps}`, 75, 19);
+    this.text(`${p.done}/${p.goal} reps${p.awaiting ? ' · Awaiting advance' : ''}`, 106, 17, C.muted);
+    this.button('Previous', 145, () => this.planMove('back'), false, 80, 150);
+    this.button(p.awaiting ? 'Advance' : 'Skip rep', 145, () => this.planMove('next'), false, 245, 155);
+    if (p.canUndo) this.button('Undo', 204, () => { if (planProgress(s, Date.now()).canUndo) this.planMove('undo'); });
+    this.planUndoShown = Boolean(p.canUndo);
+    this.button(`Auto advance: ${s.planManual ? 'Off' : 'On'}`, 263, () => this.planMove('toggle'));
+    this.button(`Finish pause: ${s.planFinishPause ? 'On' : 'Off'}`, 322, () => { s.planFinishPause = !s.planFinishPause; this.persist(); this.render(); });
+    this.button('Back', 385, () => this.show('live'), false, 140, 200);
   },
   screenPower() {
     this.syncMotion();
@@ -470,7 +519,9 @@ return BasePage({
     }
     this.pollPressure();
     if (this.view === 'map') this.updateMap();
+    const previousPhase = this.session && this.session.phase;
     this.advanceWorkout();
+    if (this.view === 'live' && this.session && this.session.phase !== previousPhase) this.render();
     if (this.session) {
       const now = Date.now();
       const fresh = at => Number.isFinite(at) && now >= at && now - at <= 5000;
@@ -482,6 +533,8 @@ return BasePage({
     if (this.view === 'gps') this.updateGps();
     if (this.view === 'nearby') this.updateNearby();
     const progress = this.session && planProgress(this.session, Date.now());
+    if (this.view === 'live' && Boolean(progress && progress.canUndo && this.session.phase === 'rest') !== Boolean(this.liveUndoShown)) this.render();
+    if (this.view === 'planControls' && Boolean(progress && progress.canUndo) !== Boolean(this.planUndoShown)) this.render();
     const lastAttempt = this.session && this.session.attempts[this.session.attempts.length - 1];
     const restId = lastAttempt && lastAttempt.finishedAt;
     if (progress && progress.climbRemaining === 0 && this.session.phase === 'climb' &&
@@ -531,6 +584,7 @@ return BasePage({
       } });
   },
   show(view) {
+    if (this.view === 'sectors' && view !== 'sectors') this.cancelSectors();
     if (this.view === 'noteSend' && view !== 'noteSend') this.memoRequest = null;
     if (this.view === 'background' && view !== 'background') this.cancelBackground();
     if (this.view === 'note' && view !== 'note') this.endNote();
@@ -539,12 +593,20 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'planControls') { this.show('live'); return; }
+    if (this.view === 'sectors') { this.backSectors(); return; }
     if (this.view === 'noteSend') { this.memoPrepared = null; this.show('note'); return; }
     if (this.view === 'library') { this.closeLibrary(); return; }
     if (this.view === 'data') { this.show('menu'); return; }
     if (this.view === 'pressure') { this.show(this.pressureReturn); return; }
     if (this.view === 'outdoorMore') { this.show('outdoorControls'); return; }
-    if (this.view === 'routePrompt') { this.routePrompt = null; this.show('live'); return; }
+    if (this.view === 'routePrompt') {
+      if (this.routePrompt && this.routePrompt.picker && this.routePrompt.level === 'routes') {
+        this.routePrompt.level = 'sectors'; this.routePrompt.page = this.routePrompt.pickerPage || 0;
+        this.routeNotice = ''; this.render();
+      } else { this.routePrompt = null; this.show('live'); }
+      return;
+    }
     if (this.view === 'setupControls') { this.show('setup'); return; }
     if (this.view === 'setupExtra') { this.show('setupControls'); return; }
     if (this.view === 'shortcuts') { this.show(this.shortcutReturn || 'outdoorControls'); return; }
@@ -613,7 +675,9 @@ return BasePage({
     else if (this.view === 'controls') this.controls();
     else if (this.view === 'background') this.backgroundView();
     else if (this.view === 'workout') this.workoutView();
+    else if (this.view === 'planControls') this.planControls();
     else if (this.view === 'library') this.libraryView();
+    else if (this.view === 'sectors') this.sectorsView();
     else if (this.view === 'gps') this.gpsView();
     else if (this.view === 'maps') this.mapsView();
     else if (this.view === 'map') this.mapView();
@@ -644,6 +708,10 @@ return BasePage({
     const defaults = { YDS: '5.9', French: '5a', V: 'V2', Font: '5', UIAA: 'V', Ewbank: '16' };
     this.setup.grade = defaults[this.setup.system] || grades[this.setup.system][0];
   },
+  gradeLadder(target) {
+    const mode = target.mode || (this.view === 'edit' ? this.editingSession().mode : this.session ? this.session.mode : this.setup.mode);
+    return (mode === 'Outdoor' && target.discipline === 'rock' ? outdoorGrades : grades)[target.system] || [];
+  },
   gradeControls(target, y) {
     this.button('−', y, () => this.shiftGrade(target, -1), false, 90, 70);
     this.add(ui.widget.TEXT, { x: 165, y: y + 3, w: 150, h: 43,
@@ -653,7 +721,7 @@ return BasePage({
   },
   shiftGrade(target, delta) {
     this.gradeRequest = null;
-    const ladder = grades[target.system];
+    const ladder = this.gradeLadder(target);
     target.grade = ladder[Math.max(0, Math.min(ladder.length - 1, ladder.indexOf(target.grade) + delta))];
     if (this.view === 'edit') this.persist(true);
     else delete this.setup.plan;
@@ -690,6 +758,8 @@ return BasePage({
       this.gpsEnabled = Boolean(this.session.gpsEnabled);
       if (creating && this.session.mode === 'Outdoor' && this.session.startPhase === 'approach') setPhase(this.session, 'approach', Date.now());
       if (this.setup.plan !== this.session.plan) {
+        this.planActionAt = null;
+        ['planCursor', 'planUndo', 'planManual', 'planFinishPause', 'planFinishPaused'].forEach(key => delete this.session[key]);
         this.session.plan = this.setup.plan || null;
         this.session.planStartedAt = Date.now();
       }
@@ -700,7 +770,8 @@ return BasePage({
     this.button('Controls', 335, () => {
       preferenceKeys.forEach(key => { if (this.setup[key] === undefined && this.session) this.setup[key] = this.session[key]; });
       this.show('setupControls');
-    }, false, this.setup.mode === 'Outdoor' ? 78 : 245, this.setup.mode === 'Outdoor' ? 324 : 155);
+    }, false, this.setup.mode === 'Outdoor' ? 80 : 245, this.setup.mode === 'Outdoor' ? 150 : 155);
+    if (this.setup.mode === 'Outdoor') this.button('Routes', 335, () => this.openSectors(), false, 245, 155);
     this.button('Back', 398, () => this.back(), false, 155, 170);
   },
   setupControls() {
@@ -779,15 +850,51 @@ return BasePage({
     if (!s || s.mode !== 'Outdoor' || s.phase === 'paused') return;
     const fix = this.liveFix();
     if (fix && (switching || !s.selectedRoute || s.selectedRoute.routeIndex !== null)) {
-      this.readAreaCache();
-      const routes = routeMatches(this.mapArea ? this.mapArea.routes : [], fix);
-      if (routes.length) {
+      let names = [];
+      try { names = nearbySectorNames(fix); } catch (_) {}
+      const picker = names.length > 2;
+      const routes = this.startRouteMatches(fix, picker ? [] : names);
+      if (routes.length || picker) {
         this.routeNotice = '';
-        this.routePrompt = { session: s, current: s.current, phase: s.phase, switching, routes: routes.slice(), page: 0 };
+        this.routePrompt = { session: s, current: s.current, phase: s.phase, switching,
+          picker, names: names.map(name => {
+            const suffix = name.match(/\[\d+\/\d+\]$/);
+            const label = suffix ? `${name.slice(0, name.length - suffix[0].length).trim().slice(0, Math.max(0, 24 - suffix[0].length))} ${suffix[0]}` : name.slice(0, 26);
+            return { name, label };
+          }), localChoice: picker && routes.length > 0, level: picker ? 'sectors' : 'routes', scope: picker ? [] : names,
+          local: true, routes: this.routeEntries(routes), page: 0 };
         this.show('routePrompt'); return;
       }
     }
     this.commitRouteStart(null, switching);
+  },
+  routeEntries(routes) {
+    return routes.map(route => ({ key: routeKey(route), signature: routeSignature(route), name: route.name, grade: route.pitches[0].grade }));
+  },
+  promptCurrent(prompt) {
+    return this.routePrompt === prompt && this.session === prompt.session && this.session.current === prompt.current && this.session.phase === prompt.phase;
+  },
+  choosePromptSector(prompt, name) {
+    if (!this.promptCurrent(prompt)) return;
+    const fix = this.liveFix();
+    if (!fix) { this.routeNotice = 'Live GPS fix required'; this.render(); return; }
+    prompt.pickerPage = prompt.page;
+    prompt.scope = name === null ? [] : [name];
+    prompt.local = name === null;
+    prompt.routes = this.routeEntries(this.startRouteMatches(fix, prompt.scope, prompt.local));
+    prompt.level = 'routes'; prompt.page = 0;
+    this.routeNotice = prompt.routes.length ? '' : 'No routes / sector unavailable';
+    this.render();
+  },
+  startRouteMatches(fix, names = [], local = true) {
+    if (!fix || !this.session || this.session.mode !== 'Outdoor') return [];
+    this.readAreaCache();
+    let sectors = [];
+    try { if (names.length) sectors = nearbySectors(fix, names); } catch (_) { /* Keep a path back to the picker. */ }
+    const routes = mergedRouteMatches([this.mapArea ? this.mapArea.routes : [], this.routeChoices || [], sectors], fix);
+    if (local) return routes;
+    const keys = new Set(sectors.filter(usableRoute).map(routeKey));
+    return routes.filter(route => keys.has(routeKey(route)));
   },
   commitRouteStart(route, switching) {
     const s = this.session;
@@ -804,22 +911,38 @@ return BasePage({
   },
   routePromptView() {
     const prompt = this.routePrompt;
-    this.text('NEARBY AREA ROUTES', 48, 23, C.cyan);
-    this.text(this.routeNotice || 'Choose route or Unlisted', 87, 17, C.muted);
-    prompt.routes.slice(prompt.page * 3, prompt.page * 3 + 3).forEach(route => {
-      const i = prompt.routes.indexOf(route) % 3;
-      const displayed = JSON.stringify(route);
-      this.button(`${route.name.slice(0, 21)} · ${route.pitches[0].grade}`, 130 + i * 61, () => {
-        if (this.session !== prompt.session || this.session.current !== prompt.current || this.session.phase !== prompt.phase ||
-            !routeMatches([route], this.liveFix()).length || !this.mapArea || !this.mapArea.routes.includes(route) || JSON.stringify(route) !== displayed) { this.routeNotice = 'Route / fix changed · cancel'; this.render(); return; }
+    const picking = prompt.level === 'sectors';
+    const choices = picking ? [...(prompt.localChoice ? [{ name: null, label: 'Map / history' }] : []), ...prompt.names] : prompt.routes;
+    const pages = Math.max(1, Math.ceil(choices.length / 3));
+    this.text(picking ? 'NEARBY SECTORS' : 'NEARBY ROUTES', 37, 23, C.cyan);
+    this.text(this.routeNotice || 'Choose or start Unlisted', 76, 16, C.muted);
+    this.text(`${prompt.page + 1} / ${pages} · ${countLabel(choices.length, picking ? 'choice' : 'route')}`, 105, 15, C.muted);
+    if (!choices.length) this.text('No routes · Back for sectors', 195, 20, C.muted);
+    choices.slice(prompt.page * 3, prompt.page * 3 + 3).forEach((entry, i) => {
+      if (picking) {
+        this.button(entry.label, 140 + i * 61, () => this.choosePromptSector(prompt, entry.name));
+        return;
+      }
+      const scope = prompt.scope;
+      this.button(`${entry.name.slice(0, Math.max(8, 24 - entry.grade.length - 3))} · ${entry.grade}`, 140 + i * 61, () => {
+        if (!this.promptCurrent(prompt) || prompt.scope !== scope || prompt.level !== 'routes') return;
+        const fix = this.liveFix();
+        const route = fix && this.startRouteMatches(fix, prompt.scope, prompt.local).find(value => routeKey(value) === entry.key && routeSignature(value) === entry.signature);
+        if (!route) { this.routeNotice = 'Route / fix changed · cancel'; this.render(); return; }
         this.commitRouteStart(route, prompt.switching);
       });
     });
-    this.button('More', 317, () => { prompt.page = (prompt.page + 1) % Math.ceil(prompt.routes.length / 3); this.render(); }, false, 80, 150);
-    this.button('Unlisted', 317, () => {
+    if (pages > 1) {
+      this.button('Prev', 327, () => { prompt.page = (prompt.page + pages - 1) % pages; this.render(); }, false, 80, 95);
+      this.button('More', 327, () => { prompt.page = (prompt.page + 1) % pages; this.render(); }, false, 185, 100);
+    }
+    this.button('Unlisted', 327, () => {
       if (this.session === prompt.session && this.session.current === prompt.current && this.session.phase === prompt.phase) this.commitRouteStart(null, prompt.switching);
-    }, false, 245, 155);
-    this.button('Cancel', 382, () => { this.routePrompt = null; this.show('live'); }, false, 140, 200);
+    }, false, pages > 1 ? 295 : 140, pages > 1 ? 105 : 200);
+    if (prompt.picker && !picking) {
+      this.button('Sectors', 392, () => this.back(), false, 125, 110);
+      this.button('Cancel', 392, () => { this.routePrompt = null; this.show('live'); }, false, 245, 110);
+    } else this.button('Cancel', 392, () => { this.routePrompt = null; this.show('live'); }, false, 155, 170);
   },
   resetDetector() {
     this.detector = {};
@@ -831,6 +954,10 @@ return BasePage({
   toggleClimb() {
     const s = this.session;
     if (!s || this.locked) return;
+    if (s.phase === 'rest' && this.planAtRest()) {
+      const progress = planProgress(s, Date.now());
+      if (progress && progress.awaiting) { this.planMove('next'); return; }
+    }
     this.advanceWorkout();
     const now = Date.now();
     this.resetDetector();
@@ -851,6 +978,7 @@ return BasePage({
   },
   live() {
     const s = this.session;
+    if (!s) { this.show('home'); return; }
     this.text(s.phase.toUpperCase(), 46, 24, C.cyan);
     this.text('', 88, 60, C.white, 'clock');
     this.text('', 165, 24, C.white, 'stats');
@@ -858,10 +986,15 @@ return BasePage({
     this.dynamic.falls = this.add(ui.widget.TEXT, { x: 76, y: 232, w: 328, h: 20,
       text: '', text_size: 17, color: C.coral, align_h: ui.align.CENTER_H, align_v: ui.align.CENTER_V });
     const outdoorClimb = s.mode === 'Outdoor' && s.phase === 'climb';
-    this.button(s.phase === 'climb' ? 'End climb' : s.phase === 'paused' ? 'Resume' : 'Start climb', 254, () => this.toggleClimb(), true, outdoorClimb ? 80 : 78, outdoorClimb ? 150 : 324);
+    const progress = this.planAtRest() && planProgress(s, Date.now());
+    this.button(s.phase === 'paused' ? 'Resume' : progress && progress.awaiting ? 'Advance rep' : s.phase === 'climb' ? 'End climb' : 'Start climb', 254, () => this.toggleClimb(), true, outdoorClimb ? 80 : 78, outdoorClimb ? 150 : 324);
     if (outdoorClimb) this.button('Next pitch', 254, () => this.continuePitch(), true, 245, 155);
     const review = s.phase === 'rest' ? s.attempts.filter(a => a.unreviewed).length : 0;
-    if (review) {
+    this.liveUndoShown = Boolean(progress && progress.canUndo && s.phase === 'rest');
+    if (this.liveUndoShown) {
+      this.button('Undo', 318, () => { if (planProgress(s, Date.now()).canUndo) this.planMove('undo'); }, false, 80, 150);
+      this.button('Options', 318, () => this.show('menu'), false, 245, 155);
+    } else if (review) {
       this.button(`Review ${review}`, 318, () => { this.routePage = Math.floor(s.attempts.findIndex(a => a.unreviewed) / 3); this.show('routes'); }, false, 80, 150);
       this.button('Options', 318, () => this.show('menu'), false, 245, 155);
     } else if (outdoorClimb) {
@@ -874,6 +1007,7 @@ return BasePage({
   },
   updateLive() {
     const s = this.session;
+    if (!s) return;
     const now = s.phase === 'paused' ? s.pausedAt : Date.now();
     const elapsed = s.current ? now - s.current.startedAt - s.current.pausedMs : now - s.phaseStartedAt;
     const totals = getTotals(s, Date.now());
@@ -896,7 +1030,7 @@ return BasePage({
       detail: `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${grade}  ${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${autoEnabled(s) ? ' · ' + (['rest', 'climbing', 'lowering', 'fall'].includes(activity) ? activity : 'Auto') : ''}`, falls,
       session: this.reminderText() || (workout ? 'Finish Crux + native log separately' : '') || (Date.now() < (this.backgroundNoticeUntil || 0) ? this.backgroundNotice : '') || this.sensorNotice || `Session ${clock(totals.totalDuration)}`,
       plan: progress ? progress.complete ? `${progress.done}/${progress.goal} · Complete${progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
-        `R${progress.round}/${progress.rounds} S${progress.step} · ${progress.repDone}/${progress.target.reps}${progress.target.open ? ' · Manual' : progress.climbRemaining !== null ? ' · Climb ' + clock(progress.climbRemaining) : progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
+        `R${progress.round}/${progress.rounds} S${progress.step} · ${progress.repDone}/${progress.target.reps}${progress.awaiting ? progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ' · Awaiting' : progress.target.open ? ' · Manual' : progress.climbRemaining !== null ? ' · Climb ' + clock(progress.climbRemaining) : progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
         s.selectedRoute ? s.selectedRoute.route.name : '' };
     Object.keys(values).forEach(key => { if (this.dynamic[key]) this.dynamic[key].setProperty(ui.prop.TEXT, values[key]); });
   },
@@ -931,9 +1065,10 @@ return BasePage({
     }
     if (this.session.mode === 'Boulder') this.button('GPS / pins', 253, () => this.show('gps'));
     else if (this.session.mode === 'Outdoor') this.button('Pitch / route', 253, () => this.show('pitchControls'));
+    if (this.planAtRest()) this.button('Workout', 309, () => this.show('planControls'), false, 80, 150);
     if (!workout && !['paused', 'finished'].includes(this.session.phase)) this.button('Background', 309, () => {
       this.backgroundMessage = ''; this.show('background');
-    });
+    }, false, this.planAtRest() ? 245 : 78, this.planAtRest() ? 155 : 324);
     this.button('Back', 371, () => this.show('menu'), false, 140, 200);
   },
   pitchControls() {
@@ -1117,7 +1252,8 @@ return BasePage({
       this.session.gpsEnabled = this.gpsEnabled;
       this.persist();
       this.render();
-    }, !this.gpsEnabled);
+    }, !this.gpsEnabled, this.session.mode === 'Outdoor' ? 80 : 78, this.session.mode === 'Outdoor' ? 150 : 324);
+    if (this.session.mode === 'Outdoor') this.button('Routes', 201, () => this.openSectors(), false, 245, 155);
     this.button('Add pin', 262, () => this.saveGpsPin(), false, 80, 150);
     this.button('Next target', 262, () => {
       const pins = this.session.gps ? this.session.gps.pins || [] : [];
@@ -1472,6 +1608,7 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.cancelSectors();
     this.closeData();
     this.alive = false;
     this.workoutForeground = false;

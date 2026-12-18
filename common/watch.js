@@ -29,31 +29,91 @@ export function planProgress(session, now) {
   };
   const matches = (a, target) => a.discipline === target.discipline &&
     (target.anyGrade || (a.system === target.system && a.grade === target.grade));
-  let done = 0;
+  const cursor = session.planCursor && Number.isFinite(session.planCursor.done) && Number.isFinite(session.planCursor.at)
+    && session.planCursor.at >= session.planStartedAt ? session.planCursor : null;
+  let done = cursor ? Math.max(0, Math.min(goal, Math.floor(cursor.done))) : 0;
   let lastMatched = null;
   let lastTarget = null;
-  for (const a of session.attempts) {
+  let awaiting = false;
+  for (let attemptIndex = 0; attemptIndex < session.attempts.length; attemptIndex += 1) {
+    const a = session.attempts[attemptIndex];
+    if (cursor && (a.startedAt < cursor.at || (a.startedAt === cursor.at && attemptIndex < cursor.attemptCount))) continue;
     if (done >= goal) break;
     const target = position(done).target;
     if (a.startedAt >= session.planStartedAt && matches(a, target) && (!target.open || !a.auto || a.manualEnd) &&
         (!target.climbSeconds || a.duration >= target.climbSeconds * 1000)) {
-      done++;
       lastMatched = a;
       lastTarget = target;
+      if (session.planManual) { awaiting = true; break; }
+      done++;
     }
   }
   const next = position(done);
   const time = session.phase === 'paused' ? session.pausedAt : now;
   const resting = session.phase === 'rest' || (session.phase === 'paused' && session.pausedPhase === 'rest');
   const last = session.attempts[session.attempts.length - 1];
+  const cursorRest = cursor && last && last.startedAt === cursor.lastStartedAt;
   const restTarget = last === lastMatched ? lastTarget : next.target;
-  const remaining = resting && last && last.startedAt >= session.planStartedAt && (done < goal || last === lastMatched) ?
-    Math.max(0, restTarget.restSeconds * 1000 - (time - session.phaseStartedAt)) : null;
+  const restSeconds = cursorRest ? cursor.restSeconds : restTarget.restSeconds;
+  const remaining = resting && last && last.startedAt >= session.planStartedAt && (done < goal || last === lastMatched || cursorRest) ?
+    Math.max(0, restSeconds * 1000 - (time - session.phaseStartedAt)) : null;
   const current = session.current;
   const climbRemaining = done < goal && current && matches(current, next.target) && next.target.climbSeconds > 0 ?
     Math.max(0, next.target.climbSeconds * 1000 - (time - current.startedAt - current.pausedMs)) : null;
+  const undo = session.planUndo;
+  const canUndo = Boolean(undo && undo.planStartedAt === session.planStartedAt
+    && now >= undo.at && now - undo.at <= 5000 && !session.current && session.attempts.length === undo.attemptCount);
   return { ...next, done, goal, rounds, steps: steps.length, repDone: done >= goal ? next.target.reps : next.rep,
-    complete: done >= goal, remaining, climbRemaining };
+    complete: done >= goal, remaining, climbRemaining, awaiting, canUndo,
+    restSeconds: cursorRest ? cursor.restSeconds : last === lastMatched && lastTarget ? lastTarget.restSeconds : null,
+    restStartedAt: cursorRest ? cursor.lastStartedAt : last === lastMatched && lastTarget ? last.startedAt : null };
+}
+
+export function movePlan(session, now, action) {
+  const allowed = session.phase === 'rest' || (session.phase === 'paused' && session.pausedPhase === 'rest' && !session.current);
+  if (!allowed || !session.plan || !['next', 'back', 'undo', 'toggle'].includes(action)) return false;
+  const progress = planProgress(session, now);
+  if (!progress) return false;
+  const previousCursor = session.planCursor ? { ...session.planCursor } : null;
+  const previousManual = Boolean(session.planManual);
+  if (action === 'undo') {
+    const undo = session.planUndo;
+    if (!progress.canUndo || !undo) return false;
+    session.planCursor = undo.cursor;
+    session.planManual = undo.manual;
+    session.discipline = undo.discipline;
+    session.system = undo.system;
+    session.grade = undo.grade;
+    delete session.planUndo;
+    return true;
+  }
+  const previousSettings = { discipline: session.discipline, system: session.system, grade: session.grade };
+  let done;
+  let keepRest = false;
+  if (action === 'toggle') {
+    const nextManual = !session.planManual;
+    done = progress.done + (!nextManual && progress.awaiting ? 1 : 0);
+    keepRest = progress.restStartedAt !== null;
+    session.planManual = nextManual;
+  } else {
+    if (action === 'next') {
+      if (!progress.awaiting && progress.done >= progress.goal) return false;
+      done = Math.min(progress.goal, progress.done + 1);
+      keepRest = progress.awaiting;
+    } else {
+      if (progress.done <= 0) return false;
+      done = progress.done - 1;
+    }
+  }
+  session.planCursor = { done: Math.max(0, Math.min(progress.goal, done)), at: now, attemptCount: session.attempts.length };
+  if (keepRest && progress.restStartedAt !== null) {
+    session.planCursor.lastStartedAt = progress.restStartedAt;
+    session.planCursor.restSeconds = progress.restSeconds;
+  }
+  session.planUndo = { at: now, cursor: previousCursor, manual: previousManual, ...previousSettings,
+    planStartedAt: session.planStartedAt, attemptCount: session.attempts.length };
+  applyPlan(session, now);
+  return true;
 }
 
 export function applyPlan(session, now) {
@@ -74,6 +134,7 @@ export function autoEnabled(session) {
 export function autoSample(session, state, now, altitude, detect, motion) {
   if (!autoEnabled(session) || !Number.isFinite(altitude) || !['rest', 'climb'].includes(session.phase)) return {};
   const progress = applyPlan(session, now);
+  if (progress && progress.awaiting) return {};
   if (progress && !progress.complete && progress.target.open) return {};
   const discipline = session.current ? session.current.discipline : session.discipline;
   const kind = discipline === 'boulder' ? 'boulder' : discipline === 'top-rope' ? 'rope' :

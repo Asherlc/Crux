@@ -1,4 +1,4 @@
-import { gradeIndex, grades } from './grades.js';
+import { gradeRank, outdoorGrades } from './grades.js';
 import { getTotals } from './session.js';
 
 export function phaseSections(session) {
@@ -44,7 +44,7 @@ export function difficultyRows(session) {
       }
       return { start: left - session.startedAt, end: right - session.startedAt, gainM: count ? gain : null, lossM: count ? loss : null };
     });
-    return { system: a.system, grade: a.grade, rank: gradeIndex(a.system, a.grade), levels: (grades[a.system] || []).length,
+    return { system: a.system, grade: a.grade, rank: gradeRank(a.system, a.grade), levels: (outdoorGrades[a.system] || []).length,
       gainM: Number.isFinite(a.ascentM) ? a.ascentM : null, lossM: Number.isFinite(a.lossM) ? a.lossM : null, segments, elevation };
   });
 }
@@ -90,7 +90,7 @@ export function analyze(entries) {
     const day = localDay(at);
     daily[day] = (daily[day] || 0) + 1;
     if (!result.maxDailySends || daily[day] > result.maxDailySends.value) result.maxDailySends = { value: daily[day], day };
-    const rank = gradeIndex(a.system, a.grade);
+    const rank = gradeRank(a.system, a.grade);
     if (rank < 0) return;
     const pyramid = result.pyramids[a.system] || (result.pyramids[a.system] = []);
     let grade = pyramid.find(item => item.grade === a.grade);
@@ -98,12 +98,12 @@ export function analyze(entries) {
     grade.count++;
     if (a.style === 'Redpoint') {
       const progression = result.progression[a.system] || (result.progression[a.system] = []);
-      if (!progression.length || rank > gradeIndex(a.system, progression[progression.length - 1].grade)) progression.push({ grade: a.grade, at });
+      if (!progression.length || rank > gradeRank(a.system, progression[progression.length - 1].grade)) progression.push({ grade: a.grade, at });
     }
     const target = a.style === 'Flash' ? result.hardestFlash : a.style === 'Onsight' ? result.hardestOnsight : null;
-    if (target && (!target[a.system] || rank > gradeIndex(a.system, target[a.system].grade))) target[a.system] = { grade: a.grade, at };
+    if (target && (!target[a.system] || rank > gradeRank(a.system, target[a.system].grade))) target[a.system] = { grade: a.grade, at };
   });
-  Object.keys(result.pyramids).forEach(system => result.pyramids[system].sort((a, b) => gradeIndex(system, a.grade) - gradeIndex(system, b.grade)));
+  Object.keys(result.pyramids).forEach(system => result.pyramids[system].sort((a, b) => gradeRank(system, a.grade) - gradeRank(system, b.grade)));
   Object.keys(result.pyramids).forEach(system => {
     const maximum = Math.max(...result.pyramids[system].map(item => item.count));
     result.mostSent[system] = result.pyramids[system].filter(item => item.count === maximum).map(item => ({ ...item }));

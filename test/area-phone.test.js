@@ -22,9 +22,9 @@ function side(store, download) {
   new Function(...Object.keys(dependencies), source('../app-side/index.js'))(...Object.values(dependencies));
   return Object.assign(definition, { settings: store });
 }
-function request(service, method) {
+function request(service, method, fields = {}) {
   let response;
-  service.onRequest({ method }, (error, data) => { response = { error, data }; });
+  service.onRequest({ method, ...fields }, (error, data) => { response = { error, data }; });
   return response;
 }
 
@@ -196,4 +196,152 @@ test('malformed area caches retain inline Clear and other tabs without stale sav
     assert.equal(store.getItem(areaActions.pasteKey), '');
     assert.equal(areaActions.readArea(store), null);
   }
+});
+
+test('saved sectors are canonical route-only records independent of selected navigation and inputs', () => {
+  const store = storage();
+  const navigation = { ...pack, name: 'Navigation', approach: [[-122, 37], [-122.1, 37.1]], contours: [{ elevation: 100, points: [[-122, 37], [-122.1, 37.1]] }], lines: [[[-122, 37], [-122.1, 37.1]]] };
+  areaActions.selectArea(store, navigation);
+  const map = store.getItem(areaActions.areaKey);
+  areaActions.saveSectors(store, [{ ...navigation, name: 'Sector' }]);
+  const saved = JSON.parse(store.getItem(areaActions.sectorsKey));
+  assert.deepEqual(Object.keys(saved[0]).sort(), ['approach', 'lines', 'name', 'routes', 'source']);
+  assert.deepEqual(saved[0].approach, []); assert.deepEqual(saved[0].lines, []);
+  assert.equal(saved[0].source, pack.source);
+  assert.equal(saved[0].routes[0].pitches[0].grade, '5.9');
+  assert.equal(store.getItem(areaActions.areaKey), map);
+  areaActions.clearAreas(store);
+  assert.equal(areaActions.readSectors(store).length, 1);
+  areaActions.selectArea(store, navigation);
+  areaActions.clearSectors(store);
+  assert.equal(store.getItem(areaActions.areaKey), map);
+});
+
+test('sector batches validate atomically, cap at 24 and require individual replacement approval', () => {
+  const store = storage();
+  areaActions.saveSectors(store, [pack]);
+  const initial = store.getItem(areaActions.sectorsKey);
+  for (const batch of [[], [pack], [{ ...pack, name: 'New' }, { ...pack, routes: [] }], [{ ...pack, name: 'Same' }, { ...pack, name: ' Same ' }], Array.from({ length: 25 }, (_, i) => ({ ...pack, name: 'Sector ' + i }))]) {
+    assert.throws(() => areaActions.saveSectors(store, batch));
+    assert.equal(store.getItem(areaActions.sectorsKey), initial);
+  }
+  areaActions.saveSectors(store, [{ ...pack, source: 'Reviewed new source' }], true);
+  assert.equal(areaActions.readSector(store, pack.name).source, 'Reviewed new source');
+  assert.throws(() => areaActions.saveSectors(store, [pack, { ...pack, name: 'New' }], true));
+  areaActions.clearSectors(store);
+  areaActions.saveSectors(store, Array.from({ length: 24 }, (_, i) => ({ ...pack, name: 'Sector ' + i })));
+  const full = store.getItem(areaActions.sectorsKey);
+  assert.throws(() => areaActions.saveSectors(store, [{ ...pack, name: 'Overflow' }]));
+  assert.equal(store.getItem(areaActions.sectorsKey), full);
+  areaActions.removeSector(store, 'Sector 0');
+  areaActions.saveSectors(store, [{ ...pack, name: 'sector 1' }]);
+  assert.equal(areaActions.readSectors(store).length, 24);
+  assert.equal(areaActions.readSector(store, 'Missing'), null);
+});
+
+test('watch sector methods return only summary metadata or one canonical area without downloads', () => {
+  const store = storage();
+  const service = side(store, () => { throw Error('Unexpected download'); });
+  assert.deepEqual(request(service, 'climbSectors').data, { sectors: [] });
+  assert.deepEqual(request(service, 'climbSector', { name: 'Missing' }).data, { area: null });
+  areaActions.saveSectors(store, [pack]);
+  assert.deepEqual(request(service, 'climbSectors').data, { sectors: [{ name: pack.name, count: 1 }] });
+  assert.equal(request(service, 'climbSector', { name: pack.name }).data.area.routes[0].name, 'Corner');
+  assert.ok(request(service, 'climbSector').error);
+  assert.deepEqual(request(service, 'climbArea').data, { area: null });
+  store.setItem(areaActions.sectorsKey, '{bad');
+  assert.ok(request(service, 'climbSectors').error);
+});
+
+test('native reviewed save confirms replacements and rejects stale result callbacks', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  areaActions.importArea(store, JSON.stringify(pack));
+  const render = nativePage(store);
+  const click = label => { const node = render().find(n => n.props.label === label); assert.ok(node, label); node.props.onClick(); };
+  click('Save reviewed routes');
+  assert.equal(areaActions.readSectors(store).length, 1);
+  areaActions.importArea(store, JSON.stringify({ ...pack, source: 'New source' }));
+  click('Save reviewed routes');
+  assert.equal(areaActions.readSector(store, pack.name).source, pack.source);
+  click('Keep saved sector');
+  click('Save reviewed routes'); click('Confirm sector replacement');
+  assert.equal(areaActions.readSector(store, pack.name).source, 'New source');
+  const stale = render().find(n => n.props.label === 'Save reviewed routes').props.onClick;
+  areaActions.importArea(store, JSON.stringify({ ...pack, name: 'Changed' }));
+  stale();
+  assert.match(store.getItem(areaActions.statusKey), /changed/);
+  assert.equal(areaActions.readSectors(store).length, 1);
+  click('Clear stored areas');
+  assert.equal(areaActions.readSectors(store).length, 1);
+  click('Remove sector ' + pack.name);
+  assert.deepEqual(areaActions.readSectors(store), []);
+});
+
+test('24 downloaded results save only through explicit Add all and paginate the sector list', async () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const packs = Array.from({ length: 24 }, (_, i) => ({ ...pack, name: 'Sector ' + i }));
+  const service = side(store, async () => packs);
+  areaActions.requestArea(store, 'Aggro Gully');
+  await service.onSettingsChange({ key: areaActions.requestKey, newValue: store.getItem(areaActions.requestKey) });
+  assert.equal(JSON.parse(store.getItem(areaActions.resultsKey)).length, 24);
+  assert.deepEqual(areaActions.readSectors(store), []);
+  const render = nativePage(store);
+  render().find(n => n.props.label === 'Add all results').props.onClick();
+  assert.equal(areaActions.readSectors(store).length, 24);
+  assert.equal(render().filter(n => String(n.props.label || '').startsWith('Remove sector ')).length, 5);
+  const original = store.getItem(areaActions.sectorsKey);
+  render().find(n => n.props.label === 'Add all results').props.onClick();
+  assert.equal(store.getItem(areaActions.sectorsKey), original);
+  assert.match(store.getItem(areaActions.statusKey), /already exists/);
+  const badService = side(store, async () => [...packs, pack]);
+  areaActions.requestArea(store, 'Too many');
+  await badService.onSettingsChange({ key: areaActions.requestKey, newValue: store.getItem(areaActions.requestKey) });
+  assert.equal(JSON.parse(store.getItem(areaActions.resultsKey)).length, 24);
+  assert.equal(store.getItem(areaActions.sectorsKey), original);
+});
+
+test('malformed sector library has a scoped Clear even with malformed selected map and results', () => {
+  for (const saved of ['{bad', '{}', '[{}]', JSON.stringify([pack, pack])]) {
+    const store = storage();
+    store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+    store.setItem(areaActions.sectorsKey, saved);
+    store.setItem(areaActions.areaKey, '{bad');
+    store.setItem(areaActions.resultsKey, '{bad');
+    assert.throws(() => areaActions.readSectors(store));
+    assert.throws(() => areaActions.saveSectors(store, [pack]));
+    assert.equal(store.getItem(areaActions.sectorsKey), saved);
+    const render = nativePage(store);
+    render().find(n => n.props.label === 'Clear saved sectors').props.onClick();
+    assert.equal(store.getItem(areaActions.sectorsKey), saved);
+    render().find(n => n.props.label === 'Cancel clear saved sectors').props.onClick();
+    assert.equal(store.getItem(areaActions.sectorsKey), saved);
+    render().find(n => n.props.label === 'Clear saved sectors').props.onClick();
+    render().find(n => n.props.label === 'Confirm clear saved sectors').props.onClick();
+    assert.deepEqual(areaActions.readSectors(store), []);
+    assert.equal(store.getItem(areaActions.areaKey), '{bad');
+    assert.equal(store.getItem(areaActions.resultsKey), '{bad');
+  }
+});
+
+test('saved sectors use singular route labels, short removal labels, and confirmed Clear', () => {
+  const store = storage();
+  const name = 'A long sector name with much more than twenty four characters';
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  areaActions.saveSectors(store, [{ ...pack, name }]);
+  areaActions.selectArea(store, pack);
+  const selected = store.getItem(areaActions.areaKey);
+  const render = nativePage(store);
+  const click = label => render().find(n => n.props.label === label).props.onClick();
+  assert.ok(render().some(n => n.children.includes(`${name} · 1 route`)));
+  const remove = render().find(n => String(n.props.label || '').startsWith('Remove sector '));
+  assert.equal(remove.props.label, 'Remove sector ' + name.slice(0, 23) + '…');
+  click('Clear saved sectors');
+  assert.equal(areaActions.readSectors(store).length, 1);
+  click('Cancel clear saved sectors');
+  assert.equal(areaActions.readSectors(store).length, 1);
+  click('Clear saved sectors'); click('Confirm clear saved sectors');
+  assert.deepEqual(areaActions.readSectors(store), []);
+  assert.equal(store.getItem(areaActions.areaKey), selected);
 });

@@ -1,6 +1,5 @@
 import { validFix } from './outdoor.js';
 import { usableRoute } from './watch-gps.js';
-import { grades } from './grades.js';
 
 const MAX_BYTES = 22 * 1024;
 const OPENBETA = 'https://api.openbeta.io';
@@ -14,6 +13,7 @@ function record(value) {
 
 function bytes(text) {
   // UTF-8 byte count without TextEncoder (not available on every Zepp runtime).
+  if (!/[^\x00-\x7f]/.test(text)) return text.length;
   let count = 0;
   for (let i = 0; i < text.length; i += 1) {
     const c = text.charCodeAt(i);
@@ -58,21 +58,26 @@ function fromGeoJSON(value) {
   return result;
 }
 
+function safeValue(key, item) {
+  if ((typeof item === 'number' && !Number.isFinite(item)) || ['__proto__', 'constructor', 'prototype'].includes(key) ||
+    (item && typeof item === 'object' && !Array.isArray(item) && !record(item))) fail('Unsafe area data');
+  return item;
+}
+
 // Returns a fresh canonical area; invalid/oversized input throws Error.
 export function validateArea(value) {
   if (typeof value === 'string') {
     if (bytes(value) > MAX_BYTES) fail('Area exceeds 22 KB');
-    value = JSON.parse(value);
+    // Parsing already gives us fresh plain objects. Check every field in the
+    // reviver rather than stringifying and parsing the same data again.
+    value = JSON.parse(value, safeValue);
+  } else {
+    if (!record(value)) fail('Invalid area');
+    const json = JSON.stringify(value, safeValue);
+    if (bytes(json) > MAX_BYTES) fail('Area exceeds 22 KB');
+    value = JSON.parse(json);
   }
-  if (!record(value) || Object.keys(value).some(key => ['__proto__', 'constructor', 'prototype'].includes(key))) fail('Invalid area');
-  const json = JSON.stringify(value, (key, item) => {
-    if ((typeof item === 'number' && !Number.isFinite(item)) || ['__proto__', 'constructor', 'prototype'].includes(key) ||
-      (item && typeof item === 'object' && !Array.isArray(item) && !record(item))) fail('Unsafe area data');
-    return item;
-  });
-  if (bytes(json) > MAX_BYTES) fail('Area exceeds 22 KB');
-  // Parse plain JSON and project only supported fields into fresh objects.
-  value = JSON.parse(json);
+  if (!record(value)) fail('Invalid area');
   if (value.type === 'FeatureCollection') value = fromGeoJSON(value);
   const area = { name: label(value.name, 120), source: label(value.source, 500), routes: [], approach: [], lines: [] };
   const routes = value.routes === undefined ? [] : value.routes;
@@ -124,49 +129,56 @@ async function request(fetchFn, options) {
   return body;
 }
 
-function openBetaArea(value) {
-  if (!record(value) || !Array.isArray(value.climbs)) return null;
-  const routes = [];
-  const counts = [];
+function openBetaAreas(value, sectorLimit) {
+  if (!record(value) || !Array.isArray(value.climbs)) return [];
+  const supported = [];
   let omitted = 0;
-  let truncated = 0;
-  let inferred = 0;
   for (const climb of value.climbs) {
     if (!record(climb) || !climb.type || !(climb.type.sport || climb.type.trad)) { omitted += 1; continue; }
     const metadata = climb.metadata || {};
     const fallback = value.metadata || {};
-    const point = validFix({ lat: metadata.lat, lon: metadata.lng }) ? { lat: metadata.lat, lon: metadata.lng } : { lat: fallback.lat, lon: fallback.lng };
+    const located = validFix({ lat: metadata.lat, lon: metadata.lng });
+    const point = located ? { lat: metadata.lat, lon: metadata.lng } : { lat: fallback.lat, lon: fallback.lng };
     const knownPitches = Array.isArray(climb.pitches) && climb.pitches.length &&
       climb.pitches.some(pitch => pitch && pitch.grades && pitch.grades.yds);
     const pitches = knownPitches ? climb.pitches : [{ grades: climb.grades }];
     const route = { name: typeof climb.name === 'string' ? climb.name.trim().slice(0, 120) : '', point,
       pitches: pitches.slice(0, 24).map(pitch => ({ discipline: 'rock', system: 'YDS', grade: pitch && pitch.grades && pitch.grades.yds })) };
-    if (!route.pitches.every(p => grades.YDS.includes(p.grade)) || !usableRoute(route)) { omitted += 1; continue; }
-    if (routes.length === 30) { omitted += 1; continue; }
-    if (pitches.length > 24) truncated += pitches.length - 24;
-    if (!knownPitches) inferred += 1;
-    routes.push(route);
-    counts.push({ inferred: knownPitches ? 0 : 1, truncated: Math.max(0, pitches.length - 24) });
+    if (!usableRoute(route)) { omitted += 1; continue; }
+    supported.push({ route, fallback: located ? 0 : 1, inferred: knownPitches ? 0 : 1, truncated: Math.max(0, pitches.length - 24) });
   }
-  if (!routes.length) return null;
+  if (!supported.length) return [];
   const regions = Array.isArray(value.pathTokens) ? value.pathTokens.filter(token =>
     typeof token === 'string' && token.trim() && token.trim() !== value.area_name).slice(-2) : [];
   const name = (String(value.area_name || '').trim() + (regions.length ? ' (' + regions.map(region => region.trim()).join(', ') + ')' : '')).slice(0, 120);
-  while (routes.length) {
-    const source = 'OpenBeta approximate. Locations may use area coordinates. ' + omitted +
-      ' climbs omitted. ' + truncated + ' pitches truncated. ' + inferred +
-      ' climbs use overall route grades with unknown pitch count.';
-    try { return validateArea({ name, source, routes, approach: [], lines: [] }); }
-    catch (error) {
-      if (error.message !== 'Area exceeds 22 KB') throw error;
-      routes.pop();
-      const removed = counts.pop();
-      inferred -= removed.inferred;
-      truncated -= removed.truncated;
-      omitted += 1;
+  const sector = (entries, sectorName) => ({
+    name: sectorName,
+    source: 'OpenBeta approximate. Area total ' + omitted + ' unsupported climbs omitted. This sector has ' +
+      entries.reduce((n, entry) => n + entry.fallback, 0) + ' climbs using area coordinates. ' +
+      entries.reduce((n, entry) => n + entry.truncated, 0) + ' pitches truncated. ' +
+      entries.reduce((n, entry) => n + entry.inferred, 0) + ' climbs use overall route grades with unknown pitch count.',
+    routes: entries.map(entry => entry.route), approach: [], lines: []
+  });
+  const groups = [];
+  let entries = [];
+  // Reserve the longest possible sector suffix while measuring UTF-8 bytes.
+  // Final names are no larger, including when a single-sector name stays intact.
+  for (const entry of supported) {
+    const next = entries.concat(entry);
+    if (next.length > 30 || bytes(JSON.stringify(sector(next, name + ' [24/24]'))) > MAX_BYTES) {
+      if (!entries.length) fail('An OpenBeta route exceeds the area size limit');
+      groups.push(entries);
+      entries = [];
+      if (groups.length >= sectorLimit) fail('OpenBeta result exceeds 24 sectors. Use a more specific area name.');
     }
+    entries.push(entry);
   }
-  return null;
+  groups.push(entries);
+  if (groups.length > sectorLimit) fail('OpenBeta result exceeds 24 sectors. Use a more specific area name.');
+  return groups.map((group, index) => {
+    const suffix = groups.length > 1 ? ' [' + (index + 1) + '/' + groups.length + ']' : '';
+    return validateArea(sector(group, name.slice(0, 120 - suffix.length) + suffix));
+  });
 }
 
 // input is an explicit HTTPS pack URL or a 3–60 character OpenBeta area name.
@@ -185,7 +197,11 @@ export async function downloadAreas(input, fetchFn) {
   const body = await request(fetchFn, { url: OPENBETA, method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query: QUERY, variables: { name: input, limit: 6 } }) });
   if (!record(body) || (body.errors && body.errors.length) || !body.data || !Array.isArray(body.data.areas)) fail('OpenBeta API error');
-  const areas = body.data.areas.slice(0, 6).map(openBetaArea).filter(Boolean);
+  if (body.data.areas.length > 6) fail('OpenBeta returned more than 6 matched areas');
+  const areas = [];
+  for (const matched of body.data.areas) {
+    areas.push(...openBetaAreas(matched, 24 - areas.length));
+  }
   if (!areas.length) fail('No supported areas found');
   return areas;
 }

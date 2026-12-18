@@ -54,7 +54,7 @@ test('native paginated phone editors change effective data and exported JSON, th
   render().find(value => value.props.label === 'Linked outdoor pitches').props.onChange('3');
   click('Export FIT');
   const exported = JSON.parse(render().find(value => value.props.label === 'Session JSON').props.value);
-  assert.equal(exported.attempts[0].grade, '5.10a');
+  assert.equal(exported.attempts[0].grade, grades.outdoorGrades.YDS[grades.outdoorGrades.YDS.indexOf('5.9') + 1]);
   assert.equal(exported.attempts[0].style, 'Flash');
   assert.equal(exported.attempts[0].falls, 2);
   assert.equal(exported.attempts[0].maxFallM, 4.5);
@@ -72,6 +72,29 @@ test('native paginated phone editors change effective data and exported JSON, th
   const labels = render().filter(value => value.type === 'Text').flatMap(value => value.children);
   assert.ok(!labels.includes('Session sections'));
   assert.ok(labels.some(value => typeof value === 'string' && value.startsWith('Hardest sent:')));
+});
+
+test('Outdoor rock editor selects actual split grades while Indoor keeps its regular ladder', () => {
+  const store = storage();
+  const climb = session.createSession('Outdoor', 1000, { system: 'YDS' });
+  session.startAttempt(climb, 2000, { system: 'YDS', grade: '5.11b' });
+  session.finishAttempt(climb, 3000); session.finishSession(climb, 4000);
+  companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store);
+  ui.click('Edit');
+  const ladder = grades.outdoorGrades.YDS;
+  const steps = ladder.indexOf('5.11b/c') - ladder.indexOf('5.11b');
+  assert.ok(steps > 0);
+  for (let i = 0; i < steps; i++) ui.click('Grade +');
+  assert.equal(companion.readHistory(store)[0].session.attempts[0].grade, '5.11b/c');
+  ui.click('Export FIT');
+  assert.equal(JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value).attempts[0].grade, '5.11b/c');
+  ui.click('Reset to watch version');
+  climb.mode = 'Indoor'; climb.attempts[0].discipline = 'lead';
+  companion.saveClimb(store, climb);
+  ui.click('Grade +');
+  assert.equal(companion.readHistory(store)[0].session.attempts[0].grade, '5.11c');
 });
 
 test('detail renders supplied track when available and keeps session notes out of exported watch data', () => {

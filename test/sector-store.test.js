@@ -1,0 +1,238 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync as readSource } from 'node:fs';
+import { validateArea } from '../common/areas.js';
+import { validFix, rangeTo } from '../common/outdoor.js';
+const source = readSource(new URL('../common/sector-store.js', import.meta.url), 'utf8');
+const KEY = 'climb-sectors';
+const route = (name = 'Route', lat = 40, lon = 10) => ({ name, point: { lat, lon }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.9' }] });
+const pack = (name = 'Sector', routes = [route()]) => ({ name, source: 'Test', routes, approach: [[10, 40], [10.001, 40]], lines: [[[10, 40], [10.002, 40]]] });
+function device(files = new Map(), values = new Map()) {
+  const calls = [];
+  const fail = {};
+  const safe = path => assert.match(path, /^crux-sector-(?:[0-9]|1[0-9]|2[0-4])\.json$/);
+  const readFileSync = ({ path, options }) => {
+    safe(path); assert.deepEqual(options, { encoding: 'utf8' }); calls.push(['read', path]);
+    if (fail.read) throw Error('Read failed');
+    if (fail.missingThrows && !files.has(path)) throw Error('Missing');
+    return files.get(path);
+  };
+  const writeFileSync = ({ path, data, options }) => {
+    safe(path); assert.deepEqual(options, { encoding: 'utf8' }); calls.push(['write', path]);
+    if (fail.write) throw Error('Write failed');
+    if (fail.silentWrite) return;
+    files.set(path, fail.partial ? data.slice(0, -2) : data);
+  };
+  const rmSync = ({ path }) => {
+    safe(path); calls.push(['remove', path]);
+    if (fail.remove || (fail.missingThrows && !files.has(path))) return -1;
+    files.delete(path); return 0;
+  };
+  const storage = {
+    getItem(key) { if (fail.indexRead) throw Error('Index read failed'); return values.get(key); },
+    setItem(key, value) {
+      calls.push(['index', key]);
+      if (fail.indexWrite) throw Error('Index write failed');
+      if (!fail.silentIndex) values.set(key, value);
+    }
+  };
+  const api = new Function('readFileSync', 'writeFileSync', 'rmSync', 'storage', 'validateArea', 'validFix', 'rangeTo',
+    source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {listSectors,saveSector,readSector,deleteSector,clearSectors,nearbySectors,nearbySectorNames};')(
+      readFileSync, writeFileSync, rmSync, storage, validateArea, validFix, rangeTo);
+  return { ...api, files, values, calls, fail };
+}
+
+test('save projects canonical route-only packs, reloads synchronously and preserves unrelated storage', () => {
+  const d = device(); d.values.set('current', 'session');
+  assert.equal(d.saveSector(pack()), undefined);
+  assert.deepEqual(d.listSectors(), [{ name: 'Sector', count: 1 }]);
+  const saved = d.readSector('Sector');
+  assert.deepEqual(saved.approach, []); assert.deepEqual(saved.lines, []);
+  assert.deepEqual(Object.keys(saved), ['name', 'source', 'routes', 'approach', 'lines']);
+  assert.deepEqual(saved.routes, [route()]);
+  const next = device(d.files, d.values);
+  assert.deepEqual(next.readSector('Sector'), saved);
+  assert.equal(next.values.get('current'), 'session');
+  assert.equal(next.readSector('sector'), null);
+  assert.equal(next.readSector('../file'), null);
+});
+
+test('24 case-sensitive sectors fit, overflow fails, and replacement uses spare slot before dropping original', () => {
+  const d = device();
+  for (let i = 0; i < 24; i++) d.saveSector(pack('S' + i));
+  assert.throws(() => d.saveSector(pack('Extra')), /24 sectors/);
+  assert.equal(d.files.size, 24);
+  d.calls.length = 0; d.saveSector(pack('S0', [route('Replacement')]));
+  const write = d.calls.findIndex(c => c[0] === 'write');
+  const read = d.calls.findIndex(c => c[0] === 'read');
+  const commit = d.calls.findIndex(c => c[0] === 'index');
+  const remove = d.calls.findIndex(c => c[0] === 'remove');
+  assert.ok(write < read && read < commit && commit < remove);
+  assert.equal(d.calls[write][1], 'crux-sector-24.json');
+  assert.equal(d.readSector('S0').routes[0].name, 'Replacement');
+  assert.equal(d.files.size, 24);
+  d.deleteSector('S1'); d.saveSector(pack('s0'));
+  assert.equal(d.listSectors().length, 24);
+  assert.ok(d.readSector('S0')); assert.ok(d.readSector('s0'));
+});
+
+test('invalid or route-empty input is rejected without file or manifest changes', () => {
+  const d = device();
+  for (const input of [null, {}, pack('Empty', []), pack('Invalid', [route('R', 0, 0)]), { ...pack(), routes: [route('R', 100, 1)] }]) {
+    assert.throws(() => d.saveSector(input));
+    assert.equal(d.files.size, 0); assert.equal(d.values.size, 0);
+  }
+});
+
+test('write errors, silent writes, partial files and read-back errors preserve original index and pack', () => {
+  for (const failure of ['write', 'silentWrite', 'partial', 'read']) {
+    const d = device(); d.saveSector(pack());
+    const index = d.values.get(KEY); const oldFile = d.files.get('crux-sector-0.json');
+    d.fail[failure] = true;
+    assert.throws(() => d.saveSector(pack('Sector', [route('New')])));
+    assert.equal(d.values.get(KEY), index);
+    assert.equal(d.files.get('crux-sector-0.json'), oldFile);
+    assert.equal(d.calls.filter(c => c[0] === 'remove' && c[1] === 'crux-sector-0.json').length, 0);
+  }
+});
+
+test('index failure never drops original file and silent index writes are detected', () => {
+  for (const failure of ['indexWrite', 'silentIndex']) {
+    const d = device(); d.saveSector(pack()); const before = d.values.get(KEY);
+    d.fail[failure] = true;
+    assert.throws(() => d.saveSector(pack('Sector', [route('Changed')])));
+    assert.equal(d.values.get(KEY), before); assert.ok(d.files.has('crux-sector-0.json'));
+    d.fail[failure] = false;
+    assert.equal(d.readSector('Sector').routes[0].name, 'Route');
+  }
+});
+
+test('missing, corrupt, partial and stale-name/count files are skipped in queries', () => {
+  for (const damage of [undefined, '{', new ArrayBuffer(1), JSON.stringify(pack('Wrong')), JSON.stringify(pack('Sector', [route(), route('Extra')]))]) {
+    const d = device(); d.saveSector(pack());
+    if (damage === undefined) d.files.delete('crux-sector-0.json'); else d.files.set('crux-sector-0.json', damage);
+    assert.deepEqual(d.listSectors(), [{ name: 'Sector', count: 1 }]); assert.equal(d.readSector('Sector'), null);
+    assert.deepEqual(d.nearbySectors({ lat: 40, lon: 10 }), []);
+  }
+});
+
+test('nearby returns every route within 150 m and avoids reading distant packs', () => {
+  const d = device();
+  const point = { lat: 40, lon: 10 };
+  const delta = metres => metres / 6371000 * 180 / Math.PI;
+  d.saveSector(pack('Near', [route('Here'), route('Inside', 40 + delta(149.9), 10), route('Outside', 40 + delta(150.1), 10)]));
+  d.saveSector(pack('Far', [route('Far', -40, 100)]));
+  d.calls.length = 0;
+  assert.deepEqual(d.nearbySectors(point).map(r => r.name), ['Here', 'Inside']);
+  assert.equal(d.calls.some(c => c[0] === 'read' && c[1] === 'crux-sector-1.json'), false);
+  d.calls.length = 0; assert.deepEqual(d.nearbySectors({ lat: NaN, lon: 0 }), []); assert.equal(d.calls.length, 0);
+});
+
+test('extent includes routes far from first point and works across the dateline', () => {
+  const d = device();
+  d.saveSector(pack('Wide', [route('Start', 40, 10), route('End', 40.02, 10)]));
+  assert.deepEqual(d.nearbySectors({ lat: 40.02, lon: 10 }).map(r => r.name), ['End']);
+  d.saveSector(pack('Dateline', [route('East', 10, 179.9998), route('West', 10, -179.9998)]));
+  assert.deepEqual(d.nearbySectors({ lat: 10, lon: -179.9999 }).map(r => r.name), ['East', 'West']);
+  const index = JSON.parse(d.values.get(KEY));
+  assert.ok(index.find(item => item.name === 'Dateline').radius < 50);
+});
+
+test('broken index never supplies arbitrary paths and clear recovers all 25 fixed slots', () => {
+  const d = device(); d.saveSector(pack());
+  const index = JSON.parse(d.values.get(KEY)); index[0].slot = '../secret'; d.values.set(KEY, JSON.stringify(index));
+  assert.deepEqual(d.listSectors(), []); assert.equal(d.readSector('Sector'), null);
+  assert.throws(() => d.saveSector(pack()), /index unavailable/);
+  for (let slot = 0; slot <= 24; slot++) d.files.set(`crux-sector-${slot}.json`, 'orphan');
+  d.clearSectors(); assert.equal(d.files.size, 0); assert.deepEqual(d.listSectors(), []);
+  d.saveSector(pack('Recovered')); assert.ok(d.readSector('Recovered'));
+});
+
+test('delete is exact and storage/removal failures throw; clearing tries remaining slots', () => {
+  const d = device(); d.saveSector(pack('A')); d.saveSector(pack('B'));
+  d.deleteSector('a'); assert.equal(d.listSectors().length, 2);
+  d.fail.indexWrite = true; assert.throws(() => d.deleteSector('A')); assert.equal(d.files.size, 2);
+  d.fail.indexWrite = false; d.deleteSector('A'); assert.equal(d.readSector('A'), null); assert.ok(d.readSector('B'));
+  d.fail.remove = true; assert.throws(() => d.clearSectors(), /could not be cleared/);
+  d.fail.remove = false; d.values.set(KEY, 'bad JSON'); d.clearSectors(); assert.equal(d.files.size, 0);
+});
+
+
+test('listing reads manifest only and keeps broken indexed packs visible for removal', () => {
+  const d = device(); d.saveSector(pack('Broken')); d.saveSector(pack('Missing'));
+  d.files.set('crux-sector-0.json', '{'); d.files.delete('crux-sector-1.json');
+  d.calls.length = 0;
+  assert.deepEqual(d.listSectors(), [{ name: 'Broken', count: 1 }, { name: 'Missing', count: 1 }]);
+  assert.equal(d.calls.filter(call => call[0] === 'read').length, 0);
+  d.fail.missingThrows = true;
+  d.deleteSector('Broken'); d.deleteSector('Missing');
+  assert.deepEqual(d.listSectors(), []); assert.equal(d.files.size, 0);
+});
+
+test('clearing missing slots handles throwing firmware without repeated reads or false failures', () => {
+  const d = device(); d.fail.missingThrows = true;
+  d.clearSectors(); assert.deepEqual(d.listSectors(), []);
+  d.saveSector(pack()); d.calls.length = 0;
+  d.clearSectors();
+  assert.equal(d.files.size, 0);
+  assert.equal(d.calls.filter(call => call[0] === 'remove').length, 25);
+  assert.equal(d.calls.filter(call => call[0] === 'read' && call[1] === 'crux-sector-0.json').length, 0);
+  const missingReads = d.calls.filter(call => call[0] === 'read');
+  assert.equal(missingReads.length, 24);
+  assert.equal(new Set(missingReads.map(call => call[1])).size, 24);
+});
+
+
+test('24 colocated sector candidates cost no file reads until an explicit subset is selected', () => {
+  const d = device(); const point = { lat: 40, lon: 10 };
+  for (let i = 0; i < 24; i++) d.saveSector(pack('S' + i, [route('R' + i)]));
+  d.calls.length = 0;
+  assert.deepEqual(d.nearbySectorNames(point), Array.from({ length: 24 }, (_, i) => 'S' + i));
+  assert.equal(d.calls.length, 0);
+  assert.deepEqual(d.nearbySectors(point, ['S2', 'S19']).map(r => r.name), ['R2', 'R19']);
+  assert.deepEqual(d.calls, [['read', 'crux-sector-2.json'], ['read', 'crux-sector-19.json']]);
+  d.calls.length = 0;
+  assert.equal(d.nearbySectors(point).length, 24);
+  assert.equal(d.calls.length, 24);
+});
+
+test('selected names are exact and stale, duplicate, distant or malformed selections cannot load extra packs', () => {
+  const d = device(); const point = { lat: 40, lon: 10 };
+  d.saveSector(pack('Near')); d.saveSector(pack('Far', [route('Far', -40, 100)]));
+  d.calls.length = 0;
+  assert.deepEqual(d.nearbySectorNames(point), ['Near']);
+  for (const names of [[], ['near'], ['Removed'], ['../secret'], ['Far'], null, 'Near']) {
+    assert.deepEqual(d.nearbySectors(point, names), []);
+  }
+  assert.equal(d.calls.length, 0);
+  assert.equal(d.nearbySectors(point, ['Near', 'Near', 'Far', 'Removed']).length, 1);
+  assert.deepEqual(d.calls, [['read', 'crux-sector-0.json']]);
+  const candidates = d.nearbySectorNames(point);
+  d.deleteSector('Near'); d.calls.length = 0;
+  assert.deepEqual(d.nearbySectors(point, candidates), []);
+  assert.equal(d.calls.length, 0);
+});
+
+test('candidate discovery shares extent and dateline eligibility and defers corrupt-file validation', () => {
+  const d = device();
+  d.saveSector(pack('Wide', [route('First', 40, 10), route('Last', 40.02, 10)]));
+  d.saveSector(pack('Dateline', [route('East', 10, 179.9998), route('West', 10, -179.9998)]));
+  d.saveSector(pack('Broken', [route('Broken', 10, -179.9999)]));
+  d.files.set('crux-sector-2.json', '{');
+  const reloaded = device(d.files, d.values);
+  assert.deepEqual(reloaded.nearbySectorNames({ lat: 40.02, lon: 10 }), ['Wide']);
+  const point = { lat: 10, lon: -179.9999 };
+  assert.deepEqual(reloaded.nearbySectorNames(point), ['Dateline', 'Broken']);
+  assert.equal(reloaded.calls.length, 0);
+  assert.deepEqual(reloaded.nearbySectors(point, ['Dateline', 'Broken']).map(r => r.name), ['East', 'West']);
+  assert.equal(reloaded.calls.length, 2);
+  reloaded.calls.length = 0;
+  for (const invalid of [null, { lat: 0, lon: 0 }, { lat: NaN, lon: 10 }]) {
+    assert.deepEqual(reloaded.nearbySectorNames(invalid), []);
+    assert.deepEqual(reloaded.nearbySectors(invalid, ['Dateline']), []);
+  }
+  reloaded.values.set(KEY, '{');
+  assert.deepEqual(reloaded.nearbySectorNames(point), []);
+  assert.deepEqual(reloaded.nearbySectors(point, ['Dateline']), []);
+  assert.equal(reloaded.calls.length, 0);
+});

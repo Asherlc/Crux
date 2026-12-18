@@ -37,3 +37,20 @@ export const systemsByDiscipline = {
 export function gradeIndex(system, grade) {
   return grades[system] ? grades[system].indexOf(grade) : -1;
 }
+
+
+// Preserve outdoor labels as reported. This display order is not a conversion
+// between broad, split and letter grades. Canonical workout ladders stay above.
+const expandedYds = [];
+for (let number = 0; number <= 9; number += 1) {
+  for (const suffix of ['-', '', '+']) expandedYds.push(`5.${number}${suffix}`);
+}
+for (let number = 10; number <= 15; number += 1) {
+  for (const suffix of ['a', '-', 'a/b', 'b', '', 'b/c', 'c', 'c/d', '+', 'd']) expandedYds.push(`5.${number}${suffix}`);
+}
+export const outdoorGrades = { ...grades, YDS: expandedYds };
+
+export function gradeRank(system, grade) {
+  const ladder = outdoorGrades[system];
+  return Array.isArray(ladder) ? ladder.indexOf(grade) : -1;
+}

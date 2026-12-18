@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validPlan, planProgress } from '../common/watch.js';
 import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession, getTotals, modes, setPhase, recordSample, removeAttempt } from '../common/session.js';
-import { grades, systemsByDiscipline, gradeIndex } from '../common/grades.js';
+import { grades, outdoorGrades, systemsByDiscipline, gradeIndex } from '../common/grades.js';
+import * as watchBackend from '../common/watch.js';
 import { freshFix, rememberFix, addPin, usableRoute, countLabel, nextRoutePitch } from '../common/watch-gps.js';
 import { validFix, nearbyRoutes } from '../common/outdoor.js';
 import { autoSample, autoEnabled } from '../common/watch.js';
-import { routeMatches } from '../common/watch-gps.js';
+import { routeMatches, routeKey, routeSignature, mergedRouteMatches } from '../common/watch-gps.js';
 import { applyPlan } from '../common/watch.js';
 import { targets, validatePlan } from '../common/workouts.js';
 import { detect } from '../common/detection.js';
@@ -41,10 +42,12 @@ function page(audio = {}) {
     'loadCurrent', 'HeartRate', 'Barometer', 'Vibrator', 'onKey', 'display',
     'libraryViews', 'dataViews', 'Battery', 'BodyTemperature', 'Calorie', 'Workout',
     'KEY_EVENT_LONG_PRESS', 'readMemo', 'storage', 'removeAttempt',
+    'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
+    'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); records.set(String(value.startedAt), saved); },
-    value => checkpoints.push(JSON.parse(JSON.stringify(value))), validPlan, planProgress,
+    value => checkpoints.push(JSON.parse(JSON.stringify(value))), validPlan, audio.planProgress || planProgress,
     freshFix, validFix, rememberFix, nearbyRoutes, usableRoute, countLabel,
     startAttempt, finishAttempt, recordSample, id => records.has(id) ? JSON.parse(JSON.stringify(records.get(id))) : null,
     getTotals, { prop: { TEXT: 'text' }, widget: { TEXT: 'text', BUTTON: 'button' }, align: {}, deleteWidget() {}, createWidget: audio.createWidget || (() => ({})) },
@@ -53,14 +56,20 @@ function page(audio = {}) {
     audio.Accelerometer || class { constructor() { throw new Error('Unavailable'); } },
     audio.Gyroscope || class { constructor() { throw new Error('Unavailable'); } },
     (...args) => audio.background.start(...args), session => audio.background.resume(session),
-    () => audio.background.stop(), () => audio.background.exit(), applyPlan, targets, validatePlan,
+    () => audio.background.stop(), () => audio.background.exit(), audio.applyPlan || applyPlan, targets, validatePlan,
     { readAreaCache() {}, openMaps() { this.show('maps'); }, mapsView() {}, mapView() {}, areaRoutesView() {}, updateMap() {} },
     nextRoutePitch, () => null, autoEnabled, routeMatches, modes, systemsByDiscipline, grades, createSession, setPhase,
     audio.workout || null, recordPressure, audio.setInterval || (() => 1), audio.clearInterval || (() => {}),
     () => audio.current || null, audio.HeartRate || class {}, audio.Barometer || class {}, audio.Vibrator || class {},
     audio.onKey || (() => {}), audio.display || {}, libraryViews, dataViews,
     audio.Battery || class {}, audio.BodyTemperature || class {}, audio.Calorie || class {}, audio.Workout || class {},
-    'LONG', (id, pin) => audio.read ? audio.read(id, pin) : 'T1BVUw==', storage, removeAttempt);
+    'LONG', (id, pin) => audio.read ? audio.read(id, pin) : 'T1BVUw==', storage, removeAttempt,
+    { openSectors() { this.sectorsReturn = this.view; this.show('sectors'); },
+      backSectors() { this.show(this.sectorsReturn); }, sectorsView() {},
+      cancelSectors() { audio.sectorCancels = (audio.sectorCancels || 0) + 1; } },
+    (point, names) => audio.nearbySectors ? audio.nearbySectors(point, names) : [], routeKey, routeSignature, mergedRouteMatches,
+    point => audio.nearbySectorNames ? audio.nearbySectorNames(point) : audio.nearbySectors ? ['Mock sector'] : [],
+    audio.movePlan || watchBackend.movePlan || (() => false), outdoorGrades, pauseSession, resumeSession);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -572,7 +581,7 @@ test('motion permissions and release version are declared', () => {
   const manifest = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8'));
   assert.ok(manifest.permissions.includes('device:os.accelerometer'));
   assert.ok(manifest.permissions.includes('device:os.gyroscope'));
-  assert.deepEqual(manifest.app.version, { code: 3, name: '0.3.0' });
+  assert.deepEqual(manifest.app.version, { code: 4, name: '0.4.0' });
 });
 
 test('background waits for acknowledgement, prevents double starts and preserves marker on exit', () => {
@@ -904,7 +913,8 @@ test('new-route prompt pages all matches, cancels without phase changes and guar
   assert.equal(p.view, 'routePrompt');
   assert.equal(p.routePrompt.routes.length, 8);
   assert.equal(p.session.phase, 'approach');
-  assert.equal(p.routePrompt.routes[0], p.mapArea.routes[0]);
+  assert.equal(p.routePrompt.routes[0].key, routeKey(p.mapArea.routes[0]));
+  assert.equal(p.routePrompt.routes[0].pitches, undefined);
   const actions = new Map();
   p.text = () => {};
   p.button = (label, _, action) => actions.set(label, action);
@@ -1183,10 +1193,10 @@ test('data sensors poll active ticks, update Data and clear calorie baselines on
   p.onDestroy();
 });
 
-test('both release manifests declare unique data permissions and version 0.3.0', () => {
+test('both release manifests declare unique data permissions and version 0.4.0', () => {
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 3, name: '0.3.0' });
+    assert.deepEqual(manifest.app.version, { code: 4, name: '0.4.0' });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -1460,4 +1470,370 @@ test('first actual extension click establishes initial focus for recovered and n
     late.spec.click_func();
     assert.equal(p.session.phase, phase);
   }
+});
+
+test('sector Routes is accessible before a session and from GPS, preserving return and cancellation', () => {
+  const audio = {};
+  const p = page(audio);
+  p.setup = { mode: 'Outdoor', discipline: 'rock', system: 'YDS', grade: '5.9' };
+  p.view = 'setup';
+  const actions = new Map();
+  p.text = () => {}; p.gradeControls = () => {}; p.updateGps = () => {};
+  p.button = (label, _, action) => actions.set(label, action);
+  p.setupView(); actions.get('Routes')();
+  assert.equal(p.view, 'sectors');
+  assert.equal(p.session, undefined);
+  p.back(); assert.equal(p.view, 'setup');
+  assert.ok(audio.sectorCancels > 0);
+  p.session = createSession('Outdoor', 0);
+  p.view = 'gps'; p.gpsView(); actions.get('Routes')();
+  assert.equal(p.view, 'sectors');
+  p.back(); assert.equal(p.view, 'gps');
+  p.openSectors();
+  const before = audio.sectorCancels;
+  p.onPause();
+  assert.ok(audio.sectorCancels > before);
+  p.onDestroy();
+  assert.ok(audio.sectorCancels > before + 1);
+});
+
+test('sector prompt reads only on fresh start and selection, rejects removed/replaced downloads', () => {
+  for (const change of ['remove', 'replace', 'stale']) {
+    let reads = 0;
+    let routes = [outdoorRoute('Downloaded')];
+    const p = page({ nearbySectors() { reads++; return routes; } });
+    p.session = createSession('Outdoor', 0, { discipline: 'rock' });
+    let fix = { lat: 37.7, lon: -122.4 };
+    p.liveFix = () => fix;
+    p.requestRouteStart();
+    assert.equal(reads, 1);
+    assert.equal(p.view, 'routePrompt');
+    p.tick(); assert.equal(reads, 1);
+    const actions = new Map();
+    p.text = () => {};
+    p.button = (label, _, action) => actions.set(label, action);
+    p.routePromptView();
+    if (change === 'remove') routes = [];
+    else if (change === 'replace') routes = [outdoorRoute('Downloaded', '5.12a')];
+    else fix = null;
+    actions.get('Downloaded · 5.9')();
+    assert.equal(p.session.current, null);
+    assert.match(p.routeNotice, /changed/);
+    assert.equal(reads, change === 'stale' ? 1 : 2);
+  }
+});
+
+test('sector prompt keeps compact entries, all pages, prev and long-name linked pitch grade', () => {
+  const name = 'The Very Long Downloaded Granite Ridge Above The Northern Lake';
+  const routes = [outdoorRoute(name), ...Array.from({ length: 302 }, (_, i) => outdoorRoute('Sector route ' + i))];
+  const p = page({ nearbySectors: () => routes });
+  p.session = createSession('Outdoor', 0, { discipline: 'rock' });
+  p.liveFix = () => ({ lat: 37.7, lon: -122.4 });
+  p.requestRouteStart();
+  assert.equal(p.routePrompt.routes.length, 303);
+  assert.ok(p.routePrompt.routes.every(r => !('pitches' in r)));
+  const actions = new Map();
+  const labels = [];
+  p.text = text => labels.push(text);
+  p.button = (label, _, action) => actions.set(label, action);
+  p.routePromptView();
+  assert.ok(labels.includes('1 / 101 · 303 routes'));
+  actions.get('Prev')();
+  assert.equal(p.routePrompt.page, 100);
+  actions.get('More')();
+  assert.equal(p.routePrompt.page, 0);
+  actions.get(name.slice(0, 18) + ' · 5.9')();
+  assert.equal(p.session.current.routeName, name);
+  assert.equal(p.session.current.grade, '5.9');
+  const previous = p.session.current;
+  p.continuePitch();
+  assert.equal(p.session.current.startedAt, previous.finishedAt);
+  assert.equal(p.session.current.grade, '5.11a');
+  assert.equal(p.session.current.linkedPitch, true);
+});
+
+test('combined source duplicate favors area route, and cancelled prompt never changes current pitch', () => {
+  const area = outdoorRoute('Shared');
+  const sector = outdoorRoute('Shared', '5.15a');
+  const p = page({ nearbySectors: () => [sector, sector] });
+  p.session = createSession('Outdoor', 0, { discipline: 'rock' });
+  p.mapArea = { routes: [area] };
+  p.routeChoices = [sector, outdoorRoute('Personal')];
+  p.liveFix = () => ({ lat: 37.7, lon: -122.4 });
+  p.requestRouteStart();
+  assert.equal(p.routePrompt.routes.length, 2);
+  assert.equal(p.routePrompt.routes.find(r => r.name === 'Shared').grade, '5.9');
+  p.back();
+  assert.equal(p.session.phase, 'rest');
+  p.startPitch(Date.now(), false);
+  const current = p.session.current;
+  p.requestRouteStart(true);
+  assert.equal(p.session.current, current);
+  p.back();
+  assert.equal(p.session.current, current);
+  assert.equal(p.session.phase, 'climb');
+});
+
+const manualCircuit = { rounds: 1, exercises: [
+  { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 1, restSeconds: 10 },
+  { discipline: 'boulder', system: 'V', grade: 'V2', reps: 1, restSeconds: 10 }
+] };
+
+test('real workout controls advance, skip, replay and undo without fake attempts; paused primary resumes', t => {
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  const p = page();
+  p.session = createSession('Indoor', 0);
+  p.session.plan = manualCircuit; p.session.planStartedAt = 0;
+  p.setup = { mode: 'Indoor' }; p.view = 'live';
+  p.planMove('toggle');
+  assert.equal(p.session.planManual, true);
+  now = 1000; p.toggleClimb();
+  now = 2000; p.toggleClimb();
+  assert.equal(p.view, 'edit');
+  p.back();
+  assert.equal(planProgress(p.session, now).awaiting, true);
+  const actions = new Map();
+  p.text = () => {}; p.button = (label, _, action) => actions.set(label, action);
+  p.updateLive = () => {};
+  p.live(); assert.ok(actions.has('Advance rep'));
+  p.handleKey('BACK', 'CLICK');
+  assert.equal(planProgress(p.session, now).done, 1);
+  assert.equal(p.session.discipline, 'boulder');
+  assert.equal(p.session.current, null);
+  p.handleKey('BACK', 'CLICK');
+  assert.equal(planProgress(p.session, now).done, 1);
+  now += 400; p.handleKey('BACK', 'CLICK');
+  assert.equal(planProgress(p.session, now).awaiting, true);
+  p.handleKey('BACK', 'CLICK');
+  assert.equal(planProgress(p.session, now).awaiting, true);
+  now += 400; actions.get('Advance rep')();
+  assert.equal(planProgress(p.session, now).done, 1);
+  now += 6000;
+  p.view = 'planControls'; actions.clear(); p.planControls();
+  assert.ok(actions.has('Previous'));
+  assert.ok(actions.has('Skip rep'));
+  assert.equal(actions.has('Undo'), false);
+  assert.equal(actions.has('Undo expired'), false);
+  actions.get('Finish pause: Off')();
+  actions.get('Skip rep')();
+  assert.equal(p.session.phase, 'paused');
+  assert.equal(p.session.pausedPhase, 'rest');
+  assert.equal(p.session.attempts.length, 1);
+  actions.clear(); p.live();
+  assert.ok(actions.has('Resume'));
+  assert.equal(actions.has('Advance rep'), false);
+  actions.get('Resume')();
+  assert.equal(p.session.phase, 'rest');
+  assert.equal(p.session.current, null);
+  now += 1000; p.planMove('back');
+  assert.equal(planProgress(p.session, now).step, 2);
+  now += 1000; p.toggleClimb();
+  now += 1000; p.toggleClimb();
+  assert.equal(planProgress(p.session, now).awaiting, true);
+  now += 1000; p.planMove('next');
+  assert.equal(p.session.phase, 'rest');
+  assert.equal(p.session.attempts.length, 2);
+});
+
+test('workout options are reachable from live Options and waiting countdown survives a pause', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const p = page();
+  p.session = createSession('Indoor', 0);
+  p.session.plan = manualCircuit; p.session.planStartedAt = 0;
+  p.setup = { mode: 'Indoor' }; p.view = 'live'; p.planMove('toggle');
+  now = 2000; p.toggleClimb(); now = 3000; p.toggleClimb(); p.back();
+  let row;
+  p.dynamic.plan = { setProperty(_, value) { row = value; } };
+  p.updateLive(); assert.match(row, /Rest 0:10/);
+  pauseSession(p.session, now);
+  now += 5000; p.updateLive(); assert.match(row, /Rest 0:10/);
+  const actions = new Map();
+  p.text = () => {}; p.button = (label, _, action) => actions.set(label, action);
+  p.menu(); actions.get('Auto / wrist lock')();
+  p.controls(); actions.get('Workout')();
+  assert.equal(p.view, 'planControls');
+  p.planControls(); assert.ok(actions.has('Advance'));
+  actions.get('Advance')();
+  assert.equal(p.session.phase, 'paused');
+  assert.equal(p.session.grade, 'V2');
+  assert.equal(p.session.current, null);
+});
+
+test('finish pause fires on automatic final target once and Undo disappears at expiry', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const p = page();
+  p.session = createSession('Boulder', 0, { discipline: 'boulder', system: 'V', grade: 'V2' });
+  p.session.plan = { discipline: 'boulder', system: 'V', grade: 'V2', reps: 1, restSeconds: 0 };
+  p.session.planStartedAt = 0; p.session.planFinishPause = true; p.session.auto = true;
+  p.setup = { mode: 'Boulder' }; p.view = 'live';
+  autoSample(p.session, {}, now, 100, (_, at) => ({ start: true, startedAt: at, base: 100 }));
+  now += 1000; autoSample(p.session, {}, now, 100, () => ({ finish: true }));
+  p.persist();
+  assert.equal(p.session.phase, 'paused');
+  assert.equal(p.session.attempts[0].unreviewed, true);
+  p.toggleClimb();
+  p.advanceWorkout();
+  assert.equal(p.session.phase, 'rest');
+  now += 1000; p.planMove('back');
+  const actions = new Map();
+  p.text = () => {}; p.button = (label, _, action) => actions.set(label, action); p.updateLive = () => {};
+  p.live(); assert.ok(actions.has('Undo'));
+  let renders = 0;
+  p.render = () => { renders++; actions.clear(); p.live(); };
+  now += 5001; p.tick();
+  assert.ok(renders > 0);
+  assert.equal(actions.has('Undo'), false);
+  assert.doesNotThrow(() => { p.session = null; p.tick(); });
+});
+
+test('changed plan clears progression flags and Outdoor rock recovery uses expanded grades only', () => {
+  const s = createSession('Outdoor', 0, { discipline: 'rock', system: 'YDS', grade: '5.10a/b' });
+  const p = page({ current: s });
+  p.build();
+  assert.equal(p.setup.grade, '5.10a/b');
+  p.view = 'setup'; p.shiftGrade(p.setup, 1);
+  assert.equal(p.setup.grade, '5.10b');
+  p.setup = { mode: 'Indoor', discipline: 'lead', system: 'YDS', grade: '5.10a' };
+  p.session = createSession('Indoor', 0);
+  p.shiftGrade(p.setup, 1); assert.equal(p.setup.grade, '5.10b');
+  p.session.plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 1, restSeconds: 0 };
+  Object.assign(p.session, { planCursor: { done: 1, at: 1 }, planUndo: {}, planManual: true, planFinishPause: true, planFinishPaused: true });
+  p.setup.plan = manualCircuit;
+  const actions = new Map(); p.text = () => {}; p.gradeControls = () => {};
+  p.button = (label, _, action) => actions.set(label, action);
+  p.setupView(); actions.get('Save setup')();
+  for (const key of ['planCursor', 'planUndo', 'planManual', 'planFinishPause', 'planFinishPaused']) assert.equal(p.session[key], undefined);
+  p.onDestroy();
+});
+
+test('24 indexed sectors read no files until one is selected and preserve split suffixes and back paging', () => {
+  const names = Array.from({ length: 24 }, (_, i) => `Very long granite sector name [${i + 1}/24]`);
+  const reads = [];
+  const p = page({ nearbySectorNames: () => names, nearbySectors(_, subset) {
+    reads.push(subset.slice());
+    return [outdoorRoute('Easy', '5.8'), outdoorRoute('Hard', '5.12a')];
+  } });
+  p.session = createSession('Outdoor', 0, { discipline: 'rock' });
+  p.liveFix = () => ({ lat: 37.7, lon: -122.4 });
+  p.requestRouteStart();
+  assert.equal(p.routePrompt.level, 'sectors');
+  assert.deepEqual(reads, []);
+  const actions = new Map();
+  const labels = [];
+  p.text = text => labels.push(text);
+  p.button = (label, _, action) => actions.set(label, action);
+  p.routePromptView();
+  assert.ok(labels.includes('1 / 8 · 24 choices'));
+  const first = [...actions.keys()].find(label => label.endsWith('[1/24]'));
+  assert.ok(first);
+  actions.get('More')(); p.routePromptView();
+  assert.ok([...actions.keys()].some(label => label.endsWith('[4/24]')));
+  actions.get('Prev')(); p.routePromptView();
+  actions.get(first)();
+  assert.deepEqual(reads, [[names[0]]]);
+  assert.equal(p.routePrompt.routes[0].name, 'Hard');
+  p.back(); assert.equal(p.routePrompt.level, 'sectors');
+  p.routePromptView(); actions.get(first)(); p.routePromptView();
+  actions.get('Hard · 5.12a')();
+  assert.ok(reads.every(subset => subset.length === 1 && subset[0] === names[0]));
+  assert.equal(p.session.current.grade, '5.12a');
+  p.continuePitch();
+  assert.equal(p.session.current.grade, '5.11a');
+  assert.equal(p.session.current.linkedPitch, true);
+});
+
+test('small sector candidate sets load and revalidate only those names', () => {
+  for (const names of [['One'], ['One', 'Two']]) {
+    const reads = [];
+    const p = page({ nearbySectorNames: () => names, nearbySectors(_, subset) { reads.push(subset); return [outdoorRoute('Found')]; } });
+    p.session = createSession('Outdoor', 0, { discipline: 'rock' });
+    p.liveFix = () => ({ lat: 37.7, lon: -122.4 });
+    p.requestRouteStart();
+    assert.equal(p.routePrompt.level, 'routes');
+    const actions = new Map(); p.text = () => {}; p.button = (label, _, action) => actions.set(label, action);
+    p.routePromptView(); actions.get('Found · 5.9')();
+    assert.deepEqual(reads, [names, names]);
+  }
+});
+
+test('dense picker local map/history choice requires zero sector files and keeps Unlisted and Cancel', () => {
+  let reads = 0;
+  const p = page({ nearbySectorNames: () => Array.from({ length: 24 }, (_, i) => String(i)), nearbySectors() { reads++; return []; } });
+  p.session = createSession('Outdoor', 0, { discipline: 'rock' });
+  p.mapArea = { routes: [outdoorRoute('Map route')] };
+  p.routeChoices = [outdoorRoute('Personal')];
+  p.liveFix = () => ({ lat: 37.7, lon: -122.4 });
+  p.requestRouteStart();
+  const actions = new Map(); p.text = () => {}; p.button = (label, _, action) => actions.set(label, action);
+  p.routePromptView(); actions.get('Map / history')();
+  assert.equal(reads, 0);
+  assert.equal(p.routePrompt.routes.length, 2);
+  p.routePromptView(); actions.get('Map route · 5.9')();
+  assert.equal(reads, 0);
+  const current = p.session.current;
+  p.requestRouteStart(true); p.routePromptView(); actions.get('Cancel')();
+  assert.equal(p.session.current, current);
+  p.requestRouteStart(true); p.routePromptView(); actions.get('Unlisted')();
+  assert.equal(p.session.attempts[0], current);
+  assert.equal(p.session.current.linkedPitch, false);
+  assert.equal(reads, 0);
+});
+
+test('dense selection rejects stale GPS and changed route, with a back path after empty/failed reads', () => {
+  const names = ['A', 'B', 'C'];
+  for (const outcome of ['empty', 'error', 'changed', 'stale', 'phase']) {
+    let reads = 0;
+    let fix = { lat: 37.7, lon: -122.4 };
+    let route = outdoorRoute('Picked');
+    const p = page({ nearbySectorNames: () => names, nearbySectors(_, subset) {
+      assert.deepEqual(subset, ['A']); reads++;
+      if (outcome === 'empty') return [];
+      if (outcome === 'error') throw Error('Read failed');
+      return [route];
+    } });
+    p.session = createSession('Outdoor', 0, { discipline: 'rock' });
+    p.liveFix = () => fix;
+    p.requestRouteStart();
+    const actions = new Map(); p.text = () => {}; p.button = (label, _, action) => actions.set(label, action);
+    p.routePromptView();
+    if (outcome === 'stale') {
+      fix = null; actions.get('A')();
+      assert.equal(reads, 0);
+      assert.equal(p.routePrompt.level, 'sectors');
+      continue;
+    }
+    actions.get('A')(); p.routePromptView();
+    if (outcome === 'empty' || outcome === 'error') {
+      assert.equal(p.routePrompt.routes.length, 0);
+      actions.get('Sectors')();
+      assert.equal(p.routePrompt.level, 'sectors');
+      p.back(); assert.equal(p.routePrompt, null);
+      continue;
+    }
+    if (outcome === 'changed') route = outdoorRoute('Picked', '5.12a');
+    else p.session.phase = 'paused';
+    actions.get('Picked · 5.9')();
+    assert.equal(p.session.current, null);
+    assert.equal(reads, outcome === 'phase' ? 1 : 2);
+  }
+});
+
+test('dense second-level bottom buttons do not overlap and show singular route counts', () => {
+  const specs = [];
+  const p = page({ nearbySectorNames: () => ['A', 'B', 'C'], nearbySectors: () => [outdoorRoute('Only')],
+    createWidget(type, spec) { if (type === 'button') specs.push(spec); return {}; } });
+  p.session = createSession('Outdoor', 0, { discipline: 'rock' });
+  p.liveFix = () => ({ lat: 37.7, lon: -122.4 });
+  p.requestRouteStart(); p.choosePromptSector(p.routePrompt, 'A');
+  const labels = []; p.text = value => labels.push(value);
+  p.routePromptView();
+  assert.ok(labels.includes('1 / 1 · 1 route'));
+  const sectors = specs.find(b => b.text === 'Sectors');
+  const cancel = specs.find(b => b.text === 'Cancel');
+  assert.ok(sectors.x + sectors.w < cancel.x);
+  assert.equal(specs.some(b => b.text === 'More' || b.text === 'Prev'), false);
+  assert.ok(specs.some(b => b.text === 'Unlisted' && b.w === 200));
 });
