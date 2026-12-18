@@ -2,6 +2,8 @@ import { gradeRank, gradeIndex } from './grades.js';
 import { validatePlan, validDate, localDate } from './workouts.js';
 export { validatePlan } from './workouts.js';
 import { getTotals, styles } from './session.js';
+import { validFix } from './outdoor.js';
+import { validatePinDetails } from './live-map.js';
 
 export const historyKey = 'crux.history';
 export const planKey = 'crux.plan';
@@ -60,6 +62,25 @@ function matchingEdits(entry) {
   return edits;
 }
 
+export function samePin(a, b) {
+  return validFix(a) && validFix(b) && a.lat === b.lat && a.lon === b.lon &&
+    ['id', 'at'].every(key => Object.prototype.hasOwnProperty.call(a, key) === Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key]);
+}
+
+function matchingPinEdits(entry) {
+  const edits = {};
+  if (!entry.pinEdits || !['Outdoor', 'Boulder'].includes(entry.session.mode)) return edits;
+  const pins = entry.session.gps && entry.session.gps.pins;
+  if (!Array.isArray(pins)) return edits;
+  Object.keys(entry.pinEdits).forEach(key => {
+    const slot = Number(key);
+    const edit = entry.pinEdits[key];
+    if (!Number.isInteger(slot) || slot < 1 || slot > 12 || String(slot) !== key || !edit || !samePin(pins[slot - 1], edit.point)) return;
+    try { edits[key] = { point: edit.point, details: validatePinDetails(edit.details) }; } catch (_) {}
+  });
+  return edits;
+}
+
 function readStoredHistory(storage) {
   const entries = JSON.parse(storage.getItem(historyKey) || '[]');
   if (!Array.isArray(entries)) throw new Error('Invalid phone history');
@@ -67,12 +88,28 @@ function readStoredHistory(storage) {
 }
 
 function writeHistory(storage, entries) {
-  storage.setItem(historyKey, JSON.stringify(entries.map(entry => ({ ...entry, edits: matchingEdits(entry) }))));
+  storage.setItem(historyKey, JSON.stringify(entries.map(entry => {
+    const next = { ...entry, edits: matchingEdits(entry) };
+    const pinEdits = matchingPinEdits(entry);
+    if (Object.keys(pinEdits).length) next.pinEdits = pinEdits;
+    else delete next.pinEdits;
+    return next;
+  })));
 }
 
 function applyEdits(entry) {
   const edits = matchingEdits(entry);
-  if (!Object.keys(edits).length) return { ...entry, edits };
+  const pinEdits = matchingPinEdits(entry);
+  let session = entry.session;
+  if (Object.keys(pinEdits).length) {
+    const pins = session.gps.pins.slice();
+    Object.keys(pinEdits).forEach(slot => { pins[slot - 1] = { ...pins[slot - 1], ...pinEdits[slot].details }; });
+    session = { ...session, gps: { ...session.gps, pins } };
+  }
+  const effective = { ...entry, edits, session };
+  if (Object.keys(pinEdits).length) effective.pinEdits = pinEdits;
+  else delete effective.pinEdits;
+  if (!Object.keys(edits).length) return effective;
   const attempts = [];
   const excluded = [];
   entry.session.attempts.forEach(a => {
@@ -86,7 +123,7 @@ function applyEdits(entry) {
     }
     attempts.push(attempt);
   });
-  return { ...entry, edits, excluded, session: { ...entry.session, attempts } };
+  return { ...effective, excluded, session: { ...session, attempts } };
 }
 
 export function editAttempt(storage, startedAt, key, changes) {
@@ -96,11 +133,12 @@ export function editAttempt(storage, startedAt, key, changes) {
   const index = attemptKeys(entry.session).indexOf(key);
   if (!key || index < 0) throw new Error('Attempt identity is missing or ambiguous');
   const attempt = entry.session.attempts[index];
-  const allowed = ['grade', 'style', 'falls', 'maxFallM', 'pitchCount', 'ascentM', 'excluded'];
+  const allowed = ['grade', 'style', 'falls', 'maxFallM', 'pitchCount', 'ascentM', 'excluded', 'beta'];
   const rankGrade = entry.session.mode === 'Outdoor' && attempt.discipline === 'rock' ? gradeRank : gradeIndex;
   Object.keys(changes).forEach(field => {
     const value = changes[field];
     if (!allowed.includes(field)) throw new Error('Unsupported phone edit');
+    if (field === 'beta' && (typeof value !== 'string' || /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/.test(value) || value.trim().length > 500)) throw new Error('Beta must be printable multiline text up to 500 characters');
     if (field === 'grade' && rankGrade(attempt.system, value) < 0) throw new Error('Invalid grade');
     if (field === 'ascentM' && value !== null && (!Number.isFinite(value) || value < 0)) throw new Error('Ascent must be a nonnegative number or null');
     if (field === 'excluded' && typeof value !== 'boolean') throw new Error('Excluded must be true or false');
@@ -110,9 +148,31 @@ export function editAttempt(storage, startedAt, key, changes) {
     if (field === 'pitchCount' && (entry.session.mode !== 'Outdoor' || !Number.isInteger(value) || value < 1)) throw new Error('Invalid linked pitch count');
   });
   const edit = { ...entry.edits[key], ...changes, system: attempt.system, discipline: attempt.discipline };
+  if (Object.prototype.hasOwnProperty.call(changes, 'beta')) {
+    if (changes.beta.trim()) edit.beta = changes.beta.trim();
+    else delete edit.beta;
+  }
   if (edit.excluded === false) delete edit.excluded;
   if (Object.keys(edit).some(field => field !== 'system' && field !== 'discipline')) entry.edits[key] = edit;
   else delete entry.edits[key];
+  writeHistory(storage, history);
+}
+
+export function editPin(storage, startedAt, slot, point, details) {
+  const history = readStoredHistory(storage);
+  const entry = history.find(value => value.session.startedAt === startedAt);
+  if (!entry) throw new Error('Session no longer retained');
+  if (!['Outdoor', 'Boulder'].includes(entry.session.mode)) throw new Error('Pins require an Outdoor or Boulder session');
+  if (!Number.isInteger(slot) || slot < 1 || slot > 12) throw new Error('Pin slot must be 1–12');
+  const pins = entry.session.gps && entry.session.gps.pins;
+  const saved = Array.isArray(pins) && pins[slot - 1];
+  if (!samePin(saved, point)) throw new Error('Saved pin changed. Reload before editing');
+  const clean = details === null ? null : validatePinDetails(details);
+  if (clean) {
+    const identity = { lat: saved.lat, lon: saved.lon };
+    ['id', 'at'].forEach(key => { if (Object.prototype.hasOwnProperty.call(saved, key)) identity[key] = saved[key]; });
+    entry.pinEdits = { ...entry.pinEdits, [slot]: { point: identity, details: clean } };
+  } else if (entry.pinEdits) delete entry.pinEdits[slot];
   writeHistory(storage, history);
 }
 
@@ -136,6 +196,7 @@ export function saveClimb(storage, session) {
   const previous = history.find(entry => entry.session.startedAt === session.startedAt);
   const entry = { session, routes: previous ? previous.routes : {} };
   entry.edits = previous ? previous.edits : {};
+  if (previous && previous.pinEdits) entry.pinEdits = previous.pinEdits;
   if (previous && previous.effort !== undefined) entry.effort = previous.effort;
   if (previous && previous.notes !== undefined) entry.notes = previous.notes;
   const next = history.filter(item => item.session.startedAt !== session.startedAt);

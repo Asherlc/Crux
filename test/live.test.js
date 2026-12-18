@@ -242,6 +242,39 @@ test('map uses accepted liveFix only, sensor timestamp and bounded valid pins; i
   assert.deepEqual(h.frame().map, { fix: null, fixAt: null, start: null, pins: [] });
 });
 
+test('opt-in map preserves watch pin categories with at, strips unknown fields and keeps scalar privacy', async () => {
+  const h = harness(); const p = h.page; enableMap(h);
+  p.session.gps = { pins: [
+    { lat: 40, lon: 10, at: 1000, kind: 'Water', name: ' Water ', note: '', secret: 'hidden' },
+    { lat: 40, lon: 10, at: 500 },
+    { lat: 40, lon: 10, at: 2001, kind: 'Water', name: 'Future', note: '' },
+    { lat: 40, lon: 10, id: 1000, kind: 'Crag', name: 'Crag', note: 'Old request' }
+  ] };
+  await h.tick(2000);
+  assert.deepEqual(h.frame().map.pins, [
+    { lat: 40, lon: 10, at: 1000, kind: 'Water', name: 'Water', note: '' },
+    { lat: 40, lon: 10 }, { lat: 40, lon: 10 },
+    { lat: 40, lon: 10, id: 1000, kind: 'Crag', name: 'Crag', note: 'Old request' }
+  ]);
+  const scalar = { ...h.frame() }; delete scalar.map;
+  assert.equal(JSON.stringify(scalar).includes('Water'), false);
+  p.toggleLiveMap(); await h.tick(3000);
+  assert.equal(h.frame().map, undefined); assert.equal(p.livePhone, true);
+  assert.equal(p.persisted, 0);
+});
+
+test('watch at never deduplicates or acknowledges a phone pin request with the same timestamp', async () => {
+  const h = harness(); enableMap(h);
+  h.page.session.gps = { pins: [{ lat: 40, lon: 10, at: 1000, kind: 'Camp', name: 'Camp', note: '' }] };
+  h.setTransport(({ frame }) => ({ watching: true, pin: requestPin(frame, { id: 1000 }) }));
+  await h.tick(1000); await h.tick(2000);
+  assert.equal(h.page.persisted, 1);
+  assert.equal(h.page.session.gps.pins.length, 2);
+  assert.equal(h.page.session.gps.pins[0].id, undefined);
+  assert.equal(h.frame().map.pins[0].at, 1000);
+  assert.equal(h.frame().map.pins[1].id, 1000);
+});
+
 test('pin acceptance uses the response frame point, validates trimmed details and echoes metadata through real validator', async () => {
   const h = harness(); enableMap(h); const p = h.page; p.targetPin = -1;
   let resolve; let sent;

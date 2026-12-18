@@ -10,6 +10,24 @@ const pin = (id = startedAt) => ({ ...point(), id, ...details() });
 const map = () => ({ fix: point(), fixAt: at - 1000, start: point(), pins: [point(), pin()] });
 const request = (id = at) => ({ startedAt, id, ...details() });
 
+test('watch pin details use at without becoming request IDs, allowing time collisions and returning safe copies', () => {
+  const watch = { ...point(), at: startedAt, ...details() };
+  const input = { ...map(), pins: [watch, { ...watch }, pin(startedAt)] };
+  const result = validateLiveMap(input, startedAt, at);
+  assert.deepEqual(result.pins[0], { ...point(), at: startedAt, kind: 'Crag', name: 'Corner', note: 'Small ledge' });
+  assert.equal(Object.hasOwn(result.pins[0], 'id'), false);
+  assert.equal(result.pins[2].id, startedAt);
+  result.pins[0].name = 'Changed'; assert.equal(watch.name, '  Corner  ');
+  assert.doesNotThrow(() => validateLiveMap({ ...map(), pins: [{ ...watch, at }] }, startedAt, at));
+  for (const value of [startedAt - 1, at + 1, -1, '20000', null, 20000.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => validateLiveMap({ ...map(), pins: [{ ...watch, at: value }] }, startedAt, at));
+  }
+  for (const bad of [{ ...watch, id: startedAt }, { ...watch, extra: true }, { ...watch, name: '' }, { ...watch, note: '\n' }]) {
+    assert.throws(() => validateLiveMap({ ...map(), pins: [bad] }, startedAt, at));
+  }
+  assert.throws(() => validatePinRequest({ startedAt, at, ...details() }, startedAt, at));
+});
+
 test('pin kinds and exact three-field details trim text without copying extra fields', () => {
   assert.deepEqual(pinKinds, ['Pin', 'Water', 'Camp', 'Crag', 'Hazard', 'View']);
   for (const kind of pinKinds) assert.deepEqual(validatePinDetails({ ...details(), kind }), { kind, name: 'Corner', note: 'Small ledge' });

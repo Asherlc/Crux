@@ -12,6 +12,7 @@ import * as training from '../common/training.js';
 import * as hangboard from '../common/hangboard.js';
 import * as liveMap from '../common/live-map.js';
 import * as outdoor from '../common/outdoor.js';
+import { toByteArray, fromByteArray } from 'base64-js';
 
 function storage() {
   const values = new Map();
@@ -25,7 +26,7 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
     const source = readFileSync(new URL('../setting/attempt.js', import.meta.url), 'utf8').replace(/export /g, '');
     attemptView = new Function('View', 'Text', source + '\nreturn attemptView;')(node('View'), node('Text'));
   }
-  const native = { View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
+  const native = { View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button'), Image: node('Image') };
   const load = (file, dependencies, name) => {
     const source = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace(/export /g, '');
     return new Function(...Object.keys(dependencies), source + `\nreturn ${name};`)(...Object.values(dependencies));
@@ -33,7 +34,8 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
   const livePinView = load('../setting/pins.js', { ...native, ...liveMap, ...outdoor }, 'livePinView');
   const liveTrackView = load('../setting/track.js', { ...native, ...outdoor }, 'liveTrackView');
   const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, trackView, attemptView, liveView, ...extensions,
+  const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...liveMap, ...outdoor, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, trackView, attemptView, liveView, journalView, savedPinsView, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -772,4 +774,287 @@ test('actual native Live view renders independently and retains field choices ac
   assert.ok(choices().modes.Indoor.metrics.includes('sends'));
   ui.click('Done');
   assert.equal(store.getItem('crux.history'), '[]');
+});
+
+function journalSession(startedAt = 1000, count = 2) {
+  const climb = session.createSession('Outdoor', startedAt, { system: 'YDS' });
+  for (let i = 0; i < count; i++) {
+    session.startAttempt(climb, startedAt + 100 + i * 100, { system: 'YDS', grade: '5.9' });
+    session.finishAttempt(climb, startedAt + 150 + i * 100);
+  }
+  session.finishSession(climb, startedAt + 5000);
+  climb.gps = { pins: [{ lat: 45, lon: -120, at: startedAt + 200 },
+    { lat: 46, lon: -121, at: startedAt + 300, id: startedAt + 250, kind: 'Water', name: 'Spring', note: 'Watch note' }] };
+  return climb;
+}
+
+const betaLabel = 'Climb beta (phone only, up to 500 characters)';
+const journalPinName = 'Journal pin name (1–24 characters)';
+const journalPinNote = 'Journal pin note (optional, up to 100 characters)';
+const texts = ui => ui.render().filter(node => node.type === 'Text').flatMap(node => node.children);
+const callback = (ui, label) => {
+  const node = ui.render().find(value => value.props.label === label);
+  assert.ok(node, `Missing ${label}`); return node.props.onClick || node.props.onChange;
+};
+
+test('Journal beta is multiline, bounded, clearable, independent and retained across resync and exclusion/restoration', () => {
+  const store = storage(); const climb = journalSession(); companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
+  ui.click('Open Journal'); ui.click('Edit beta 1');
+  ui.input(betaLabel, '  Left foot\nHigh step  ');
+  assert.equal(companion.readHistory(store)[0].session.attempts[0].beta, 'Left foot\nHigh step');
+  const before = store.getItem('crux.view'); ui.input(betaLabel, 'x'.repeat(500));
+  assert.notEqual(store.getItem('crux.view'), before);
+  ui.input(betaLabel, 'x'.repeat(501));
+  assert.equal(companion.readHistory(store)[0].session.attempts[0].beta.length, 500);
+  ui.input(betaLabel, 'bad\u0000text');
+  assert.equal(companion.readHistory(store)[0].session.attempts[0].beta.length, 500);
+  ui.input(betaLabel, 'Beta'); ui.click('Edit beta 2');
+  assert.equal(ui.render().filter(node => node.props.label === betaLabel).length, 1);
+  const stale = callback(ui, betaLabel);
+  ui.click('Edit beta 1'); stale('Wrong climb');
+  assert.equal(companion.readHistory(store)[0].session.attempts[1].beta, undefined);
+  ui.input('Session notes (phone only)', 'Whole session'); ui.input('Effort (0–10)', '4');
+  companion.saveClimb(store, climb);
+  assert.equal(companion.readHistory(store)[0].session.attempts[0].beta, 'Beta');
+  ui.click('Edit'); ui.click('Not a climb'); ui.click('Confirm not a climb');
+  assert.equal(companion.readHistory(store)[0].excluded[0].attempt.beta, 'Beta');
+  ui.click('Restore climb'); ui.click('Edit beta 1'); ui.input(betaLabel, '');
+  assert.equal(companion.readHistory(store)[0].session.attempts[0].beta, undefined);
+  assert.equal(companion.readHistory(store)[0].notes, 'Whole session');
+  assert.equal(companion.readHistory(store)[0].effort, 4);
+  assert.equal(JSON.parse(store.getItem(companion.historyKey))[0].session.attempts[0].beta, undefined);
+});
+
+test('Journal pin editing preserves bare and named pin slots, at and id, rejects stale positions and resets originals', () => {
+  const store = storage(); const climb = journalSession(); companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
+  ui.click('Open Journal'); ui.click('Edit pin 1'); ui.click('Camp');
+  ui.input(journalPinName, '  Ledge  '); ui.input(journalPinNote, '  Small ledge  '); ui.click('Save pin details');
+  let pin = companion.readHistory(store)[0].session.gps.pins[0];
+  assert.deepEqual(pin, { ...climb.gps.pins[0], kind: 'Camp', name: 'Ledge', note: 'Small ledge' });
+  assert.equal(pin.id, undefined);
+  ui.click('Edit pin 2');
+  assert.equal(ui.render().find(node => node.props.label === journalPinName).props.value, 'Spring');
+  assert.ok(!ui.render().find(node => node.props.label === journalPinNote).props.multiline);
+  ui.input(journalPinName, 'Lower spring'); ui.input(journalPinNote, 'bad\nnote'); ui.click('Save pin details');
+  assert.equal(companion.readHistory(store)[0].session.gps.pins[1].name, 'Spring');
+  ui.input(journalPinNote, 'Phone note'); ui.click('Save pin details'); companion.saveClimb(store, climb);
+  pin = companion.readHistory(store)[0].session.gps.pins[1];
+  assert.equal(pin.id, 1250); assert.equal(pin.at, 1300); assert.equal(pin.name, 'Lower spring');
+  ui.click('Edit pin 2'); ui.click('Reset pin to watch');
+  assert.deepEqual(companion.readHistory(store)[0].session.gps.pins[1], climb.gps.pins[1]);
+  ui.click('Edit pin 1'); ui.input(journalPinName, 'Stale'); const save = callback(ui, 'Save pin details');
+  climb.gps.pins.reverse(); companion.saveClimb(store, climb); save();
+  assert.ok(companion.readHistory(store)[0].session.gps.pins.every(value => value.name !== 'Stale'));
+  assert.ok(texts(ui).some(value => value.includes('Saved pin changed')));
+});
+
+test('Journal copy contains effective beta, pins, session notes and route annotations, separately from FIT', () => {
+  const store = storage(); const climb = journalSession(); companion.saveClimb(store, climb);
+  companion.setSessionNotes(store, 1000, 'Session note'); companion.nameRoute(store, 1000, 0, { name: 'Named route', notes: 'Route note' });
+  companion.editAttempt(store, 1000, companion.attemptKey(climb, 0), { beta: 'Toe hook' });
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
+  ui.click('Open Journal'); ui.click('Copy Journal JSON');
+  const payload = JSON.parse(ui.render().find(node => node.props.label === 'Journal JSON').props.value);
+  const entry = companion.readHistory(store)[0];
+  assert.deepEqual(payload, { ...entry.session, journal: { notes: entry.notes, routes: entry.routes } });
+  assert.ok(texts(ui).some(value => value.includes('GPS and HR') && value.includes('No upload')));
+  ui.click('Export FIT');
+  const fit = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
+  assert.equal(fit.journal, undefined); assert.equal(fit.attempts[0].beta, 'Toe hook');
+});
+
+test('Journal editors paginate, hide ambiguous beta and guard callbacks after navigation or another editor', () => {
+  const store = storage(); const climb = journalSession(1000, 7); companion.saveClimb(store, climb);
+  const other = journalSession(10000); companion.saveClimb(store, other);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
+  ui.click('Open Journal'); ui.click('Edit beta 1'); const stale = callback(ui, betaLabel);
+  ui.click('Journal next climbs'); stale('Wrong page');
+  assert.equal(companion.readHistory(store).find(entry => entry.session.startedAt === 1000).session.attempts[0].beta, undefined);
+  assert.ok(ui.render().some(node => node.props.label === 'Edit beta 6'));
+  ui.click('Edit beta 6'); const oldBeta = callback(ui, betaLabel);
+  ui.click('Edit'); oldBeta('Wrong editor');
+  assert.equal(companion.readHistory(store).find(entry => entry.session.startedAt === 1000).session.attempts[5].beta, undefined);
+  ui.click('Back to logbook');
+  store.setItem('crux.view', JSON.stringify({ selected: 10000 })); ui.render(); oldBeta('Wrong session');
+  assert.ok(companion.readHistory(store).every(entry => entry.session.attempts.every(attempt => !attempt.beta)));
+  ui.click('Open Journal'); ui.click('Edit pin 1'); const oldPin = callback(ui, 'Save pin details');
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); ui.render(); oldPin();
+  assert.ok(companion.readHistory(store).every(entry => !entry.pinEdits));
+  const ambiguous = journalSession(20000); ambiguous.attempts[1] = { ...ambiguous.attempts[0] };
+  companion.saveClimb(store, ambiguous); store.setItem('crux.view', JSON.stringify({ selected: 20000 }));
+  ui.click('Open Journal'); assert.ok(texts(ui).includes('Beta editing unavailable for ambiguous climb timestamps.'));
+});
+
+// A 1×1 JPEG fixture. Cover validation checks canonical Base64, JPEG headers and dimensions.
+const jpeg = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAABD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==';
+const coverData = 'data:image/jpeg;base64,' + jpeg;
+const coverJSON = (startedAt = 1000, cover = coverData) => JSON.stringify({ startedAt, cover });
+
+test('Journal cover saves only explicitly, displays natively or falls back, confirms replacement/clear and guards changed slot', () => {
+  const store = storage(); companion.saveClimb(store, journalSession());
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
+  ui.click('Open Journal'); ui.click('Import cover JSON'); ui.input('Cover JSON', coverJSON());
+  assert.equal(store.getItem('crux.cover'), undefined);
+  assert.ok(!store.getItem('crux.view').includes('data:image'));
+  ui.click('Save cover'); assert.equal(JSON.parse(store.getItem('crux.cover')).cover, coverData);
+  assert.ok(ui.render().some(node => node.type === 'Image' && node.props.src === coverData));
+  ui.click('Import cover JSON'); ui.input('Cover JSON', coverJSON()); ui.click('Save cover');
+  assert.ok(ui.render().some(node => node.props.label === 'Confirm replace cover'));
+  ui.click('Cancel cover import'); assert.equal(JSON.parse(store.getItem('crux.cover')).cover, coverData);
+  ui.click('Import cover JSON'); ui.input('Cover JSON', coverJSON()); ui.click('Save cover'); ui.click('Confirm replace cover');
+  ui.click('Clear phone cover'); ui.click('Cancel clear cover'); assert.ok(store.getItem('crux.cover'));
+  ui.click('Clear phone cover'); const staleClear = callback(ui, 'Confirm clear cover');
+  store.setItem('crux.cover', coverJSON(10000)); staleClear();
+  assert.equal(JSON.parse(store.getItem('crux.cover')).startedAt, 10000);
+  ui.click('Clear phone cover'); ui.click('Confirm clear cover'); assert.equal(store.getItem('crux.cover'), undefined);
+  store.setItem('crux.cover', coverJSON());
+  const fallback = page(store, () => null, null, { Image: undefined }); fallback.click('Open Journal');
+  assert.ok(texts(fallback).includes('Cover saved. This settings host cannot display images.'));
+});
+
+test('Journal cover rejects wrong sessions, network strings, malformed/oversized Base64 and excessive dimensions', () => {
+  const store = storage(); companion.saveClimb(store, journalSession());
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store); ui.click('Open Journal');
+  const largeDimensions = Buffer.from(jpeg, 'base64');
+  const sof = largeDimensions.indexOf(Buffer.from([255, 192])); assert.ok(sof > 0);
+  largeDimensions[sof + 5] = 1; largeDimensions[sof + 6] = 225; // Height 481.
+  const invalid = [coverJSON(2000), coverJSON(1000, 'https://example.com/photo.jpg'), coverJSON(1000, 'data:image/png;base64,' + jpeg),
+    coverJSON(1000, coverData + ' '), coverJSON(1000, coverData.slice(0, -3) + '!=='), coverJSON(1000, 'data:image/jpeg;base64,' + 'A'.repeat(60000)),
+    coverJSON(1000, 'data:image/jpeg;base64,' + largeDimensions.toString('base64')), '{bad'];
+  for (const raw of invalid) {
+    ui.click('Import cover JSON'); ui.input('Cover JSON', raw); ui.click('Save cover');
+    assert.equal(store.getItem('crux.cover'), undefined);
+  }
+  const original = Buffer.from(jpeg, 'base64');
+  const comment = Buffer.alloc(44982 - original.length); comment[0] = 255; comment[1] = 254; comment.writeUInt16BE(comment.length - 2, 2);
+  const boundary = 'data:image/jpeg;base64,' + Buffer.concat([original.subarray(0, 2), comment, original.subarray(2)]).toString('base64');
+  assert.equal(boundary.length, 59999);
+  ui.click('Import cover JSON'); ui.input('Cover JSON', coverJSON(1000, boundary)); ui.click('Save cover');
+  assert.equal(JSON.parse(store.getItem('crux.cover')).cover, boundary);
+});
+
+test('Journal cover paste is discarded on navigation and stale import cannot target another session', () => {
+  const store = storage(); companion.saveClimb(store, journalSession()); companion.saveClimb(store, journalSession(10000));
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
+  ui.click('Open Journal'); ui.click('Import cover JSON'); ui.input('Cover JSON', coverJSON()); const save = callback(ui, 'Save cover');
+  ui.click('Back to logbook'); store.setItem('crux.view', JSON.stringify({ selected: 10000 })); ui.render(); save();
+  assert.equal(store.getItem('crux.cover'), undefined);
+  ui.click('Open Journal'); assert.ok(!ui.render().some(node => node.props.label === 'Cover JSON'));
+  ui.click('Import cover JSON'); assert.equal(ui.render().find(node => node.props.label === 'Cover JSON').props.value, '');
+  assert.ok(!store.getItem('crux.view').includes('data:image'));
+});
+
+test('Journal beta works in Indoor and Boulder and empty pins have no pagination', () => {
+  for (const mode of ['Indoor', 'Boulder']) {
+    const store = storage();
+    const climb = session.createSession(mode, 1000, { system: mode === 'Boulder' ? 'V' : 'YDS' });
+    session.startAttempt(climb, 1100, { system: mode === 'Boulder' ? 'V' : 'YDS', grade: mode === 'Boulder' ? 'V1' : '5.9' });
+    session.finishAttempt(climb, 1200); session.finishSession(climb, 1500); companion.saveClimb(store, climb);
+    store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
+    ui.click('Open Journal'); ui.click('Edit beta 1'); ui.input(betaLabel, 'Footwork');
+    assert.equal(companion.readHistory(store)[0].session.attempts[0].beta, 'Footwork');
+    assert.ok(!texts(ui).some(value => typeof value === 'string' && value.startsWith('pins page')));
+  }
+});
+
+function savedPinSessions(store) {
+  const outdoorSession = journalSession(1000, 0);
+  outdoorSession.gps.pins = Array.from({ length: 8 }, (_, index) => ({ lat: 35 + index / 100, lon: -120, at: 1100 + index }));
+  const boulderSession = journalSession(10000, 0); boulderSession.mode = 'Boulder';
+  boulderSession.gps.pins = [
+    { lat: 40, lon: -121, at: 10100, kind: 'Water', name: 'Spring', note: 'Secret north plate' },
+    { lat: 41, lon: -122, at: 10200, kind: 'Camp', name: 'High camp', note: 'Flat ground' },
+  ];
+  companion.saveClimb(store, outdoorSession); companion.saveClimb(store, boulderSession);
+  return { outdoorSession, boulderSession };
+}
+
+test('Saved pins browses retained activities five at a time and opens the exact Journal slot with Back paging preserved', () => {
+  const store = storage(); savedPinSessions(store);
+  store.setItem('crux.view', JSON.stringify({ logPage: 1 })); const ui = page(store);
+  const originalHistory = store.getItem(companion.historyKey);
+  ui.click('Saved pins');
+  assert.equal(ui.render().filter(node => node.type === 'Button' && node.props.label.startsWith('Open pin ')).length, 5);
+  assert.ok(texts(ui).includes('10 matching pins · page 1 of 2'));
+  assert.ok(texts(ui).some(value => value.includes('Boulder · pin 1')));
+  assert.ok(texts(ui).some(value => value.includes('Spring · Water · 40.00000, -121.00000')));
+  ui.click('Next saved pins');
+  assert.ok(texts(ui).includes('10 matching pins · page 2 of 2'));
+  assert.equal(store.getItem(companion.historyKey), originalHistory);
+  ui.click('Open pin 8');
+  assert.equal(JSON.parse(store.getItem('crux.view')).selected, 1000);
+  assert.ok(texts(ui).includes('pins page 2 of 2'));
+  assert.ok(ui.render().some(node => node.props.label === 'Close Journal'));
+  assert.equal(ui.render().filter(node => node.props.label === journalPinName).length, 1);
+  ui.input(journalPinName, 'Upper view'); ui.input(journalPinNote, 'Quiet ledge'); ui.click('View'); ui.click('Save pin details');
+  assert.equal(companion.readHistory(store).find(entry => entry.session.startedAt === 1000).session.gps.pins[7].name, 'Upper view');
+  ui.click('Back to saved pins');
+  assert.ok(texts(ui).includes('10 matching pins · page 2 of 2'));
+  assert.ok(texts(ui).some(value => value.includes('Upper view · View')));
+  const persisted = store.getItem('crux.view');
+  assert.ok(!persisted.includes('Quiet ledge')); assert.ok(!persisted.includes('Upper view')); assert.ok(!persisted.includes('35.07000'));
+  assert.equal(JSON.parse(persisted).logPage, 1);
+  ui.click('Back to logbook');
+  const activity = ui.render().find(node => node.type === 'Button' && node.props.label.includes('Outdoor climbing'));
+  assert.ok(activity); activity.props.onClick();
+  assert.ok(ui.render().some(node => node.props.label === 'Back to logbook'));
+  assert.ok(!ui.render().some(node => node.props.label === 'Back to saved pins'));
+});
+
+test('Saved pins filters bare Pin kinds and case-insensitive names/notes in memory with independent scoped paging', () => {
+  const store = storage(); savedPinSessions(store); const ui = page(store); ui.click('Saved pins'); ui.click('Next saved pins');
+  ui.click('Water');
+  assert.ok(texts(ui).includes('1 matching pin · page 1 of 1'));
+  assert.ok(!ui.render().some(node => node.props.label === 'Previous saved pins'));
+  ui.input('Search pin names / notes', 'nOrTh PLATE');
+  assert.ok(texts(ui).includes('1 matching pin · page 1 of 1'));
+  assert.ok(!store.getItem('crux.view').includes('PLATE'));
+  ui.click('Open pin 1'); assert.equal(JSON.parse(store.getItem('crux.view')).selected, 10000);
+  assert.equal(ui.render().find(node => node.props.label === journalPinName).props.value, 'Spring');
+  ui.click('Back to saved pins');
+  assert.equal(ui.render().find(node => node.props.label === 'Search pin names / notes').props.value, 'nOrTh PLATE');
+  ui.input('Search pin names / notes', 'no match'); assert.ok(texts(ui).includes('0 matching pins · page 1 of 1'));
+  ui.input('Search pin names / notes', ''); ui.click('Pin');
+  assert.ok(texts(ui).includes('8 matching pins · page 1 of 2'));
+  assert.ok(texts(ui).some(value => value.includes('Unnamed · Pin')));
+  ui.click('Next saved pins'); ui.click('Camp');
+  assert.ok(texts(ui).includes('1 matching pin · page 1 of 1'));
+});
+
+test('Saved pins rejects queued opens after navigation, changed identities and evicted sessions', () => {
+  const store = storage(); const { boulderSession } = savedPinSessions(store); const ui = page(store);
+  ui.click('Saved pins'); const firstOpen = callback(ui, 'Open pin 1');
+  firstOpen(); assert.equal(JSON.parse(store.getItem('crux.view')).selected, 10000);
+  ui.click('Back to saved pins'); firstOpen(); assert.equal(JSON.parse(store.getItem('crux.view')).selected, null);
+  const beforeFilter = callback(ui, 'Open pin 1'); ui.click('Camp'); beforeFilter();
+  assert.equal(JSON.parse(store.getItem('crux.view')).selected, null);
+  ui.click('All'); const oldNavigation = callback(ui, 'Open pin 1');
+  ui.click('Back to logbook'); ui.click('Saved pins'); oldNavigation();
+  assert.equal(JSON.parse(store.getItem('crux.view')).selected, null);
+  const oldPosition = callback(ui, 'Open pin 1');
+  boulderSession.gps.pins[0].at++; companion.saveClimb(store, boulderSession); oldPosition();
+  assert.equal(JSON.parse(store.getItem('crux.view')).selected, null);
+  assert.ok(texts(ui).some(value => value.includes('Pin changed or is no longer retained')));
+  const evicted = callback(ui, 'Open pin 1'); store.setItem(companion.historyKey, '[]'); evicted();
+  assert.equal(JSON.parse(store.getItem('crux.view')).selected, null);
+  assert.ok(texts(ui).includes('0 matching pins · page 1 of 1'));
+  // A selection evicted while its detail was open recovers to the browser.
+  store.setItem('crux.view', JSON.stringify({ savedPins: true, selected: 10000 }));
+  assert.ok(texts(ui).includes('0 matching pins · page 1 of 1'));
+  ui.input('Search pin names / notes', 'anything'); ui.click('Back to logbook');
+  assert.ok(ui.render().some(node => node.props.label === 'Saved pins'));
+});
+
+test('Saved pins ignores other modes and invalid GPS while retaining original pin slots', () => {
+  const store = storage(); const climb = journalSession();
+  climb.gps.pins = [null, { lat: 0, lon: 0 }, { lat: 45, lon: -120, at: 1500 }]; companion.saveClimb(store, climb);
+  const indoor = journalSession(10000); indoor.mode = 'Indoor'; companion.saveClimb(store, indoor);
+  const ui = page(store); ui.click('Saved pins');
+  assert.ok(texts(ui).includes('1 matching pin · page 1 of 1'));
+  ui.click('Open pin 3');
+  assert.equal(JSON.parse(store.getItem('crux.view')).selected, 1000);
+  assert.ok(texts(ui).includes('Pin 3 · Unnamed · Pin'));
+  assert.ok(ui.render().some(node => node.props.label === 'Save pin details'));
 });

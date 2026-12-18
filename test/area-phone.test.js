@@ -8,6 +8,7 @@ import * as workouts from '../common/workouts.js';
 import * as analytics from '../common/analytics.js';
 import * as gradeData from '../common/grades.js';
 import { routeCatalog } from '../common/outdoor.js';
+import { journalView, savedPinsView } from '../setting/journal.js';
 
 const pack = { name: 'Test crag', source: 'Test pack, approximate', routes: [{ name: 'Corner', point: { lat: 37, lon: -122 }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.9' }] }] };
 function storage() {
@@ -102,7 +103,7 @@ test('offline import validates before replacement and selection survives invalid
 function nativePage(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const dependencies = { ...companion, ...workouts, ...analytics, ...gradeData, ...areas, ...areaActions,
+  const dependencies = { ...companion, ...workouts, ...analytics, ...gradeData, ...areas, ...areaActions, journalView, savedPinsView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {

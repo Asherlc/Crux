@@ -20,7 +20,7 @@ function localProjector(locations) {
   };
 }
 
-function trackModel(session) {
+export function trackModel(session) {
   if (!session || !['Outdoor', 'Boulder'].includes(session.mode)) return null;
   const raw = Array.isArray(session.trace) ? session.trace.slice(0, 240) : [];
   const seconds = Number.isFinite(session.finishedAt) && Number.isFinite(session.startedAt)

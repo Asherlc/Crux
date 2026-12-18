@@ -7,6 +7,7 @@ import { attemptView } from './attempt.js';
 import { activityView } from './activity.js';
 import { liveView } from './live.js';
 import { validatePinDetails } from '../common/live-map.js';
+import { journalView, savedPinsView } from './journal.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
@@ -97,7 +98,10 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
+      if (!view.savedPins || view.selected != null || (view.tab && view.tab !== 'Logbook')) savedPinsView(storage, null);
+      if (view.selected == null || (view.tab && view.tab !== 'Logbook')) journalView(storage, null);
       const setView = changes => storage.setItem(viewKey, JSON.stringify({ ...view, reviewAttemptKey: null, confirmExcludeKey: null, confirmNewHangboard: false, setEnd: null, setRuns: null, ...changes }));
+      const refreshJournal = changes => setView({ ...changes, journalRedraw: !JSON.parse(storage.getItem(viewKey) || '{}').journalRedraw });
       const act = action => {
         try { action(); storage.setItem(messageKey, 'Saved on this phone.'); }
         catch (error) { storage.setItem(messageKey, error.message); }
@@ -569,7 +573,7 @@ AppSettingsPage({
           const longest = Math.max(1, ...session.attempts.map(a => a.duration || 0));
           const routePage = paginate(Object.keys(selected.routes).concat(session.attempts.map(a => String(a.routeIndex))).filter((key, index, keys) => keys.indexOf(key) === index), 'routePage');
           content = card([
-            button('Back to logbook', () => setView({ selected: null, editAttemptKey: null })),
+            button(view.savedPins ? 'Back to saved pins' : 'Back to logbook', () => setView({ selected: null, editAttemptKey: null, editRoute: null })),
             heading(human(session.mode)), text(new Date(session.startedAt).toLocaleString()),
             ...(hangboard ? [
               text(hang ? `${hang.done}/${hang.goal} completed timed holds · ${duration(hang.hangMs)} hanging` : 'Hangboard timing unavailable for this plan.'),
@@ -598,6 +602,7 @@ AppSettingsPage({
             ] : []),
             TextInput({ label: 'Effort (0–10)', value: selected.effort === undefined ? '' : String(selected.effort), onChange: value => act(() => { setEffort(storage, session.startedAt, value); setView({}); }) }),
             TextInput({ label: 'Session notes (phone only)', multiline: true, value: selected.notes || '', onChange: value => act(() => { setSessionNotes(storage, session.startedAt, value); setView({}); }) }),
+            ...(!hangboard ? [journalView(storage, selected, () => refreshJournal({ editAttemptKey: null, editRoute: null }), view.editAttemptKey != null || view.editRoute != null)] : []),
             text('Your perceived exertion for the whole session: 0 = no effort, 10 = maximal. Optional; leave blank to clear.'),
             button('Clear effort', () => act(() => { setEffort(storage, session.startedAt, null); setView({}); })),
             text(`Session load: ${loadText(sessionLoad(selected))}`), text(loadExplanation),
@@ -728,6 +733,11 @@ AppSettingsPage({
             routePage.controls,
             ]),
           ]);
+        } else if (view.savedPins) {
+          content = card([
+            button('Back to logbook', () => setView({ selected: null, savedPins: false })),
+            savedPinsView(storage, history, startedAt => setView({ selected: startedAt, editAttemptKey: null, editRoute: null, attemptPage: 0, excludedPage: 0, routePage: 0 }), () => refreshJournal({})),
+          ]);
         } else {
           const page = paginate(history, 'logPage');
           let memo;
@@ -735,6 +745,7 @@ AppSettingsPage({
           try { memo = readMemo(storage); } catch (error) { memoError = error.message; }
           content = card([
             heading('Logbook'),
+            button('Saved pins', () => setView({ savedPins: true, selected: null })),
             heading('Voice memo'),
             text('One explicit audio transfer slot, independent of history. It survives session eviction until you clear or replace it.'),
             ...(memo ? [

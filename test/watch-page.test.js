@@ -22,6 +22,7 @@ import { motionSample, consumeMotion } from '../common/motion.js';
 import { wallFix } from '../common/watch-gps.js';
 import { hangProgress } from '../common/hangboard.js';
 import { liveViews } from '../common/live.js';
+import { pinKinds, validatePinDetails } from '../common/live-map.js';
 
 // Capture the stock Page definition without requiring device-only @zos modules.
 const source = readFileSync(new URL('../common/climb-page.js', import.meta.url), 'utf8');
@@ -46,6 +47,14 @@ function click(p, label) {
 }
 function hangPlan(options = {}) {
   return validatePlan({ exercises: [{ discipline: 'hangboard', name: 'Hang', climbSeconds: 2, restSeconds: 1, reps: 2, ...options }], rounds: 1 });
+}
+
+function pinPage(mode = 'Outdoor', options = {}) {
+  const fixture = signalsPage({ ...options, setup: { mode, discipline: mode === 'Outdoor' ? 'rock' : 'boulder',
+    system: mode === 'Outdoor' ? 'YDS' : 'V', grade: mode === 'Outdoor' ? '5.9' : 'V2', gpsEnabled: true } });
+  if (options.workout) fixture.p.onResume();
+  fixture.p.saveSetup(); fixture.gps(); fixture.p.show('gps');
+  return fixture;
 }
 
 function signalsPage(options = {}) {
@@ -122,7 +131,7 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex',
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails',
     source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -151,7 +160,7 @@ function page(audio = {}) {
     displayViews, compassViews,
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
-    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, () => audio.index || []);
+    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, () => audio.index || [], pinKinds, validatePinDetails);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -514,6 +523,7 @@ test('Outdoor BACK shortcuts act only on unlocked live; subview Back and SELECT 
   p.handleKey('SELECT', 'CLICK');
   assert.equal(climbs, 2);
   p.session.backShortcut = 'GPS pin';
+  p.gpsEnabled = true;
   p.liveFix = () => null;
   p.handleKey('BACK', 'CLICK');
   assert.equal(p.session.gps, undefined);
@@ -1304,11 +1314,12 @@ test('data sensors poll active ticks, update Data and clear calorie baselines on
   p.onDestroy();
 });
 
-test('both release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.9.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(pkg.version, '0.9.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 8, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 9, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -2673,4 +2684,178 @@ test('real Live sender shares a map only with both opt-ins and erases it on paus
     assert.equal(frames.at(-1).phase, 'paused'); assert.equal(frames.at(-1).map, undefined);
     assert.equal(frames.at(-1).heartRate, null); assert.equal(frames.at(-1).altitude, null);
   }
+});
+
+test('Pin tools cycles shared kinds and saves local categorized or instant pins with journal time and no request ID', t => {
+  const now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const { p } = pinPage();
+  click(p, 'Add pin');
+  assert.deepEqual(p.session.gps.pins[0], { lat: 37.7, lon: -122.4, at: now });
+  click(p, 'Pin tools');
+  for (const kind of pinKinds) {
+    assert.ok(p.widgets.some(w => w.spec.text === `Kind: ${kind}`));
+    click(p, `Kind: ${kind}`);
+  }
+  click(p, 'Kind: Pin'); click(p, 'Add categorized pin');
+  assert.deepEqual(p.session.gps.pins[1], { lat: 37.7, lon: -122.4, kind: 'Water', name: 'Water', note: '', at: now });
+  assert.equal(p.targetPin, 1);
+  assert.match(p.gpsStatus, /Pin 2 saved/);
+  assert.deepEqual(p.checkpoints.at(-1).gps.pins[1], p.session.gps.pins[1]);
+  click(p, 'Back');
+  assert.equal(p.view, 'gps');
+  p.view = 'live'; p.session.backOther = 'GPS pin';
+  p.handleKey('BACK', 'CLICK');
+  assert.equal(p.session.gps.pins[2].at, now);
+  assert.equal(p.session.gps.pins[2].id, undefined);
+});
+
+test('explicit Voice pin records directly in exactly the new slot and hardware Back stops recording to GPS', t => {
+  t.mock.method(Date, 'now', () => 1000);
+  for (const mode of ['Outdoor', 'Boulder']) for (const extension of [false, true]) {
+    const workout = () => {}; workout.reset = () => {};
+    const starts = [];
+    let stopped = 0;
+    const { p } = pinPage(mode, { workout: extension ? workout : null,
+      start(id, action, done, pin) { starts.push([id, action, pin]); return () => { stopped++; done('Stopped'); }; } });
+    click(p, 'Add pin');
+    click(p, 'Pin tools');
+    assert.equal(starts.length, 0);
+    click(p, 'Kind: Pin'); click(p, 'Voice pin');
+    assert.deepEqual(starts, [[p.session.startedAt, 'record', 2]]);
+    assert.equal(p.notePin, 2); assert.equal(p.noteReturn, 'gps'); assert.equal(p.noteBusy, true);
+    assert.ok(p.widgets.some(w => w.spec.text === 'Pin 2'));
+    assert.ok(p.widgets.some(w => w.spec.text === 'Water'));
+    assert.equal(p.session.gps.pins[1].id, undefined);
+    if (extension) click(p, 'Back');
+    else p.handleKey('BACK', 'CLICK');
+    assert.equal(p.view, 'gps'); assert.equal(stopped, 1); assert.equal(p.noteBusy, false);
+  }
+});
+
+test('pin persistence failure rolls back exact GPS slots and target without starting audio or losing remote IDs', () => {
+  const starts = [];
+  const { p } = pinPage('Outdoor', { start(...args) { starts.push(args); } });
+  p.session.gps.pins.push({ lat: 1, lon: 2, id: 123, kind: 'Camp', name: 'Camp', note: '' });
+  p.targetPin = 0;
+  const original = p.session.gps;
+  const persist = p.persist;
+  p.persist = () => { throw Error('Storage full'); };
+  click(p, 'Pin tools'); click(p, 'Voice pin');
+  assert.equal(p.session.gps, original); assert.equal(p.session.gps.pins.length, 1);
+  assert.equal(p.session.gps.pins[0].id, 123); assert.equal(p.targetPin, 0);
+  assert.equal(p.view, 'pinTools'); assert.equal(starts.length, 0);
+  assert.equal(p.dynamic.pinStatus.value, 'Pin not saved · retry');
+  delete p.session.gps; p.targetPin = -1;
+  click(p, 'Add categorized pin');
+  assert.equal(p.session.gps, undefined); assert.equal(p.targetPin, -1);
+  p.persist = persist;
+  click(p, 'Add categorized pin');
+  assert.equal(p.session.gps.pins.length, 1);
+});
+
+test('unavailable voice hardware retains the durable pin and reports failure without an active recording', () => {
+  for (const throws of [false, true]) {
+    const { p } = pinPage('Boulder', { start(_, action, done, pin) {
+      assert.equal(action, 'record'); assert.equal(pin, 1);
+      if (throws) throw Error('Unsupported');
+      done('Audio unavailable on this watch'); return () => {};
+    } });
+    click(p, 'Pin tools'); click(p, 'Voice pin');
+    assert.equal(p.session.gps.pins.length, 1);
+    assert.equal(p.checkpoints.at(-1).gps.pins.length, 1);
+    assert.equal(p.view, 'note'); assert.equal(p.notePin, 1);
+    assert.equal(p.noteBusy, false); assert.match(p.noteMessage, /Audio unavailable/);
+    click(p, 'Back'); assert.equal(p.view, 'gps');
+  }
+});
+
+test('Voice pin rejects stale fixes, paused/GPS-off/full sessions and stale or replaced-session clicks', t => {
+  let now = 1000, recordings = 0;
+  t.mock.method(Date, 'now', () => now);
+  for (const change of [
+    p => { now += 16000; }, p => pauseSession(p.session, now), p => { p.gpsEnabled = false; },
+    p => { p.session.gps.pins = Array.from({ length: 12 }, () => ({ lat: 1, lon: 2 })); },
+    p => { p.focusLost = true; }, p => { p.alive = false; }
+  ]) {
+    const { p } = pinPage('Outdoor', { start() { recordings++; return () => {}; } });
+    click(p, 'Pin tools'); const previous = p.session.gps.pins.length;
+    change(p);
+    const after = p.session.gps.pins.length;
+    click(p, 'Voice pin');
+    assert.equal(p.session.gps.pins.length, Math.max(previous, after));
+    assert.equal(recordings, 0);
+    if (p.alive && !p.focusLost) assert.match(p.gpsStatus, /required|limit/);
+  }
+  const { p } = pinPage('Outdoor', { start() { recordings++; } });
+  click(p, 'Pin tools');
+  const stale = p.widgets.find(w => w.spec.text === 'Voice pin');
+  click(p, 'Back'); stale.spec.click_func(); assert.equal(p.session.gps.pins.length, 0);
+  click(p, 'Pin tools');
+  const previousSession = p.session;
+  p.session = createSession('Outdoor', now);
+  click(p, 'Voice pin'); click(p, 'Add categorized pin');
+  assert.equal(p.session.gps, undefined); assert.equal(previousSession.gps.pins.length, 0);
+  assert.equal(recordings, 0);
+});
+
+test('Pin tools manages existing memos and Boulder saved summary exposes voice notes while Indoor is unchanged', () => {
+  const { p } = pinPage('Boulder');
+  click(p, 'Add pin'); click(p, 'Pin tools'); click(p, 'Manage memos');
+  assert.equal(p.notePin, 0); assert.equal(p.noteReturn, 'pinTools');
+  click(p, 'Session'); assert.equal(p.notePin, 1);
+  click(p, 'Back'); assert.equal(p.view, 'pinTools');
+  p.saved = p.session; p.saved.finishedAt = Date.now(); p.session = null;
+  p.show('summary'); click(p, 'Voice note');
+  assert.equal(p.noteReturn, 'summary'); click(p, 'Back'); assert.equal(p.view, 'summary');
+  p.saved = createSession('Indoor', 0); p.saved.finishedAt = 1000; p.render();
+  assert.equal(p.widgets.some(w => w.spec.text === 'Voice note'), false);
+  assert.ok(p.widgets.some(w => w.spec.text === 'Climbs & edits'));
+});
+
+test('GPS Pin tools and tool screen controls fit the circle with no row overlap in both app variants', () => {
+  const check = p => {
+    const controls = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
+    controls.forEach((a, i) => {
+      for (const x of [a.x, a.x + a.w]) for (const y of [a.y, a.y + a.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, a.text);
+      controls.slice(i + 1).forEach(b => assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.text}/${b.text}`));
+    });
+  };
+  for (const mode of ['Outdoor', 'Boulder']) for (const extension of [false, true]) {
+    const workout = () => {}; workout.reset = () => {};
+    const { p } = pinPage(mode, { workout: extension ? workout : null });
+    check(p); click(p, 'Pin tools'); check(p);
+    const rows = p.widgets.filter(w => ['button', 'text'].includes(w.type)).map(w => w.spec).sort((a, b) => a.y - b.y);
+    rows.slice(1).forEach((row, i) => assert.ok(rows[i].y + rows[i].h <= row.y));
+  }
+});
+
+test('Voice pin focus loss stops its exact memo slot and rejects late audio completion without auto recording on return', () => {
+  let completed, recordings = 0, stopped = 0;
+  const { p } = pinPage('Boulder', { start(_, action, done, pin) {
+    assert.equal(action, 'record'); assert.equal(pin, 1);
+    recordings++; completed = done; return () => { stopped++; };
+  } });
+  click(p, 'Pin tools'); click(p, 'Voice pin');
+  p.onPause();
+  assert.equal(stopped, 1); assert.equal(p.noteBusy, false);
+  assert.equal(p.session.gps.pins.length, 1);
+  const message = p.noteMessage;
+  completed('Late audio complete'); assert.equal(p.noteMessage, message);
+  p.onResume(); assert.equal(recordings, 1); assert.equal(p.notePin, 1);
+  click(p, 'Back'); assert.equal(p.view, 'gps');
+  p.onDestroy(); assert.equal(stopped, 1);
+});
+
+test('watch journal pins share categories only inside Live map without promoting at to request ID', async t => {
+  t.mock.method(Date, 'now', () => 1000);
+  const { p } = pinPage();
+  click(p, 'Pin tools'); click(p, 'Kind: Pin'); click(p, 'Add categorized pin');
+  const frames = [];
+  p.request = async data => { frames.push(data.frame); return { watching: true }; };
+  p.togglePhone(); p.toggleLiveMap(); p.tick(); await Promise.resolve();
+  assert.deepEqual(frames.at(-1).map.pins, [{ lat: 37.7, lon: -122.4, at: 1000, kind: 'Water', name: 'Water', note: '' }]);
+  assert.equal(p.session.gps.pins[0].at, 1000);
+  assert.equal(p.session.gps.pins[0].id, undefined);
+  assert.equal(p.pinSession, undefined);
 });

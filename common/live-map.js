@@ -48,12 +48,13 @@ export function validateLiveMap(map, startedAt, at) {
   for (const pin of map.pins) {
     if (pin && Object.keys(pin).length === 2) pins.push(point(pin));
     else {
-      exact(pin, ['lat', 'lon', 'id', 'kind', 'name', 'note'], 'Map pin');
+      const key = Object.prototype.hasOwnProperty.call(pin, 'id') ? 'id' : 'at';
+      exact(pin, ['lat', 'lon', key, 'kind', 'name', 'note'], 'Map pin');
       if (!validFix(pin)) throw new Error('Invalid pin coordinates');
-      if (!stamp(pin.id) || pin.id < startedAt || pin.id > at || ids.has(pin.id)) throw new Error('Pin id must be unique and within the live session');
-      ids.add(pin.id);
+      if (!stamp(pin[key]) || pin[key] < startedAt || pin[key] > at || (key === 'id' && ids.has(pin.id))) throw new Error('Pin timestamp must be within the live session and request id unique');
+      if (key === 'id') ids.add(pin.id);
       const details = validatePinDetails({ kind: pin.kind, name: pin.name, note: pin.note });
-      pins.push({ lat: pin.lat, lon: pin.lon, id: pin.id, ...details });
+      pins.push({ lat: pin.lat, lon: pin.lon, [key]: pin[key], ...details });
     }
   }
   return { fix, fixAt: map.fixAt, start, pins };

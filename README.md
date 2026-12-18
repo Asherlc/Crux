@@ -1,4 +1,4 @@
-# Crux 0.8.0
+# Crux 0.9.0
 
 Crux is a Zepp OS climbing logbook with watch recording and phone review in its Zepp settings. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
 
@@ -12,10 +12,11 @@ rtk proxy npm test
 rtk proxy npm run build
 rtk proxy npm run fit
 rtk proxy npm run terrain
+rtk proxy npm run journal
 rtk proxy npm run preview -- --target "Amazfit T-Rex 3"
 ```
 
-Normal build/preview clear `dist/`. Generate the standalone `dist/Crux-FIT.html` and `dist/Crux-Terrain.html` **after build**, and copy them elsewhere before preview or regenerate afterward. Tests are noninteractive. Keep preview running and computer/phone on the same Wi-Fi. Enable Zepp developer mode through Profile → Settings → About by tapping the Zepp icon seven times, then scan the preview QR code. See [watch preview instructions](https://docs.zepp.com/docs/guides/quick-start/preview/).
+Normal build/preview clear `dist/`. Generate the standalone `dist/Crux-FIT.html`, `dist/Crux-Terrain.html` and `dist/Crux-Journal.html` **after build**, and copy them elsewhere before preview or regenerate afterward. Tests are noninteractive. Keep preview running and computer/phone on the same Wi-Fi. Enable Zepp developer mode through Profile → Settings → About by tapping the Zepp icon seven times, then scan the preview QR code. See [watch preview instructions](https://docs.zepp.com/docs/guides/quick-start/preview/).
 
 **Normal Crux**, temporary development app ID **1142837**, runs from the watch app list and records its own logbook.
 
@@ -28,7 +29,7 @@ rtk proxy npm run preview:workout -- --target "Amazfit T-Rex 3"
 
 It requires **API 3.6+ and compatible firmware offering Workout Extensions**. Install each app separately. On a real watch, add/open the extension inside a supported native climbing Workout. Start the native workout and the Crux session separately. Save/finish Crux and stop/save the native workout separately too. Their clocks and records are independent.
 
-Update the watch app and its Zepp phone settings/side component together for 0.8.0. Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard exports. Existing climbing sessions, annotations and plans retain their meaning. Hangboard, Live maps and named pins require matching components. Keep exports before replacing or clearing app data.
+Update the watch app and its Zepp phone settings/side component together for 0.9.0. Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard exports. Existing climbing sessions, annotations and plans retain their meaning. Journal edits, pin tools, Hangboard and Live maps require matching components. Keep exports before replacing or clearing app data.
 
 The extension collects Crux samples and reads available native workout fields only while focused. Leaving its page stops Crux collection. Returning starts a new measurement interval. Normal Crux and Crux Workout have independent watch and phone-settings storage, including history, workouts and areas. Configure the app you actually use. Neither can retroactively write a Crux session into native Zepp activity history. See the [official Workout Extension guide](https://docs.zepp.com/docs/guides/workout-extension/quick-start/) for compatibility and focus restrictions.
 
@@ -71,7 +72,7 @@ The local map shows the accepted watch fix, saved start and up to twelve pins. S
 
 With a fresh displayed position, tap **Add pin**, choose a type, enter a name of 1–24 characters and an optional note up to 100 characters, then **Save pin**. Types are Pin, Water, Camp, Crag, Hazard and View. The request goes to the watch with the next update and saves the location from the next eligible watch update. The saved location may differ from the position displayed when you tapped. The tap-time frame timestamp identifies the request. Requests expire after six seconds. Wait for the pin to appear in a later map update as acknowledgement. The watch recognises retries by that identifier. A pending request still needs watch acknowledgement. Sharing teardown removes draft and pending requests. Saved pins remain part of the watch session and reach the logbook on normal session sync.
 
-[COROS Extender](https://support.coros.com/hc/en-us/articles/25514153681940-Extender) defines the phone-display comparison scope. Crux uses a local diagram, optional watch locations and acknowledged pin requests. Photos, voice pins and provider basemaps are outside this workflow.
+[COROS Extender](https://support.coros.com/hc/en-us/articles/25514153681940-Extender) defines the phone-display comparison scope. Crux uses a local diagram, optional watch locations and acknowledged pin requests. Photos, video and watch voice memos can be attached afterward in Journal. Live uses local reference geometry without a provider basemap.
 
 ## Watch display, alerts and shortcuts
 
@@ -103,6 +104,26 @@ Set onsight-grade preferences per discipline/scale. They seed new exercises. Sav
 
 [COROS structured workout controls](https://support.coros.com/hc/en-us/articles/360044426251-How-to-Follow-Structured-Workouts-on-COROS-Watches) define the comparison scope for automatic and manual progress. Crux uses its own grade and repetition rules. COROS proprietary training algorithms are unavailable.
 
+## Journal and local media
+
+On watch, open **GPS → Pin tools → Kind**, then choose **Add categorized pin** or **Voice pin**. Both use a fresh GPS fix and the existing twelve pin slots. Voice pin saves the location before starting its memo. **Manage memos** opens saved recordings. GPS remains opt-in. Recording and playback depend on watch audio support.
+
+In phone **Logbook**, select a climbing session and **Open Journal**. Use **Edit beta** for a climb note up to 500 characters. Use **Edit pin**, choose the kind/name/note, then **Save pin details**. **Reset pin to watch** restores its original metadata. These phone corrections preserve coordinates, drop timestamps and watch originals. Identical resyncs retain them. Changed pin identity or incompatible climb identity drops the affected override.
+
+Open **Logbook → Saved pins** to browse pins across retained Outdoor and Boulder sessions. Search names/notes, filter by type and open a result to edit its session pin. This view uses the existing history without storing a duplicate copy.
+
+Choose **Copy Journal JSON** and copy its **Journal JSON** field into the locally opened **Crux-Journal.html**. Both Journal JSON and ordinary Export FIT session JSON include effective climb beta and corrected pin details. Journal JSON additionally includes session notes and route names/notes. The browser tool builds a photo, video and audio timeline around the session, trailhead, saved pins, climbs and recorded track points. It works without network access or uploads.
+
+During the activity, capture photos or videos with your phone’s camera. Afterward, load the original files locally through **Photos, video or audio** in Crux-Journal. Readable photo timestamps are used first, with file time as a fallback. Check camera clock/time-zone differences and copied-file timestamps. Automatic matching uses a recorded GPS sample within 15 seconds without crossing a known pause, then a matching climb, then the session. Use **Place at a recorded anchor** to adjust placement manually or **Match from source time** to retry timestamp matching. A timeline item can remain without a map position. The map uses recorded geometry and preserves gaps. It has no provider basemap or invented path. Browser format/codec support limits playback.
+
+Import **Voice memo JSON** from the phone Logbook to attach an explicitly transferred watch memo to its session or pin slot. Legacy pins can lack a drop time and need manual media placement. Choose **Save portable project** to keep the session, original attachments, notes and selected cover in JSON, then reopen that file to continue. Limits are forty media items and 32 MiB of raw media. The browser’s **Capture on this phone** controls can offer a camera or recorder when the device supports it. Native Zepp Journal edits and cover display remain separate from camera capture.
+
+Select a photo in the offline tool and generate cover JSON. In the native Journal, choose **Import cover JSON**, paste it and **Save cover**. Confirm replacement when prompted. The phone keeps one explicitly selected session cover across history in separate storage. The generated JPEG is at most 480 pixels on its longest edge and 60000 data-URL characters. **Clear phone cover** removes it explicitly. [Zepp’s Image component](https://docs.zepp.com/docs/reference/app-settings-api/ui/image/) displays the local image when the settings host supports it.
+
+When exporting a share timeline, **Include route drawing** is optional and Off by default. Enabling it adds a recognizable route shape. Original media can still contain embedded GPS metadata with the checkbox Off. Review attachments before sharing.
+
+Sharing is explicit through files you choose to save and send. Portable projects can include original media metadata, filenames, voices, precise locations, timestamps, beta and private notes. Review all content before sharing. There is no cloud backup, hosted journal link or automatic upload. Keep your own project copies. [COROS Adventure Journal](https://support.coros.com/hc/en-us/articles/38207953113108-Adventure-Journal) is the comparison scope for media attached to an activity. Crux provides a local file workflow and does not reproduce COROS camera capture or cloud-link sharing.
+
 ## Areas, terrain and guidance
 
 In phone Areas, download an OpenBeta area or HTTPS JSON/GeoJSON pack, or validate pasted JSON offline. Use Areas → Add all results or Save reviewed routes and confirm to save sectors independently of the selected navigation map. The library holds 24 sectors total, each with at most 30 routes and 22 KiB of data. Dense OpenBeta areas are split into parts within these limits. OpenBeta may substitute area coordinates or overall grades and omit unsupported climbs. Review attribution and approximations before saving. Replacing sectors or clearing the library requires an explicit action. [The demo pack](examples/demo-area.json) is fictional.
@@ -129,18 +150,20 @@ GPX includes the saved trailhead and watch pins as waypoints, carrying pin names
 
 Hangboard FIT uses strength-training classification with timed hang and recovery laps derived from the plan, recorded pauses and actual finish time. Early finishes clip the timeline, including partial holds. Available measured HR stays attached to its timestamps. No climbing grades, sends or ascent are invented. These laps describe timed intervals, not sensor-confirmed hangs. Older climbing exports keep their existing behavior.
 
-With supported audio hardware, Outdoor offers one session memo and up to one per saved pin, limited to 20 seconds each. Delete before re-recording. Audio stays on watch unless explicitly sent. Sending replaces **one separate phone export slot** holding up to **128 KiB of original audio**. The slot survives session eviction until manually cleared or replaced. In phone Logbook, copy Voice memo JSON into Crux-FIT.html, prepare the memo and download the original `.opus` file. Playback depends on firmware codec/browser support.
+With supported audio hardware, Outdoor and Boulder offer one session memo and up to one per saved pin, limited to 20 seconds each. Delete before re-recording. Audio stays on watch unless explicitly sent. Sending replaces **one separate phone export slot** holding up to **128 KiB of original audio**. The slot survives session eviction until manually cleared or replaced. In phone Logbook, copy Voice memo JSON into Crux-FIT.html, prepare the memo and download the original `.opus` file. Playback depends on firmware codec/browser support.
 
 Watch retention is 12 saved sessions plus the current one. Phone retention is 100. Eviction removes associated notes/annotations and watch memos. The separate phone memo slot survives eviction. Foreground traces hold 240 rows and thin progressively. Normal Crux’s optional background service captures HR/altitude, with up to 1440 checkpoints and a 24-hour limit. Background HR needs a continuous measurement callback, as described in [HeartRate.getCurrent](https://docs.zepp.com/docs/reference/device-app-api/newAPI/sensor/HeartRate/#getcurrent), and gaps may leave it missing. GPS and motion collection require the foreground. Firmware restrictions and unflushed data can leave gaps. See [App Service](https://docs.zepp.com/docs/guides/framework/device/app-service/).
 
 Storage failure, app removal or clearing data can lose records. There is no cloud backup. Review sensor estimates and keep exported files private. Optional hardware, native workout fields and firmware behavior vary by device. Real-watch validation remains necessary for route matching, workout controls and sensor behavior. COROS proprietary training algorithms are unavailable.
 
-## Paired-watch checks for 0.8
+## Paired-watch checks for 0.9
 
 Verify a short Hangboard template and a downloaded plan with sets and rounds. Check Ready, Hang, Rest, the upcoming target, pause/resume, early finish and completion. Interrupt and recover mid-hold, then compare saved timed holds and hang time with the observed timer. Export FIT and inspect hang/recovery laps, pauses, partial final holds and measured HR. Confirm old climbing sessions still open and export normally.
 
 Test Sound Off and On with vibration, system mute and unavailable speaker playback. Confirm system volume stays unchanged and cues stop on pause or leaving the app. Check Live with no optional fields and with ten reordered fields, pause/resume, phone disconnect, leaving the Live tab and the six-second expiry. Verify separate app/extension storage and foreground restrictions.
 
 Check Live with maps Off first, then independently enable GPS, Live phone and Live map in Outdoor and Boulder. Verify coordinates stay absent with either Live opt-in Off and in Indoor or Hangboard. Test stale/missing fixes, pause, foreground loss, scalar-only updates, tab exit and six-second expiry. Compare local path gaps and the selected-area reference with actual watch recording. Save named pins, wait for acknowledgement, retry without duplicates, fill the twelve-pin limit and test a delayed request. Interrupt pin confirmation through disconnection or tab exit and verify whether the watch saved it before retrying. Finish, sync and verify GPX trailhead/pin waypoints, waypoint-only export and the original track. Confirm old sessions and metrics-only Live still work after updating both components.
+
+Check **GPS → Pin tools** with no fix, a fresh fix, a full pin list and failed persistence. Test categorized pins, Voice pin and Manage memos, then sync and verify the original numbered slots and drop times. In Journal, edit/reset beta and pin details, resync unchanged and replaced pins, and compare effective GPX output with the watch original. Export Journal JSON, add timestamped and manually placed media, import a watch memo, save/reopen the project and replace/clear the single phone cover. Check unsupported codecs, clock offsets, missing track data and private metadata before sharing a file.
 
 Compare accepted GPS traces on an approach, a steep wall and a traverse. Review isolated spikes, prolonged bad reception and reacquisition, then check matching, pins and distance. Retest Signals and missing HR/altitude, manual and automatic recording, phone ascent corrections, exclusion/Restore and resync. Review false or missed falls against actual events. These checks require a paired watch and do not establish sensor or safety accuracy.

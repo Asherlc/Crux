@@ -31,6 +31,7 @@ import { hangViews } from './hang-view.js';
 import { liveViews } from './live.js';
 import { hangProgress } from './hangboard.js';
 import { stopCue } from './cues.js';
+import { pinKinds, validatePinDetails } from './live-map.js';
 
 const C = { bg: 0x090d10, white: 0xf4f7fa, lime: 0xc5fa45, slate: 0x25323e, muted: 0x9aaaba, cyan: 0x72dce8, coral: 0xff887a };
 function clock(ms) {
@@ -850,6 +851,7 @@ return BasePage({
     if (this.view === 'background') { this.show('controls'); return; }
     if (this.view === 'noteDelete') { this.show('note'); return; }
     if (this.view === 'note') { this.show(this.noteReturn || 'outdoorControls'); return; }
+    if (this.view === 'pinTools') { this.show('gps'); return; }
     if (this.view === 'outdoorControls') { this.show('outdoor'); return; }
     if (this.view === 'gps') { this.show(this.session.mode === 'Boulder' ? 'controls' : 'outdoor'); return; }
     if (this.view === 'outdoorPhases') { this.show('outdoor'); return; }
@@ -930,6 +932,7 @@ return BasePage({
     else if (this.view === 'outdoorPhases') this.outdoorPhases();
     else if (this.view === 'outdoorControls') this.outdoorControls();
     else if (this.view === 'note') this.noteView();
+    else if (this.view === 'pinTools') this.pinTools();
     else if (this.view === 'noteDelete') this.noteDeleteView();
     else if (this.view === 'noteSend') this.noteSendView();
   },
@@ -1544,16 +1547,58 @@ return BasePage({
       this.button('Nearby', 323, () => { this.nearbyPage = 0; this.show('nearby'); }, false, 80, 150);
       this.button('Maps', 323, () => this.openMaps(), false, 245, 155);
     } else this.button('Maps', 323, () => this.openMaps());
-    this.button('Back', 387, () => this.back(), false, 140, 200);
+    this.button('Pin tools', 387, () => {
+      this.pinKind = 'Pin'; this.show('pinTools');
+    }, false, 117, 120);
+    this.button('Back', 387, () => this.back(), false, 247, 116);
     this.updateGps();
   },
-  saveGpsPin() {
-    const point = this.liveFix();
+  pinTools() {
+    const s = this.session;
+    if (!s || !['Outdoor', 'Boulder'].includes(s.mode)) { this.show(s ? 'live' : 'home'); return; }
+    this.text('PIN TOOLS', 43, 26, C.cyan);
+    this.button(`Kind: ${this.pinKind}`, 90, () => { if (this.session === s) { this.pinKind = cycle(pinKinds, this.pinKind); this.render(); } });
+    this.button('Add categorized pin', 154, () => { if (this.session === s) this.saveGpsPin({ kind: this.pinKind, name: this.pinKind, note: '' }); });
+    this.button('Voice pin', 218, () => {
+      if (this.session !== s) return;
+      const slot = this.saveGpsPin({ kind: this.pinKind, name: this.pinKind, note: '' });
+      if (!slot || !this.alive || !this.foreground() || this.session !== s || ['paused', 'finished'].includes(s.phase)) return;
+      this.openNote(s, 'gps', slot);
+      this.noteAction('record');
+    }, true);
+    this.button('Manage memos', 282, () => { if (this.session === s) this.openNote(s, 'pinTools'); });
+    this.text(this.gpsStatus || 'Fresh GPS fix required', 344, 16, C.muted, 'pinStatus');
+    this.button('Back', 390, () => this.show('gps'), false, 140, 200);
+  },
+  saveGpsPin(details = null) {
+    const s = this.session;
+    let slot = null;
+    const active = this.alive && this.foreground() && !this.locked && this.gpsEnabled && s &&
+      ['Outdoor', 'Boulder'].includes(s.mode) && !['paused', 'finished'].includes(s.phase);
+    const point = active ? this.liveFix() : null;
     if (!point) this.gpsStatus = 'Live GPS fix required';
-    else if (!addPin(this.session, point)) this.gpsStatus = '12 pins saved · limit reached';
-    else { this.targetPin = this.session.gps.pins.length - 1; this.persist(); this.gpsStatus = `Pin ${this.targetPin + 1} saved`; }
+    else if (s.gps && s.gps.pins && s.gps.pins.length >= 12) this.gpsStatus = '12 pins saved · limit reached';
+    else {
+      const previous = s.gps;
+      try {
+        const fields = details ? validatePinDetails(details) : {};
+        if (previous) s.gps = { ...previous, pins: (previous.pins || []).slice() };
+        if (!addPin(s, point)) throw Error('Pin unavailable');
+        const pins = s.gps.pins;
+        Object.assign(pins[pins.length - 1], fields, { at: Date.now() });
+        this.persist();
+        slot = pins.length; this.targetPin = slot - 1;
+        this.gpsStatus = `Pin ${slot} saved`;
+      } catch (_) {
+        if (previous) s.gps = previous;
+        else delete s.gps;
+        this.gpsStatus = 'Pin not saved · retry';
+      }
+    }
     if (this.view === 'gps') this.updateGps();
+    else if (this.view === 'pinTools' && this.dynamic.pinStatus) this.dynamic.pinStatus.setProperty(ui.prop.TEXT, this.gpsStatus);
     else if (this.view === 'live' && this.dynamic.session) this.dynamic.session.setProperty(ui.prop.TEXT, this.gpsStatus);
+    return slot;
   },
   updateGps() {
     const point = this.liveFix();
@@ -1671,10 +1716,10 @@ return BasePage({
     this.button('Keep tracking', 300, () => this.show('live'));
   },
   editingSession() { return this.saved || this.session; },
-  openNote(session, returnView) {
+  openNote(session, returnView, pin = 0) {
     this.noteId = session.startedAt;
     this.noteSession = session;
-    this.notePin = 0;
+    this.notePin = pin;
     this.noteReturn = returnView;
     this.noteMessage = '';
     this.noteBusy = false;
@@ -1845,7 +1890,7 @@ return BasePage({
     const hardest = Object.keys(totals.hardest).map(system => `${totals.hardest[system]} ${system}`).join(' · ');
     this.text(hardest ? `Best ${hardest}` : 'No sent grade yet', 239, 21, C.muted);
     this.text(this.saved.syncedAt ? 'Synced' : 'Saved on watch', 274, 18, C.cyan, 'sync');
-    if (this.saved.mode === 'Outdoor') {
+    if (['Outdoor', 'Boulder'].includes(this.saved.mode)) {
       this.button('Climbs', 309, () => { this.routePage = 0; this.show('routes'); }, true, 80, 150);
       this.button('Voice note', 309, () => this.openNote(this.saved, 'summary'), false, 245, 155);
     } else this.button('Climbs & edits', 309, () => { this.routePage = 0; this.show('routes'); }, true);

@@ -10,6 +10,7 @@ import * as session from '../common/session.js';
 import * as areas from '../common/areas.js';
 import * as areaSettings from '../setting/areas.js';
 import { routeCatalog } from '../common/outdoor.js';
+import { journalView, savedPinsView } from '../setting/journal.js';
 
 const legacy = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 5, restSeconds: 120 };
 function storage() {
@@ -114,7 +115,7 @@ test('side methods return validated names, named plan and preferences and reply 
 function page(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const dependencies = { ...shared, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const dependencies = { ...shared, journalView, savedPinsView, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
     const nodes = [];

@@ -75,8 +75,9 @@ function mapFor(page, now) {
   const gps = s.gps || {};
   const pins = (Array.isArray(gps.pins) ? gps.pins : []).filter(validFix).slice(0, 12).map(pin => {
     const copy = { lat: pin.lat, lon: pin.lon };
-    if (Number.isSafeInteger(pin.id) && pin.id >= s.startedAt && pin.id <= now) {
-      try { Object.assign(copy, { id: pin.id }, validatePinDetails({ kind: pin.kind, name: pin.name, note: pin.note })); } catch (_) {}
+    const key = Number.isSafeInteger(pin.id) && pin.id >= s.startedAt && pin.id <= now ? 'id' : 'at';
+    if (Number.isSafeInteger(pin[key]) && pin[key] >= s.startedAt && pin[key] <= now) {
+      try { Object.assign(copy, { [key]: pin[key] }, validatePinDetails({ kind: pin.kind, name: pin.name, note: pin.note })); } catch (_) {}
     }
     return copy;
   });
