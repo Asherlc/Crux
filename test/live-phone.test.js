@@ -82,6 +82,51 @@ test('shape, bounds, unsafe data and paused current readings are rejected withou
   bad.forEach(value => {assert.throws(() => live.validateLiveFrame(value));assert.deepEqual(send(service,value),{watching:false});assert.equal(store.getItem(live.liveKey),good);});
 });
 
+test('optional HR source accepts only generic labels with measured HR and preserves legacy absence', t => {
+  environment(t); const store=storage(),service=side(store);
+  for(const [index,hrSource] of ['watch','strap'].entries()) {
+    const value=frame({at:120000+index*1000,hrSource});
+    assert.deepEqual(realLive.validateLiveFrame(value),value); assert.deepEqual(send(service,value),{watching:true});
+    assert.equal(snapshot(store).frame.hrSource,hrSource);
+  }
+  const good=store.getItem(live.liveKey);
+  for(const hrSource of [undefined,null,'','Watch','Strap','sensor',0,false,[],{kind:'strap',name:'Private device'}]) {
+    const input=frame({at:122000,hrSource});
+    assert.throws(()=>realLive.validateLiveFrame(input),/HR source/);
+    assert.deepEqual(send(service,input),{watching:false}); assert.equal(store.getItem(live.liveKey),good);
+  }
+  for(const input of [frame({at:122000,heartRate:null,hrSource:'watch'}),frame({at:122000,phase:'paused',heartRate:null,altitude:null,hrSource:'strap'}),
+    frame({at:122000,phase:'finished',heartRate:null,altitude:null,hrSource:'watch'}),frame({at:122000,hrSource:'strap',deviceName:'Private device'}),
+    {startedAt:100000,at:122000,closed:true,hrSource:'strap'}]) {
+    assert.throws(()=>realLive.validateLiveFrame(input)); assert.deepEqual(send(service,input),{watching:false}); assert.equal(store.getItem(live.liveKey),good);
+  }
+  assert.deepEqual(send(service,frame({at:119999,hrSource:'watch'})),{watching:false}); assert.equal(store.getItem(live.liveKey),good);
+  const legacy=frame({at:122000}); assert.deepEqual(send(service,legacy),{watching:true});
+  assert.equal(Object.hasOwn(snapshot(store).frame,'hrSource'),false);
+});
+
+test('real Live UI shows current generic HR source including Hangboard and hides it on missing HR or stale arrival', t => {
+  const env=environment(t);
+  for(const mode of ['Indoor','Outdoor','Boulder','Hangboard']) {
+    for(const hrSource of ['watch','strap']) {
+      env.clock.now=200000;
+      const store=storage(),service=side(store,undefined,realLive);
+      const changes=mode==='Hangboard'?{mode,grade:null,discipline:'hangboard',phase:'rest',stage:'Hang',exercise:'Edge'}:{mode};
+      send(service,frame({...changes,hrSource}));
+      const label='HR source · '+(hrSource==='strap'?'Strap':'Watch');
+      assert.equal(texts(realLive.liveView(store)).filter(value=>value===label).length,1);
+      env.clock.now=206000; assert.ok(!texts(realLive.liveView(store)).includes(label));
+      env.clock.now=199999; assert.ok(!texts(realLive.liveView(store)).includes(label));
+      env.clock.now=200000; send(service,frame({...changes,at:121000}));
+      assert.ok(!texts(realLive.liveView(store)).some(value=>value.startsWith('HR source')));
+      send(service,frame({...changes,at:122000,phase:'paused',heartRate:null,altitude:null}));
+      assert.ok(texts(realLive.liveView(store)).includes('HR paused'));
+      assert.ok(!texts(realLive.liveView(store)).some(value=>value.startsWith('HR source')));
+      realLive.clearLive(service);
+    }
+  }
+});
+
 test('replayed/superseded streams and wrong closes cannot erase or revive the newest stream', t => {
   environment(t);const store=storage(),service=side(store);send(service,frame());
   assert.deepEqual(send(service,frame()),{watching:false});assert.deepEqual(send(service,frame({at:119999})),{watching:false});

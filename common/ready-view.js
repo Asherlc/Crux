@@ -22,7 +22,8 @@ export const readyViews = {
         const hr = this.heart.getCurrent();
         token.heartRate = Number.isFinite(hr) && hr > 0 && hr <= 254 ? hr : null;
         token.hrAt = token.heartRate === null ? null : Date.now();
-      } catch (_) { token.heartRate = null; token.hrAt = null; }
+        token.hrSource = token.heartRate === null ? null : this.heart.source;
+      } catch (_) { token.heartRate = null; token.hrAt = null; token.hrSource = null; }
       this.updateReady();
     };
     try { this.heart.onCurrentChange(token.hrListener); } catch (_) {}
@@ -68,11 +69,12 @@ export const readyViews = {
     }
     this.updateReady();
   },
-  stopReady() {
+  stopReady(transfer = false) {
     const token = this.readyToken;
     this.readyToken = null;
     if (!token) return;
     try { this.heart.offCurrentChange(token.hrListener); } catch (_) {}
+    if (!transfer) this.stopHeart();
     try { this.barometer.offChange(token.altListener); } catch (_) {}
     try { if (token.geo) token.geo.offChange(token.geoListener); } catch (_) {}
     try { if (token.geo) token.geo.stop(); } catch (_) {}
@@ -85,7 +87,7 @@ export const readyViews = {
     catch (_) { token.point = null; }
     const seed = { point: freshFix(token.point, token.fixAt, now) ? { ...token.point } : null,
       fixAt: token.fixAt, altitude: recent(token.altAt, now) ? token.altitude : null, altAt: token.altAt };
-    this.stopReady();
+    this.stopReady(true);
     this.saveSetup(seed);
   },
   readyView() {
@@ -105,7 +107,7 @@ export const readyViews = {
     const now = Date.now();
     const gps = !['Outdoor', 'Boulder'].includes(this.setup.mode) ? 'GPS not used' :
       !this.setup.gpsEnabled ? 'GPS off' : !token.geo ? 'GPS unavailable' : freshFix(token.point, token.fixAt, now) ? 'GPS ready' : 'GPS finding';
-    const labels = { readyHR: recent(token.hrAt, now) ? `HR · ${token.heartRate} bpm` : 'HR · Waiting',
+    const labels = { readyHR: this.selectedStrap() ? `HR · ${this.heartText(now, token.heartRate, token.hrAt, token.hrSource)}` : recent(token.hrAt, now) ? `HR · ${token.heartRate} bpm` : 'HR · Waiting',
       readyAltitude: recent(token.altAt, now) ? `Altitude · ${Math.round(token.altitude)} m` : 'Altitude · Waiting', readyGPS: gps };
     Object.keys(labels).forEach(key => { if (this.dynamic[key]) this.dynamic[key].setProperty(this.dataTextProperty, labels[key]); });
   }

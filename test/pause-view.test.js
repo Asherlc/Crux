@@ -230,3 +230,33 @@ test('Off copy never claims a retained pause and successful acknowledgements alo
   assert.equal(h.text.some(line => line.value === 'Pause saved on phone'), false);
   assert.equal(h.buttons.some(button => button.label === 'Send again'), false);
 });
+
+
+test('paused trace source projection preserves aligned labels and drops identities without mutation', () => {
+  const s = paused();
+  s.traceHrSources = ['strap', 'watch', 'PRIVATE'];
+  const original = JSON.stringify(s);
+  const result = pausedCopy(s);
+  assert.deepEqual(result.traceHrSources, ['strap', 'watch']);
+  assert.equal(result.traceHrSources.length, result.trace.length);
+  assert.equal(result.traceHrSources.length, result.tracePhases.length);
+  assert.equal(JSON.stringify(s), original);
+  result.traceHrSources[0] = null;
+  assert.equal(s.traceHrSources[0], 'strap');
+  s.trace[0][1] = null;
+  assert.deepEqual(pausedCopy(s).traceHrSources, [null, 'watch']);
+  s.traceHrSources = [{ address: 'PRIVATE', name: 'PRIVATE' }, 'watch'];
+  assert.deepEqual(pausedCopy(s).traceHrSources, [null, 'watch']);
+  s.traceHrSources = [{ address: 'PRIVATE', name: 'PRIVATE' }];
+  assert.deepEqual(pausedCopy(s).traceHrSources, [null, null]);
+  assert.ok(!JSON.stringify(pausedCopy(s)).includes('PRIVATE'));
+  for (const sources of [undefined, null, 'PRIVATE', { address: 'PRIVATE' }]) {
+    s.traceHrSources = sources;
+    assert.equal(pausedCopy(s).traceHrSources, undefined);
+  }
+  s.traceHrSources = ['watch'];
+  s.trace = [null, [0, 0, null, null, null]];
+  assert.deepEqual(pausedCopy(s).traceHrSources, [null, null]);
+  delete s.trace;
+  assert.equal(pausedCopy(s).traceHrSources, undefined);
+});

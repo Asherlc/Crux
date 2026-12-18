@@ -145,3 +145,41 @@ test('legacy, invalid, out-of-bounds and mismatched pause records cannot be crop
   assert.equal(cropBounds({ ...session, pausedMs: 1000, pauses: [] }), null);
   assert.equal(cropBounds({ ...session, pausedMs: 0, pauses: [[start + 20000, start + 21000]] }), null);
 });
+
+
+test('crop keeps HR source slots aligned, sanitized and detached without creating legacy labels', () => {
+  const s = outdoor();
+  s.traceHrSources = s.trace.map((_, index) => index % 2 ? 'watch' : 'strap');
+  const original = JSON.stringify(s);
+  const cropped = cropSession(s, start + 24000);
+  assert.deepEqual(cropped.traceHrSources, ['strap', 'watch']);
+  assert.equal(cropped.traceHrSources.length, cropped.trace.length);
+  assert.equal(cropped.traceHrSources.length, cropped.tracePhases.length);
+  assert.equal(JSON.stringify(s), original);
+  assert.deepEqual(encodeSession(cropped), encodeSession({ ...cropped, traceHrSources: undefined }));
+  assert.equal(encodeGPX(cropped), encodeGPX({ ...cropped, traceHrSources: undefined }));
+  cropped.traceHrSources[0] = null;
+  assert.equal(s.traceHrSources[0], 'strap');
+  s.trace[1][1] = null;
+  assert.deepEqual(cropSession(s, start + 24000).traceHrSources, ['strap', null]);
+  s.traceHrSources = s.trace.map((_, index) => index ? 'watch' : { address: 'PRIVATE' });
+  assert.deepEqual(cropSession(s, start + 24000).traceHrSources, [null, null]);
+  s.traceHrSources = [{ address: 'PRIVATE' }];
+  assert.deepEqual(cropSession(s, start + 24000).traceHrSources, [null, null]);
+  for (const source of [undefined, null, 'PRIVATE', { name: 'PRIVATE' }]) {
+    s.traceHrSources = source;
+    assert.equal(cropSession(s, start + 24000).traceHrSources, undefined);
+  }
+  const legacy = outdoor();
+  assert.equal(cropSession(legacy, start + 24000).traceHrSources, undefined);
+});
+
+test('crop discards malformed rows and their source labels without shifting later labels', () => {
+  const s = outdoor();
+  s.trace.unshift(null);
+  s.tracePhases.unshift(null);
+  s.traceHrSources = ['strap', 'watch', 'strap', 'watch', 'strap', 'watch'];
+  const cropped = cropSession(s, start + 24000);
+  assert.deepEqual(cropped.traceHrSources, ['watch', 'strap']);
+  assert.deepEqual(cropped.trace.map(row => row[0]), [15, 20]);
+});

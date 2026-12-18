@@ -6,7 +6,7 @@ import { createSession, startAttempt, recordSample, recordTrace } from '../commo
 import { recordPressure } from '../common/pressure.js';
 
 function setup(failSensor) {
-  const state = { now: 1000, screen: 2, scene: 0, file: '', writes: 0, hrReads: 0, outsideHrReads: 0, vibrations: 0, stops: 0, exits: 0, calls: [], permission: [2], startCode: 0 };
+  const state = { traceSamples: [], now: 1000, screen: 2, scene: 0, file: '', writes: 0, hrReads: 0, outsideHrReads: 0, vibrations: 0, stops: 0, exits: 0, calls: [], permission: [2], startCode: 0 };
   const sensors = [];
   class Sensor {
     constructor() { sensors.push(this); this.value = undefined; }
@@ -37,7 +37,8 @@ function setup(failSensor) {
     queryPermission: () => state.permission,
     requestPermission: options => { state.permissionCallback = options.callback; return state.permissionCode || 0; },
     start: options => { state.calls.push(options); return state.startCode; },
-    stop: () => { state.stops++; }, recordSample, recordTrace, recordPressure
+    stop: () => { state.stops++; }, recordSample,
+    recordTrace: (session, at, sample) => { state.traceSamples.push({ ...sample }); return recordTrace(session, at, sample); }, recordPressure
   });
   const load = path => vm.runInContext(readFileSync(new URL(path, import.meta.url), 'utf8')
     .replace(/^import .*;\n/gm, '').replace(/export /g, ''), context);
@@ -480,4 +481,29 @@ test('minute pressure flush preserves fresh pending HR even after a recent altit
   assert.deepEqual(JSON.parse(state.file).samples[2], [121000, null, null, 1000]);
   assert.equal(state.hrReads, 1); assert.equal(state.outsideHrReads, 0);
   context.resumeBackground(session); assert.equal(session.hrCount, 1);
+});
+
+
+test('strict strap background omits wrist entirely while altitude and pressure remain independent', () => {
+  const { state, sensors, context, session } = setup();
+  session.pressureAlert = true;
+  context.startBackground(session, () => {}, true);
+  const param = JSON.parse(state.calls[0].param); assert.equal(param.strapOnly, true);
+  state.service.onInit(JSON.stringify(param));
+  assert.equal(sensors.length, 2); assert.equal(sensors.some(sensor => sensor.hr), false);
+  state.now = 61000; sensors[0].value = 50; sensors[0].pressure = 1000; sensors[1].minute();
+  assert.equal(state.hrReads, 0); assert.equal(state.writes, 1);
+  assert.deepEqual(JSON.parse(state.file).samples[0], [61000, null, 50, 1000]);
+  assert.equal(context.resumeBackground(session), 1); assert.equal(session.hrCount, 0);
+  assert.equal(state.traceSamples[0].hrSource, undefined); assert.equal(session.pressure.lastAt, 61000);
+  state.service.onDestroy(); assert.equal(sensors[0].alt, null);
+});
+
+test('default wrist replay tags only actual valid HR as watch without identities or repeated imports', () => {
+  const { state, context, session } = setup(); state.now = 90000;
+  checkpoint(state, [[16000, 150, null], [31000, null, 20], [46000, 255, 30], [61000, 100.5, 40]]);
+  assert.equal(context.resumeBackground(session), 4);
+  assert.deepEqual(state.traceSamples.map(sample => sample.hrSource), ['watch', undefined, undefined, undefined]);
+  assert.equal(session.hrCount, 1); assert.equal(context.resumeBackground(session), 0);
+  assert.equal(JSON.stringify(state.traceSamples).includes('address'), false);
 });

@@ -161,10 +161,11 @@ export const hangViews = {
     const p = hangProgress(this.session, now);
     if (!p) return;
     const fresh = this.session.phase !== 'paused' && Number.isFinite(this.hrAt) && now >= this.hrAt && now - this.hrAt <= 5000;
+    const recovery = this.session.phase === 'paused' && this.recoveryFor(this.session, now);
     const labels = { hangStage: this.session.phase === 'paused' && p.stage !== 'Complete' ? 'Paused' : p.stage,
       hangClock: clock(p.remainingMs), hangName: shortName(p.target.name),
       hangRep: `R${p.round}/${p.rounds} · S${p.step}/${p.steps} · ${p.done}/${p.goal}`,
-      hangHR: (this.session.phase === 'paused' && this.recoveryLabel(this.session, now)) || `Rep ${p.rep}/${p.target.reps} · ${fresh && Number.isFinite(this.hr) ? this.hr : '—'} bpm` };
+      hangHR: (recovery && (recovery.running || recovery.samples.length) && this.recoveryLabel(this.session, now)) || `Rep ${p.rep}/${p.target.reps} · ${this.session.phase === 'paused' ? '— bpm' : this.heartText(now, this.hr, fresh ? this.hrAt : null, this.hrSource)}` };
     Object.keys(labels).forEach(key => { if (this.dynamic[key]) this.dynamic[key].setProperty(this.dataTextProperty, labels[key]); });
   },
   hangControls() {

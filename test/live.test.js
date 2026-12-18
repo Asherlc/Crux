@@ -62,6 +62,35 @@ test('fresh sensor bounds expire after five seconds and future or invalid readin
   await h.tick(8000); assert.equal(h.frame().heartRate, null); assert.equal(h.frame().altitude, null);
 });
 
+test('Live sends only generic watch or strap HR source with fresh HR in every mode', async () => {
+  for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
+    for (const hrSource of ['watch', 'strap']) {
+      const h = harness(mode); const p = h.page;
+      p.hrSource = hrSource; p.hrDeviceName = 'Private device'; p.hrAddress = 'AA:BB:CC:DD';
+      p.togglePhone(); await h.tick(0);
+      assert.deepEqual(Object.keys(h.frame()).sort(), keys.concat('hrSource').sort());
+      assert.equal(h.frame().hrSource, hrSource); assert.equal(h.frame().heartRate, 120);
+      assert.ok(!JSON.stringify(h.frame()).includes('Private device')); assert.ok(!JSON.stringify(h.frame()).includes('AA:BB:CC:DD'));
+      assert.equal(p.session.hrSource, undefined); assert.equal(p.persisted, 0);
+      await h.tick(5000); assert.equal(h.frame().hrSource, hrSource);
+      await h.tick(6000); assert.equal(h.frame().heartRate, null); assert.equal(Object.hasOwn(h.frame(), 'hrSource'), false);
+      p.hrAt = 8000; await h.tick(7000); assert.equal(Object.hasOwn(h.frame(), 'hrSource'), false);
+      p.hrAt = 8000; p.hr = 255; await h.tick(8000); assert.equal(Object.hasOwn(h.frame(), 'hrSource'), false);
+      p.hrAt = 9000; p.hr = 120; pauseSession(p.session, 9000); await h.tick(9000);
+      assert.equal(h.frame().phase, 'paused'); assert.equal(Object.hasOwn(h.frame(), 'hrSource'), false);
+      await p.closePhone(); assert.deepEqual(Object.keys(h.frame()).sort(), ['at', 'closed', 'startedAt']);
+    }
+  }
+});
+
+test('missing and unsupported HR source values retain legacy frame shape without leaking device information', async () => {
+  for (const hrSource of [undefined, null, '', 'Watch', 'Strap', 'sensor', 1, true, ['strap'], { source: 'strap', name: 'Private device', address: 'AA:BB:CC:DD' }]) {
+    const h = harness(); h.page.hrSource = hrSource; h.page.togglePhone(); await h.tick(0);
+    assert.deepEqual(Object.keys(h.frame()).sort(), keys); assert.equal(h.frame().heartRate, 120);
+    assert.ok(!JSON.stringify(h.frame()).includes('Private device'));
+  }
+});
+
 test('counts active falls and measured ascent; unknown climbs mark partial without fabricating gain', async () => {
   const h = harness(); const s = h.page.session;
   startAttempt(s, 0); finishAttempt(s, 1000);

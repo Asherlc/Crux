@@ -61,6 +61,11 @@ function snapshot(value) {
   });
   check(value.tracePhases === undefined || Array.isArray(value.tracePhases) &&
     value.tracePhases.length === (value.trace || []).length && value.tracePhases.every(p => p === null || phases.includes(p)), 'Invalid trace phases');
+  check(value.traceHrSources === undefined || Array.isArray(value.traceHrSources) &&
+    value.traceHrSources.length === (value.trace || []).length && (value.trace || []).every((row, index) => {
+      const source = value.traceHrSources[index];
+      return source === null || (source === 'strap' || source === 'watch') && hr(row[1]);
+    }), 'Invalid trace HR sources');
   check(value.traceInterval === undefined || Number.isFinite(value.traceInterval) && value.traceInterval > 0, 'Invalid trace interval');
   check((value.pauses === undefined || Array.isArray(value.pauses)) && locatedPauses(value) && (!value.pauses?.length || value.pausedMs > 0), 'Invalid pause intervals');
   check(value.hrZones === undefined || validZoneStats(value), 'Invalid paused HR zones');

@@ -184,6 +184,10 @@ export function recordSample(session, sample) {
   return true;
 }
 
+function traceSource(bpm, source) {
+  return Number.isFinite(bpm) && bpm >= 1 && bpm <= 254 && (source === 'strap' || source === 'watch') ? source : null;
+}
+
 // Callers provide only fresh sensor values. Missing channels stay independent.
 export function recordTrace(session, now, sample = {}) {
   if (!Number.isFinite(now) || now < session.startedAt || ['paused', 'finished'].includes(session.phase) ||
@@ -227,6 +231,17 @@ export function recordTrace(session, now, sample = {}) {
   const seconds = (now - session.startedAt) / 1000;
   const interval = session.traceInterval || 5;
   if (trace.length && seconds - trace[trace.length - 1][0] < interval) return false;
+  const source = traceSource(hr, sample.hrSource);
+  let sources = Array.isArray(session.traceHrSources) ? session.traceHrSources : null;
+  if (!sources && source !== null) sources = session.traceHrSources = Array(trace.length).fill(null);
+  else if (!sources) delete session.traceHrSources;
+  if (sources) {
+    if (sources.length !== trace.length) {
+      sources.length = trace.length;
+      for (let index = 0; index < trace.length; index++) sources[index] = traceSource(trace[index] && trace[index][1], sources[index]);
+    }
+    sources.push(source);
+  }
   trace.push([seconds, hr, altitude, geo ? Math.round(p.lat * 1e6) / 1e6 : null, geo ? Math.round(p.lon * 1e6) / 1e6 : null]);
   tracePhases.push(SECTION_PHASES.includes(phase) ? phase : null);
   const cuts = session.mode === 'Outdoor' && phase === 'descent' && session.descentCuts;
@@ -234,6 +249,7 @@ export function recordTrace(session, now, sample = {}) {
   if (trace.length > 240) {
     session.trace = trace.filter((_, index) => index % 2 === 0);
     session.tracePhases = tracePhases.filter((_, index) => index % 2 === 0);
+    if (sources) session.traceHrSources = sources.filter((_, index) => index % 2 === 0);
     session.traceInterval = interval * 2;
     if (cuts) {
       const retained = new Set(session.trace.map(row => Math.round(session.startedAt + row[0] * 1000)));

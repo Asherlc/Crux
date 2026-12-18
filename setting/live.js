@@ -29,13 +29,15 @@ export function validateLiveFrame(frame) {
     return { startedAt: frame.startedAt, at: frame.at, closed: true };
   }
   const hasMap = Object.prototype.hasOwnProperty.call(frame, 'map');
-  if (names.length !== keys.length + (hasMap ? 1 : 0) || !names.every(k => keys.includes(k) || k === 'map') || typeof frame.partial !== 'boolean'
+  const hasSource = Object.prototype.hasOwnProperty.call(frame, 'hrSource');
+  if (names.length !== keys.length + (hasMap ? 1 : 0) + (hasSource ? 1 : 0) || !names.every(k => keys.includes(k) || k === 'map' || k === 'hrSource') || typeof frame.partial !== 'boolean'
       || !['Indoor', 'Boulder', 'Outdoor', 'Hangboard'].includes(frame.mode)
       || !['approach', 'prep', 'rest', 'climb', 'descent', 'paused', 'finished'].includes(frame.phase)) throw Error('Invalid live frame');
   Object.keys(numbers).forEach(k => {
     const value = frame[k], [min, max, integer] = numbers[k];
     if (value !== null && (!Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value)))) throw Error('Invalid live metric');
   });
+  if (hasSource && (!['watch', 'strap'].includes(frame.hrSource) || frame.heartRate === null)) throw Error('Invalid live HR source');
   Object.keys(strings).forEach(k => {
     const value = frame[k];
     if (value !== null && (typeof value !== 'string' || !value.trim() || value !== value.trim() || value.length > strings[k] || /[\x00-\x1f\x7f]/.test(value))) throw Error('Invalid live text');
@@ -246,6 +248,7 @@ export function liveView(storage) {
       text(remaining ? 'Remaining' : frame.phaseMs !== null ? 'Phase elapsed' : 'Elapsed', C.muted),
       text(timer === null ? 'Awaiting watch data' : clock(timer), C.lime, { fontSize: timer === null ? '24px' : '44px', fontWeight: 'bold' }),
       text(paused ? 'HR paused' : frame.heartRate === null ? 'HR unavailable' : `${Math.round(frame.heartRate)} bpm`, C.ink, { fontSize: '28px' }));
+    if (frame.hrSource) children.push(text(`HR source · ${frame.hrSource === 'strap' ? 'Strap' : 'Watch'}`, C.muted));
     const progress = progressText(frame);
     if (progress) children.push(text(progress, C.cyan));
     if (frame.stage === 'Awaiting') children.push(text('Awaiting next step', C.muted));

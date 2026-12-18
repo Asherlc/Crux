@@ -55,6 +55,7 @@ function frameFor(page, now) {
     rep: !progress ? null : hang ? number(progress.rep) : reps === null ? null : Math.min(reps, (progress.repDone || 0) + 1),
     reps, done: progress ? number(progress.done) : null, goal: progress ? number(progress.goal) : null
   };
+  if (frame.heartRate !== null && ['watch', 'strap'].includes(page.hrSource)) frame.hrSource = page.hrSource;
   if (page.liveMap === true && mapEligible(page)) {
     try { frame.map = mapFor(page, now); }
     catch (_) { frame.map = { fix: null, fixAt: null, start: null, pins: [] }; }

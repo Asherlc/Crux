@@ -14,7 +14,7 @@ export function stopBackground() {
   try { stop({ url: file, file, complete_func: () => {} }); } catch (_) {}
 }
 
-export function startBackground(session, callback) {
+export function startBackground(session, callback, strapOnly = false) {
   if (pending) pending.cancel();
   let done = false;
   let cancelled = false;
@@ -34,7 +34,7 @@ export function startBackground(session, callback) {
     }
     try {
       const code = start({ url: file, file,
-        param: JSON.stringify({ startedAt: session.startedAt, from: Date.now(), pressureAlert: session.mode === 'Outdoor' && session.pressureAlert === true,
+        param: JSON.stringify({ startedAt: session.startedAt, from: Date.now(), strapOnly: strapOnly === true, pressureAlert: session.mode === 'Outdoor' && session.pressureAlert === true,
           pressure: session.mode === 'Outdoor' && session.pressureAlert === true ? session.pressure : undefined }),
         complete_func: info => {
           if (done || cancelled) return;
@@ -84,7 +84,7 @@ export function resumeBackground(session) {
       if (pressureFresh && pressureValid) recordPressure(session, row[0], row[3]);
       if (row[0] <= seen) continue;
       const sample = {};
-      if (Number.isFinite(row[1]) && row[1] > 0 && row[1] <= 254) sample.heartRate = row[1];
+      if (Number.isInteger(row[1]) && row[1] > 0 && row[1] <= 254) { sample.heartRate = row[1]; sample.hrSource = 'watch'; }
       if (Number.isFinite(row[2])) sample.altitude = row[2];
       if (sample.heartRate === undefined && sample.altitude === undefined) {
         if (!pressureFresh || !pressureValid) continue;

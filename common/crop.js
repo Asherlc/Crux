@@ -135,17 +135,23 @@ export function cropSession(session, until) {
 
   const trace = Array.isArray(session.trace) ? session.trace : [];
   const phases = Array.isArray(session.tracePhases) ? session.tracePhases : null;
+  const sources = Array.isArray(session.traceHrSources) ? session.traceHrSources : null;
   const keptRows = [];
+  const keptSources = [];
   const keptPhases = [];
   trace.forEach((row, index) => {
     if (Array.isArray(row) && finite(row[0]) && Math.round(session.startedAt + row[0] * 1000) <= until) {
       keptRows.push(row.slice());
+      if (sources) keptSources.push(Number.isFinite(row[1]) && row[1] >= 1 && row[1] <= 254 &&
+        (sources[index] === 'strap' || sources[index] === 'watch') ? sources[index] : null);
       if (phases) keptPhases.push(phases[index] === undefined ? null : phases[index]);
     }
   });
   if (session.trace !== undefined) result.trace = keptRows;
   if (phases) result.tracePhases = keptPhases;
   else delete result.tracePhases;
+  if (sources) result.traceHrSources = keptSources;
+  else delete result.traceHrSources;
 
   if (session.gps && typeof session.gps === 'object') {
     result.gps = { ...session.gps };

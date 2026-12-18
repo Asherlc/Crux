@@ -27,6 +27,8 @@ import { courseTracking } from '../common/course-tracking.js';
 import { startRecovery, appendRecovery, recoverySummary } from '../common/recovery.js';
 import { zoneLoad, validZoneStats } from '../common/load.js';
 import { pauseViews } from '../common/pause-view.js';
+import { createHeart as realHeart } from '../common/heart.js';
+import { strapViews } from '../common/strap-view.js';
 
 // Capture the stock Page definition without requiring device-only @zos modules.
 const source = readFileSync(new URL('../common/climb-page.js', import.meta.url), 'utf8');
@@ -79,6 +81,45 @@ function recoveryDevice(mode = 'Indoor', extension = false, options = {}) {
 }
 async function flushPromises() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 
+function strapDevice(options = {}) {
+  const events = [], connections = [], wristListeners = new Set();
+  let inCallback = false, wristBpm = 89;
+  const controller = {
+    tick() { events.push('strap tick'); }, stop() { events.push('strap stop'); },
+    scan(onDevice, onEnd) { controller.onDevice = onDevice; controller.onEnd = onEnd; events.push('scan'); },
+    battery(address, onEnd) { controller.onEnd = onEnd; events.push('battery'); },
+    connect(address, onBpm, onEnd) { connections.push({ address, onBpm, onEnd }); }
+  };
+  const workout = () => {}; workout.reset = () => {};
+  const p = page({ ...options,
+    selection: options.selection === undefined ? { address: '123456abcdef', name: 'Private strap', only: true } : options.selection,
+    workout: options.extension ? workout : null,
+    HeartRate: class {
+      constructor() { if (options.noWrist) throw Error('No wrist sensor'); }
+      onCurrentChange(fn) { wristListeners.add(fn); }
+      offCurrentChange(fn) { wristListeners.delete(fn); }
+      getCurrent() { assert.equal(inCallback, true); return wristBpm; }
+    },
+    Barometer: class { onChange() {} offChange() {} getAltitude() { return 0; } },
+    createStrap() { return controller; },
+    createHeart(wrist, strap, readSelection) {
+      assert.equal(strap, controller);
+      const facade = realHeart(wrist, strap, readSelection);
+      const tick = facade.tick;
+      facade.tick = now => { events.push('heart tick'); tick(now); };
+      const stop = facade.stop;
+      facade.stop = () => { events.push('heart stop'); stop(); };
+      return facade;
+    },
+    createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; }, setPaint() {}, drawLine() {} }; }
+  });
+  p.render = p.renderPage; p.request = async () => ({ ok: true }); p.build();
+  return { p, events, connections, wristListeners, controller,
+    emit(value) { connections.at(-1).onBpm(value); },
+    wrist(value) { wristBpm = value; inCallback = true; try { for (const fn of Array.from(wristListeners)) fn(); } finally { inCallback = false; } }
+  };
+}
+
 function pinPage(mode = 'Outdoor', options = {}) {
   const fixture = signalsPage({ ...options, setup: { mode, discipline: mode === 'Outdoor' ? 'rock' : 'boulder',
     system: mode === 'Outdoor' ? 'YDS' : 'V', grade: mode === 'Outdoor' ? '5.9' : 'V2', gpsEnabled: true } });
@@ -125,8 +166,11 @@ function page(audio = {}) {
   let definition;
   const writes = [];
   const records = new Map();
+  if (audio.selection) records.set('climb-straps', JSON.stringify({ devices: [audio.selection], selected: audio.selection.address }));
   const deleted = new Set();
   const checkpoints = [];
+  const createStrap = audio.createStrap || (() => ({ tick() {}, stop() {} }));
+  const createHeart = audio.createHeart || realHeart;
   let current = audio.current || null;
   const saveHistory = value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); records.set(String(value.startedAt), saved); };
   const saveCurrent = value => {
@@ -191,7 +235,7 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews',
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews',
     source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -199,7 +243,7 @@ function page(audio = {}) {
     startAttempt, finishAttempt, recordSample, loadSaved,
     getTotals, ui,
     'BACK', 'SELECT', 'CLICK', (id, pin) => audio.has ? audio.has(id, pin) : Boolean(audio.exists), (id, pin) => { if (audio.delete) return audio.delete(id, pin); audio.exists = false; return true; },
-    (...args) => audio.start(...args), autoSample, detect, addPin, recordTrace, motionSample, consumeMotion,
+    (...args) => audio.start(...args), autoSample, detect, addPin, audio.recordTrace || recordTrace, motionSample, consumeMotion,
     audio.Accelerometer || class { constructor() { throw new Error('Unavailable'); } },
     audio.Gyroscope || class { constructor() { throw new Error('Unavailable'); } },
     (...args) => audio.background.start(...args), session => audio.background.resume(session),
@@ -226,7 +270,7 @@ function page(audio = {}) {
     displayViews, compassViews,
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
-    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews);
+    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -1385,12 +1429,173 @@ test('data sensors poll active ticks, update Data and clear calorie baselines on
   p.onDestroy();
 });
 
-test('0.13.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('HR straps Home entry and real manager dispatch work in both variants without inert-build BLE', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const h = strapDevice({ extension }); const p = h.p;
+    assert.equal(h.connections.length, 0); assert.equal(h.events.length, 0);
+    const entry = p.widgets.find(w => w.spec.text === 'HR straps').spec;
+    for (const x of [entry.x, entry.x + entry.w]) for (const y of [entry.y, entry.y + entry.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
+    click(p, 'HR straps'); assert.equal(p.view, 'straps'); assert.equal(p.session, null);
+    click(p, 'Scan'); assert.equal(h.events.at(-1), 'scan');
+    h.events.length = 0; now++; p.tick();
+    assert.deepEqual(h.events.slice(0, 2), ['strap tick', 'heart tick']);
+    const lateDevice = h.controller.onDevice;
+    const staleButton = p.widgets.find(w => w.spec.text === 'Stop scan').spec.click_func;
+    p.onPause();
+    assert.equal(p.strapRequest, null); assert.equal(p.strapManagerActive, false);
+    const stops = h.events.filter(e => e === 'strap stop').length;
+    assert.ok(stops > 0);
+    lateDevice({ address: 'abcdef123456', name: 'Late strap' }); staleButton();
+    assert.equal(p.strapResults.length, 0); assert.equal(p.strapRequest, null);
+    const ticks = h.events.length; p.tick(); assert.equal(h.events.length, ticks);
+    p.onResume(); assert.equal(p.view, 'home'); click(p, 'HR straps');
+    p.back(); assert.equal(p.view, 'home'); assert.equal(p.strapManagerActive, false);
+    p.session = createSession('Indoor', now); p.openStraps(); assert.equal(p.view, 'home');
+    p.onDestroy();
+  }
+});
+
+test('Signals to tracking transfers the same strap without cached HR, traces only source and never device identities', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const h = strapDevice({ extension, noWrist: true }); const p = h.p;
+    click(p, 'Bouldering'); click(p, 'Signals');
+    assert.equal(h.connections.length, 1); assert.equal(p.sensorNotice, '');
+    assert.equal(p.dynamic.readyHR.value, 'HR · Connecting');
+    h.emit(145); assert.equal(p.dynamic.readyHR.value, 'HR · Strap 145');
+    const oldReady = p.readyToken.hrListener;
+    h.events.length = 0; click(p, 'Start now');
+    assert.equal(h.connections.length, 1); assert.equal(h.events.includes('strap stop'), false);
+    assert.equal(p.session.hrCount, 0); assert.equal(p.hr, null);
+    oldReady(); assert.equal(p.session.hrCount, 0);
+    now++; h.emit(146); assert.equal(p.hrSource, 'strap'); assert.equal(p.session.hrCount, 1);
+    p.tick(); assert.equal(p.dynamic.stats.value.startsWith('Strap 146'), true);
+    assert.deepEqual(p.session.traceHrSources, ['strap']);
+    assert.equal(p.session.trace[0][1], 146);
+    const saved = JSON.stringify(p.session);
+    assert.equal(saved.includes('123456abcdef'), false); assert.equal(saved.includes('Private strap'), false);
+    now += 5001; p.tick();
+    assert.equal(p.hrSource, null); assert.equal(p.dynamic.stats.value.includes('146'), false);
+    assert.ok(p.dynamic.stats.value.includes('0 climbs'));
+    p.onDestroy(); now += 1000;
+  }
+});
+
+test('configured source labels distinguish fresh readings from stale statuses, with watch-only labels preserved', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const h = strapDevice({ selection: { address: '123456abcdef', name: 'Private strap', only: false } }); const p = h.p;
+  click(p, 'Indoor'); click(p, 'Signals'); h.wrist(89);
+  assert.equal(p.dynamic.readyHR.value, 'HR · Watch 89');
+  for (const status of ['Watch', 'Strap', 'Stopped']) {
+    p.heart.status = status; now += 5001; p.updateReady();
+    assert.equal(p.dynamic.readyHR.value, 'HR · Waiting');
+  }
+  p.heart.status = 'No contact'; p.updateReady(); assert.equal(p.dynamic.readyHR.value, 'HR · No contact');
+  p.back(); assert.equal(p.readyToken, null); assert.ok(h.events.includes('heart stop'));
+  const count = h.events.length; now++; p.tick();
+  assert.equal(h.connections.length, 1); assert.equal(h.events.length, count + 2);
+  p.onDestroy();
+  const watch = strapDevice({ selection: null }); click(watch.p, 'Indoor'); click(watch.p, 'Begin session'); watch.wrist(89); watch.p.tick();
+  assert.equal(watch.connections.length, 0); assert.equal(watch.p.hrSource, 'watch');
+  assert.ok(watch.p.dynamic.stats.value.startsWith('89 bpm'));
+  assert.deepEqual(watch.p.session.traceHrSources, ['watch']); watch.p.onDestroy();
+});
+
+test('tracking/recovery/resume handoffs keep one strap connection in every mode and variant', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const mode of ['Indoor', 'Outdoor', 'Bouldering', 'Hangboard']) for (const extension of [false, true]) {
+    const h = strapDevice({ extension }); const p = h.p;
+    click(p, mode); click(p, 'Begin session'); h.emit(150);
+    const count = p.session.hrCount; const active = p.hrListener;
+    now++; p.pauseTracking(); p.persist(); p.show('live');
+    assert.equal(p.hrSource, null); assert.equal(h.connections.length, 1);
+    if (mode !== 'Hangboard') assert.ok(p.dynamic.stats.value.startsWith('— bpm'));
+    else assert.equal(p.dynamic.hangHR.value.includes('Waiting'), false);
+    p.openRecovery(p.session, 'live');
+    assert.doesNotMatch(p.dynamic.recoveryState.value, /Strap|Watch/);
+    active(); assert.equal(p.session.hrCount, count);
+    now += 1000; h.emit(130); p.openRecovery(p.session, 'live');
+    assert.match(p.dynamic.recoveryState.value, /Strap/);
+    assert.equal(p.dynamic.recoveryStart.value, 'Start 150 bpm');
+    assert.equal(p.dynamic.recoveryNow.value, 'Now 130 bpm');
+    assert.equal(p.session.hrCount, count);
+    now += 5001; p.updateRecoveryView(now);
+    assert.doesNotMatch(p.dynamic.recoveryState.value, /Strap|Watch/);
+    assert.equal(p.dynamic.recoveryNow.value, 'Now — bpm');
+    const oldRecovery = p.recoveryState.listener;
+    p.resumeTracking(); p.show('live'); oldRecovery();
+    assert.equal(h.connections.length, 1); assert.equal(p.hr, null);
+    h.emit(140); assert.equal(p.hrSource, 'strap'); assert.equal(p.session.hrCount, count + 1);
+    p.onPause(); assert.ok(h.events.includes('strap stop')); assert.equal(p.hrSource, null);
+    const hrCount = p.session.hrCount; h.emit(160); p.tick(); assert.equal(p.session.hrCount, hrCount);
+    p.onResume();
+    if (mode === 'Hangboard') {
+      assert.equal(p.session.phase, 'paused'); assert.equal(h.connections.length, 1);
+      p.resumeTracking(); p.show('live');
+    }
+    assert.equal(h.connections.length, 2); assert.equal(p.hr, null);
+    h.emit(125); p.tick();
+    assert.match(mode === 'Hangboard' ? p.dynamic.hangHR.value : p.dynamic.stats.value, /Strap 125/);
+    p.onDestroy(); const after = p.session.hrCount; h.emit(170); assert.equal(p.session.hrCount, after);
+    now += 1000;
+  }
+});
+
+test('background forces HR cleanup and passes strict selection without sending identities', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const only of [false, true]) {
+    let strict, callback;
+    const h = strapDevice({ selection: { address: '123456abcdef', name: 'Private strap', only },
+      background: { start(session, done, noHr) { strict = noHr; callback = done; assert.equal(JSON.stringify(session).includes('123456abcdef'), false); }, stop() {}, exit() {} }
+    });
+    const p = h.p; click(p, 'Outdoor'); click(p, 'Begin session'); h.emit(145);
+    p.show('background');
+    assert.ok(p.widgets.some(w => w.spec.text === (only ? 'Altitude only · no strap HR' : 'Watch HR + altitude only')));
+    click(p, 'Start background'); assert.equal(strict, only);
+    assert.equal(p.trackingToken, null); assert.equal(p.hrSource, null); assert.ok(h.events.includes('strap stop'));
+    const connections = h.connections.length; now++; p.tick(); assert.equal(h.connections.length, connections);
+    callback(false, 'Denied'); assert.equal(p.backgroundRequest, null); assert.equal(h.connections.length, connections + 1);
+    p.onDestroy();
+  }
+});
+
+test('strap battery and paused standalone exit release ownership and ignore late manager results', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) for (const leave of ['blur', 'destroy']) {
+    const h = strapDevice({ extension }); const p = h.p;
+    click(p, 'HR straps');
+    const row = p.widgets.find(w => w.type === 'button' && w.spec.text.endsWith(' · cdef'));
+    assert.ok(row); row.spec.click_func(); click(p, 'Battery');
+    assert.equal(h.events.at(-1), 'battery'); const late = h.controller.onEnd;
+    if (leave === 'blur') p.onPause(); else p.onDestroy();
+    assert.equal(p.strapRequest, null); assert.equal(p.strapManagerActive, false);
+    assert.ok(h.events.includes('strap stop'));
+    const notice = p.strapNotice; late('Battery 75%'); assert.equal(p.strapNotice, notice);
+    assert.equal(p.session, null);
+  }
+  let exits = 0;
+  const h = strapDevice({ exit() { exits++; return false; } }); const p = h.p;
+  click(p, 'Outdoor'); click(p, 'Begin session'); h.emit(145);
+  now++; p.pauseTracking(); p.persist(); p.show('breaks'); p.takeBreak();
+  p.confirmBreakExit(); assert.equal(exits, 1);
+  assert.equal(p.session.phase, 'paused'); assert.ok(h.events.includes('strap stop'));
+  assert.equal(p.recoveryState, null); assert.equal(p.hrSource, null);
+  p.onDestroy();
+});
+
+test('0.14.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.13.0');
+  assert.equal(pkg.version, '0.14.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 13, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 14, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -2359,7 +2564,7 @@ test('Signals supports every setup mode and workouts, keeps round bounds and nev
 test('Hangboard Home/setup, offline edits, phone/library preview and template return preserve the chosen plan', async () => {
   const p = hangPage();
   p.show('home');
-  assert.deepEqual(p.widgets.filter(w => w.type === 'button').map(w => w.spec.text), ['Indoor', 'Bouldering', 'Outdoor', 'Logbook', 'Hangboard']);
+  assert.deepEqual(p.widgets.filter(w => w.type === 'button').map(w => w.spec.text), ['Indoor', 'Bouldering', 'Outdoor', 'Logbook', 'Hangboard', 'HR straps']);
   click(p, 'Hangboard');
   assert.equal(p.session, null);
   assert.equal(p.checkpoints.length, 0);

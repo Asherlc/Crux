@@ -385,3 +385,104 @@ test('empty descent cuts never fabricate entry or crash trace recording and thin
   for (let i = 0; i < 241; i++) recordTrace(s, 2000 + i * 5000, { heartRate: 120 });
   assert.equal(s.trace.length, 121); assert.deepEqual(s.descentCuts, []);
 });
+
+
+test('trace HR source labels are optional, private, and aligned with only valid measured HR', () => {
+  const s = createSession('Outdoor', 0);
+  recordTrace(s, 0, { heartRate: 100 });
+  assert.equal(s.traceHrSources, undefined);
+  recordTrace(s, 1000, { heartRate: 110, hrSource: 'strap' });
+  assert.equal(s.traceHrSources, undefined, 'a throttled sample cannot create labels');
+  recordTrace(s, 5000, { heartRate: 110, hrSource: 'strap', deviceName: 'PRIVATE', address: 'PRIVATE' });
+  assert.deepEqual(s.traceHrSources, [null, 'strap']);
+  recordTrace(s, 10000, { heartRate: 120, hrSource: 'watch' });
+  recordTrace(s, 15000, { altitude: 100, hrSource: 'strap' });
+  recordTrace(s, 20000, { heartRate: 130, hrSource: { name: 'PRIVATE', source: 'strap' } });
+  recordTrace(s, 25000, { heartRate: 140, hrSource: 'PRIVATE' });
+  assert.deepEqual(s.traceHrSources, [null, 'strap', 'watch', null, null, null]);
+  assert.ok(s.trace.every(row => row.length === 5));
+  assert.equal(s.tracePhases.length, s.traceHrSources.length);
+  assert.ok(!serializeSession(s).includes('PRIVATE'));
+  assert.deepEqual(restoreSession(serializeSession(s)).traceHrSources, s.traceHrSources);
+  for (const heartRate of [undefined, null, NaN, Infinity, -1, 0, 0.5, 255, '120']) {
+    const missing = createSession('Indoor', 0);
+    recordTrace(missing, 0, { heartRate, hrSource: 'strap', altitude: 0 });
+    assert.equal(missing.traceHrSources, undefined);
+  }
+  for (const hrSource of ['Strap', '', null, 1, ['watch']]) {
+    const unknown = createSession('Indoor', 0);
+    recordTrace(unknown, 0, { heartRate: 100, hrSource });
+    assert.equal(unknown.traceHrSources, undefined);
+  }
+});
+
+test('trace source labels remain unchanged while paused and finished and follow current phases', () => {
+  const s = createSession('Outdoor', 0);
+  recordTrace(s, 0, { heartRate: 100, hrSource: 'watch' });
+  startAttempt(s, 5000);
+  recordTrace(s, 5000, { heartRate: 120, hrSource: 'strap' });
+  pauseSession(s, 10000);
+  const before = serializeSession(s);
+  assert.equal(recordTrace(s, 15000, { heartRate: 150, hrSource: 'watch' }), false);
+  assert.equal(serializeSession(s), before);
+  resumeSession(s, 20000);
+  recordTrace(s, 20000, { heartRate: 130, hrSource: 'watch' });
+  assert.deepEqual(s.tracePhases, ['rest', 'climb', 'climb']);
+  assert.deepEqual(s.traceHrSources, ['watch', 'strap', 'watch']);
+  finishAttempt(s, 25000);
+  finishSession(s, 25000);
+  const finished = serializeSession(s);
+  assert.equal(recordTrace(s, 30000, { heartRate: 150, hrSource: 'strap' }), false);
+  assert.equal(serializeSession(s), finished);
+});
+
+test('legacy trace labels pad and thin in lockstep over repeated bounded compaction', () => {
+  const s = createSession('Outdoor', 0);
+  s.trace = Array.from({ length: 240 }, (_, i) => [i * 5, 100, null, null, null]);
+  recordTrace(s, 1200000, { heartRate: 110, hrSource: 'strap' });
+  assert.equal(s.trace.length, 121);
+  assert.equal(s.traceHrSources.length, 121);
+  assert.ok(s.traceHrSources.slice(0, 120).every(source => source === null));
+  assert.equal(s.traceHrSources[120], 'strap');
+  const labels = new Map([[1200, 'strap']]);
+  for (let at = 1205000; at <= 10000000; at += 5000) {
+    const hrSource = at % 10000 ? 'watch' : 'strap';
+    if (recordTrace(s, at, { heartRate: 120, hrSource })) labels.set(at / 1000, hrSource);
+    assert.ok(s.trace.length <= 240);
+    assert.equal(s.trace.length, s.tracePhases.length);
+    assert.equal(s.trace.length, s.traceHrSources.length);
+  }
+  assert.ok(s.traceInterval > 10);
+  s.trace.forEach((row, index) => assert.equal(s.traceHrSources[index], labels.get(row[0]) || null));
+});
+
+test('legacy restore stays unchanged while malformed source structures and misalignment normalize on append', () => {
+  const s = createSession('Outdoor', 0);
+  s.trace = [[0, 100, null, null, null], [5, null, 0, null, null], [10, 255, 1, null, null], [15, 120, null, null, null]];
+  for (const sources of [undefined, null, {}, 'PRIVATE']) {
+    const restored = restoreSession(JSON.stringify({ ...s, traceHrSources: sources }));
+    assert.deepEqual(restored.traceHrSources, sources);
+    recordTrace(restored, 20000, { heartRate: 110 });
+    assert.equal(restored.traceHrSources, undefined);
+  }
+  for (const sources of [['strap'], ['watch', 'strap', 'watch', { name: 'PRIVATE' }, 'PRIVATE']]) {
+    const restored = restoreSession(JSON.stringify({ ...s, traceHrSources: sources }));
+    assert.deepEqual(restored.traceHrSources, sources);
+    recordTrace(restored, 20000, { heartRate: 110, hrSource: 'watch' });
+    assert.deepEqual(restored.traceHrSources, [sources[0], null, null, null, 'watch']);
+    assert.ok(!serializeSession(restored).includes('PRIVATE'));
+  }
+  s.traceHrSources = ['strap', 'watch'];
+  recordTrace(s, 20000, { heartRate: 110, hrSource: 'watch' });
+  assert.deepEqual(s.traceHrSources, ['strap', null, null, null, 'watch']);
+});
+
+
+test('normal source append does not re-read prior row HR and preserves measured range endpoints', () => {
+  const s = createSession('Outdoor', 0);
+  recordTrace(s, 0, { heartRate: 1, hrSource: 'watch' });
+  const row = s.trace[0];
+  Object.defineProperty(row, 1, { get() { throw new Error('Prior HR was scanned on append'); }, configurable: true });
+  assert.equal(recordTrace(s, 5000, { heartRate: 254, hrSource: 'strap' }), true);
+  assert.deepEqual(s.traceHrSources, ['watch', 'strap']);
+});

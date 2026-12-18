@@ -581,3 +581,27 @@ test('late paused copies cannot resurrect a deleted finished activity with or wi
     assert.equal(inProgressView(store, () => {}), null);
   }
 }));
+
+
+test('paused receiver accepts only optional aligned null, watch and strap labels alongside measured HR', () => {
+  const s = paused();
+  const store = storage();
+  s.traceHrSources = [null, 'strap', 'watch', null];
+  assert.deepEqual(savePaused(store, s), { saved: true });
+  assert.deepEqual(JSON.parse(store.getItem(key)).session.traceHrSources, s.traceHrSources);
+  const legacy = paused();
+  const old = storage();
+  savePaused(old, legacy);
+  assert.equal(JSON.parse(old.getItem(key)).session.traceHrSources, undefined);
+  for (const sources of [null, {}, 'strap', [], ['watch', 'strap', 'watch', null],
+    [null, 'Strap', 'watch', null], [null, { address: 'PRIVATE' }, 'watch', null],
+    [null, 'strap', 'watch', undefined], [null, 'strap', 'watch', null, 'strap'], Array(4)]) {
+    const target = storage();
+    assert.throws(() => savePaused(target, { ...s, traceHrSources: sources }), /trace HR sources/);
+    assert.equal(target.getItem(key), undefined);
+    assert.equal(target.writes.length, 0);
+  }
+  const trace = s.trace.map(row => row.slice());
+  trace[1][1] = null;
+  assert.throws(() => savePaused(storage(), { ...s, trace }), /trace HR sources/);
+});

@@ -35,6 +35,9 @@ export function pausedCopy(s) {
     if (s.gps.start) result.gps.start = fields(s.gps.start, ['lat', 'lon', 'at', 'altitude']);
   }
   if (s.trace) result.trace = numbers(s.trace, 5);
+  if (Array.isArray(s.traceHrSources) && result.trace) result.traceHrSources = result.trace.map((row, index) =>
+    Number.isFinite(row[1]) && row[1] >= 1 && row[1] <= 254 &&
+    (s.traceHrSources[index] === 'strap' || s.traceHrSources[index] === 'watch') ? s.traceHrSources[index] : null);
   if (s.tracePhases) result.tracePhases = s.tracePhases.map(phase => phases.includes(phase) ? phase : null);
   if (s.pauses) result.pauses = numbers(s.pauses, 2);
   if (s.hrZones) result.hrZones = { range: (s.hrZones.range || []).map(value => Number.isFinite(value) ? value : null),

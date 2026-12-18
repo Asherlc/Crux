@@ -61,7 +61,7 @@ function onHeart() {
   if (!active) return;
   try {
     const value = heart.getCurrent();
-    if (Number.isFinite(value) && value >= 1 && value <= 254) {
+    if (Number.isInteger(value) && value >= 1 && value <= 254) {
       heartRate = value;
       heartAt = Date.now();
     }
@@ -151,7 +151,7 @@ AppService({
       if (pressureEnabled) { try { vibrator = new Vibrator(); } catch (_) {} }
       heart = undefined;
       barometer = undefined;
-      try { heart = new HeartRate(); heart.onCurrentChange(onHeart); } catch (_) {}
+      if (data.strapOnly !== true) { try { heart = new HeartRate(); heart.onCurrentChange(onHeart); } catch (_) {} }
       try { barometer = new Barometer(); barometer.onChange(onAltitude); } catch (_) {}
       try { time = new Time(); time.onPerMinute(onMinute); } catch (_) {}
     } catch (_) { cleanup(); exit(); }

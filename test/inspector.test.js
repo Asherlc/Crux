@@ -296,3 +296,67 @@ test('invalid HR and altitude stay independent and malformed view state cannot t
   stale();
   assert.equal(h.refreshes, refreshes);
 });
+
+test('inspector shows only exact measured HR sources and counts labeled trace samples in every mode', () => {
+  for(const mode of ['Indoor','Outdoor','Boulder','Hangboard']) {
+    const s=fixture(mode);
+    s.traceHrSources=['strap','watch','strap','watch',{name:'Private device',address:'AA:BB:CC:DD'},'strap','watch'];
+    const before=JSON.stringify(s),h=harness(s);
+    assert.ok(!texts(h.tree).some(value=>value.startsWith('Labeled HR samples')));
+    h.click('Inspect timeline');
+    assert.ok(texts(h.tree).includes('Labeled HR samples · Watch 2 · Strap 2'));
+    assert.ok(texts(h.tree).includes('Source counts cover measured trace points with recorded labels.'));
+    assert.ok(texts(h.tree).includes('HR source · Strap'));
+    h.seek('5'); assert.ok(texts(h.tree).includes('HR source · Watch'));
+    for(const time of ['7.5','10','15','20']) {
+      h.seek(time); assert.ok(!texts(h.tree).some(value=>value.startsWith('HR source')));
+      assert.ok(texts(h.tree).includes('Labeled HR samples · Watch 2 · Strap 2'));
+    }
+    h.seek('25'); assert.ok(texts(h.tree).includes('HR source · Strap'));
+    assert.ok(!texts(h.tree).some(value=>value.includes('Private device')||value.includes('AA:BB:CC:DD')));
+    assert.equal(JSON.stringify(s),before);
+  }
+});
+
+test('legacy, sparse and invalid source arrays remain unassigned instead of inheriting adjacent HR labels', () => {
+  for(const sources of [undefined,null,'watch',{},[],['WATCH'],['Private device'],[{source:'strap'}]]) {
+    const s=fixture(); if(sources!==undefined)s.traceHrSources=sources;
+    const h=harness(s);h.click('Inspect timeline');
+    assert.ok(texts(h.tree).includes('No recorded HR source labels.'));
+    for(const time of ['0','5','7.5','25']) {h.seek(time);assert.ok(!texts(h.tree).some(value=>value.startsWith('HR source')));}
+  }
+  const s=fixture();s.traceHrSources=Array(7);s.traceHrSources[5]='watch';
+  const h=harness(s);h.click('Inspect timeline');assert.ok(texts(h.tree).includes('Labeled HR samples · Watch 1 · Strap 0'));
+  assert.ok(!texts(h.tree).some(value=>value.startsWith('HR source')));
+  h.seek('25');assert.ok(texts(h.tree).includes('HR source · Watch'));
+  h.seek('30');assert.ok(!texts(h.tree).some(value=>value.startsWith('HR source')));
+});
+
+test('source counts follow original indices after invalid rows and pauses and stay bounded with the trace', () => {
+  const s=fixture();
+  s.trace=[[0,100,0,null,null],[5,110,0,null,null],[5,120,0,null,null],[10,130,0,null,null]];
+  s.traceHrSources=['watch','strap','watch','strap'];
+  assert.deepEqual(inspectorModel(s).samples.map(sample=>[sample.index,sample.hrSource]),[[0,'watch'],[1,'strap'],[3,'strap']]);
+  s.pausedMs=2000;s.pauses=[[s.startedAt+4000,s.startedAt+6000]];
+  const h=harness(s);h.click('Inspect timeline');assert.ok(texts(h.tree).includes('Labeled HR samples · Watch 1 · Strap 1'));
+  h.seek('5');assert.ok(!texts(h.tree).some(value=>value.startsWith('HR source')));
+  const many=fixture();many.finishedAt=many.startedAt+2000000;
+  many.trace=Array.from({length:300},(_,index)=>[index*5,120,null,null,null]);
+  many.traceHrSources=Array.from({length:300},(_,index)=>index%2?'strap':'watch');
+  const bounded=harness(many);bounded.click('Inspect timeline');
+  assert.ok(texts(bounded.tree).includes('Labeled HR samples · Watch 120 · Strap 120'));
+  bounded.click('Last sample');assert.ok(texts(bounded.tree).includes('HR source · Strap'));
+});
+
+test('known source labels still require HR within the accepted live range', () => {
+  const s=fixture();
+  const values=[null,0,0.5,-1,255,Infinity,120.5];
+  s.trace=values.map((value,index)=>[index*5,value,null,null,null]);
+  s.traceHrSources=values.map(()=>'watch');
+  const model=inspectorModel(s);
+  assert.deepEqual(model.samples.map(sample=>sample.hrSource),[null,null,null,null,null,null,'watch']);
+  const h=harness(s);h.click('Inspect timeline');
+  assert.ok(texts(h.tree).includes('Labeled HR samples · Watch 1 · Strap 0'));
+  assert.ok(!texts(h.tree).some(value=>value.startsWith('HR source')));
+  h.click('Last sample');assert.ok(texts(h.tree).includes('HR source · Watch'));
+});

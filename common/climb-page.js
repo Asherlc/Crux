@@ -1,4 +1,8 @@
 import * as ui from '@zos/ui';
+import * as ble from '@zos/ble';
+import { createStrap } from './strap.js';
+import { createHeart } from './heart.js';
+import { strapViews } from './strap-view.js';
 import { HeartRate, Barometer, Vibrator, Geolocation, Accelerometer, Gyroscope, Battery, BodyTemperature, Calorie, Workout } from '@zos/sensor';
 import { motionSample, consumeMotion } from './motion.js';
 import { BasePage } from '@zeppos/zml/base-page';
@@ -74,6 +78,7 @@ return BasePage({
   ...recoveryViews,
   ...pauseViews,
   ...historyViews,
+  ...strapViews,
   build() {
     this.alive = true;
     this.isWorkout = Boolean(workout);
@@ -109,11 +114,13 @@ return BasePage({
     if (this.setup.mode !== 'Hangboard' && !this.gradeLadder(this.setup).includes(this.setup.grade)) this.defaultGrade();
     this.advanceWorkout();
     this.hr = null;
+    this.hrSource = null;
     this.sensorNotice = '';
     try { this.vibrator = new Vibrator(); } catch (_) {}
-    try {
-      this.heart = new HeartRate();
-    } catch (_) { this.sensorNotice = 'HR unavailable'; }
+    let wrist = null;
+    try { wrist = new HeartRate(); } catch (_) { if (!this.selectedStrap()) this.sensorNotice = 'HR unavailable'; }
+    this.strap = createStrap(ble);
+    this.heart = createHeart(wrist, this.strap, () => this.selectedStrap());
     try {
       this.barometer = new Barometer();
     } catch (_) { this.sensorNotice = 'Altitude: use manual'; }
@@ -134,6 +141,8 @@ return BasePage({
       const valid = Number.isFinite(sample.heartRate) && sample.heartRate > 0 && sample.heartRate <= 254;
       this.hrAt = valid ? now : null;
       this.hr = valid ? sample.heartRate : null;
+      this.hrSource = valid && ['watch', 'strap'].includes(this.heart && this.heart.source) ? this.heart.source : null;
+      if (valid && this.sensorNotice === 'HR unavailable') this.sensorNotice = '';
       if (!valid) delete clean.heartRate;
     }
     if ('altitude' in sample) {
@@ -148,6 +157,17 @@ return BasePage({
     }
   },
   foreground() { return this.alive !== false && !this.focusLost && (!workout || this.workoutForeground === true); },
+  stopHeart() { try { if (this.heart) this.heart.stop(); } catch (_) {} },
+  heartStatus() {
+    const status = this.heart && this.heart.status;
+    return !status || ['Watch', 'Strap', 'Stopped'].includes(status) ? 'Waiting' : status;
+  },
+  heartText(now, hr, at, source) {
+    const fresh = Number.isFinite(at) && now >= at && now - at <= 5000 && Number.isFinite(hr) && hr > 0;
+    if (!this.selectedStrap()) return `${fresh ? hr : '—'} bpm`;
+    if (!fresh) return this.heartStatus();
+    return source === 'strap' ? `Strap ${hr}` : source === 'watch' ? `Watch ${hr}` : `${hr} bpm`;
+  },
   resetActivityAlerts() {
     if (this.session) { resetAlertContinuity(this.session); this.dirty = true; }
     this.activityNotice = '';
@@ -223,6 +243,7 @@ return BasePage({
     this.screenPower();
     try {
       this.closePhone();
+      this.stopHeart();
       launchApp({ appId: SYSTEM_APP_MUSIC, native: true });
       this.musicLaunching = false;
       this.musicSession = null;
@@ -261,6 +282,8 @@ return BasePage({
     this.stopGps();
     this.endNote();
     this.stopTrackingSensors();
+    this.closeStraps();
+    this.stopHeart();
     try { if (this.vibrator) this.vibrator.stop(); } catch (_) {}
     this.sensorsActive = false;
     this.hrAt = null;
@@ -281,6 +304,7 @@ return BasePage({
     this.motionWindow = {};
     this.detector = {};
     this.lastInteraction = Date.now();
+    if (this.view === 'straps') this.view = 'home';
     if (this.timer == null) this.timer = setInterval(() => this.tick(), 1000);
     this.screenPower();
     this.render();
@@ -356,6 +380,8 @@ return BasePage({
     this.closeRecovery();
     this.endCourse(); this.cancelAreaLoad();
     this.closePhone();
+    this.stopTrackingSensors();
+    this.stopHeart();
     const request = { session };
     this.backgroundRequest = request;
     session.backgroundAt = Date.now();
@@ -383,7 +409,7 @@ return BasePage({
           this.backgroundMessage = message || 'Background unavailable';
           this.render();
         }
-      });
+      }, this.selectedStrap()?.only === true);
     } catch (_) {
       this.backgroundLeaving = false;
       this.cancelBackground();
@@ -393,7 +419,7 @@ return BasePage({
   },
   backgroundView() {
     this.text('BACKGROUND', 56, 26, C.cyan);
-    this.text('HR + altitude only', 110, 25);
+    this.text(this.selectedStrap()?.only === true ? 'Altitude only · no strap HR' : 'Watch HR + altitude only', 110, 22);
     this.text('No motion or GPS', 153, 22, C.muted);
     this.text('Screen-off is best effort', 194, 21, C.muted);
     this.text('Reopen Crux to resume', 231, 21, C.muted);
@@ -606,9 +632,9 @@ return BasePage({
   screenPower() {
     this.syncMotion();
     this.syncGps();
-    const active = this.foreground() && this.session && !['paused', 'finished'].includes(this.session.phase);
+    const active = this.foreground() && this.session && !this.backgroundRequest && !this.backgroundLeaving && !['paused', 'finished'].includes(this.session.phase);
     if (workout && !active) workout.reset();
-    if (!active) { this.hrAt = null; this.altAt = null; }
+    if (!active) { this.hrAt = null; this.hrSource = null; this.altAt = null; }
     if (Boolean(active) !== Boolean(this.sensorsActive)) {
       if (!active) this.resetActivityAlerts();
       if (active) this.startTrackingSensors();
@@ -655,7 +681,7 @@ return BasePage({
     this.sensorsActive = false;
     try { if (token && this.heart) this.heart.offCurrentChange(this.hrListener); } catch (_) { hrStopped = false; }
     try { if (token && this.barometer) this.barometer.offChange(this.altListener); } catch (_) {}
-    this.hrAt = null; this.altAt = null; this.hr = null; this.lastAltitude = null;
+    this.hrAt = null; this.hrSource = null; this.altAt = null; this.hr = null; this.lastAltitude = null;
     this.altReadAt = null; this.altSampleAt = null;
     return hrStopped;
   },
@@ -745,6 +771,8 @@ return BasePage({
   },
   tick() {
     if (!this.foreground()) return;
+    if (this.strap) this.strap.tick(Date.now());
+    if (this.heart && this.heart.tick) this.heart.tick(Date.now());
     this.tickRecovery(Date.now());
     this.updateRecoveryView(Date.now());
     if (this.view === 'ready') { this.pollReady(); return; }
@@ -779,6 +807,7 @@ return BasePage({
       const now = Date.now();
       const fresh = at => Number.isFinite(at) && now >= at && now - at <= 5000;
       if (recordTrace(this.session, now, { heartRate: fresh(this.hrAt) ? this.hr : null,
+        hrSource: fresh(this.hrAt) ? this.hrSource : null,
         altitude: fresh(this.altAt) ? this.lastAltitude : null, point: this.liveFix() })) this.dirty = true;
     }
     this.checkSessionControls(Date.now());
@@ -837,6 +866,8 @@ return BasePage({
       } });
   },
   show(view) {
+    if (view === 'straps' && this.session) return;
+    if (this.view === 'straps' && view !== 'straps') this.closeStraps();
     if (this.view === 'breaks' && view !== 'breaks') this.pauseConsent = null;
     const savedFlow = ['summary', 'recovery', 'historyStats', 'historyDelete', 'routes', 'edit', 'style', 'fields', 'discard', 'note', 'noteDelete', 'noteSend'];
     if (!this.session && savedFlow.includes(this.view) && !savedFlow.includes(view)) {
@@ -862,6 +893,7 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'straps') { this.backStraps(); return; }
     if (this.view === 'historyStats') { this.show('summary'); return; }
     if (this.view === 'historyDelete') { this.show(this.historyDeletePartial ? 'history' : 'historyStats'); return; }
     if (this.view === 'breakExit') { if (!this.breakExiting) this.show('breaks'); return; }
@@ -939,6 +971,7 @@ return BasePage({
       return;
     }
     if (this.view === 'home') this.home();
+    else if (this.view === 'straps') this.strapsView();
     else if (this.view === 'savedCourses') this.savedCoursesView();
     else if (this.view === 'recovery') this.recoveryView();
     else if (this.view === 'breaks') this.pauseView();
@@ -1008,6 +1041,7 @@ return BasePage({
       }, index === 0, index === 3 ? 245 : 78, index === 3 ? 155 : 324);
     });
     this.button('Hangboard', 316, () => this.openHangSetup(), false, 80, 150);
+    this.button('HR straps', 380, () => this.openStraps(), false, 140, 200);
   },
   defaultGrade(usePreference = false) {
     const preferred = usePreference && !this.setup.plan && this.preferredGrade(this.setup.discipline);
@@ -1310,7 +1344,7 @@ return BasePage({
     if (s.mode === 'Hangboard') { this.hangView(); return; }
     this.text(s.phase.toUpperCase(), 46, 24, C.cyan);
     this.text('', 88, 60, C.white, 'clock');
-    this.text('', 165, 24, C.white, 'stats');
+    this.text('', 165, this.selectedStrap() ? 18 : 24, C.white, 'stats');
     this.text('', 201, 18, C.muted, 'detail');
     this.dynamic.falls = this.add(ui.widget.TEXT, { x: 76, y: 232, w: 328, h: 20,
       text: '', text_size: 17, color: C.coral, align_h: ui.align.CENTER_H, align_v: ui.align.CENTER_V });
@@ -1359,8 +1393,9 @@ return BasePage({
     const count = s.mode === 'Outdoor' ? countLabel(totals.pitches, 'pitch', 'pitches') : countLabel(s.attempts.length, 'climb');
     const progress = planProgress(s, now);
     const freshHR = s.phase !== 'paused' && Number.isFinite(this.hrAt) && Date.now() >= this.hrAt && Date.now() - this.hrAt <= 5000 && Number.isFinite(this.hr) && this.hr > 0;
+    const heart = s.phase === 'paused' ? '— bpm' : this.heartText(Date.now(), this.hr, freshHR ? this.hrAt : null, this.hrSource);
     const activity = this.detector && this.detector.activity;
-    const values = { clock: clock(elapsed), stats: `${freshHR ? this.hr : '—'} bpm   ·   ${height} m   ·   ${count}`,
+    const values = { clock: clock(elapsed), stats: this.selectedStrap() ? `${heart} · ${height}m · ${count}` : `${heart}   ·   ${height} m   ·   ${count}`,
       detail: `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${grade}  ${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${autoEnabled(s) ? ' · ' + (['rest', 'climbing', 'lowering', 'fall'].includes(activity) ? activity : 'Auto') : ''}`, falls,
       session: this.reminderText() || (s.phase === 'paused' ? this.recoveryLabel(s) : '') || (workout ? 'Finish Crux + native log separately' : '') || (Date.now() < (this.backgroundNoticeUntil || 0) ? this.backgroundNotice : '') || this.sensorNotice || `Session ${clock(totals.totalDuration)}`,
       plan: progress ? progress.complete ? `${progress.done}/${progress.goal} · Complete${progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
@@ -1422,6 +1457,7 @@ return BasePage({
     }
     this.closeRecovery(); this.closePhone();
     this.stopTrackingSensors(); this.stopMotion(); this.stopGps(); this.endNote();
+    this.stopHeart();
     this.render();
     const failed = () => {
       if (!this.alive || !this.foreground() || this.session !== s || this.view !== 'breakExit') return;
@@ -2086,6 +2122,8 @@ return BasePage({
     this.stopGps();
     clearInterval(this.timer);
     this.stopTrackingSensors();
+    this.closeStraps();
+    this.stopHeart();
     try { if (this.vibrator) this.vibrator.stop(); } catch (_) {}
     try { if (this.session) saveCurrent(this.session); } catch (_) {}
     if (workout) return;

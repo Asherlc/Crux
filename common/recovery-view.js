@@ -71,7 +71,11 @@ export const recoveryViews = {
       const s = this.recoveryViewTarget();
       const r = s && this.recoveryFor(s, now);
       if (Boolean(r && r.running) !== this.recoveryStopShown) { this.render(); return; }
-      const labels = { recoveryState: !r || (!r.running && !r.samples.length) ? 'No measurements' : r.running ? `${countdown(r.elapsedMs)} left` : r.complete ? 'Complete' : 'Stopped',
+      const latest = r && r.samples[r.samples.length - 1];
+      const measured = latest && latest[0] > 0 && freshLatest(r, now, r.startedAt) !== null;
+      const status = r && r.running && this.selectedStrap() && this.heart ?
+        measured && ['Watch', 'Strap'].includes(this.heart.status) ? this.heart.status : this.heartStatus() : '';
+      const labels = { recoveryState: !r || (!r.running && !r.samples.length) ? 'No measurements' : r.running ? `${countdown(r.elapsedMs)} left${status ? ' · ' + status : ''}` : r.complete ? 'Complete' : 'Stopped',
         recoveryNow: `Now ${value(r ? freshLatest(r, now, r.startedAt) : null)} bpm`,
         recoveryStart: `Start ${value(r && r.baseline)} bpm`,
         recovery60: `1 min drop ${drop(r && r.drop60)} bpm`, recovery120: `2 min drop ${drop(r && r.drop120)} bpm` };

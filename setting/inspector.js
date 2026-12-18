@@ -30,7 +30,9 @@ function inspectorModel(session) {
     const geo = { lat: raw[3], lon: raw[4] };
     const fix = validFix(geo) ? geo : null;
     const phase = (session.tracePhases || [])[index];
-    const sample = { index, ms, hr: finite(raw[1]) && raw[1] > 0 && raw[1] <= 254 ? raw[1] : null,
+    const hr = finite(raw[1]) && raw[1] >= 1 && raw[1] <= 254 ? raw[1] : null;
+    const source = Array.isArray(session.traceHrSources) ? session.traceHrSources[index] : null;
+    const sample = { index, ms, hr, hrSource: hr !== null && ['watch', 'strap'].includes(source) ? source : null,
       altitude: finite(raw[2]) ? raw[2] : null, speed: null, phase: phases[phase] || null };
     if (fix && previous && previous.fix && pausesKnown) {
       const seconds = (ms - previous.ms) / 1000;
@@ -98,11 +100,15 @@ export function inspectorView(storage, entry, refresh = () => {}) {
   const children = [text('Timeline inspector', C.lime, { fontSize: '17px', fontWeight: 'bold' }),
     button(state.open ? 'Close inspector' : 'Inspect timeline', () => change({ open: !state.open }))];
   if (state.open) {
+    const sources = { watch: 0, strap: 0 };
+    model.samples.forEach(sample => { if (sample.hrSource) sources[sample.hrSource]++; });
     const ms = /^\d+(?:\.\d{1,3})?$/.test(state.seconds) ? Math.round(Number(state.seconds) * 1000) : NaN;
     const valid = finite(ms) && ms >= 0 && ms <= model.wallMs;
     const details = valid ? positionDetails(session, model, ms) : null;
     const sample = details && details.sample;
     children.push(text('Full session wall time · pauses included', C.muted),
+      text(sources.watch || sources.strap ? `Labeled HR samples · Watch ${sources.watch} · Strap ${sources.strap}` : 'No recorded HR source labels.', C.muted),
+      text('Source counts cover measured trace points with recorded labels.', C.muted, { fontSize: '12px' }),
       row([button(state.hr ? 'Hide HR' : 'Show HR', () => change({ hr: !state.hr })),
         button(state.altitude ? 'Hide altitude' : 'Show altitude', () => change({ altitude: !state.altitude })),
         button(state.speed ? 'Hide GPS speed' : 'Show GPS speed', () => change({ speed: !state.speed }))]),
@@ -116,6 +122,7 @@ export function inspectorView(storage, entry, refresh = () => {}) {
     else {
       children.push(text(`Selected · ${elapsed(ms)}`, C.cyan), text(sample ? `Sample ${model.samples.indexOf(sample) + 1} of ${model.samples.length} · trace row ${sample.index + 1}` : 'No sample at this time', C.muted),
         text(`HR · ${reading(sample ? sample.hr : null, 'bpm')}`, C.lime),
+        ...(sample && sample.hrSource ? [text(`HR source · ${sample.hrSource === 'strap' ? 'Strap' : 'Watch'}`, C.muted)] : []),
         text(`Altitude · ${reading(sample ? sample.altitude : null, 'm')}`, C.cyan),
         text(`GPS speed · ${reading(sample ? sample.speed : null, 'km/h')}`, C.coral),
         text(`Phase · ${details.phase || (details.attempt ? 'Climb' : '—')}`, C.muted));
