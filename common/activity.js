@@ -45,7 +45,8 @@ export const activityFields = [
   { id: 'vertSpeed', label: 'Vertical speed', group: 'Terrain' },
   { id: 'nativeDistance', label: 'Native distance', group: 'Terrain' },
   { id: 'speed', label: 'Speed', group: 'Terrain' },
-  { id: 'avgSpeed', label: 'Avg speed', group: 'Terrain' }
+  { id: 'avgSpeed', label: 'Avg speed', group: 'Terrain' },
+  { id: 'zoneLoad', label: 'Zone load', group: 'Heart' }
 ];
 
 export const shortcutActions = ['Default', 'Data', 'Compass', 'Map', 'Music', 'Off'];
@@ -60,7 +61,7 @@ function shape(value, keys, label) {
 }
 
 export function validateActivity(value) {
-  shape(value, ['pages', 'autoScroll', 'alerts', 'shortcut'], 'Activity profile');
+  shape(value, ['pages', 'autoScroll', 'alerts', 'shortcut', 'maxHr'], 'Activity profile');
   const pages = value.pages === undefined ? [] : value.pages;
   if (!Array.isArray(pages) || pages.length > 6) throw new Error('Activity pages must contain 0–6 pages');
   const canonicalPages = [];
@@ -88,6 +89,10 @@ export function validateActivity(value) {
   });
   if (alerts.lowHr && alerts.highHr && alerts.lowHr >= alerts.highHr) throw new Error('Low HR alert must be below high HR alert');
   const profile = { pages: canonicalPages, autoScroll, alerts };
+  if (value.maxHr !== undefined) {
+    if (!Number.isInteger(value.maxHr) || value.maxHr < 100 || value.maxHr > 240) throw new Error('Maximum HR must be an integer from 100 to 240 bpm');
+    profile.maxHr = value.maxHr;
+  }
   if (value.shortcut !== undefined) {
     if (!shortcutActions.includes(value.shortcut)) throw new Error('Shortcut must be Default, Data, Compass, Map, Music or Off');
     profile.shortcut = value.shortcut;

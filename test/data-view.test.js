@@ -142,6 +142,117 @@ test('HR zone settings require valid ordered ranges and time only counts consecu
   assert.equal(p.session.hrZones.ms.reduce((sum, value) => sum + value, 0), 3000);
 });
 
+test('manual max HR thresholds lock before device thresholds and Hangboard keeps device zones', () => {
+  const p = page(); let reads = 0;
+  p.activityProfile = { pages: [], maxHr: 183 };
+  p.initDataSensors({ Workout: class { getUserHrZoneSettings() { reads += 1; return { range: [100, 120, 140, 160, 180, 200] }; } } });
+  p.sampleData(1000);
+  assert.deepEqual(p.session.hrZones.range, [92, 110, 128, 146, 165, 183]);
+  assert.equal(p.session.hrZoneSource, 'manual');
+  p.activityProfile.maxHr = 200; p.sampleData(2000);
+  assert.deepEqual(p.session.hrZones.range, [92, 110, 128, 146, 165, 183]);
+  assert.equal(reads, 0);
+  const odd = page(); odd.activityProfile = { pages: [], maxHr: 165 }; odd.initDataSensors({}); odd.sampleData(1000);
+  assert.deepEqual(odd.session.hrZones.range, [83, 99, 116, 132, 149, 165]);
+
+  const hang = page({ ...createSession('Hangboard', 0), mode: 'Hangboard' });
+  hang.activityProfile = { pages: [], maxHr: 200 };
+  hang.initDataSensors({ Workout: class { getUserHrZoneSettings() { return { range: [100, 120, 140, 160, 180, 200] }; } } });
+  hang.sampleData(1000);
+  assert.deepEqual(hang.session.hrZones.range, [100, 120, 140, 160, 180, 200]);
+  assert.equal(hang.session.hrZoneSource, 'device');
+});
+
+test('HR interval coverage includes below-zone time and uses distinct sample timestamps only', () => {
+  const p = page();
+  p.initDataSensors({ Workout: class { getUserHrZoneSettings() { return { range: [100, 120, 140, 160, 180, 200] }; } } });
+  p.hr = 90; p.hrAt = 1000; p.sampleData(1000);
+  p.hr = 99; p.hrAt = 2000; p.sampleData(2000);
+  assert.equal(p.session.hrCoverageMs, 1000);
+  assert.deepEqual(p.session.hrZones.ms, [0, 0, 0, 0, 0]);
+  assert.equal(p.dataPages(2000) && p.dataValues.zoneLoad, '0 AU');
+  p.hr = 101; p.hrAt = 3000; p.sampleData(3000);
+  assert.equal(p.session.hrCoverageMs, 2000);
+  assert.deepEqual(p.session.hrZones.ms, [1000, 0, 0, 0, 0]);
+  p.hr = 110; p.sampleData(4000); // a held sensor timestamp contributes no second interval
+  assert.equal(p.session.hrCoverageMs, 2000);
+  p.hr = 110; p.hrAt = 9000; p.sampleData(9000); // stale gap starts a new pair
+  assert.equal(p.session.hrCoverageMs, 2000);
+  p.hrAt = 10000; p.sampleData(16001); // stale current sample is discarded
+  assert.equal(p.session.hrCoverageMs, 2000);
+});
+
+test('HR sample pair can span five seconds when the current reading is fresh', () => {
+  const p = page();
+  p.initDataSensors({ Workout: class { getUserHrZoneSettings() { return { range: [100, 120, 140, 160, 180, 200] }; } } });
+  p.hr = 120; p.hrAt = 1000; p.sampleData(1000);
+  p.hrAt = 6000; p.sampleData(6100);
+  assert.equal(p.session.hrCoverageMs, 5000);
+});
+
+test('legacy zone totals without coverage retain their old meaning', () => {
+  const p = page(); p.initDataSensors({});
+  p.session.hrZones = { range: [100, 120, 140, 160, 180, 200], ms: [60000, 0, 0, 0, 0] };
+  p.hr = 90; p.hrAt = 1000; p.sampleData(1000);
+  p.hrAt = 2000; p.sampleData(2000);
+  assert.equal(Object.prototype.hasOwnProperty.call(p.session, 'hrCoverageMs'), false);
+  assert.deepEqual(p.session.hrZones.ms, [60000, 0, 0, 0, 0]);
+  assert.equal(p.dataPages(2000) && p.dataValues.zoneLoad, '1 AU');
+});
+
+test('malformed cached zone records render as unavailable without throwing', () => {
+  const p = page(); p.initDataSensors({});
+  for (const hrZones of [{}, { range: [100, 120, 140, 160, 180, 200] }, { ms: [0, 0, 0, 0, 0] },
+    { range: [100, 120, 140, 160, 180, 200], ms: [0, -1, 0, 0, 0] }]) {
+    p.session.hrZones = hrZones;
+    assert.doesNotThrow(() => p.dataPages(1000));
+    assert.equal(p.dataValues.zone, '—');
+    assert.equal(p.dataValues.zoneLoad, '—');
+    assert.equal(p.dataPages(1000).length, 5);
+  }
+});
+
+test('focus loss, invalid samples and closeData break HR coverage intervals', () => {
+  const p = page();
+  p.initDataSensors({ Workout: class { getUserHrZoneSettings() { return { range: [100, 120, 140, 160, 180, 200] }; } } });
+  p.hr = 120; p.hrAt = 1000; p.sampleData(1000);
+  p.hrAt = 2000; p.sampleData(2000);
+  assert.equal(p.session.hrCoverageMs, 1000);
+  p.focusLost = true; p.hrAt = 3000; p.sampleData(3000);
+  p.focusLost = false; p.hrAt = 4000; p.sampleData(4000);
+  assert.equal(p.session.hrCoverageMs, 1000);
+  p.hr = 0; p.hrAt = 5000; p.sampleData(5000);
+  p.hr = 120; p.hrAt = 6000; p.sampleData(6000);
+  assert.equal(p.session.hrCoverageMs, 1000);
+  p.closeData(); p.hrAt = 7000; p.sampleData(7000);
+  assert.equal(p.session.hrCoverageMs, 1000);
+  p.hrAt = 8000; p.sampleData(8000);
+  assert.equal(p.session.hrCoverageMs, 2000);
+  p.session.pausedMs = 500; p.hrAt = 9000; p.sampleData(9000);
+  assert.equal(p.session.hrCoverageMs, 2000);
+  p.hrAt = 10000; p.sampleData(10000);
+  assert.equal(p.session.hrCoverageMs, 3000);
+});
+
+test('zone load is available in data values, custom selection pool and built-in zone page', () => {
+  const p = page(); p.initDataSensors({});
+  p.session.hrZones = { range: [100, 120, 140, 160, 180, 200], ms: [60000, 0, 0, 0, 0] };
+  p.session.hrCoverageMs = 60000;
+  p.dataState.page = 5;
+  const rows = p.dataPageFields(1000);
+  assert.equal(rows.length, 6);
+  assert.equal(rows[5], 'Zone load: 1 AU');
+  assert.equal(p.dataValues.zoneLoad, '1 AU');
+  assert.equal(p.customFieldPool(1000).length, 28);
+  assert.equal(p.customFieldPool(1000)[27], 'Zone load: 1 AU');
+  p.dataState.page = p.phonePageCount() + p.nativePageCount() + p.standardPageCount();
+  p.customDataFields = [27, 0, 1, 2]; p.fields = []; p.widgets = []; p.dynamic = {}; p.buttons = [];
+  p.dataView();
+  assert.match(p.buttons[0].text, /Zone load: 1 AU/);
+  p.buttons[0].fn();
+  assert.equal(p.customDataFields[0], 0);
+});
+
 test('paused data duration freezes and unsupported or invalid zones stay absent', () => {
   const s = createSession('Boulder', 0); startAttempt(s, 1000); pauseSession(s, 3000);
   const p = page(s); p.initDataSensors({ Workout: class { getUserHrZoneSettings() { return { range: [100, 90, 120, 130, 140, 150] }; } } });
@@ -286,13 +397,13 @@ test('named course Data page follows ordinary/HR pages, precedes custom fields a
   p.mapNextWaypoint = { name: 'Water', metres: 123.4, ascent: 45.6 };
   p.activityProfile = { pages: [['hr']], autoScroll: 0 };
   p.workoutForeground = true;
-  p.session.hrZones = { ms: [0, 0, 0, 0, 0] };
+  p.session.hrZones = { range: [100, 120, 140, 160, 180, 200], ms: [0, 0, 0, 0, 0] };
   assert.equal(p.standardPageCount(), 7);
   p.dataState.page = p.phonePageCount() + p.nativePageCount() + 6;
   assert.equal(p.dataHeading(1000), 'WAYPOINT');
   assert.deepEqual(p.displayedDataFields(1000), ['Crag approach', 'Water', 'Remaining: 123.4 m', 'Gain: 45.6 m']);
   const pool = p.customFieldPool(1000);
-  assert.equal(pool.length, 27); assert.equal(pool.some(row => row.includes('Water')), false);
+  assert.equal(pool.length, 28); assert.equal(pool.some(row => row.includes('Water')), false);
   p.dataState.page += 1;
   assert.equal(p.displayedDataFields(1000).length, 4);
   assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');

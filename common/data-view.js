@@ -1,7 +1,9 @@
 import { getTotals } from './session.js';
 import { activityFields } from './activity.js';
+import { zoneLoad, validZoneRange, validZoneStats } from './load.js';
 const PAGE_COUNT = 5;
 const CUSTOM_COUNT = 4;
+const CUSTOM_POOL_COUNT = 28;
 const ACTIVITY_BY_ID = activityFields.reduce((result, item) => { result[item.id] = item; return result; }, {});
 
 function number(value, suffix = '') {
@@ -43,7 +45,7 @@ export const dataViews = {
     const key = `crux-data-${this.session && this.session.mode || 'Indoor'}`;
     let values = null;
     try { values = JSON.parse(this.dataStorage && this.dataStorage.getItem(key) || 'null'); } catch (_) {}
-    this.customDataFields = Array.isArray(values) && values.length === CUSTOM_COUNT && values.every(value => Number.isInteger(value) && value >= 0 && value < 27)
+    this.customDataFields = Array.isArray(values) && values.length === CUSTOM_COUNT && values.every(value => Number.isInteger(value) && value >= 0 && value < CUSTOM_POOL_COUNT)
       ? values : [0, 1, 2, 3];
   },
   saveDataFields() {
@@ -74,6 +76,7 @@ export const dataViews = {
     const freshHr = Number.isFinite(this.hrAt) && now >= this.hrAt && now - this.hrAt <= 5000
       && Number.isFinite(this.hr) && this.hr >= 1 && this.hr <= 254 ? this.hr : null;
     const freshAltitude = Number.isFinite(this.altAt) && now >= this.altAt && now - this.altAt <= 5000 ? this.lastAltitude : null;
+    const calculatedZoneLoad = zoneLoad(s);
     const values = {
       time: dateTime(now), day: dateDay(now), active: clock(totals.totalDuration), climb: clock(totals.climb), rest: clock(totals.rest),
       routes: String(totals.routes), currentRoute: current ? `#${current.routeIndex} ${clock(currentMs)}` : '—',
@@ -94,8 +97,9 @@ export const dataViews = {
       totalLoss: s.phaseStats && Object.keys(s.phaseStats).some(key => s.phaseStats[key].altCount > 0)
         ? number(Object.keys(s.phaseStats).reduce((sum, key) => sum + (s.phaseStats[key].lossM || 0), 0), ' m') : '—',
       avgHR: number(avg(s.hrSum, s.hrCount)), maxHR: number(s.hrMax),
-      zone: s.hrZones && Number.isFinite(freshHr) && freshHr >= s.hrZones.range[0]
+      zone: validZoneStats(s) && Number.isFinite(freshHr) && freshHr >= s.hrZones.range[0]
         ? `Zone ${Math.min(5, s.hrZones.range.filter(boundary => freshHr >= boundary).length)}` : '—',
+      zoneLoad: calculatedZoneLoad === null ? '—' : `${number(calculatedZoneLoad)} AU`,
       approach: clock(totals.approach), descent: clock(totals.descent), vertSpeed: this.nativeValue('vertical_speed'),
       nativeDistance: this.nativeValue('distance'), speed: this.nativeValue('speed'), avgSpeed: this.nativeValue('avg_speed'),
     };
@@ -106,7 +110,8 @@ export const dataViews = {
       ['distance', 'phaseGain', 'phaseLoss', 'phase', 'gpsFixes'],
       ['battery', 'skin', 'skinRange', 'calories', 'load'],
     ].map(ids => ids.map(id => this.row(id, values[id])));
-    if (s.hrZones) pages.push(['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'].map((name, index) => `${name}: ${clock(s.hrZones.ms[index])}`));
+    if (validZoneStats(s)) pages.push(['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'].map((name, index) => `${name}: ${clock(s.hrZones.ms[index])}`)
+      .concat([this.row('zoneLoad', values.zoneLoad)]));
     if (this.hasCoursePage()) {
       const fresh = this.alive !== false && !this.focusLost && (!this.foreground || this.foreground()) &&
         !['paused', 'finished'].includes(s.phase) && this.gpsEnabled && !Number.isFinite(s.backgroundAt) &&
@@ -140,7 +145,7 @@ export const dataViews = {
     return Boolean(this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) && this.mapFollowing === 'approach' &&
       this.mapArea && this.mapArea.waypoints && this.mapArea.waypoints.length);
   },
-  standardPageCount() { return PAGE_COUNT + (this.session && this.session.hrZones ? 1 : 0) + (this.hasCoursePage() ? 1 : 0); },
+  standardPageCount() { return PAGE_COUNT + (validZoneStats(this.session) ? 1 : 0) + (this.hasCoursePage() ? 1 : 0); },
   displayedDataFields(now = Date.now(), data) {
     const result = data || this.dataPages(now);
     const nativeCount = this.nativePageCount();
@@ -174,7 +179,7 @@ export const dataViews = {
     const hr = Number.isFinite(this.hrAt) && now >= this.hrAt && now - this.hrAt <= 5000
       && Number.isFinite(this.hr) && this.hr >= 1 && this.hr <= 254 ? number(this.hr, ' bpm') : '—';
     const grade = this.session && (this.session.current && this.session.current.grade || this.session.grade) || '—';
-    return standard.concat([this.row('hr', hr), this.row('grade', grade)]);
+    return standard.concat([this.row('hr', hr), this.row('grade', grade), this.row('zoneLoad', this.dataValues.zoneLoad || '—')]);
   },
   temperatureText() {
     const list = this.dataState && this.dataState.temperatures || [];
@@ -257,7 +262,7 @@ export const dataViews = {
     if (this.view !== 'data' || !this.dataState) return;
     const course = this.hasCoursePage();
     if (this.dataCourseShown !== undefined && this.dataCourseShown !== course) {
-      const oldCustom = this.nativePageCount() + this.phonePageCount() + PAGE_COUNT + (this.session.hrZones ? 1 : 0) + (this.dataCourseShown ? 1 : 0);
+      const oldCustom = this.nativePageCount() + this.phonePageCount() + PAGE_COUNT + (validZoneStats(this.session) ? 1 : 0) + (this.dataCourseShown ? 1 : 0);
       if (this.dataState.page === oldCustom) this.dataState.page += course ? 1 : -1;
       else if (this.dataCourseShown && this.dataState.page === oldCustom - 1) this.dataState.page = 0;
       this.dataCourseShown = course; this.render(); return;
@@ -295,11 +300,11 @@ export const dataViews = {
   },
   sampleData(now = Date.now()) {
     if (!this.session || !this.dataState) return;
-    const hadZones = !!this.session.hrZones;
+    const hadZones = validZoneStats(this.session);
     const wasCustom = this.dataState.page === this.nativePageCount() + this.phonePageCount() + this.standardPageCount();
     const wasCourse = this.hasCoursePage() && this.standardPageIndex() === this.standardPageCount() - 1;
     this.sampleHrZones(now);
-    const zonesAppeared = !hadZones && !!this.session.hrZones;
+    const zonesAppeared = !hadZones && validZoneStats(this.session);
     if (zonesAppeared && (wasCustom || wasCourse)) this.dataState.page += 1;
     if (zonesAppeared && this.view === 'data') this.render();
     if (now - this.dataState.lastPoll < 60000) return;
@@ -346,27 +351,49 @@ export const dataViews = {
     const s = this.session;
     const state = this.dataState;
     if (!s || !state) return;
-    if (!s.hrZones && (state.lastZonePoll === null || now - state.lastZonePoll >= 60000)) {
-      state.lastZonePoll = now;
-      let settings = null;
-      try { const sensor = this.dataSensors && this.dataSensors.Workout; settings = sensor && sensor.getUserHrZoneSettings(); } catch (_) {}
-      const range = settings && settings.range;
-      if (Array.isArray(range) && range.length === 6 && range.every((n, i) => Number.isInteger(n) && n > 0 && n <= 254 && (!i || n > range[i - 1]))) {
-        s.hrZones = { range: range.slice(), ms: [0, 0, 0, 0, 0] };
+    if (!validZoneRange(s.hrZones && s.hrZones.range)) {
+      const maxHr = this.activityProfile && this.activityProfile.maxHr;
+      const manual = ['Indoor', 'Outdoor', 'Boulder'].includes(s.mode) && Number.isInteger(maxHr) && maxHr >= 100 && maxHr <= 240;
+      if (manual) {
+        s.hrZones = { range: [50, 60, 70, 80, 90, 100].map(percent => Math.round(maxHr * percent / 100)), ms: [0, 0, 0, 0, 0] };
+        s.hrZoneSource = 'manual';
+        s.hrCoverageMs = 0;
+      } else if (state.lastZonePoll === null || now - state.lastZonePoll >= 60000) {
+        state.lastZonePoll = now;
+        let settings = null;
+        try { const sensor = this.dataSensors && this.dataSensors.Workout; settings = sensor && sensor.getUserHrZoneSettings(); } catch (_) {}
+        const range = settings && settings.range;
+        if (validZoneRange(range)) {
+          s.hrZones = { range: range.slice(), ms: [0, 0, 0, 0, 0] };
+          s.hrZoneSource = 'device';
+          s.hrCoverageMs = 0;
+        }
       }
     }
-    const hr = this.hr;
-    const valid = !['paused', 'finished'].includes(s.phase) && Number.isFinite(hr) && hr > 0 && hr <= 254
-      && Number.isFinite(this.hrAt) && now >= this.hrAt && now - this.hrAt <= 5000;
-    if (valid && s.hrZones && hr >= s.hrZones.range[0] && Number.isFinite(state.zoneAt) && now > state.zoneAt && now - state.zoneAt <= 5000 && Number.isFinite(state.zoneHr)) {
-      const midpoint = (state.zoneHr + hr) / 2;
-      if (midpoint < s.hrZones.range[0]) { state.zoneAt = now; state.zoneHr = hr; return; }
-      let index = 0;
-      while (index < 4 && midpoint >= s.hrZones.range[index + 1]) index += 1;
-      s.hrZones.ms[index] += now - state.zoneAt;
+    if (!validZoneStats(s)) {
+      state.zoneAt = null; state.zoneHr = null; return;
     }
-    state.zoneAt = valid ? now : null;
+    const hr = this.hr;
+    const foreground = this.alive !== false && !this.focusLost && (typeof this.foreground !== 'function' || this.foreground());
+    const valid = foreground && !['paused', 'finished'].includes(s.phase) && Number.isFinite(hr) && hr >= 1 && hr <= 254
+      && Number.isFinite(this.hrAt) && now >= this.hrAt && now - this.hrAt <= 5000;
+    if (valid && Number.isFinite(state.zoneAt) && this.hrAt > state.zoneAt && this.hrAt - state.zoneAt <= 5000 && Number.isFinite(state.zoneHr)
+        && state.zonePausedMs === (Number.isFinite(s.pausedMs) ? s.pausedMs : 0)) {
+      const midpoint = (state.zoneHr + hr) / 2;
+      const elapsed = this.hrAt - state.zoneAt;
+      if (Number.isFinite(s.hrCoverageMs)) s.hrCoverageMs += elapsed;
+      if (midpoint >= s.hrZones.range[0]) {
+        let index = 0;
+        while (index < 4 && midpoint >= s.hrZones.range[index + 1]) index += 1;
+        s.hrZones.ms[index] += elapsed;
+      }
+    }
+    if (valid && Number.isFinite(state.zoneAt) && this.hrAt <= state.zoneAt) {
+      return;
+    }
+    state.zoneAt = valid ? this.hrAt : null;
     state.zoneHr = valid ? hr : null;
+    state.zonePausedMs = valid ? (Number.isFinite(s.pausedMs) ? s.pausedMs : 0) : null;
   },
   closeData() {
     if (this.dataState) {
@@ -375,6 +402,7 @@ export const dataViews = {
       this.dataState.lastPoll = 0;
       this.dataState.zoneAt = null;
       this.dataState.zoneHr = null;
+      this.dataState.zonePausedMs = null;
     }
   },
 };

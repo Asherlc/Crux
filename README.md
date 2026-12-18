@@ -1,4 +1,4 @@
-# Crux 0.10.0
+# Crux 0.11.0
 
 Crux is a Zepp OS climbing logbook with watch recording and phone review in its Zepp settings. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
 
@@ -29,7 +29,7 @@ rtk proxy npm run preview:workout -- --target "Amazfit T-Rex 3"
 
 It requires **API 3.6+ and compatible firmware offering Workout Extensions**. Install each app separately. On a real watch, add/open the extension inside a supported native climbing Workout. Start the native workout and the Crux session separately. Save/finish Crux and stop/save the native workout separately too. Their clocks and records are independent.
 
-Update the watch app and its Zepp phone settings/side component together for 0.10.0. Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard exports. Existing climbing sessions, annotations and plans retain their meaning. Courses, waypoints, Journal edits, pin tools, Hangboard and Live maps require matching components. Keep exports before replacing or clearing app data.
+Update the watch app and its Zepp phone settings/side component together for 0.11.0. Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard and optional training fields. Existing climbing sessions, annotations and plans retain their meaning. Recovery, zone load, courses, waypoints, Journal edits, pin tools, Hangboard and Live maps require matching components. Keep exports before replacing or clearing app data.
 
 The extension collects Crux samples and reads available native workout fields only while focused. Leaving its page stops Crux collection. Returning starts a new measurement interval. Normal Crux and Crux Workout have independent watch and phone-settings storage, including history, workouts and areas. Configure the app you actually use. Neither can retroactively write a Crux session into native Zepp activity history. See the [official Workout Extension guide](https://docs.zepp.com/docs/guides/workout-extension/quick-start/) for compatibility and focus restrictions.
 
@@ -46,15 +46,25 @@ Normal Crux offers manual wrist lock and optional auto-lock after ten seconds of
 
 Live data pages include clocks, climb/rest times, route counts, current/last/session HR, ascent, falls, altitude and recorded phase distance/gain/loss. Battery, skin temperature, calorie-counter changes and device Load/VO₂ appear when supported. Skin readings describe surface temperature. Missing values remain unavailable. When all climb heights are missing, the watch shows a dash and the phone shows Unavailable. With some heights missing, the watch marks the sum with ≥ and the phone labels it partial. FIT omits unknown heights and sums the rest. See the display guide below for custom pages and alerts.
 
-On compatible **Zepp API 4.2+** devices, [getUserHrZoneSettings](https://docs.zepp.com/docs/reference/device-app-api/newAPI/sensor/Workout/#getuserhrzonesettings) supplies device HR thresholds. When available, Crux shows measured HR zone times on watch and phone, skipping missing samples and gaps. Device Load/VO₂ and manual session-RPE are separate measures. Crux has no proprietary Training Effect calculation.
+On compatible **Zepp API 4.2+** devices, [getUserHrZoneSettings](https://docs.zepp.com/docs/reference/device-app-api/newAPI/sensor/Workout/#getuserhrzonesettings) supplies device HR thresholds by default. In phone **Watch**, select Indoor, Outdoor or Boulder, open **Options** and optionally enter **Maximum HR (bpm, 100–240, blank uses watch zones)**, then **Save** and load the phone profile on watch. This explicit maximum overrides device thresholds, setting zone lower bounds at rounded 50/60/70/80/90% of the supplied value. **Use watch zones** clears the draft maximum. **Save** and load the profile again to apply that change. Crux does not infer maximum HR. Missing thresholds or readings leave zone measurements unavailable.
 
 Outdoor pressure alerts are optional and run only during an active, unpaused Outdoor session. A fall of **4 hPa from a sampled high within three hours** triggers an advisory. This uses raw barometer pressure without elevation compensation. Ascending can trigger it. Treat it as a pressure-drop advisory, unreliable when elevation changes. Weather and safety forecasts are unavailable.
+
+## HR recovery and observed load
+
+A two-minute HR recovery window starts automatically when you pause. The final pause supplies the saved session’s window. **Save & finish** while active starts it at finish. Open the **Recovery** preview to see **Now**, **Start**, **1 min drop** and **2 min drop**. The session saves before measurement finishes, with recovery added to that same record afterward. Keep Crux in the foreground, including the Workout Extension page. **Stop** ends measurement early. Exiting the saved-session screens also ends capture. Resuming discards the pause measurement, and a later pause starts a new one.
+
+Recovery uses actual HR callbacks, keeping the latest reading in each one-second bucket. The baseline is a fresh reading up to five seconds before the start, or the first reading within five seconds afterward. Minute results use the closest measured BPM within ±5 seconds of each target, with earlier ties, and appear only after that minute has elapsed. Drops are baseline minus measured BPM and can be positive, zero or negative. Missing callbacks leave gaps with no interpolation. Early stops preserve elapsed time and cannot later become completed minute results. Recovery readings leave workout HR statistics and activity duration unchanged. The phone session summary shows a **Recorded HR recovery** chart when measurements exist.
+
+In phone **Trends → Show rolling training**, review observed zone load for the selected mode over seven and 42 local calendar days ending today, including the preceding seven-day total. Calendar period and custom date filters do not apply to this report. Zone load is measured minutes in zones 1–5 weighted by 1–5, expressed in arbitrary units (AU). It uses foreground HR pairs at most five seconds apart. Callback gaps, pauses and background intervals leave unobserved time. Time below the first threshold contributes no zone load. Empty days and sessions without measurements remain distinguishable. Add the **Zone load** data field to a watch page, and review **Zone load estimate** in the phone session summary.
+
+Daily averages divide measured totals by seven or 42 calendar days. The seven-day/42-day average ratio requires retained history reaching the first day, measured current-period sessions, no known unmeasured sessions and a positive baseline. Partial history or missing measurements leaves the ratio unavailable. Device Load/VO₂, phone effort × time (sRPE), observed zone load and HR recovery remain separate measures. [COROS HR recovery](https://support.coros.com/hc/en-us/articles/49993205300628-Heart-Rate-Recovery) and [fitness metrics](https://support.coros.com/hc/en-us/articles/360061452651-COROS-Fitness-Metrics-Explained) define comparison scope. Crux does not reproduce EvoLab estimates or provide medical advice.
 
 ## Hangboard
 
 Choose **Hangboard** on the watch home screen. Set **Hang**, **Reps** and **Rest**, review **Preview**, then **Begin session**. Preview also offers **Phone today** and **Library** for downloaded plans. In phone **Workout → Editor**, choose **New Hangboard plan** and confirm. Give each exercise a grip/name, hold duration, repetitions and rest, then **Save default**, **Save named workout** or schedule a copy. Climbing and Hangboard exercises cannot share a plan.
 
-Plans allow eight source exercises, ten rounds and repeated sets, with at most 500 timed holds after expansion. A single five-second **Ready** countdown precedes the first hold. **Hang** and **Rest** then follow the fixed timeline, with rest after every hold except the last. Rest displays the upcoming exercise. **Pause** freezes timing, **Resume** continues it, and **Finish** allows an early save. At **Complete**, choose **Save & finish**. Recovery freezes at the saved checkpoint until resumed.
+Plans allow eight source exercises, ten rounds and repeated sets, with at most 500 timed holds after expansion. A single five-second **Ready** countdown precedes the first hold. **Hang** and **Rest** then follow the fixed timeline, with rest after every hold except the last. Rest displays the upcoming exercise. **Pause** freezes timing, **Resume** continues it, and **Finish** allows an early save. At **Complete**, choose **Save & finish**. After interruption, the Hangboard timer resumes from its saved checkpoint.
 
 Completed hold counts and hang time describe scheduled timing, including partial hang time when stopped early. They do not confirm grip, load or actual hanging. Hangboard creates no climbing attempts, grades, sends or motion detections. Measured HR remains independent of the timer. [COROS climbing](https://www.coros.com/climb) provides the broader comparison scope, without implying equivalent features or algorithms.
 
@@ -164,6 +174,8 @@ During active Outdoor pitches, Crux suppresses isolated large horizontal GPS jum
 
 Build the FIT tool after the watch build. In phone session detail, copy Session JSON from Export FIT into **Crux-FIT.html**. Create FIT with climb/recovery laps, timestamps, pauses, HR, position, altitude and recorded calorie delta where measured, or GPX from observed GPS. GPX splits at pauses and missing/long gaps. Conversion is local. Nothing is uploaded. Notes and audio are separate from FIT metadata.
 
+Optional FIT developer fields carry observed zone load and signed one-/two-minute HR drops when measured. Reader support varies. These fields preserve the original activity duration, and post-session recovery samples stay outside its workout HR stream.
+
 GPX includes the saved trailhead and watch pins as waypoints, carrying pin names, kinds and notes when recorded. Sessions with saved locations can export waypoints alone, including when no track was recorded. Pending phone requests remain outside the export.
 
 Hangboard FIT uses strength-training classification with timed hang and recovery laps derived from the plan, recorded pauses and actual finish time. Early finishes clip the timeline, including partial holds. Available measured HR stays attached to its timestamps. No climbing grades, sends or ascent are invented. These laps describe timed intervals, not sensor-confirmed hangs. Older climbing exports keep their existing behavior.
@@ -174,7 +186,11 @@ Watch retention is 12 saved sessions plus the current one. Phone retention is 10
 
 Storage failure, app removal or clearing data can lose records. There is no cloud backup. Review sensor estimates and keep exported files private. Optional hardware, native workout fields and firmware behavior vary by device. Real-watch validation remains necessary for route matching, workout controls and sensor behavior. COROS proprietary training algorithms are unavailable.
 
-## Paired-watch checks for 0.10
+## Paired-watch checks for 0.11
+
+Pause with fresh HR, open Recovery, resume and verify discard, then finish from a final pause and directly from active recording. Confirm the session saves immediately, recovery updates the same record, and workout duration/HR statistics stay fixed. Test Stop at 59s and 119s, callback gaps, missing baseline, zero/negative drops, foreground loss and the extension’s focus restrictions. Sync again and inspect the optional FIT fields with a compatible reader.
+
+Check device thresholds and explicit maximum-HR profiles in Indoor, Outdoor and Boulder, including clearing the override. Compare observed zone times/load with callback coverage and verify pauses/background gaps add no observed load. Review rolling seven-/42-day totals across local midnight, mode filters, empty days, unmeasured sessions and incomplete history. Confirm unavailable ratios and older sessions remain understandable.
 
 Verify a short Hangboard template and a downloaded plan with sets and rounds. Check Ready, Hang, Rest, the upcoming target, pause/resume, early finish and completion. Interrupt and recover mid-hold, then compare saved timed holds and hang time with the observed timer. Export FIT and inspect hang/recovery laps, pauses, partial final holds and measured HR. Confirm old climbing sessions still open and export normally.
 

@@ -70,6 +70,10 @@ export function activityView(storage) {
       choices(['0', '3', '5', '10', '15', '30'], String(draft.autoScroll), value => update({ autoScroll: Number(value) })),
       text('All alerts are opt-in. Use 0 to turn one off. When both HR thresholds are enabled, low must be less than high.'),
       ...alertFields.map(([id, label]) => TextInput({ label, value: String(draft.alerts[id] ?? ''), onChange: value => update({ alerts: { ...draft.alerts, [id]: value } }) })),
+      title('Maximum heart rate'),
+      TextInput({ label: 'Maximum HR (bpm, 100–240, blank uses watch zones)', value: String(draft.maxHr ?? ''), onChange: maxHr => update({ maxHr }) }),
+      text('Optional, supplied by you for this mode. Five HR zones start at 50%, 60%, 70%, 80% and 90% of this maximum. No age estimate is made. Leave blank to use watch zones, which may use HR reserve.'),
+      button('Use watch zones', () => update({ maxHr: undefined })),
       title('Native watch shortcut'),
       choices(shortcutActions.filter(action => mode !== 'Indoor' || action !== 'Map'), draft.shortcut || 'Default', action => update({ shortcut: action === 'Default' ? undefined : action })),
       text('Requires a supported shortcut key on the normal app live page. BACK, SELECT and tracking shortcuts keep their existing actions.'),
@@ -146,7 +150,12 @@ export function activityView(storage) {
         }
       });
       if (mode === 'Indoor' && draft.shortcut === 'Map') throw new Error('Map shortcut is available only in Outdoor or Bouldering.');
-      const profile = validateActivity({ ...draft, alerts });
+      let maxHr = draft.maxHr;
+      if (typeof maxHr === 'string') {
+        if (maxHr !== '' && !/^\d+$/.test(maxHr)) throw new Error('Maximum HR requires decimal digits only, or blank to use watch zones.');
+        maxHr = maxHr === '' ? undefined : Number(maxHr);
+      }
+      const profile = validateActivity({ ...draft, alerts, maxHr });
       storage.setItem(activityKey(mode), JSON.stringify(profile));
       storage.setItem(draftKey(mode), JSON.stringify(profile));
       setState({ message: `${mode} saved. On the watch use Display > Load phone.`, confirmReset: false });

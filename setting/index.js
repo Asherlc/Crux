@@ -9,6 +9,7 @@ import { liveView } from './live.js';
 import { validatePinDetails } from '../common/live-map.js';
 import { journalView, savedPinsView } from './journal.js';
 import { courseView } from './course-view.js';
+import { sessionPerformance, trainingView } from './performance.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
@@ -507,10 +508,19 @@ AppSettingsPage({
         const pyramidCounts = {};
         (analysis.pyramids[scale] || []).forEach(item => { pyramidCounts[item.grade] = item.count; });
         const record = (label, value, unit) => text(value ? `${label}: ${unit === 'time' ? duration(value.value) : `${value.value} ${unit}`} · ${value.day || localDay(value.at)}` : `${label}: No data`);
-        content = card([
+        const trendControls = [
           heading('Trends'),
-          chips(['week', 'month', 'year', 'all'], view.period || 'all', period => setView({ period, trendPage: 0 })),
           chips(['all', 'Indoor', 'Boulder', 'Outdoor', 'Hangboard'], view.mode || 'all', mode => setView({ mode, trendPage: 0 })),
+          button(view.rollingTraining ? 'Back to activity trends' : 'Show rolling training', () => setView({ rollingTraining: !view.rollingTraining })),
+        ];
+        const rolling = view.rollingTraining ? trainingView(history, view.mode || 'all', Date.now()) : null;
+        content = view.rollingTraining ? card([
+          ...trendControls,
+          text('Rolling training · 7 and 42 days ending today, scoped to the selected mode. Calendar periods and custom date ranges do not apply. Separate from effort × time session load (sRPE).'),
+          ...(rolling ? [rolling] : []),
+        ]) : card([
+          ...trendControls,
+          chips(['week', 'month', 'year', 'all'], view.period || 'all', period => setView({ period, trendPage: 0 })),
           TextInput({ label: 'From local date (YYYY-MM-DD, optional)', value: view.rangeFrom || '', onChange: rangeFrom => setView({ rangeFrom }) }),
           TextInput({ label: 'To local date (YYYY-MM-DD, optional)', value: view.rangeTo || '', onChange: rangeTo => setView({ rangeTo }) }),
           row([
@@ -566,6 +576,7 @@ AppSettingsPage({
           const hang = hangboard ? hangProgress(session, session.finishedAt ?? Date.now()) : null;
           const holds = paginate(hang ? hangIntervals(session.plan).filter(interval => interval.startMs < hang.elapsedMs) : [], 'holdPage');
           const totals = getTotals(session, session.finishedAt);
+          const performance = sessionPerformance(session);
           const stats = aggregate([selected], 'all', 'all', session.finishedAt);
           const attempts = paginate(session.attempts, 'attemptPage');
           const excluded = paginate(selected.excluded || [], 'excludedPage');
@@ -590,6 +601,7 @@ AppSettingsPage({
             ]),
             text(`HR average ${measure(totals.heartRateAvg, 'bpm')} · max ${measure(totals.heartRateMax, 'bpm')}`),
             recordedMetrics(session),
+            ...(performance ? [performance] : []),
             ...(session.mode === 'Outdoor' ? [heading('Session sections'),
             text('Gain/loss and distance cover measured samples only. Unavailable means no recorded readings.'),
             ...phaseSections(session).map(section => View({ style: { marginBottom: '10px' } }, [

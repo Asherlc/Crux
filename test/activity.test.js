@@ -11,12 +11,13 @@ test('field ids have stable legacy order and labels match the existing data pool
     'time', 'day', 'active', 'climb', 'rest', 'routes', 'currentRoute', 'lastRoute', 'currentHR', 'lastHR', 'sessionHR', 'ascent',
     'nowAscent', 'falls', 'altitude', 'distance', 'phaseGain', 'phaseLoss', 'phase', 'gpsFixes', 'battery', 'skin', 'skinRange',
     'calories', 'load', 'hr', 'grade', 'elapsed', 'phaseTime', 'pitches', 'sends', 'nowFalls', 'maxFall', 'nowMaxFall',
-    'lastAscent', 'lastLoss', 'totalLoss', 'avgHR', 'maxHR', 'zone', 'approach', 'descent', 'vertSpeed', 'nativeDistance', 'speed', 'avgSpeed'
+    'lastAscent', 'lastLoss', 'totalLoss', 'avgHR', 'maxHR', 'zone', 'approach', 'descent', 'vertSpeed', 'nativeDistance', 'speed', 'avgSpeed', 'zoneLoad'
   ]);
-  assert.equal(new Set(activityFields.map(field => field.id)).size, 46);
+  assert.equal(new Set(activityFields.map(field => field.id)).size, 47);
   const data = { ...dataViews, session: createSession('Indoor', 0), dataState: { temperatures: [] } };
   const labels = data.customFieldPool(1000).map(value => value.split(':')[0]);
-  assert.deepEqual(activityFields.slice(0, 27).map(field => field.label), labels);
+  assert.deepEqual(activityFields.slice(0, 27).map(field => field.label), labels.slice(0, 27));
+  assert.equal(labels.at(-1), 'Zone load');
   assert.ok(activityFields.every(field => typeof field.label === 'string' && field.label.length && typeof field.group === 'string' && field.group.length));
   assert.ok(new Set(activityFields.map(field => field.group)).size <= 6);
 });
@@ -119,4 +120,20 @@ test('optional shortcuts validate every action and preserve legacy absence', () 
   const explicitDefault = validateActivity({ shortcut: 'Default' });
   assert.deepEqual(explicitDefault, { ...defaults(), shortcut: 'Default' });
   assert.deepEqual(readActivity({ getItem: () => '{}' }, 'Indoor'), defaults());
+});
+
+test('optional user-supplied maximum HR preserves legacy absence and validates integer bounds', () => {
+  assert.deepEqual(validateActivity({}), defaults());
+  assert.equal(Object.hasOwn(validateActivity({ maxHr: undefined }), 'maxHr'), false);
+  for (const maxHr of [100, 190, 240]) {
+    const input = { pages: [['hr', 'zone']], autoScroll: 5, shortcut: 'Data', alerts: { highHr: 180 }, maxHr };
+    const result = validateActivity(input);
+    assert.equal(result.maxHr, maxHr);
+    for (const mode of ['Indoor', 'Outdoor', 'Boulder']) assert.deepEqual(readActivity({ getItem: () => JSON.stringify(input) }, mode), result);
+    assert.equal(result.shortcut, 'Data'); assert.equal(result.alerts.highHr, 180);
+  }
+  for (const maxHr of [0, 99, 241, 190.5, '190', null, true, NaN, Infinity, {}, []]) {
+    assert.throws(() => validateActivity({ maxHr }), /Maximum HR/);
+  }
+  assert.throws(() => readActivity({ getItem: () => '{"maxHr":null}' }, 'Indoor'), /Maximum HR/);
 });

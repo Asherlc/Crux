@@ -504,3 +504,92 @@ test("GPX waypoint and track coordinates use exact plain decimals including tiny
   const tiny = { ...session(), gps: { pins: [{ lat: 0.0000001, lon: -0.0000002 }] } };
   assert.ok(encodeGPX(tiny).includes('lat="0.0000001" lon="-0.0000002"'));
 });
+
+
+const measuredZones = (ms = [10000,10000,10000,10000,10000], coverage = 50000) => ({ hrZones: { range:[80,100,120,140,160,180], ms }, hrCoverageMs:coverage });
+const savedRecovery = (s, samples = [[0,150],[60000,140],[120000,130]], elapsedMs = 120000) => ({ startedAt:s.finishedAt, samples, elapsedMs });
+function cruxFields(messages) {
+  const result = {};
+  for (const description of messages.fieldDescriptionMesgs || []) result[description.fieldName] = messages.sessionMesgs[0].developerFields[description.key];
+  return result;
+}
+
+test("FIT Crux developer SESSION fields preserve measured AU and signed HR recovery with stable metadata", () => {
+  const s = { ...session(), ...measuredZones([10001,0,0,0,0], 10001) };
+  s.recovery = savedRecovery(s);
+  const before = JSON.stringify(s);
+  const { messages } = decode(s);
+  assert.equal(JSON.stringify(s), before);
+  const fields = cruxFields(messages);
+  assert.deepEqual(fields, { crux_zone_load:Math.fround(10001/60000), crux_hr_recovery_60:10, crux_hr_recovery_120:20 });
+  assert.equal(messages.developerDataIdMesgs.length,1);
+  assert.deepEqual(messages.developerDataIdMesgs[0].applicationId, [0xa2,0x40,0x4f,0x01,0x79,0xec,0x4c,0xee,0xa8,0x8c,0x6a,0xdc,0x97,0x55,0x9e,0x14]);
+  assert.deepEqual(messages.fieldDescriptionMesgs.map(d => [d.fieldDefinitionNumber,d.fitBaseTypeId,d.units,d.nativeMesgNum,d.nativeFieldNum]),
+    [[0,136,'AU',18,undefined],[1,131,'bpm',18,undefined],[2,131,'bpm',18,undefined]]);
+  for (const group of ['lapMesgs','recordMesgs','eventMesgs','activityMesgs']) assert.ok((messages[group] || []).every(message => !message.developerFields));
+  assert.equal(messages.sessionMesgs[0].totalElapsedTime,60);assert.equal(messages.sessionMesgs[0].totalTimerTime,50);
+  for (const field of ['totalTrainingEffect','totalAnaerobicTrainingEffect','trainingLoadPeak']) assert.equal(messages.sessionMesgs[0][field],undefined);
+});
+
+test("FIT developer recovery keeps real zeroes and rises for every Crux mode", () => {
+  for (const mode of ['Indoor','Boulder','Outdoor','Hangboard']) {
+    for (const [samples,expected] of [
+      [[[0,100],[60000,100],[120000,100]],[0,0]],
+      [[[-2000,100],[60000,130],[120000,150]],[-30,-50]],
+      [[[0,150],[60000,120],[120000,100]],[30,50]]
+    ]) {
+      const s = mode === 'Hangboard' ? hangboardSession() : { ...session(), mode };
+      Object.assign(s,measuredZones([0,0,0,0,0],10000)); s.recovery = savedRecovery(s,samples);
+      assert.deepEqual(cruxFields(decode(s).messages), { crux_zone_load:0, crux_hr_recovery_60:expected[0], crux_hr_recovery_120:expected[1] });
+    }
+  }
+});
+
+test("FIT saved recovery summary honours early-stop snapshots and actual nearby readings", () => {
+  const s = session(); s.recovery = savedRecovery(s,[[0,150],[59000,130]],59000);
+  let messages = decode(s).messages;
+  assert.equal(messages.developerDataIdMesgs,undefined);assert.equal(messages.fieldDescriptionMesgs,undefined);
+  s.recovery.elapsedMs = 60000;
+  messages = decode(s).messages;
+  assert.deepEqual(cruxFields(messages),{crux_hr_recovery_60:20});
+  assert.deepEqual(messages.fieldDescriptionMesgs.map(d=>d.fieldDefinitionNumber),[1]);
+  s.recovery = savedRecovery(s,[[0,150],[55000,120],[65000,130],[115000,100]]);
+  assert.deepEqual(cruxFields(decode(s).messages),{crux_hr_recovery_60:30,crux_hr_recovery_120:50});
+  s.recovery = savedRecovery(s,[[0,150],[120000,100]]);
+  assert.deepEqual(cruxFields(decode(s).messages),{crux_hr_recovery_120:50});
+  s.recovery.startedAt = s.startedAt;
+  assert.deepEqual(cruxFields(decode(s).messages),{crux_hr_recovery_120:50},'session start is an inclusive recovery boundary');
+  s.recovery = savedRecovery(s,[[10000,150],[60000,120],[120000,100]]);
+  assert.deepEqual(cruxFields(decode(s).messages),{},'missing measured baseline cannot fabricate recovery');
+});
+
+test("FIT omits invalid or absent Crux stats and never writes empty developer definitions", () => {
+  const s = session();
+  for (const recovery of [null,{},[],
+    {...savedRecovery(s),startedAt:s.startedAt-1}, {...savedRecovery(s),startedAt:s.finishedAt+1},
+    savedRecovery(s,[[0,150],[60000,300]]), savedRecovery(s,[[0,150],[60000,120],[50000,100]]),
+    savedRecovery(s,[[0,150],[60000,120]],-1), savedRecovery(s,[[0,150],[60000,120]],120001)
+  ]) {
+    const messages = decode({ ...s, recovery }).messages;
+    assert.equal(messages.developerDataIdMesgs,undefined);assert.equal(messages.fieldDescriptionMesgs,undefined);
+    assert.equal(messages.sessionMesgs[0].developerFields,undefined);
+  }
+  for (const hrZones of [null,{}, {range:[80,80,120,140,160,180],ms:[100,0,0,0,0]},
+    {range:[80,100,120,140,160,180],ms:[-1,0,0,0,0]}, {range:[80,100,120,140,160,180],ms:[NaN,0,0,0,0]}]) {
+    const messages = decode({ ...s, hrZones }).messages;assert.equal(messages.developerDataIdMesgs,undefined);
+  }
+  const overflow = decode({ ...s, ...measuredZones([1e100,0,0,0,0],1e100) }).messages;
+  assert.equal(overflow.developerDataIdMesgs,undefined,'finite AU that overflows float32 must be omitted');
+  const loadOnly = decode({ ...s, ...measuredZones() }).messages;
+  assert.deepEqual(cruxFields(loadOnly),{crux_zone_load:2.5});assert.equal(loadOnly.fieldDescriptionMesgs.length,1);
+});
+
+test("FIT Crux stats do not alter laps, trace, durations or GPX", () => {
+  const s = timedSession();s.trace = [[0,100,20,1,2],[60,150,25,1,2]];
+  const original = decode(s).messages;const gpx=encodeGPX(s);
+  Object.assign(s,measuredZones());s.recovery=savedRecovery(s);
+  const withStats=decode(s).messages;
+  for (const group of ['lapMesgs','recordMesgs','eventMesgs','activityMesgs']) assert.deepEqual(withStats[group],original[group]);
+  const {developerFields,...summary}=withStats.sessionMesgs[0];assert.deepEqual(summary,original.sessionMesgs[0]);
+  assert.equal(encodeGPX(s),gpx);
+});

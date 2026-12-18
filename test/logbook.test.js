@@ -14,6 +14,8 @@ import * as liveMap from '../common/live-map.js';
 import * as outdoor from '../common/outdoor.js';
 import { toByteArray, fromByteArray } from 'base64-js';
 import * as courseHelpers from '../setting/courses.js';
+import * as loadData from '../common/load.js';
+import * as recoveryData from '../common/recovery.js';
 
 function storage() {
   const values = new Map();
@@ -37,7 +39,8 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
   const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
   const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...liveMap, ...outdoor, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
   const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers }, 'courseView');
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, trackView, attemptView, liveView, journalView, savedPinsView, courseView, ...extensions,
+  const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...recoveryData }, '({sessionPerformance, trainingView})');
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, trackView, attemptView, liveView, journalView, savedPinsView, courseView, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -1141,4 +1144,52 @@ test('Indoor and Hangboard details reset course state outside native child array
     const labels = nodes.filter(node => node.type === 'Text').flatMap(node => node.children);
     assert.ok(labels.includes(mode === 'Hangboard' ? 'Timed holds' : 'Grades · all attempts'));
   }
+});
+
+test('actual session performance renders recorded zone load and recovery once in all modes, omitting unavailable data', () => {
+  for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
+    const store = storage(); const climb = mode === 'Hangboard' ? hangSession() : journalSession(); climb.mode = mode;
+    companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt })); const ui = page(store);
+    assert.ok(!texts(ui).includes('Zone load estimate')); assert.ok(!texts(ui).includes('Recorded HR recovery'));
+    climb.finishedAt = climb.startedAt + 180000;
+    climb.hrZones = { range: [100, 120, 140, 160, 180, 200], ms: [60000, 120000, 0, 0, 0] };
+    climb.hrCoverageMs = 180000; climb.calorieDelta = 12.5;
+    climb.recovery = { startedAt: climb.finishedAt, elapsedMs: 120000, samples: [[0, 160], [60000, 130], [120000, 110]] };
+    companion.saveClimb(store, climb);
+    const labels = texts(ui);
+    for (const heading of ['Zone load estimate', 'Recorded HR recovery', 'Time in heart-rate zones', 'Estimated recorded energy: 12.5 kcal']) assert.equal(labels.filter(label => label === heading).length, 1);
+    assert.equal(labels.filter(label => label === '5 AU').length, 1);
+    assert.ok(labels.includes('Drop · +30 bpm')); assert.ok(labels.includes('Drop · +50 bpm'));
+    assert.ok(labels.some(label => typeof label === 'string' && label.includes('Manual session effort and Zepp device metrics are separate')));
+    climb.hrZones.ms[1] = null; climb.recovery.samples[1][1] = 0; companion.saveClimb(store, climb);
+    assert.ok(!texts(ui).includes('Zone load estimate')); assert.ok(!texts(ui).includes('Recorded HR recovery'));
+    for (const node of ui.render().filter(node => ['View', 'Section'].includes(node.type))) assert.ok(node.children.every(value => value !== null && value !== undefined));
+  }
+});
+
+test('actual rolling training uses mode-scoped retained history independently of saved activity date range', () => {
+  const store = storage(); const date = new Date(); date.setDate(date.getDate() - 1); date.setHours(12, 0, 0, 0);
+  const startedAt = date.getTime();
+  const indoor = journalSession(startedAt); indoor.mode = 'Indoor'; indoor.finishedAt = startedAt + 180000;
+  indoor.hrZones = { range: [100, 120, 140, 160, 180, 200], ms: [60000, 0, 0, 0, 0] }; indoor.hrCoverageMs = 60000;
+  const hang = hangSession(startedAt + 200000); hang.hrZones = { range: [100, 120, 140, 160, 180, 200], ms: [0, 120000, 0, 0, 0] }; hang.hrCoverageMs = 120000;
+  hang.finishedAt = hang.startedAt + 180000;
+  companion.saveClimb(store, indoor); companion.saveClimb(store, hang); companion.saveClimb(store, journalSession(startedAt + 400000));
+  const old = journalSession(startedAt - 86400000 * 60); old.mode = 'Boulder'; companion.saveClimb(store, old);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Trends', period: 'week', dateRange: { from: '1999-01-01', to: '1999-01-02' } }));
+  const ui = page(store); ui.click('Show rolling training');
+  let labels = texts(ui);
+  assert.equal(labels.filter(label => label === 'Recorded training · All modes').length, 1);
+  assert.ok(labels.includes('Latest 7 days')); assert.ok(labels.includes('All 42 days'));
+  assert.ok(labels.some(label => typeof label === 'string' && label.includes('7 and 42 days ending today') && label.includes('sRPE')));
+  assert.ok(!ui.render().some(node => node.props.label === 'From local date (YYYY-MM-DD, optional)'));
+  assert.ok(labels.includes('3 sessions · 2 measured')); assert.ok(labels.includes('5 AU'));
+  assert.ok(!labels.some(label => typeof label === 'string' && label.startsWith('Session load:')));
+  ui.click('Hangboard'); labels = texts(ui);
+  assert.equal(labels.filter(label => label === 'Recorded training · Hangboard').length, 1);
+  assert.ok(labels.includes('1 session · 1 measured')); assert.ok(labels.includes('4 AU')); assert.ok(!labels.includes('5 AU'));
+  ui.click('Back to activity trends'); assert.ok(texts(ui).includes('0 Hangboard sessions'));
+  assert.equal(JSON.parse(store.getItem('crux.view')).period, 'week');
+  assert.deepEqual(JSON.parse(store.getItem('crux.view')).dateRange, { from: '1999-01-01', to: '1999-01-02' });
+  assert.ok(ui.render().some(node => node.props.label === 'From local date (YYYY-MM-DD, optional)'));
 });

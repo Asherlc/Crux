@@ -3,6 +3,8 @@ import { toByteArray } from "base64-js";
 import { memoPayload } from "../common/companion.js";
 import { hangIntervals } from "../common/hangboard.js";
 import { validFix } from "../common/outdoor.js";
+import { zoneLoad } from "../common/load.js";
+import { recoverySummary } from "../common/recovery.js";
 
 const EPOCH = 631065600000;
 const MAX_DURATION = 4294967;
@@ -144,6 +146,32 @@ export function encodeSession(session) {
   const write = (type, data) => encoder.onMesg(Profile.MesgNum[type], data);
   const date = ms => new Date(ms);
   write("FILE_ID", { type: "activity", manufacturer: "development", product: 1, serialNumber: 0, timeCreated: date(startedAt) });
+  const load = zoneLoad(session);
+  const record = session.recovery;
+  // Saved recovery can continue after workout finish. The shared summary honours
+  // its finalized elapsedMs snapshot, while the workout timestamps stay intact.
+  const recovery = record && number(record.startedAt, startedAt, finishedAt) ? recoverySummary(record) : null;
+  const drops = [recovery?.drop60, recovery?.drop120].map(value => Number.isInteger(value) && number(value, -253, 253) ? value : null);
+  // FIT base type IDs 136=float32 and 131=sint16, from the installed SDK profile.
+  const fields = [
+    [0, "crux_zone_load", 136, "AU", Number.isFinite(load) && load >= 0 && Number.isFinite(Math.fround(load)) ? load : null],
+    [1, "crux_hr_recovery_60", 131, "bpm", drops[0]],
+    [2, "crux_hr_recovery_120", 131, "bpm", drops[1]]
+  ].filter(field => field[4] !== null);
+  const developerFields = {};
+  if (fields.length) {
+    // Stable Crux application UUID A2404F01-79EC-4CEE-A88C-6ADC97559E14.
+    const developerId = { developerDataIndex: 0, applicationId: "a2404f0179ec4ceea88c6adc97559e14".match(/../g).map(byte => parseInt(byte, 16)) };
+    write("DEVELOPER_DATA_ID", developerId);
+    fields.forEach(([fieldDefinitionNumber, fieldName, fitBaseTypeId, units, value]) => {
+      const description = { developerDataIndex: 0, fieldDefinitionNumber, fitBaseTypeId, fieldName, units,
+        scale: 1, offset: 0, nativeMesgNum: Profile.MesgNum.SESSION };
+      encoder.addDeveloperField(fieldName, developerId, description);
+      write("FIELD_DESCRIPTION", description);
+      developerFields[fieldName] = value;
+    });
+  }
+
   const timeline = [];
   const event = (ms, eventType) => timeline.push({ ms, type: "EVENT", data: { timestamp: date(ms), event: "timer", eventType, eventGroup: 0 } });
   event(startedAt, "start");
@@ -173,7 +201,7 @@ export function encodeSession(session) {
   if (max !== null) totals.maxHeartRate = Math.round(max);
   const calories = Number.isFinite(session.calorieDelta) ? Math.round(session.calorieDelta) : null;
   const sessionCalories = number(calories, 0, 65534) ? { totalCalories: calories } : {};
-  write("SESSION", { ...totals, ...sessionCalories, messageIndex: 0, event: "session", eventType: "stop", firstLapIndex: 0, numLaps: laps.length, trigger: "activityEnd" });
+  write("SESSION", { ...totals, ...sessionCalories, ...(fields.length ? { developerFields } : {}), messageIndex: 0, event: "session", eventType: "stop", firstLapIndex: 0, numLaps: laps.length, trigger: "activityEnd" });
   write("ACTIVITY", { timestamp: date(finishedAt), totalTimerTime: totals.totalTimerTime, numSessions: 1, type: "manual", event: "activity", eventType: "stop" });
   return encoder.close();
 }

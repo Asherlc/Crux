@@ -5,6 +5,7 @@ import * as activity from '../common/activity.js';
 import * as companion from '../common/companion.js';
 import { journalView, savedPinsView } from '../setting/journal.js';
 import { courseView } from '../setting/course-view.js';
+import { sessionPerformance, trainingView } from '../setting/performance.js';
 
 function storage() {
   const data = new Map();
@@ -24,7 +25,7 @@ function nativePage(store, root = false) {
   const activityView = new Function(...Object.keys(dependencies), source('../setting/activity.js') + '\nreturn activityView;')(...Object.values(dependencies));
   let definition;
   if (root) {
-    const imports = { ...native, ...companion, activityView, journalView, savedPinsView, courseView, AppSettingsPage: value => { definition = value; } };
+    const imports = { ...native, ...companion, activityView, journalView, savedPinsView, courseView, sessionPerformance, trainingView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {
@@ -44,6 +45,38 @@ function nativePage(store, root = false) {
     },
   };
 }
+
+test('Watch maximum HR is an explicit per-mode draft, validates decimals and clears to absent device default', () => {
+  const store = storage(); const ui = nativePage(store);
+  const label = 'Maximum HR (bpm, 100–240, blank uses watch zones)';
+  ui.click('Options'); ui.input(label, '190');
+  assert.equal(activity.readActivity(store, 'Indoor'), null);
+  assert.equal(JSON.parse(store.getItem(draftKey('Indoor'))).maxHr, '190');
+  ui.click('Save Indoor'); assert.equal(activity.readActivity(store, 'Indoor').maxHr, 190);
+  const saved = store.getItem(activity.activityKey('Indoor'));
+  for (const raw of ['1e2', '0xff', '190.5', '99', '241', 'NaN', ' 190']) {
+    ui.input(label, raw); ui.click('Save Indoor'); assert.equal(store.getItem(activity.activityKey('Indoor')), saved);
+    assert.equal(JSON.parse(store.getItem(draftKey('Indoor'))).maxHr, raw);
+  }
+  ui.input(label, '200'); ui.click('Boulder'); ui.click('Options');
+  assert.equal(ui.render().find(node => node.props.label === label).props.value, '');
+  ui.input(label, '180'); ui.click('Save Boulder'); assert.equal(activity.readActivity(store, 'Boulder').maxHr, 180);
+  ui.click('Indoor'); ui.click('Options'); assert.equal(ui.render().find(node => node.props.label === label).props.value, '200');
+  ui.click('Use watch zones'); assert.equal(activity.readActivity(store, 'Indoor').maxHr, 190);
+  ui.click('Save Indoor'); assert.equal(Object.hasOwn(activity.readActivity(store, 'Indoor'), 'maxHr'), false);
+  assert.equal(activity.readActivity(store, 'Boulder').maxHr, 180);
+  ui.input(label, '100'); ui.click('Save Indoor'); assert.equal(activity.readActivity(store, 'Indoor').maxHr, 100);
+  ui.input(label, ''); ui.click('Save Indoor'); assert.equal(Object.hasOwn(activity.readActivity(store, 'Indoor'), 'maxHr'), false);
+  assert.ok(ui.render().some(node => node.children.some(value => typeof value === 'string' && value.includes('50%, 60%, 70%, 80% and 90%'))));
+});
+
+test('native Heart field picker exposes appended Zone load without changing legacy fields', () => {
+  const store = storage(); const ui = nativePage(store);
+  ui.click('Add page'); ui.click('Edit field 1 · HR now'); ui.click('Heart'); ui.click('More fields');
+  ui.click('Use Zone load'); ui.click('Save Indoor');
+  assert.deepEqual(activity.readActivity(store, 'Indoor').pages, [['zoneLoad']]);
+  assert.equal(Object.hasOwn(activity.readActivity(store, 'Indoor'), 'maxHr'), false);
+});
 
 test('native page editor creates, resizes, picks grouped fields, reorders and removes pages with explicit save', () => {
   const store = storage();
