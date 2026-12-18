@@ -1,0 +1,10 @@
+{
+  "name": "Fictitious Demo Crag — not a real climbing area",
+  "source": "Synthetic demonstration only; fictitious routes and terrain",
+  "routes": [
+    {"name":"Imaginary Ridge","point":{"lat":37.751,"lon":-119.581},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.6"},{"discipline":"rock","system":"YDS","grade":"5.8"},{"discipline":"rock","system":"YDS","grade":"5.7"}]},
+    {"name":"Made-up Corner","point":{"lat":37.7512,"lon":-119.5808},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.9"},{"discipline":"rock","system":"YDS","grade":"5.10a"}]}
+  ],
+  "approach":[[-119.583,37.749,1200],[-119.5825,37.75,1240],[-119.581,37.751,1310]],
+  "lines":[[[-119.584,37.7505],[-119.582,37.7515],[-119.580,37.752]],[[-119.5835,37.749],[-119.583,37.751]]]
+}

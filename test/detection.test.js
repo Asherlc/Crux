@@ -60,3 +60,94 @@ test('missing samples and large gaps reset the baseline', () => {
   assert.equal(state.base, 20);
   assert.deepEqual(detect(state, 11000, 23.5, 'rope'), {});
 });
+
+test('two moving samples support an early boulder start below the altitude-only threshold', () => {
+  const state = {};
+  const move = { accel: 0.2, gyro: 20 };
+  detect(state, 0, 0, 'boulder', move);
+  detect(state, 1000, 0.4, 'boulder', move);
+  const event = detect(state, 2000, 0.9, 'boulder', move);
+  assert.equal(event.start, true);
+  assert.equal(state.activity, 'climbing');
+});
+
+test('two moving samples support an early roped start below the altitude-only threshold', () => {
+  const state = {};
+  const move = { accel: 0.2, gyro: 20 };
+  detect(state, 0, 0, 'rope', move);
+  detect(state, 1000, 0.8, 'rope', move);
+  const event = detect(state, 2000, 1.9, 'rope', move);
+  assert.equal(event.start, true);
+  assert.equal(state.activity, 'climbing');
+});
+
+test('stationary sensor readings reject pressure-only movement', () => {
+  const state = {};
+  const still = { accel: 0.01, gyro: 1 };
+  detect(state, 0, 0, 'rope', still);
+  detect(state, 1000, 1.4, 'rope', still);
+  detect(state, 2000, 3.1, 'rope', still);
+  detect(state, 3000, 3.4, 'rope', still);
+  assert.notEqual(state.phase, 'active');
+  assert.notEqual(state.activity, 'climbing');
+});
+
+test('impact on a lead drop confirms immediately once and marks fall activity', () => {
+  const state = {};
+  const events = [];
+  const samples = [[0, 0], [1, 1], [2, 3.2], [3, 3.5], [4, 6], [5, 3]];
+  for (const [time, altitude] of samples) {
+    events.push(detect(state, time * 1000, altitude, 'lead', { accel: 0.1, gyro: 15, impact: time === 5 }));
+  }
+  assert.deepEqual(events[5], { fallM: 3 });
+  assert.equal(state.activity, 'fall');
+  assert.equal(events.filter(event => event.fallM).length, 1);
+});
+
+test('lead fall candidate confirms on regain without impact', () => {
+  const state = {};
+  const events = [];
+  for (const [time, altitude] of [[0, 0], [1, 1], [2, 3.2], [3, 3.5], [4, 6], [5, 3], [6, 4.6]]) {
+    events.push(detect(state, time * 1000, altitude, 'lead'));
+  }
+  assert.deepEqual(events[6], { fallM: 3 });
+  assert.equal(state.activity, 'fall');
+});
+
+test('long gaps clear motion evidence and candidates', () => {
+  const state = {};
+  const move = { accel: 0.2, gyro: 20 };
+  detect(state, 0, 0, 'boulder', move);
+  detect(state, 1000, 0.5, 'boulder', move);
+  detect(state, 7000, 0.9, 'boulder', move);
+  assert.equal(state.phase, 'idle');
+  assert.equal(state.riseCount, 0);
+  assert.equal(state.previousMoving, false);
+  assert.equal(state.activity, 'rest');
+});
+
+test('active attempt activity distinguishes lowering and rest', () => {
+  const state = {};
+  detect(state, 0, 0, 'rope');
+  detect(state, 1000, 1, 'rope');
+  detect(state, 2000, 3.2, 'rope');
+  detect(state, 3000, 3.5, 'rope');
+  detect(state, 4000, 3.5, 'rope');
+  assert.equal(state.activity, 'rest');
+  detect(state, 5000, 3, 'rope');
+  assert.equal(state.activity, 'lowering');
+});
+
+test('next-sample impact confirms rapid lowering and idle hand motion stays at rest', () => {
+  const state = {};
+  for (const [time, altitude] of [[0, 0], [1, 1], [2, 3.2], [3, 3.5], [4, 6]]) detect(state, time * 1000, altitude, 'lead');
+  assert.deepEqual(detect(state, 5000, 3, 'lead'), {});
+  assert.equal(state.activity, 'lowering');
+  assert.deepEqual(detect(state, 6000, 3.1, 'lead', { accel: 2.2, gyro: 25, impact: true }), { fallM: 3 });
+  assert.equal(state.activity, 'fall');
+  const idle = {};
+  const hands = { accel: 0.3, gyro: 30 };
+  detect(idle, 0, 5, 'boulder', hands);
+  detect(idle, 1000, 5.1, 'boulder', hands);
+  assert.equal(idle.activity, 'rest');
+});

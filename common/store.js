@@ -1,7 +1,7 @@
 import { LocalStorage } from '@zos/storage';
 import { deleteNote } from './notes.js';
 
-const storage = new LocalStorage();
+export const storage = new LocalStorage();
 const LIMIT = 12;
 
 function read(key, fallback) {

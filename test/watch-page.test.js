@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validPlan, planProgress } from '../common/watch.js';
 import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession, getTotals } from '../common/session.js';
-import { freshFix, rememberFix, addPin, usableRoute, countLabel } from '../common/watch-gps.js';
+import { freshFix, rememberFix, addPin, usableRoute, countLabel, nextRoutePitch } from '../common/watch-gps.js';
 import { validFix, nearbyRoutes } from '../common/outdoor.js';
 import { autoSample } from '../common/watch.js';
+import { applyPlan } from '../common/watch.js';
+import { targets, validatePlan } from '../common/workouts.js';
 import { detect } from '../common/detection.js';
+import { recordTrace } from '../common/session.js';
+import { motionSample, consumeMotion } from '../common/motion.js';
 
 // Capture the stock Page definition without requiring device-only @zos modules.
 const source = readFileSync(new URL('../page/index.js', import.meta.url), 'utf8');
@@ -19,6 +23,10 @@ function page(audio = {}) {
     'freshFix', 'validFix', 'rememberFix', 'nearbyRoutes', 'usableRoute', 'countLabel',
     'startAttempt', 'finishAttempt', 'recordSample', 'loadSaved', 'getTotals', 'ui',
     'KEY_BACK', 'KEY_SELECT', 'KEY_EVENT_CLICK', 'hasNote', 'deleteNote', 'startNote', 'autoSample', 'detect', 'addPin',
+    'recordTrace', 'motionSample', 'consumeMotion', 'Accelerometer', 'Gyroscope',
+    'startBackground', 'resumeBackground', 'stopBackground', 'exit',
+    'applyPlan', 'targets', 'validatePlan',
+    'mapViews', 'nextRoutePitch', 'rangeTo',
     source.slice(source.indexOf('const C =')))(
     value => { definition = value; }, value => value,
     value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); records.set(String(value.startedAt), saved); },
@@ -27,7 +35,13 @@ function page(audio = {}) {
     startAttempt, finishAttempt, () => {}, id => records.has(id) ? JSON.parse(JSON.stringify(records.get(id))) : null,
     getTotals, { prop: { TEXT: 'text' }, widget: { TEXT: 'text' }, align: {}, createWidget: () => ({}) },
     'BACK', 'SELECT', 'CLICK', () => Boolean(audio.exists), () => { audio.exists = false; return true; },
-    (...args) => audio.start(...args), autoSample, detect, addPin);
+    (...args) => audio.start(...args), autoSample, detect, addPin, recordTrace, motionSample, consumeMotion,
+    audio.Accelerometer || class { constructor() { throw new Error('Unavailable'); } },
+    audio.Gyroscope || class { constructor() { throw new Error('Unavailable'); } },
+    (...args) => audio.background.start(...args), session => audio.background.resume(session),
+    () => audio.background.stop(), () => audio.background.exit(), applyPlan, targets, validatePlan,
+    { openMaps() { this.show('maps'); }, mapsView() {}, mapView() {}, areaRoutesView() {}, updateMap() {} },
+    nextRoutePitch, () => null);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -477,4 +491,328 @@ test('Boulder auto start captures only a fresh live GPS point', t => {
   [100, 100, 102, 103, 104].forEach(altitude => { p.altitudeChanged(altitude); now += 1000; });
   assert.deepEqual(p.session.current.point, point);
   assert.notEqual(p.session.current.point, point);
+});
+
+test('motion hardware is Auto-only, partial sensors fall back and teardown rejects late callbacks', () => {
+  let starts = 0;
+  let stops = 0;
+  const callbacks = [];
+  class Accel {
+    onChange(fn) { callbacks.push(fn); }
+    start() { starts++; }
+    getCurrent() { return { x: 0, y: 0, z: 980.665 * 3 }; }
+    offChange() { throw new Error('off failure'); }
+    stop() { stops++; }
+  }
+  const p = page({ Accelerometer: Accel });
+  p.session = createSession('Indoor', 0);
+  p.syncMotion();
+  assert.equal(starts, 0);
+  p.session.auto = true;
+  p.syncMotion();
+  callbacks[0]();
+  assert.equal(consumeMotion(p.motionWindow, Date.now()), undefined);
+  p.session.phase = 'paused';
+  p.syncMotion();
+  assert.equal(stops, 1);
+  assert.deepEqual(p.motionWindow, {});
+  p.session.phase = 'rest';
+  p.syncMotion();
+  callbacks[0]();
+  assert.deepEqual(p.motionWindow, {});
+  callbacks[1]();
+  assert.ok(p.motionWindow.accel);
+  p.onDestroy();
+  assert.equal(stops, 2);
+  assert.deepEqual(p.motionWindow, {});
+});
+
+test('watch trace excludes stale channels and uses only live GPS', t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const p = page();
+  p.session = createSession('Indoor', 0);
+  p.sample({ heartRate: 120 });
+  p.altitudeChanged(100);
+  p.tick();
+  assert.deepEqual(p.session.trace[0], [0, 120, 100, null, null]);
+  now = 10000;
+  p.sample({ heartRate: 130 });
+  p.tick();
+  assert.deepEqual(p.session.trace[1], [10, 130, null, null, null]);
+  now = 20000;
+  p.tick();
+  assert.equal(p.session.trace.length, 2);
+  p.session.phase = 'paused';
+  p.sample({ heartRate: 160 });
+  assert.equal(p.hrAt, 10000);
+});
+
+test('motion permissions and release version are declared', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8'));
+  assert.ok(manifest.permissions.includes('device:os.accelerometer'));
+  assert.ok(manifest.permissions.includes('device:os.gyroscope'));
+  assert.deepEqual(manifest.app.version, { code: 2, name: '0.2.0' });
+});
+
+test('background waits for acknowledgement, prevents double starts and preserves marker on exit', () => {
+  let reply;
+  let starts = 0;
+  let exits = 0;
+  const p = page({ background: {
+    start(session, callback) { starts++; assert.ok(Number.isFinite(session.backgroundAt)); reply = callback; },
+    stop() {}, exit() { exits++; }
+  } });
+  p.session = createSession('Boulder', 0);
+  p.view = 'background';
+  p.confirmBackground();
+  p.confirmBackground();
+  assert.equal(starts, 1);
+  assert.equal(exits, 0);
+  assert.ok(Number.isFinite(p.checkpoints[0].backgroundAt));
+  reply(true, 'Started');
+  reply(true, 'Duplicate');
+  assert.equal(exits, 1);
+  p.onDestroy();
+  assert.ok(Number.isFinite(p.checkpoints.at(-1).backgroundAt));
+});
+
+test('background failure and cancelled late success keep the session visible', () => {
+  for (const cancel of [false, true]) {
+    let reply;
+    let stopped = 0;
+    let exits = 0;
+    const p = page({ background: { start(_, callback) { reply = callback; }, stop() { stopped++; }, exit() { exits++; } } });
+    p.session = createSession('Outdoor', 0);
+    p.view = 'background';
+    p.confirmBackground();
+    if (cancel) p.back();
+    reply(cancel, 'Permission denied');
+    assert.equal(exits, 0);
+    assert.ok(stopped > 0);
+    assert.equal(p.session.backgroundAt, undefined);
+    assert.equal(p.backgroundRequest, null);
+    assert.equal(p.backgroundLeaving, undefined);
+  }
+});
+
+test('background recovery merges synchronously then clears marker and checkpoints', () => {
+  let count = 1;
+  const p = page({ background: { resume(session) { session.trace = [[10, 120, 100, null, null]]; return count; } } });
+  p.session = createSession('Indoor', 0);
+  p.session.backgroundAt = 1;
+  p.recoverBackground();
+  assert.equal(p.session.backgroundAt, undefined);
+  assert.equal(p.checkpoints[0].trace.length, 1);
+  assert.equal(p.backgroundNotice, 'Background samples restored');
+  count = 0;
+  p.session.backgroundAt = 2;
+  p.recoverBackground();
+  assert.equal(p.backgroundNotice, 'No background samples');
+});
+
+test('background recovery notice expires after five seconds', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const p = page({ background: { resume() { return 0; } } });
+  p.session = createSession('Indoor', 0, { discipline: 'lead' });
+  p.session.backgroundAt = 1;
+  p.recoverBackground();
+  let text;
+  p.dynamic.session = { setProperty(_, value) { text = value; } };
+  p.updateLive();
+  assert.equal(text, 'No background samples');
+  now += 5000;
+  p.updateLive();
+  assert.match(text, /^Session /);
+});
+
+test('exit failure from an asynchronous background acknowledgement cancels cleanly', () => {
+  let reply;
+  let stopped = 0;
+  const p = page({ background: {
+    start(_, callback) { reply = callback; }, stop() { stopped++; }, exit() { throw new Error('Exit failed'); }
+  } });
+  p.session = createSession('Boulder', 0);
+  p.view = 'background';
+  p.confirmBackground();
+  assert.doesNotThrow(() => reply(true, 'Started'));
+  assert.equal(stopped, 1);
+  assert.equal(p.backgroundLeaving, false);
+  assert.equal(p.session.backgroundAt, undefined);
+  assert.equal(p.backgroundRequest, null);
+  assert.equal(p.view, 'background');
+});
+
+test('tracking controls expose Background in active modes and fit within round display', () => {
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
+    const p = page();
+    p.session = createSession(mode, 0);
+    const buttons = [];
+    p.text = () => {};
+    p.button = (label, y, action, primary, x = 78, w = 324) => buttons.push({ label, y, action, x, w });
+    p.controls();
+    assert.ok(buttons.some(b => b.label === 'Background'));
+    buttons.forEach(b => {
+      for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + 52]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
+    });
+    p.session.phase = 'paused';
+    buttons.length = 0;
+    p.controls();
+    assert.equal(buttons.some(b => b.label === 'Background'), false);
+  }
+  const manifest = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8'));
+  assert.ok(manifest.permissions.includes('device:os.bg_service'));
+  assert.deepEqual(manifest.targets.round480.module['app-service'].services, ['app-service/record']);
+});
+
+test('structured workout preview cycles resolved steps without changing the original plan', async () => {
+  const p = page();
+  p.view = 'workout';
+  p.setup = { mode: 'Indoor' };
+  const plan = { rounds: 2, exercises: [
+    { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 10, climbSeconds: 20 },
+    { discipline: 'boulder', system: 'V', grade: 'V2', offset: 1, reps: 3, restSeconds: 30 }
+  ] };
+  p.request = async () => ({ plan });
+  await p.loadWorkout();
+  const labels = [];
+  const actions = new Map();
+  p.text = label => labels.push(label);
+  p.button = (label, _, action) => actions.set(label, action);
+  p.workoutView();
+  assert.ok(labels.includes('Climb 20s · Rest 10s'));
+  actions.get('Step 1/2 · 2 rounds')();
+  labels.length = 0;
+  p.workoutView();
+  assert.ok(labels.includes('3 × V3 V'));
+  assert.equal(p.setup.plan.exercises[1].grade, 'V2');
+});
+
+test('timed target and rest alerts fire once, freeze while paused, and survive restore', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const p = page();
+  p.view = 'live';
+  p.session = createSession('Boulder', 0, { discipline: 'boulder', system: 'V', grade: 'V2' });
+  p.session.plan = { rounds: 1, exercises: [{ discipline: 'boulder', system: 'V', grade: 'V2', offset: 1,
+    reps: 2, restSeconds: 2, climbSeconds: 3 }] };
+  p.session.planStartedAt = 0;
+  p.setup = { mode: 'Boulder' };
+  let buzzes = 0;
+  p.vibrator = { stop() {}, start() { buzzes++; } };
+  p.toggleClimb();
+  assert.equal(p.session.current.grade, 'V3');
+  now = 2000;
+  pauseSession(p.session, now);
+  now = 7000;
+  p.tick();
+  assert.equal(buzzes, 0);
+  resumeSession(p.session, now);
+  now = 9000;
+  p.tick(); p.tick();
+  assert.equal(buzzes, 1);
+  assert.equal(p.session.phase, 'climb');
+  p.session = JSON.parse(JSON.stringify(p.session));
+  p.tick();
+  assert.equal(buzzes, 1);
+  p.toggleClimb();
+  assert.equal(p.session.attempts[0].style, 'Attempt');
+  assert.equal(p.setup.grade, 'V3');
+  now = 11000;
+  p.tick(); p.tick();
+  assert.equal(buzzes, 2);
+});
+
+test('Maps opens without GPS from both GPS screens and Back preserves map navigation', () => {
+  for (const mode of ['Outdoor', 'Boulder']) {
+    const p = page();
+    p.session = createSession(mode, 0);
+    p.gpsEnabled = false;
+    p.view = 'gps';
+    const actions = new Map();
+    p.text = () => {};
+    p.updateGps = () => {};
+    p.button = (label, _, action) => actions.set(label, action);
+    p.gpsView();
+    assert.equal(actions.has('Nearby'), mode === 'Outdoor');
+    actions.get('Maps')();
+    assert.equal(p.view, 'maps');
+    p.show('map'); p.back();
+    assert.equal(p.view, 'maps');
+    p.show('areaRoutes'); p.back();
+    assert.equal(p.view, 'maps');
+    p.back();
+    assert.equal(p.view, 'gps');
+    let updates = 0;
+    p.updateMap = () => updates++;
+    p.view = 'map'; p.tick();
+    assert.equal(updates, 1);
+  }
+});
+
+test('downloaded route selection needs no live fix, preserves name and prefills linked pitches', () => {
+  const p = page();
+  p.session = createSession('Outdoor', 0);
+  const route = { name: 'The Long Granite Ridge Above The Lake', point: { lat: 37.7, lon: -122.4 }, pitches: [
+    { discipline: 'rock', system: 'YDS', grade: '5.9' },
+    { discipline: 'rock', system: 'YDS', grade: '5.10a' }
+  ] };
+  p.chooseRoute(route);
+  assert.equal(p.session.selectedRoute, undefined);
+  assert.equal(p.routeNotice, 'Route needs a live nearby fix');
+  p.chooseRoute(route, true);
+  assert.equal(p.session.grade, '5.9');
+  assert.equal(p.session.selectedRoute.route.name, route.name);
+  p.toggleClimb();
+  assert.equal(p.session.current.routeName, route.name);
+  finishAttempt(p.session, Date.now());
+  const actions = new Map();
+  p.text = () => {};
+  p.button = (label, _, action) => actions.set(label, action);
+  p.outdoor();
+  actions.get('Next pitch')();
+  assert.equal(p.session.grade, '5.10a');
+  p.toggleClimb();
+  assert.equal(p.session.current.grade, '5.10a');
+  assert.equal(p.session.current.routeIndex, p.session.attempts[0].routeIndex);
+  p.chooseRoute(route, true);
+  assert.equal(p.routeNotice, 'Rest before choosing a route');
+});
+
+test('manual area selection still rejects invalid routes and Boulder sessions', () => {
+  const p = page();
+  p.session = createSession('Outdoor', 0);
+  p.chooseRoute({ name: 'Broken', point: { lat: 0, lon: 0 }, pitches: [] }, true);
+  assert.equal(p.routeNotice, 'Invalid route');
+  assert.equal(p.session.selectedRoute, undefined);
+  p.session = createSession('Boulder', 0);
+  p.chooseRoute({}, true);
+  assert.equal(p.session.selectedRoute, undefined);
+});
+
+test('completed workouts do not schedule alerts for additional climbs and preview uses open/singular labels', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const p = page();
+  p.session = createSession('Boulder', 0, { discipline: 'boulder', system: 'V', grade: 'V2' });
+  p.session.plan = { rounds: 1, exercises: [{ discipline: 'boulder', system: 'V', grade: 'V2', reps: 1, restSeconds: 1 }] };
+  p.session.planStartedAt = 0;
+  p.setup = { mode: 'Boulder', plan: p.session.plan };
+  let buzzes = 0;
+  p.vibrator = { stop() {}, start() { buzzes++; } };
+  p.toggleClimb();
+  now = 2000; finishAttempt(p.session, now);
+  now = 3000; p.tick();
+  assert.equal(buzzes, 1);
+  p.toggleClimb();
+  now = 4000; finishAttempt(p.session, now);
+  now = 5000; p.tick(); p.tick();
+  assert.equal(buzzes, 1);
+  const labels = [];
+  p.text = label => labels.push(label);
+  p.button = label => labels.push(label);
+  p.workoutView();
+  assert.ok(labels.includes('Step 1/1 · 1 round'));
+  assert.ok(labels.includes('Open climb · Rest 1s'));
 });

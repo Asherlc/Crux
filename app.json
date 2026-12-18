@@ -4,17 +4,18 @@
     "appId": 1142837,
     "appName": "Crux",
     "appType": "app",
-    "version": { "code": 1, "name": "0.1.0" },
+    "version": { "code": 2, "name": "0.2.0" },
     "icon": "icon.png",
     "vender": "Crux",
     "description": "Climb, recover, repeat."
   },
-  "permissions": ["data:user.hd.heart_rate", "device:os.barometer", "device:os.local_storage", "device:os.geolocation"],
+  "permissions": ["data:user.hd.heart_rate", "device:os.barometer", "device:os.local_storage", "device:os.geolocation", "device:os.accelerometer", "device:os.gyroscope", "device:os.bg_service"],
   "runtime": { "apiVersion": { "compatible": "3.0.0", "target": "3.0.0", "minVersion": "3.0.0" } },
   "targets": {
     "round480": {
       "module": {
         "page": { "pages": ["page/index"] },
+        "app-service": { "services": ["app-service/record"] },
         "setting": { "path": "setting/index" },
         "app-side": { "path": "app-side/index" }
       },

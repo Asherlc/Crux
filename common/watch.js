@@ -1,34 +1,77 @@
-import { validatePlan } from './companion.js';
+import { targets } from './workouts.js';
 import { modes, startAttempt, finishAttempt, recordSample } from './session.js';
 
-export function validPlan(plan, mode) {
+function planSteps(plan, mode) {
   try {
-    const checked = validatePlan(plan);
-    return mode !== 'Outdoor' && Boolean(modes[mode] && modes[mode].includes(checked.discipline));
+    if (mode === 'Outdoor' || !modes[mode]) return null;
+    const steps = targets(plan);
+    return steps.every(step => modes[mode].includes(step.discipline)) ? steps : null;
   } catch (_) {
-    return false;
+    return null;
   }
 }
 
+export function validPlan(plan, mode) { return Boolean(planSteps(plan, mode)); }
+
 export function planProgress(session, now) {
   if (!session.plan) return null;
-  const plan = session.plan;
-  const done = session.attempts.filter(a => a.startedAt >= session.planStartedAt &&
-    a.discipline === plan.discipline && a.system === plan.system && a.grade === plan.grade).length;
+  const steps = planSteps(session.plan, session.mode);
+  if (!steps) return null;
+  const rounds = session.plan.rounds || 1;
+  const perRound = steps.reduce((sum, step) => sum + step.reps, 0);
+  const goal = perRound * rounds;
+  const position = done => {
+    const index = Math.min(done, goal - 1);
+    let rep = index % perRound;
+    let step = 0;
+    while (rep >= steps[step].reps) { rep -= steps[step].reps; step++; }
+    return { target: steps[step], round: Math.floor(index / perRound) + 1, step: step + 1, rep };
+  };
+  const matches = (a, target) => a.discipline === target.discipline && a.system === target.system && a.grade === target.grade;
+  let done = 0;
+  let lastMatched = null;
+  let lastTarget = null;
+  for (const a of session.attempts) {
+    if (done >= goal) break;
+    const target = position(done).target;
+    if (a.startedAt >= session.planStartedAt && matches(a, target) && (!target.climbSeconds || a.duration >= target.climbSeconds * 1000)) {
+      done++;
+      lastMatched = a;
+      lastTarget = target;
+    }
+  }
+  const next = position(done);
   const time = session.phase === 'paused' ? session.pausedAt : now;
   const resting = session.phase === 'rest' || (session.phase === 'paused' && session.pausedPhase === 'rest');
-  const remaining = resting && done > 0 ? Math.max(0, plan.restSeconds * 1000 - (time - session.phaseStartedAt)) : null;
-  return { done, goal: plan.reps, complete: done >= plan.reps, remaining };
+  const last = session.attempts[session.attempts.length - 1];
+  const restTarget = last === lastMatched ? lastTarget : next.target;
+  const remaining = resting && last && last.startedAt >= session.planStartedAt && (done < goal || last === lastMatched) ?
+    Math.max(0, restTarget.restSeconds * 1000 - (time - session.phaseStartedAt)) : null;
+  const current = session.current;
+  const climbRemaining = done < goal && current && matches(current, next.target) && next.target.climbSeconds > 0 ?
+    Math.max(0, next.target.climbSeconds * 1000 - (time - current.startedAt - current.pausedMs)) : null;
+  return { ...next, done, goal, rounds, steps: steps.length, repDone: done >= goal ? next.target.reps : next.rep,
+    complete: done >= goal, remaining, climbRemaining };
+}
+
+export function applyPlan(session, now) {
+  const progress = planProgress(session, now);
+  if (session.phase === 'rest' && progress && !progress.complete) {
+    const { discipline, system, grade } = progress.target;
+    Object.assign(session, { discipline, system, grade });
+  }
+  return progress;
 }
 
 // The detector owns its mutable state; session edits always retain their objects.
-export function autoSample(session, state, now, altitude, detect) {
+export function autoSample(session, state, now, altitude, detect, motion) {
   if (!session.auto || !Number.isFinite(altitude) || !['rest', 'climb'].includes(session.phase)) return {};
+  applyPlan(session, now);
   const discipline = session.current ? session.current.discipline : session.discipline;
   const kind = discipline === 'boulder' ? 'boulder' : discipline === 'top-rope' ? 'rope' :
     ['lead', 'rock'].includes(discipline) ? 'lead' : null;
   if (!kind) return {};
-  const result = detect(state, now, altitude, kind);
+  const result = detect(state, now, altitude, kind, motion);
   if (result.start && session.phase === 'rest' && session.mode !== 'Outdoor') {
     const startedAt = Math.max(session.phaseStartedAt, Math.min(now, result.startedAt));
     const attempt = startAttempt(session, startedAt, { discipline, system: session.system, grade: session.grade });
@@ -43,6 +86,7 @@ export function autoSample(session, state, now, altitude, detect) {
     const attempt = finishAttempt(session, now, { style: 'Attempt' });
     attempt.unreviewed = true;
     attempt.singlePitch = session.mode === 'Outdoor';
+    applyPlan(session, now);
   }
   return result;
 }

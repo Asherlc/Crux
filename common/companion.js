@@ -1,8 +1,11 @@
-import { grades, systemsByDiscipline, gradeIndex } from './grades.js';
+import { gradeIndex } from './grades.js';
+import { validatePlan, validDate, localDate } from './workouts.js';
+export { validatePlan } from './workouts.js';
 import { getTotals } from './session.js';
 
 export const historyKey = 'crux.history';
 export const planKey = 'crux.plan';
+export const calendarKey = 'crux.calendar';
 export const historyLimit = 100;
 
 export function readHistory(storage) {
@@ -64,20 +67,42 @@ export function routeHardest(session, routeIndex) {
   return hardest;
 }
 
-export function validatePlan(plan) {
-  if (!plan || !['lead', 'top-rope', 'boulder'].includes(plan.discipline) ||
-      !systemsByDiscipline[plan.discipline].includes(plan.system) ||
-      !grades[plan.system].includes(plan.grade) || !Number.isInteger(plan.reps) || plan.reps < 1 || plan.reps > 99 ||
-      !Number.isInteger(plan.restSeconds) || plan.restSeconds < 0 || plan.restSeconds > 900) {
-    throw new Error('Choose a valid discipline, scale and grade; reps 1–99, rest 0–900 seconds.');
-  }
-  return { discipline: plan.discipline, system: plan.system, grade: plan.grade, reps: plan.reps, restSeconds: plan.restSeconds };
-}
-
-export function readPlan(storage) {
+export function readDefaultPlan(storage) {
   const raw = storage.getItem(planKey);
   const plan = raw ? JSON.parse(raw) : null;
   return plan === null ? null : validatePlan(plan);
+}
+
+export function readCalendar(storage) {
+  const calendar = JSON.parse(storage.getItem(calendarKey) || '{}');
+  if (!calendar || typeof calendar !== 'object' || Array.isArray(calendar) || Object.keys(calendar).length > 16) throw new Error('Invalid workout calendar');
+  const result = {};
+  Object.keys(calendar).forEach(date => {
+    if (!validDate(date)) throw new Error('Use a valid YYYY-MM-DD date');
+    result[date] = validatePlan(calendar[date]);
+  });
+  return result;
+}
+
+export function schedulePlan(storage, dates, plan) {
+  if (!Array.isArray(dates) || !dates.length || dates.some(date => !validDate(date))) throw new Error('Use valid YYYY-MM-DD dates');
+  const calendar = readCalendar(storage);
+  const validated = validatePlan(plan);
+  dates.forEach(date => { calendar[date] = validated; });
+  if (Object.keys(calendar).length > 16) throw new Error('Calendar holds up to 16 dates. Clear an old date first.');
+  storage.setItem(calendarKey, JSON.stringify(calendar));
+}
+
+export function clearScheduledPlan(storage, date) {
+  if (!validDate(date)) throw new Error('Use a valid YYYY-MM-DD date');
+  const calendar = readCalendar(storage);
+  delete calendar[date];
+  storage.setItem(calendarKey, JSON.stringify(calendar));
+}
+
+export function readPlan(storage, now = Date.now()) {
+  const calendar = readCalendar(storage);
+  return calendar[localDate(now)] || readDefaultPlan(storage);
 }
 
 export function aggregate(history, period = 'all', mode = 'all', now = Date.now()) {

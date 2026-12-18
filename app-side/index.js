@@ -1,18 +1,35 @@
 import { BaseSideService } from '@zeppos/zml/base-side';
 import { saveClimb, readPlan, readHistory } from '../common/companion.js';
 import { routeCatalog } from '../common/outdoor.js';
+import { downloadAreas, validateArea } from '../common/areas.js';
+import { readArea, requestKey, resultsKey, statusKey } from '../setting/areas.js';
 
 AppSideService(BaseSideService({
   onRequest(req, reply) {
-    if (!req || !['saveClimb', 'climbPlan', 'climbRoutes'].includes(req.method)) return;
+    if (!req || !['saveClimb', 'climbPlan', 'climbRoutes', 'climbArea'].includes(req.method)) return;
     try {
       let data;
       if (req.method === 'saveClimb') data = saveClimb(this.settings, req.session);
       else if (req.method === 'climbRoutes') data = { routes: routeCatalog(readHistory(this.settings)) };
+      else if (req.method === 'climbArea') data = { area: readArea(this.settings) };
       else data = { plan: readPlan(this.settings) };
       reply(null, data);
     } catch (error) {
       reply({ message: error.message || String(error) });
+    }
+  },
+  async onSettingsChange({ key, newValue }) {
+    if (key !== requestKey || !newValue || newValue === 'null' || this.settings.getItem(requestKey) !== newValue) return;
+    try {
+      const request = JSON.parse(newValue);
+      if (!request || typeof request.input !== 'string' || !Number.isFinite(request.nonce)) return;
+      // Only explicit Download actions write this request. Never include session or location data.
+      const areas = await downloadAreas(request.input, fetch);
+      if (this.settings.getItem(requestKey) !== newValue) return;
+      this.settings.setItem(resultsKey, JSON.stringify(areas.map(validateArea)));
+      this.settings.setItem(statusKey, 'Download complete. Select an area for the watch.');
+    } catch (error) {
+      if (this.settings.getItem(requestKey) === newValue) this.settings.setItem(statusKey, 'Download failed: ' + (error.message || String(error)));
     }
   },
 }));

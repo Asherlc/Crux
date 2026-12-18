@@ -3,20 +3,20 @@ const LIMITS = {
   rope: { ascent: 3, settle: 0.7 },
   lead: { ascent: 3, settle: 0.7 },
 };
-
 const MAX_GAP = 5000;
 
-export function detect(state, now, altitude, kind) {
+export function detect(state, now, altitude, kind, motion) {
   if (!Number.isFinite(now) || !Number.isFinite(altitude) || !LIMITS[kind]) return {};
-
   if (!Number.isFinite(state.lastAt) || now <= state.lastAt || now - state.lastAt > MAX_GAP) {
     state.lastAt = now;
-    state.lastAltitude = altitude;
-    state.base = altitude;
-    state.phase = "idle";
-    state.riseCount = 0;
-    state.returnCount = 0;
+    state.lastAltitude = state.base = altitude;
+    state.phase = 'idle';
+    state.activity = 'rest';
+    state.riseCount = state.returnCount = 0;
     state.fall = null;
+    state.peakAt = now;
+    state.peakAltitude = altitude;
+    state.previousMoving = false;
     return {};
   }
 
@@ -25,12 +25,28 @@ export function detect(state, now, altitude, kind) {
   state.lastAt = now;
   state.lastAltitude = altitude;
   const limits = LIMITS[kind];
+  const sensor = motion && Number.isFinite(motion.accel) && Number.isFinite(motion.gyro);
+  const moving = !!(sensor && (motion.accel > 0.08 || motion.gyro > 12));
+  const motionSupport = sensor && state.previousMoving === true && moving;
+  const verticalRise = altitude - state.base;
+  const impact = !!(motion && motion.impact === true);
+  state.previousMoving = moving;
 
-  if (state.phase !== "active") {
-    // Track slow baseline drift while idle; only a quick, sustained rise starts an attempt.
-    if (state.phase !== "candidate") {
-      if (altitude >= state.base + limits.ascent) {
-        state.phase = "candidate";
+  if (state.phase !== 'active' && motionSupport && verticalRise >= (kind === 'boulder' ? 0.8 : 1.8)) {
+    state.phase = 'active';
+    state.activity = 'climbing';
+    state.startedAt = previousAt;
+    state.peakAltitude = altitude;
+    state.peakAt = now;
+    state.returnCount = 0;
+    state.fall = null;
+    return { start: true, base: state.base, startedAt: state.startedAt };
+  }
+
+  if (state.phase !== 'active') {
+    if (state.phase !== 'candidate') {
+      if (verticalRise >= limits.ascent) {
+        state.phase = 'candidate';
         state.riseFrom = previousAltitude;
         state.riseAt = previousAt;
         state.riseCount = 1;
@@ -39,18 +55,22 @@ export function detect(state, now, altitude, kind) {
       } else {
         state.base = state.base * 0.95 + altitude * 0.05;
       }
+      state.activity = 'rest';
       return {};
     }
-
     state.riseCount += 1;
-    if (altitude < state.base + limits.ascent * 0.8) {
-      state.phase = "idle";
+    const quick = now - state.riseAt <= 4000;
+    const supported = !sensor;
+    if (verticalRise < limits.ascent || !quick || (!supported && now - state.riseAt >= 2000)) {
+      state.phase = 'idle';
       state.riseCount = 0;
       state.base = altitude;
+      state.activity = 'rest';
       return {};
     }
-    if (state.riseCount >= 2 && now - state.riseAt >= 2000) {
-      state.phase = "active";
+    if (state.riseCount >= 2 && now - state.riseAt >= 2000 && supported) {
+      state.phase = 'active';
+      state.activity = 'climbing';
       state.startedAt = state.riseAt;
       state.peakAltitude = Math.max(altitude, state.riseFrom);
       state.peakAt = now;
@@ -58,41 +78,57 @@ export function detect(state, now, altitude, kind) {
       state.fall = null;
       return { start: true, base: state.base, startedAt: state.startedAt };
     }
+    state.activity = moving ? 'climbing' : 'rest';
     return {};
   }
 
-  if (state.phase === "active") {
-    if (kind === "lead") {
-      if (state.fall && now - state.fall.at > 3000) state.fall = null;
-      if (state.fall) {
-        state.fall.low = Math.min(state.fall.low, altitude);
-        if (altitude >= state.fall.low + 1.5) {
-          const fallM = state.fall.high - state.fall.low;
-          state.fall = null;
-          state.peakAltitude = altitude;
-          state.peakAt = now;
-          return { fallM };
-        }
-      } else if (now - state.peakAt <= 3000 && state.peakAltitude - altitude >= 2.5 && altitude > state.base + 1.5) {
-        state.fall = { low: altitude, high: state.peakAltitude, at: now };
-      } else if (altitude >= state.peakAltitude) {
+  if (kind === 'lead') {
+    if (state.fall && now - state.fall.at > 3000) state.fall = null;
+    if (state.fall) {
+      state.fall.low = Math.min(state.fall.low, altitude);
+      if (altitude >= state.fall.low + 1.5 || (impact && now - state.fall.at <= 1000 && altitude > state.base + 1.5)) {
+        const fallM = state.fall.high - state.fall.low;
+        state.fall = null;
+        state.activity = 'fall';
         state.peakAltitude = altitude;
         state.peakAt = now;
+        return { fallM };
       }
-    }
-
-    if (altitude <= state.base + limits.settle) state.returnCount += 1;
-    else state.returnCount = 0;
-    if (state.returnCount >= 2) {
-      state.phase = "idle";
-      state.base = altitude;
-      state.riseCount = 0;
-      state.returnCount = 0;
-      state.fall = null;
+    } else if (now - state.peakAt <= 3000 && state.peakAltitude - altitude >= 2.5
+      && altitude > state.base + 1.5) {
+      state.fall = { low: altitude, high: state.peakAltitude, at: now };
+      state.activity = impact ? 'fall' : 'lowering';
+      if (impact) {
+        const fallM = state.fall.high - state.fall.low;
+        state.fall = null;
+        state.peakAltitude = altitude;
+        state.peakAt = now;
+        state.activity = 'fall';
+        return { fallM };
+      }
+    } else if (altitude >= state.peakAltitude) {
       state.peakAltitude = altitude;
       state.peakAt = now;
-      return { finish: true };
     }
+  }
+
+  const delta = altitude - previousAltitude;
+  if (state.fall) state.activity = 'lowering';
+  else if (delta < -0.15) state.activity = 'lowering';
+  else if (moving || delta > 0.15) state.activity = 'climbing';
+  else state.activity = 'rest';
+
+  if (altitude <= state.base + limits.settle) state.returnCount += 1;
+  else state.returnCount = 0;
+  if (state.returnCount >= 2) {
+    state.phase = 'idle';
+    state.base = altitude;
+    state.riseCount = state.returnCount = 0;
+    state.fall = null;
+    state.peakAltitude = altitude;
+    state.peakAt = now;
+    state.activity = 'rest';
+    return { finish: true };
   }
   return {};
 }

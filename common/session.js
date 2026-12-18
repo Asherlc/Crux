@@ -65,6 +65,8 @@ export function resumeSession(session, now) {
   const gap = now - session.pausedAt;
   if (gap < 0) throw new Error('Time must be monotonic');
   session.pausedMs += gap;
+  if (!session.pauses) session.pauses = [];
+  session.pauses.push([session.pausedAt, now]);
   if (session.current) session.current.pausedMs += gap;
   session.phase = session.pausedPhase;
   session.phaseStartedAt += gap;
@@ -118,6 +120,29 @@ export function recordSample(session, sample) {
     session.current.hrSum += hr;
     session.current.hrCount += 1;
     session.current.hrMax = session.current.hrMax === null ? hr : Math.max(session.current.hrMax, hr);
+  }
+  return true;
+}
+
+// Callers provide only fresh sensor values. Missing channels stay independent.
+export function recordTrace(session, now, sample = {}) {
+  if (!Number.isFinite(now) || now < session.startedAt || ['paused', 'finished'].includes(session.phase) ||
+      (Number.isFinite(session.traceSeenAt) && now <= session.traceSeenAt)) return false;
+  session.traceSeenAt = now;
+  const hr = Number.isFinite(sample.heartRate) && sample.heartRate > 0 ? sample.heartRate : null;
+  const altitude = Number.isFinite(sample.altitude) ? sample.altitude : null;
+  const p = sample.point;
+  const geo = p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 &&
+    Math.abs(p.lon) <= 180 && (p.lat !== 0 || p.lon !== 0);
+  if (hr === null && altitude === null && !geo) return false;
+  const trace = session.trace || (session.trace = []);
+  const seconds = (now - session.startedAt) / 1000;
+  const interval = session.traceInterval || 5;
+  if (trace.length && seconds - trace[trace.length - 1][0] < interval) return false;
+  trace.push([seconds, hr, altitude, geo ? Math.round(p.lat * 1e6) / 1e6 : null, geo ? Math.round(p.lon * 1e6) / 1e6 : null]);
+  if (trace.length > 240) {
+    session.trace = trace.filter((_, index) => index % 2 === 0);
+    session.traceInterval = interval * 2;
   }
   return true;
 }
