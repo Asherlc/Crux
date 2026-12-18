@@ -6,6 +6,8 @@ import * as companion from '../common/companion.js';
 import { journalView, savedPinsView } from '../setting/journal.js';
 import { courseView } from '../setting/course-view.js';
 import { sessionPerformance, trainingView } from '../setting/performance.js';
+import { cropView } from '../setting/crop-view.js';
+import { inProgressView, savePaused, clearPaused } from '../setting/in-progress.js';
 
 function storage() {
   const data = new Map();
@@ -25,7 +27,7 @@ function nativePage(store, root = false) {
   const activityView = new Function(...Object.keys(dependencies), source('../setting/activity.js') + '\nreturn activityView;')(...Object.values(dependencies));
   let definition;
   if (root) {
-    const imports = { ...native, ...companion, activityView, journalView, savedPinsView, courseView, sessionPerformance, trainingView, AppSettingsPage: value => { definition = value; } };
+    const imports = { ...native, ...companion, activityView, journalView, savedPinsView, courseView, sessionPerformance, trainingView, cropView, inProgressView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {
@@ -191,7 +193,7 @@ test('malformed profile/draft has scoped recovery and confirmed per-mode Reset',
 
 test('climbActivity returns canonical per-mode saved profile or null, errors once on invalid inputs', () => {
   let service;
-  const dependencies = { ...activity, ...companion, BaseSideService: value => value, AppSideService: value => { service = value; } };
+  const dependencies = { ...activity, ...companion, savePaused, clearPaused, BaseSideService: value => value, AppSideService: value => { service = value; } };
   new Function(...Object.keys(dependencies), source('../app-side/index.js'))(...Object.values(dependencies));
   service.settings = storage();
   const request = req => {

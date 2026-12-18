@@ -16,6 +16,10 @@ import { toByteArray, fromByteArray } from 'base64-js';
 import * as courseHelpers from '../setting/courses.js';
 import * as loadData from '../common/load.js';
 import * as recoveryData from '../common/recovery.js';
+import * as cropData from '../common/crop.js';
+import * as pauseData from '../common/pause-view.js';
+import { formatDistance, locatedPauses } from '../common/navigation.js';
+import { savePaused, clearPaused } from '../setting/in-progress.js';
 
 function storage() {
   const values = new Map();
@@ -35,12 +39,15 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
     return new Function(...Object.keys(dependencies), source + `\nreturn ${name};`)(...Object.values(dependencies));
   };
   const livePinView = load('../setting/pins.js', { ...native, ...liveMap, ...outdoor }, 'livePinView');
-  const liveTrackView = load('../setting/track.js', { ...native, ...outdoor }, 'liveTrackView');
+  const track = load('../setting/track.js', { ...native, ...outdoor }, '({liveTrackView, trackView, trackModel})');
+  const { liveTrackView } = track;
   const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
   const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...liveMap, ...outdoor, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
   const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers }, 'courseView');
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...recoveryData }, '({sessionPerformance, trainingView})');
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, trackView, attemptView, liveView, journalView, savedPinsView, courseView, ...extensions,
+  const cropView = load('../setting/crop-view.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...cropData, ...track, formatDistance }, 'cropView');
+  const inProgressView = load('../setting/in-progress.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...pauseData, ...outdoor, ...track, attemptView, locatedPauses }, 'inProgressView');
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, trackView, attemptView, liveView, journalView, savedPinsView, courseView, cropView, inProgressView, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -1192,4 +1199,119 @@ test('actual rolling training uses mode-scoped retained history independently of
   assert.equal(JSON.parse(store.getItem('crux.view')).period, 'week');
   assert.deepEqual(JSON.parse(store.getItem('crux.view')).dateRange, { from: '1999-01-01', to: '1999-01-02' });
   assert.ok(ui.render().some(node => node.props.label === 'From local date (YYYY-MM-DD, optional)'));
+});
+
+function trimmableSession(startedAt = 1000) {
+  const climb = session.createSession('Outdoor', startedAt, { system: 'YDS', grade: '5.9' });
+  session.startAttempt(climb, startedAt + 1000); session.finishAttempt(climb, startedAt + 2000);
+  climb.gps = { pins: [{ lat: 37, lon: -122, at: startedAt + 2500 }] };
+  session.setPhase(climb, 'descent', startedAt + 3000);
+  [4000, 9000, 14000].forEach((offset, index) => {
+    if (index) climb.gps.pins.push({ lat: 37 + index / 10000, lon: -122, at: startedAt + offset - 1000 });
+    const sample = { heartRate: 140 - index * 10, altitude: 100 - index * 10, point: { lat: 37 + index / 10000, lon: -122 } };
+    session.recordSample(climb, sample); session.recordTrace(climb, startedAt + offset, sample);
+  });
+  session.finishSession(climb, startedAt + 19000); return climb;
+}
+
+const cropSeconds = 'Seconds after eligible Descent start (up to 3 decimals)';
+
+test('real crop controls preview, confirm and restore effective phone summaries and JSON without duplicate original', () => {
+  const store = storage(); const climb = trimmableSession(); companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt })); const ui = page(store);
+  assert.ok(texts(ui).includes('Trim final Descent')); ui.click('Review trim'); ui.input(cropSeconds, '8.5');
+  assert.ok(texts(ui).includes('Preview')); assert.ok(texts(ui).includes('Kept')); assert.ok(texts(ui).includes('Removed'));
+  assert.ok(texts(ui).some(value => typeof value === 'string' && value.startsWith('Cut end')));
+  ui.click('Apply trim'); assert.equal(companion.readHistory(store)[0].crop, undefined);
+  ui.click('Cancel trim'); ui.click('Apply trim'); ui.click('Confirm trim');
+  const entry = companion.readHistory(store)[0]; assert.equal(entry.session.finishedAt, 12500);
+  assert.ok(texts(ui).includes('Descent trimmed on phone'));
+  ui.click('Export FIT'); const copy = () => JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
+  assert.equal(copy().finishedAt, 12500); assert.equal(copy().gps.pins.length, 2);
+  assert.equal(JSON.parse(store.getItem(companion.historyKey))[0].session.finishedAt, 20000);
+  assert.equal((store.getItem(companion.historyKey).match(/"trace":/g) || []).length, 1);
+  ui.click('Restore original end'); ui.click('Cancel restore'); assert.equal(copy().finishedAt, 12500);
+  ui.click('Restore original end'); ui.click('Confirm restore'); assert.equal(copy().finishedAt, 20000);
+  assert.equal(companion.readHistory(store)[0].crop, undefined);
+  for (const node of ui.render().filter(node => ['View', 'Section'].includes(node.type))) assert.ok(node.children.every(value => value !== null && value !== undefined));
+});
+
+test('crop confirmations reset when leaving detail, changing sessions or losing eligibility', () => {
+  const store = storage(); const climb = trimmableSession(); companion.saveClimb(store, climb);
+  companion.saveClimb(store, trimmableSession(100000));
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
+  ui.click('Review trim'); ui.input(cropSeconds, '8.5'); ui.click('Apply trim'); const confirm = callback(ui, 'Confirm trim');
+  store.setItem('crux.view', JSON.stringify({ tab: 'Trends', selected: null })); ui.render(); confirm();
+  assert.ok(companion.readHistory(store).every(entry => !entry.crop));
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  assert.ok(!ui.render().some(node => node.props.label === 'Confirm trim'));
+  ui.click('Review trim'); ui.click('Apply trim'); const crossSession = callback(ui, 'Confirm trim');
+  store.setItem('crux.view', JSON.stringify({ selected: 100000 })); ui.render(); crossSession();
+  assert.ok(companion.readHistory(store).every(entry => !entry.crop));
+  delete climb.descentCuts; companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); assert.ok(!texts(ui).includes('Trim final Descent'));
+});
+
+function pausedOutdoor() {
+  const climb = session.createSession('Outdoor', 1000, { system: 'YDS', grade: '5.9' });
+  session.startAttempt(climb, 2000); session.recordSample(climb, { heartRate: 140, altitude: 100 });
+  session.recordTrace(climb, 2500, { heartRate: 140, altitude: 100, point: { lat: 37, lon: -122 } }); session.finishAttempt(climb, 4000);
+  session.startAttempt(climb, 5000); session.recordSample(climb, { heartRate: 150, altitude: 110 });
+  session.recordTrace(climb, 8000, { heartRate: 150, altitude: 110, point: { lat: 37.0001, lon: -122 } });
+  climb.gps = { start: { lat: 37, lon: -122 }, pins: [{ lat: 37, lon: -122, at: 3000 }] };
+  session.pauseSession(climb, 10000); return climb;
+}
+
+test('real paused snapshot appears above empty Logbook list, expands measured details and clears independently', () => {
+  const store = storage(); const paused = pausedOutdoor(); savePaused(store, paused); const ui = page(store);
+  assert.ok(texts(ui).includes('Outdoor in progress'));
+  assert.ok(texts(ui).includes('Current pitch in progress at pause · not counted as completed'));
+  assert.equal(companion.readHistory(store).length, 0);
+  const nodes = ui.render();
+  assert.ok(nodes.findIndex(node => node.children.includes('Outdoor in progress')) < nodes.findIndex(node => node.children.includes('Voice memo')));
+  const before = store.getItem('crux.paused'); ui.click('Show paused details');
+  assert.ok(texts(ui).includes('Current pitch · partial measured samples'));
+  assert.ok(texts(ui).includes('Completed climb 1 of 1'));
+  assert.notEqual(store.getItem('crux.paused'), before);
+  assert.ok(!store.getItem('crux.view').includes('37.0001'));
+  ui.click('Hide paused details'); ui.click('Clear paused snapshot');
+  assert.ok(texts(ui).includes('Outdoor in progress')); ui.click('Confirm clear paused snapshot');
+  assert.ok(!texts(ui).includes('Outdoor in progress')); assert.equal(companion.readHistory(store).length, 0);
+  assert.ok(ui.render().some(node => node.props.label === 'Saved pins'));
+  for (const node of ui.render().filter(node => ['View', 'Section'].includes(node.type))) assert.ok(node.children.every(value => value !== null && value !== undefined));
+});
+
+test('paused copy is hidden outside Logbook home and finished sync cannot reappear as unfinished', () => {
+  const store = storage(); const paused = pausedOutdoor(); savePaused(store, paused); const ui = page(store);
+  ui.click('Trends'); assert.ok(!texts(ui).includes('Outdoor in progress'));
+  ui.click('Logbook'); assert.ok(texts(ui).includes('Outdoor in progress'));
+  const finished = JSON.parse(JSON.stringify(paused)); session.resumeSession(finished, 11000); session.finishAttempt(finished, 13000); session.finishSession(finished, 14000);
+  companion.saveClimb(store, finished); clearPaused(store, finished.startedAt);
+  assert.ok(!texts(ui).includes('Outdoor in progress'));
+  assert.throws(() => savePaused(store, paused), /finished/);
+  assert.equal(companion.readHistory(store).length, 1);
+});
+
+test('real crop input edits use the existing detail render without an extra history reload', () => {
+  const store = storage(); const climb = trimmableSession(); companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+  let historyReads = 0; const get = store.getItem;
+  store.getItem = key => { if (key === companion.historyKey) historyReads++; return get(key); };
+  const ui = page(store); ui.click('Review trim');
+  for (const value of ['1', '1.5', '8.5']) {
+    const before = historyReads; ui.input(cropSeconds, value);
+    assert.equal(historyReads - before, 1); // The settings test renders once before dispatching the input.
+  }
+});
+
+test('paused callbacks cannot redirect another tab or clear a replacement snapshot', () => {
+  const store = storage(); const paused = pausedOutdoor(); savePaused(store, paused); const ui = page(store);
+  const expand = callback(ui, 'Show paused details');
+  store.setItem('crux.view', JSON.stringify({ tab: 'Trends', period: 'month' }));
+  const navigation = store.getItem('crux.view'); expand(); assert.equal(store.getItem('crux.view'), navigation);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
+  ui.click('Clear paused snapshot'); const clear = callback(ui, 'Confirm clear paused snapshot');
+  const newer = JSON.parse(JSON.stringify(paused)); session.resumeSession(newer, 11000); session.pauseSession(newer, 12000);
+  savePaused(store, newer); const replacement = store.getItem('crux.paused'); clear();
+  assert.equal(store.getItem('crux.paused'), replacement);
 });

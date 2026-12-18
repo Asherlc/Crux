@@ -12,6 +12,8 @@ import { journalView, savedPinsView } from '../setting/journal.js';
 import * as courseHelpers from '../setting/courses.js';
 import * as sessionData from '../common/session.js';
 import { sessionPerformance, trainingView } from '../setting/performance.js';
+import { cropView } from '../setting/crop-view.js';
+import { inProgressView, savePaused, clearPaused } from '../setting/in-progress.js';
 
 const pack = { name: 'Test crag', source: 'Test pack, approximate', routes: [{ name: 'Corner', point: { lat: 37, lon: -122 }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.9' }] }] };
 function storage() {
@@ -21,7 +23,7 @@ function storage() {
 function source(path) { return readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^import .*;\n/gm, ''); }
 function side(store, download) {
   let definition;
-  const dependencies = { ...companion, ...areaActions, ...areas, routeCatalog, downloadAreas: download,
+  const dependencies = { ...companion, ...areaActions, ...areas, routeCatalog, savePaused, clearPaused, downloadAreas: download,
     fetch: () => { throw Error('Unexpected fetch'); }, BaseSideService: value => value, AppSideService: value => { definition = value; } };
   new Function(...Object.keys(dependencies), source('../app-side/index.js'))(...Object.values(dependencies));
   return Object.assign(definition, { settings: store });
@@ -43,6 +45,24 @@ test('watch reads validated selected area or null without starting downloads', (
   assert.equal(request(service, 'unknown'), undefined);
   store.setItem(areaActions.areaKey, '{bad');
   assert.ok(request(service, 'climbArea').error);
+});
+
+test('side paused request uses real snapshot helpers and successful final sync clears the unfinished copy', () => {
+  const store = storage(); const service = side(store);
+  const paused = sessionData.createSession('Outdoor', 1000); sessionData.pauseSession(paused, 2000);
+  let result, failure;
+  service.onRequest({ method: 'climbPaused', session: paused }, (error, data) => { failure = error; result = data; });
+  assert.equal(failure, null); assert.deepEqual(result, { saved: true });
+  assert.equal(JSON.parse(store.getItem('crux.paused')).session.startedAt, 1000);
+  assert.deepEqual(companion.readHistory(store), []);
+  const finished = JSON.parse(JSON.stringify(paused)); sessionData.resumeSession(finished, 3000); sessionData.finishSession(finished, 4000);
+  service.onRequest({ method: 'saveClimb', session: finished }, (error, data) => { failure = error; result = data; });
+  assert.equal(failure, null); assert.deepEqual(result, { ok: true });
+  assert.equal(JSON.parse(store.getItem('crux.paused')).session, null);
+  assert.equal(companion.readHistory(store).length, 1);
+  service.onRequest({ method: 'climbPaused', session: paused }, error => { failure = error; });
+  assert.match(failure.message, /finished/);
+  assert.equal(JSON.parse(store.getItem('crux.paused')).session, null);
 });
 
 test('downloads require explicit request and pass only input plus fetch', async () => {
@@ -108,7 +128,7 @@ function nativePage(store) {
   const node = type => (props, children = []) => ({ type, props, children });
   const courseDependencies = { ...companion, ...areas, ...areaActions, ...courseHelpers, validFix, rangeTo, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const courseView = new Function(...Object.keys(courseDependencies), source('../setting/course-view.js').replace(/export /g, '') + '\nreturn courseView;')(...Object.values(courseDependencies));
-  const dependencies = { ...companion, ...workouts, ...analytics, ...gradeData, ...areas, ...areaActions, journalView, savedPinsView, courseView, sessionPerformance, trainingView,
+  const dependencies = { ...companion, ...workouts, ...analytics, ...gradeData, ...areas, ...areaActions, journalView, savedPinsView, courseView, sessionPerformance, trainingView, cropView, inProgressView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {

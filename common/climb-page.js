@@ -36,6 +36,7 @@ import { courseTracking } from './course-tracking.js';
 import { savedCourseViews } from './saved-courses.js';
 import { recoveryWatch } from './recovery-watch.js';
 import { recoveryViews } from './recovery-view.js';
+import { pauseViews } from './pause-view.js';
 
 const C = { bg: 0x090d10, white: 0xf4f7fa, lime: 0xc5fa45, slate: 0x25323e, muted: 0x9aaaba, cyan: 0x72dce8, coral: 0xff887a };
 function clock(ms) {
@@ -70,6 +71,7 @@ return BasePage({
   ...savedCourseViews,
   ...recoveryWatch,
   ...recoveryViews,
+  ...pauseViews,
   build() {
     this.alive = true;
     this.isWorkout = Boolean(workout);
@@ -119,6 +121,7 @@ return BasePage({
       this.timer = setInterval(() => this.tick(), 1000);
     }
     this.render();
+    this.sendPause();
   },
   sample(sample) {
     if (!this.foreground()) return;
@@ -233,6 +236,7 @@ return BasePage({
   },
   onPause() {
     this.focusLost = true;
+    this.closePause(); this.breakExitId = null; this.breakExiting = false;
     this.closeRecovery(); this.recoverySyncId = null;
     this.cancelSavedCourses();
     this.interruptCourseReading();
@@ -278,6 +282,7 @@ return BasePage({
     if (this.timer == null) this.timer = setInterval(() => this.tick(), 1000);
     this.screenPower();
     this.render();
+    this.sendPause();
   },
   pollPressure() {
     const s = this.session;
@@ -548,6 +553,7 @@ return BasePage({
       this.session.nextPitch = Boolean(this.nextPitch && this.session.attempts.length);
       if (this.session.mode === 'Hangboard') this.session.hangCheckpointAt = this.session.phase === 'paused' ? this.session.pausedAt : Date.now();
       saveCurrent(this.session);
+      this.sendPause();
     }
     this.dirty = false;
   },
@@ -696,6 +702,7 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState(keepRecovery = false) {
+    this.closePause(); this.breakExitId = null; this.breakExiting = false;
     if (!keepRecovery) this.closeRecovery();
     this.cancelSavedCourses();
     this.endCourse(); this.cancelAreaLoad();
@@ -828,6 +835,7 @@ return BasePage({
       } });
   },
   show(view) {
+    if (this.view === 'breaks' && view !== 'breaks') this.pauseConsent = null;
     const savedFlow = ['summary', 'recovery', 'routes', 'edit', 'style', 'fields', 'discard', 'note', 'noteDelete', 'noteSend'];
     if (!this.session && savedFlow.includes(this.view) && !savedFlow.includes(view)) {
       this.closeRecovery();
@@ -852,6 +860,8 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'breakExit') { if (!this.breakExiting) this.show('breaks'); return; }
+    if (this.view === 'breaks') { this.show('menu'); return; }
     if (this.view === 'recovery') { this.show(this.recoveryReturn || (this.session ? 'live' : 'summary')); return; }
     if (this.view === 'savedCourses') { this.backSavedCourses(); return; }
     if (this.view === 'hangControls' && !this.session) { this.show('hangSetup'); return; }
@@ -927,6 +937,8 @@ return BasePage({
     if (this.view === 'home') this.home();
     else if (this.view === 'savedCourses') this.savedCoursesView();
     else if (this.view === 'recovery') this.recoveryView();
+    else if (this.view === 'breaks') this.pauseView();
+    else if (this.view === 'breakExit') this.breakExitView();
     else if (this.view === 'hangSetup') this.hangSetup();
     else if (this.view === 'hangEdit') this.hangEdit();
     else if (this.view === 'hangControls') this.hangControls();
@@ -1051,6 +1063,7 @@ return BasePage({
       if (follow) this.setup.followCourse = true;
       else delete this.setup.followCourse;
       this.session = createSession(this.setup.mode, Date.now(), this.setup);
+      if (this.session.mode === 'Outdoor') this.session.pauseSync = false;
       if (follow) this.startPreparedCourse();
       this.loadActivityProfile(this.session.mode);
       this.loadDataFields();
@@ -1365,8 +1378,54 @@ return BasePage({
       if (label === 'Back') {
         this.button('Data', 77 + i * 56, () => this.openData('menu'), false, 80, 150);
         this.button(label, 77 + i * 56, fn, false, 245, 155);
+      } else if (label === 'Climb setup' && this.session.mode === 'Outdoor') {
+        this.button(label, 77 + i * 56, fn, false, 80, 150);
+        this.button('Breaks', 77 + i * 56, () => this.show('breaks'), false, 245, 155);
       } else this.button(label, 77 + i * 56, fn);
     });
+  },
+  takeBreak() {
+    const s = this.session;
+    if (workout || !this.alive || !this.foreground() || this.locked || !s || s.mode !== 'Outdoor' || s.phase !== 'paused' || s.finishedAt != null || this.breakExiting) return;
+    this.breakExitId = String(s.startedAt); this.breakExitMessage = '';
+    this.show('breakExit');
+  },
+  breakExitView() {
+    const s = this.session;
+    if (workout || !s || s.mode !== 'Outdoor' || s.phase !== 'paused' || String(s.startedAt) !== this.breakExitId) { this.show('menu'); return; }
+    this.text('RESUME LATER?', 66, 27, C.cyan);
+    this.text('Keep this session paused', 126, 22);
+    this.text('Reopen Crux to resume', 165, 21, C.muted);
+    this.text(this.breakExitMessage || 'No finished log is created', 211, 18, C.muted);
+    this.button(this.breakExiting ? 'Leaving…' : 'Save & exit', 272, () => this.confirmBreakExit(), true);
+    this.button('Keep open', 342, () => { if (!this.breakExiting) this.show('breaks'); }, false, 140, 200);
+  },
+  confirmBreakExit() {
+    const s = this.session;
+    if (workout || !this.alive || !this.foreground() || this.view !== 'breakExit' || this.breakExiting ||
+        !s || s.mode !== 'Outdoor' || s.phase !== 'paused' || s.finishedAt != null || String(s.startedAt) !== this.breakExitId) return;
+    this.breakExiting = true;
+    let stored;
+    try { this.persist(); stored = loadCurrent(); }
+    catch (_) {
+      this.breakExiting = false; this.breakExitMessage = 'Save failed · retry'; this.render(); return;
+    }
+    if (this.session !== s || !stored || stored.startedAt !== s.startedAt || stored.mode !== 'Outdoor' ||
+        stored.phase !== 'paused' || stored.pausedAt !== s.pausedAt || stored.finishedAt != null) {
+      this.breakExiting = false; this.breakExitMessage = 'Paused save not verified'; this.render(); return;
+    }
+    this.closeRecovery(); this.closePhone();
+    this.stopTrackingSensors(); this.stopMotion(); this.stopGps(); this.endNote();
+    this.render();
+    const failed = () => {
+      if (!this.alive || !this.foreground() || this.session !== s || this.view !== 'breakExit') return;
+      this.breakExiting = false; this.breakExitMessage = 'Exit failed · still paused'; this.render();
+    };
+    try {
+      const pending = exit();
+      if (pending === false) failed();
+      else if (pending && typeof pending.catch === 'function') pending.catch(failed);
+    } catch (_) { failed(); }
   },
   controls() {
     if (this.session.mode === 'Hangboard') { this.hangControls(); return; }
@@ -1551,7 +1610,10 @@ return BasePage({
       this.gpsStatus = 'Live GPS fix';
       const first = !this.session.gps || !this.session.gps.start;
       rememberFix(this.session, point);
-      if (first) this.persist();
+      if (first) {
+        if (this.session.mode === 'Outdoor' && this.session.phase === 'descent') this.session.gps.startAt = this.fixAt;
+        this.persist();
+      }
     } catch (_) {
       this.position = null;
       this.fixAt = null;
@@ -1759,7 +1821,6 @@ return BasePage({
       if (this.session.phase !== 'paused') this.beginTrackingRecovery(this.session, now);
       if (this.session.phase === 'paused') resumeSession(this.session, now);
       if (this.session.phase === 'climb') finishAttempt(this.session, now);
-      if (this.session.phase !== 'rest') setPhase(this.session, 'rest', now);
       finishSession(this.session, now);
       this.saveRecovery(this.session, now);
       saveHistory(this.session); saveCurrent(null);
@@ -1997,6 +2058,7 @@ return BasePage({
   },
   onDestroy() {
     this.alive = false;
+    this.closePause(); this.breakExitId = null; this.breakExiting = false;
     this.closeRecovery(); this.recoverySyncId = null;
     this.cancelSavedCourses();
     this.endCourse(); this.cancelAreaLoad();

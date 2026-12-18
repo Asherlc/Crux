@@ -4,6 +4,7 @@ export { validatePlan } from './workouts.js';
 import { getTotals, styles } from './session.js';
 import { validFix } from './outdoor.js';
 import { validatePinDetails } from './live-map.js';
+import { cropSession } from './crop.js';
 
 export const historyKey = 'crux.history';
 export const planKey = 'crux.plan';
@@ -87,9 +88,24 @@ function readStoredHistory(storage) {
   return entries.map(entry => ({ ...entry, edits: entry.edits || {} }));
 }
 
+// Persist the watch original once. Only readHistory exposes the effective crop.
+function applyCrop(entry) {
+  if (!Object.prototype.hasOwnProperty.call(entry, 'crop')) return entry;
+  const { crop, ...effective } = entry;
+  if (!crop || crop.end !== entry.session.finishedAt) return effective;
+  try {
+    effective.session = cropSession(entry.session, crop.until);
+    effective.crop = { end: crop.end, until: crop.until };
+  } catch (_) { /* An incompatible watch resync restores its current original. */ }
+  return effective;
+}
+
 function writeHistory(storage, entries) {
   storage.setItem(historyKey, JSON.stringify(entries.map(entry => {
     const next = { ...entry, edits: matchingEdits(entry) };
+    const cropped = applyCrop(entry);
+    if (cropped.crop) next.crop = cropped.crop;
+    else delete next.crop;
     const pinEdits = matchingPinEdits(entry);
     if (Object.keys(pinEdits).length) next.pinEdits = pinEdits;
     else delete next.pinEdits;
@@ -98,6 +114,7 @@ function writeHistory(storage, entries) {
 }
 
 function applyEdits(entry) {
+  entry = applyCrop(entry);
   const edits = matchingEdits(entry);
   const pinEdits = matchingPinEdits(entry);
   let session = entry.session;
@@ -164,7 +181,8 @@ export function editPin(storage, startedAt, slot, point, details) {
   if (!entry) throw new Error('Session no longer retained');
   if (!['Outdoor', 'Boulder'].includes(entry.session.mode)) throw new Error('Pins require an Outdoor or Boulder session');
   if (!Number.isInteger(slot) || slot < 1 || slot > 12) throw new Error('Pin slot must be 1–12');
-  const pins = entry.session.gps && entry.session.gps.pins;
+  const session = applyCrop(entry).session;
+  const pins = session.gps && session.gps.pins;
   const saved = Array.isArray(pins) && pins[slot - 1];
   if (!samePin(saved, point)) throw new Error('Saved pin changed. Reload before editing');
   const clean = details === null ? null : validatePinDetails(details);
@@ -188,6 +206,23 @@ export function readHistory(storage) {
   return readStoredHistory(storage).map(applyEdits);
 }
 
+export function cropEntry(storage, startedAt, expectedEnd, until) {
+  const history = readStoredHistory(storage);
+  const entry = history.find(value => value.session.startedAt === startedAt);
+  if (!entry) throw new Error('Session no longer retained');
+  const effective = applyCrop(entry);
+  if (effective.session.finishedAt !== expectedEnd) throw new Error('Session end changed. Review it before trimming or restoring.');
+  if (until === null) {
+    if (!effective.crop) throw new Error('No active trim to restore');
+    delete entry.crop;
+  } else {
+    if (effective.crop) throw new Error('Restore the original before trimming again');
+    cropSession(entry.session, until);
+    entry.crop = { end: entry.session.finishedAt, until };
+  }
+  writeHistory(storage, history);
+}
+
 export function saveClimb(storage, session) {
   if (!session || !Number.isFinite(session.startedAt) || !Number.isFinite(session.finishedAt) || session.finishedAt < session.startedAt || session.phase !== 'finished' || !Array.isArray(session.attempts)) {
     throw new Error('Expected a finished session');
@@ -197,6 +232,7 @@ export function saveClimb(storage, session) {
   const entry = { session, routes: previous ? previous.routes : {} };
   entry.edits = previous ? previous.edits : {};
   if (previous && previous.pinEdits) entry.pinEdits = previous.pinEdits;
+  if (previous && previous.crop) entry.crop = previous.crop;
   if (previous && previous.effort !== undefined) entry.effort = previous.effort;
   if (previous && previous.notes !== undefined) entry.notes = previous.notes;
   const next = history.filter(item => item.session.startedAt !== session.startedAt);

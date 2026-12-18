@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSession, startAttempt, finishAttempt, setPhase, pauseSession, resumeSession, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt, serializeSession, restoreSession } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt, serializeSession, restoreSession } from '../common/session.js';
 
 test('ascent totals count completed known heights including zero without counting linked pitches or live climbs', () => {
   const s = createSession('Outdoor', 0);
@@ -215,4 +215,173 @@ test('altitude counts valid flat samples and measurable gain initializes zero lo
   assert.equal(s.phaseStats.climb.altCount, 2);
   assert.equal(s.phaseStats.climb.gainM, 0);
   assert.equal(attempt.lossM, 0);
+});
+
+
+test('Outdoor descent begins with a compact true-entry checkpoint and no repeated reset', () => {
+  const s = createSession('Outdoor', 100000);
+  setPhase(s, 'descent', 101000);
+  const initial = [101000, 0, 0, null, 0, 0, 0, 0, 0, null, 0, 0, null, null, null, 0];
+  assert.deepEqual(s.descentCuts, [initial]);
+  recordSample(s, { heartRate: 120, altitude: 100 });
+  recordTrace(s, 102000, { heartRate: 120, altitude: 100 });
+  const cuts = s.descentCuts;
+  setPhase(s, 'descent', 103000);
+  assert.equal(s.descentCuts, cuts); assert.equal(s.phaseStartedAt, 101000);
+  pauseSession(s, 104000); resumeSession(s, 114000);
+  assert.equal(s.phaseStartedAt, 111000);
+  assert.deepEqual(s.descentCuts[0], initial);
+  recordTrace(s, 115000, { heartRate: 130 });
+  assert.deepEqual(s.descentCuts.map(row => row[0]), [101000, 102000, 115000]);
+  assert.deepEqual(restoreSession(serializeSession(s)).descentCuts, s.descentCuts);
+});
+
+test('deliberate exit removes eligibility and each new descent snapshots cumulative prior visits', () => {
+  const s = createSession('Outdoor', 0);
+  setPhase(s, 'descent', 1000);
+  recordSample(s, { heartRate: 120, altitude: 100 });
+  recordSample(s, { heartRate: 140, altitude: 90 });
+  setPhase(s, 'prep', 5000);
+  assert.equal('descentCuts' in s, false);
+  setPhase(s, 'descent', 10000);
+  assert.deepEqual(s.descentCuts[0], [10000, 260, 2, 140, 0, 10, 0, 260, 2, 140, 2, 0, null, null, null, 0]);
+  setPhase(s, 'rest', 11000);
+  assert.equal('descentCuts' in s, false);
+});
+
+test('descent checkpoints include exact cumulative stats and independent zone snapshots', () => {
+  const s = createSession('Outdoor', 0);
+  s.hrZones = { range: [80, 100, 120, 140, 160, 180], ms: [10, 20, 30, 40, 50] };
+  s.hrCoverageMs = 150; s.calorieDelta = 0; s.gps = { pins: [{ lat: 40, lon: 10 }] };
+  setPhase(s, 'descent', 1000);
+  recordSample(s, { heartRate: 120, altitude: 100 });
+  recordTrace(s, 2000, { point: { lat: 40, lon: 10 } });
+  recordSample(s, { heartRate: 140, altitude: 90 });
+  s.hrZones.ms[0] += 5000; s.hrCoverageMs += 5000; s.calorieDelta = 2.5;
+  s.gps.pins.push({ lat: 40, lon: 10.001 });
+  recordTrace(s, 7000, { point: { lat: 40, lon: 10.0005 } });
+  const row = s.descentCuts[2], stats = s.phaseStats.descent;
+  assert.deepEqual(row, [7000, 260, 2, 140, 0, 10, stats.distanceM, 260, 2, 140, 2, 1,
+    [5010, 20, 30, 40, 50], 5150, 2.5, 2]);
+  assert.ok(row[6] > 30 && row[6] < 50); assert.equal(row.length, 16);
+  assert.deepEqual(s.descentCuts[0][12], [10, 20, 30, 40, 50]);
+  assert.equal(s.descentCuts[0][14], 0);
+  row[12][1] = 999;
+  assert.equal(s.hrZones.ms[1], 20); assert.equal(s.descentCuts[1][12][1], 20);
+});
+
+test('only retained descent trace rows add checkpoints, with entry preserved at identical timestamp', () => {
+  const s = createSession('Outdoor', 0); setPhase(s, 'descent', 1000);
+  recordSample(s, { heartRate: 120 });
+  assert.equal(recordTrace(s, 1000, { heartRate: 120 }), true);
+  assert.equal(s.descentCuts.length, 1); assert.equal(s.descentCuts[0][2], 0);
+  assert.equal(recordTrace(s, 2000, { heartRate: 130 }), false);
+  assert.equal(recordTrace(s, 7000, {}), false);
+  assert.equal(recordTrace(s, 6000, { heartRate: 130 }), false);
+  assert.equal(s.descentCuts.length, 1);
+  recordTrace(s, 8000, { heartRate: 130 });
+  assert.deepEqual(s.descentCuts.map(row => row[0]), [1000, 8000]);
+  pauseSession(s, 9000);
+  assert.equal(recordTrace(s, 15000, { heartRate: 140 }), false);
+  assert.equal(s.descentCuts.length, 2);
+});
+
+test('entry survives repeated trace thinning and all other checkpoints follow retained rows', () => {
+  const s = createSession('Outdoor', 100000); setPhase(s, 'descent', 101001);
+  for (let i = 0; i < 3000; i++) {
+    const now = 102001 + i * 5000;
+    recordTrace(s, now, { heartRate: 120 });
+    assert.ok(s.trace.length <= 240); assert.ok(s.descentCuts.length <= 241);
+    assert.equal(s.descentCuts[0][0], 101001);
+  }
+  assert.ok(s.traceInterval > 5);
+  assert.deepEqual(s.descentCuts.slice(1).map(row => row[0]),
+    s.trace.map(row => Math.round(s.startedAt + row[0] * 1000)));
+});
+
+test('thinning a mixed-phase trace prunes descent cuts by shared timestamp', () => {
+  const s = createSession('Outdoor', 0);
+  for (let i = 0; i < 239; i++) recordTrace(s, i * 5000, { heartRate: 100 });
+  setPhase(s, 'descent', 1190001);
+  recordTrace(s, 1195000, { heartRate: 120 });
+  recordTrace(s, 1200000, { heartRate: 130 });
+  assert.equal(s.trace.length, 121);
+  assert.deepEqual(s.descentCuts.map(row => row[0]), [1190001, 1200000]);
+  assert.equal(s.tracePhases.at(-1), 'descent');
+});
+
+test('other modes and legacy active descent never fabricate verified entry cuts', () => {
+  for (const mode of ['Indoor', 'Boulder', 'Hangboard']) {
+    const s = createSession(mode, 0); setPhase(s, 'descent', 1000);
+    recordTrace(s, 2000, { heartRate: 120 }); assert.equal('descentCuts' in s, false);
+  }
+  const legacy = createSession('Outdoor', 0);
+  legacy.phase = 'descent'; legacy.phaseStartedAt = 1000;
+  recordTrace(legacy, 2000, { heartRate: 120 }); setPhase(legacy, 'descent', 3000);
+  assert.equal('descentCuts' in legacy, false);
+});
+
+
+test('finishSession accounts terminal nonclimb phases and preserves final descent cuts', () => {
+  for (const phase of ['rest', 'approach', 'prep', 'descent']) {
+    const s = createSession('Outdoor', 0);
+    setPhase(s, phase, 1000);
+    recordTrace(s, 2000, { heartRate: 120 });
+    const cuts = s.descentCuts;
+    assert.equal(finishSession(s, 10000), s);
+    assert.equal(s.phase, 'finished'); assert.equal(s.finishedAt, 10000);
+    assert.equal(s.descentCuts, cuts);
+    if (phase !== 'rest') {
+      assert.equal(s.durations[phase], 9000);
+      assert.equal(s.phaseStartedAt, 10000);
+      assert.equal(s.phaseGpsPoint, null);
+    }
+    assert.equal(getTotals(s, 90000).totalDuration, 10000);
+    assert.equal(getTotals(s, 90000)[phase], phase === 'rest' ? 10000 : 9000);
+  }
+});
+
+test('resumed final descent finishes with correct active duration and true entry checkpoint', () => {
+  const s = createSession('Outdoor', 0); setPhase(s, 'descent', 1000);
+  recordTrace(s, 2000, { heartRate: 120 });
+  pauseSession(s, 4000); resumeSession(s, 14000);
+  recordTrace(s, 15000, { heartRate: 130 });
+  const cuts = s.descentCuts;
+  finishSession(s, 20000);
+  assert.equal(s.descentCuts, cuts); assert.equal(cuts[0][0], 1000);
+  assert.equal(s.durations.descent, 9000); assert.equal(s.pausedMs, 10000);
+  assert.equal(getTotals(s, 99999).descent, 9000);
+  assert.equal(getTotals(s, 99999).totalDuration, 10000);
+});
+
+test('nonfinal descent cuts stay cleared on explicit exit and subsequent finish', () => {
+  for (const phase of ['rest', 'approach', 'prep']) {
+    const s = createSession('Outdoor', 0); setPhase(s, 'descent', 1000);
+    recordTrace(s, 2000, { heartRate: 120 });
+    setPhase(s, phase, 5000);
+    assert.equal('descentCuts' in s, false);
+    finishSession(s, 10000);
+    assert.equal('descentCuts' in s, false); assert.equal(s.durations.descent, 4000);
+  }
+});
+
+test('finishSession rejects climbing, paused, finished and reversed terminal transitions', () => {
+  const climb = createSession('Outdoor', 0); startAttempt(climb, 1000);
+  const paused = createSession('Outdoor', 0); pauseSession(paused, 1000);
+  const finished = createSession('Outdoor', 0); finishSession(finished, 1000);
+  for (const s of [climb, paused, finished]) {
+    const before = serializeSession(s);
+    assert.throws(() => finishSession(s, 2000), /Invalid transition/);
+    assert.equal(serializeSession(s), before);
+  }
+  const descent = createSession('Outdoor', 0); setPhase(descent, 'descent', 1000);
+  const before = serializeSession(descent);
+  assert.throws(() => finishSession(descent, 999), /monotonic/);
+  assert.equal(serializeSession(descent), before);
+});
+
+test('empty descent cuts never fabricate entry or crash trace recording and thinning', () => {
+  const s = createSession('Outdoor', 0); setPhase(s, 'descent', 1000); s.descentCuts = [];
+  for (let i = 0; i < 241; i++) recordTrace(s, 2000 + i * 5000, { heartRate: 120 });
+  assert.equal(s.trace.length, 121); assert.deepEqual(s.descentCuts, []);
 });

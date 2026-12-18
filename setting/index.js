@@ -10,6 +10,8 @@ import { validatePinDetails } from '../common/live-map.js';
 import { journalView, savedPinsView } from './journal.js';
 import { courseView } from './course-view.js';
 import { sessionPerformance, trainingView } from './performance.js';
+import { cropView } from './crop-view.js';
+import { inProgressView } from './in-progress.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
@@ -100,11 +102,19 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
+      if (view.selected == null || (view.tab && view.tab !== 'Logbook')) cropView(storage, null);
       if (view.tab !== 'Areas' && (view.selected == null || (view.tab && view.tab !== 'Logbook'))) courseView(storage, null);
       if (!view.savedPins || view.selected != null || (view.tab && view.tab !== 'Logbook')) savedPinsView(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) journalView(storage, null);
       const setView = changes => storage.setItem(viewKey, JSON.stringify({ ...view, reviewAttemptKey: null, confirmExcludeKey: null, confirmNewHangboard: false, setEnd: null, setRuns: null, ...changes }));
       const refreshJournal = changes => setView({ ...changes, journalRedraw: !JSON.parse(storage.getItem(viewKey) || '{}').journalRedraw });
+      const refreshLogbook = selectedAt => () => {
+        try {
+          const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+          if ((latest.tab && latest.tab !== 'Logbook') || (latest.selected ?? null) !== selectedAt || (selectedAt === null && latest.savedPins)) return;
+          storage.setItem(viewKey, JSON.stringify({ ...latest, logbookRedraw: !latest.logbookRedraw }));
+        } catch (_) {}
+      };
       const act = action => {
         try { action(); storage.setItem(messageKey, 'Saved on this phone.'); }
         catch (error) { storage.setItem(messageKey, error.message); }
@@ -124,6 +134,7 @@ AppSettingsPage({
         heading('CRUX'), chips(tabs, 'Live', tab => setView({ tab, selected: null })), liveView(storage),
       ]);
       const history = readHistory(storage);
+      if (view.selected != null && !history.some(({ session }) => session.startedAt === view.selected)) cropView(storage, null);
       if (view.tab !== 'Areas' && view.selected != null && !history.some(({ session }) => session.startedAt === view.selected && ['Outdoor', 'Boulder'].includes(session.mode))) courseView(storage, null);
       let content;
       if (view.tab === 'Watch') {
@@ -577,6 +588,7 @@ AppSettingsPage({
           const holds = paginate(hang ? hangIntervals(session.plan).filter(interval => interval.startMs < hang.elapsedMs) : [], 'holdPage');
           const totals = getTotals(session, session.finishedAt);
           const performance = sessionPerformance(session);
+          const cropControls = cropView(storage, selected, refreshLogbook(session.startedAt));
           const stats = aggregate([selected], 'all', 'all', session.finishedAt);
           const attempts = paginate(session.attempts, 'attemptPage');
           const excluded = paginate(selected.excluded || [], 'excludedPage');
@@ -611,6 +623,7 @@ AppSettingsPage({
             ]))] : []),
             heartGraph(session),
             ...(terrain ? [terrain] : []),
+            ...(cropControls ? [cropControls] : []),
             ...(['Outdoor', 'Boulder'].includes(session.mode) ? [courseView(storage, { history, session }, () => refreshJournal({}))] : []),
             ...(waypointVisits.items.length ? [heading('Waypoint visits'), ...waypointVisits.items.map(visit => text(`${visit.course} · ${visit.name} · ${new Date(visit.at).toLocaleString()} · ${duration(visit.durationMs)} active time`)), waypointVisits.controls] : []),
             button('Export FIT', () => setView({ exportSession: view.exportSession === session.startedAt ? null : session.startedAt })),
@@ -758,11 +771,13 @@ AppSettingsPage({
           ]);
         } else {
           const page = paginate(history, 'logPage');
+          const paused = inProgressView(storage, refreshLogbook(null));
           let memo;
           let memoError = '';
           try { memo = readMemo(storage); } catch (error) { memoError = error.message; }
           content = card([
             heading('Logbook'),
+            ...(paused ? [paused] : []),
             button('Saved pins', () => setView({ savedPins: true, selected: null })),
             heading('Voice memo'),
             text('One explicit audio transfer slot, independent of history. It survives session eviction until you clear or replace it.'),

@@ -14,6 +14,20 @@ function resetPhaseSamples(session, phase) {
   session.phaseGpsPhase = phase;
 }
 
+// Columns: epoch, session HR sum/count/max, descent gain/loss/distance,
+// descent HR sum/count/max and altitude/GPS counts, zones, HR coverage, calories, pins.
+function descentCut(session, now) {
+  const stats = session.phaseStats && session.phaseStats.descent || {};
+  const zones = session.hrZones && session.hrZones.ms;
+  return [now, session.hrSum || 0, session.hrCount || 0, session.hrMax ?? null,
+    stats.gainM || 0, stats.lossM || 0, stats.distanceM || 0,
+    stats.hrSum || 0, stats.hrCount || 0, stats.hrMax ?? null, stats.altCount || 0, stats.gpsCount || 0,
+    Array.isArray(zones) ? zones.slice() : null,
+    Number.isFinite(session.hrCoverageMs) ? session.hrCoverageMs : null,
+    Number.isFinite(session.calorieDelta) ? session.calorieDelta : null,
+    session.gps && Array.isArray(session.gps.pins) ? session.gps.pins.length : 0];
+}
+
 export const modes = { Indoor: ['lead', 'top-rope', 'boulder'], Boulder: ['boulder'], Outdoor: ['rock', 'ice', 'mixed', 'alpine', 'aid'], Hangboard: ['hangboard'] };
 export const styles = ['Onsight', 'Flash', 'Redpoint', 'Repeat', 'Attempt'];
 
@@ -46,8 +60,12 @@ function assertPhase(session, ...phases) {
 export function setPhase(session, phase, now) {
   assertPhase(session, 'rest', 'approach', 'prep', 'descent');
   if (!['rest', 'approach', 'prep', 'descent'].includes(phase)) throw new Error('Invalid phase');
-  if (phase === 'rest' && session.phase === 'rest') return session;
+  if (phase === session.phase && (phase === 'rest' || (phase === 'descent' && session.mode === 'Outdoor'))) return session;
   transition(session, phase, now);
+  if (session.mode === 'Outdoor') {
+    if (phase === 'descent') session.descentCuts = [descentCut(session, now)];
+    else delete session.descentCuts;
+  }
   return session;
 }
 
@@ -115,7 +133,8 @@ export function finishAttempt(session, now, options = {}) {
   return attempt;
 }
 export function finishSession(session, now) {
-  assertPhase(session, 'rest');
+  assertPhase(session, 'rest', 'approach', 'prep', 'descent');
+  if (session.phase !== 'rest') transition(session, 'rest', now);
   session.finishedAt = now;
   session.phase = 'finished';
   return session;
@@ -210,10 +229,16 @@ export function recordTrace(session, now, sample = {}) {
   if (trace.length && seconds - trace[trace.length - 1][0] < interval) return false;
   trace.push([seconds, hr, altitude, geo ? Math.round(p.lat * 1e6) / 1e6 : null, geo ? Math.round(p.lon * 1e6) / 1e6 : null]);
   tracePhases.push(SECTION_PHASES.includes(phase) ? phase : null);
+  const cuts = session.mode === 'Outdoor' && phase === 'descent' && session.descentCuts;
+  if (cuts && cuts.length && now > cuts[cuts.length - 1][0]) cuts.push(descentCut(session, now));
   if (trace.length > 240) {
     session.trace = trace.filter((_, index) => index % 2 === 0);
     session.tracePhases = tracePhases.filter((_, index) => index % 2 === 0);
     session.traceInterval = interval * 2;
+    if (cuts) {
+      const retained = new Set(session.trace.map(row => Math.round(session.startedAt + row[0] * 1000)));
+      session.descentCuts = cuts.filter((row, index) => index === 0 || retained.has(row[0]));
+    }
   }
   return true;
 }

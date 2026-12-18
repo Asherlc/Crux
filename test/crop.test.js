@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Decoder, Stream } from '@garmin/fitsdk';
+import { encodeSession, encodeGPX } from '../.tools/fit.js';
+import { createSession, setPhase, recordSample, recordTrace, pauseSession, resumeSession, finishSession } from '../common/session.js';
+import { cropBounds, cropSession } from '../common/crop.js';
+
+const start = Date.UTC(2026, 2, 1, 12);
+const ranges = [100, 120, 140, 160, 180, 200];
+
+function outdoor({ pause = false, zones = true, finishOffset = 40000 } = {}) {
+  const session = createSession('Outdoor', start, { discipline: 'rock' });
+  session.gps = { start: { lat: 40, lon: -120 }, startAt: start + 23000, pins: [] };
+  if (zones) { session.hrZones = { range: ranges.slice(), ms: [0, 0, 0, 0, 0] }; session.hrZoneSource = 'device'; session.hrCoverageMs = 0; }
+  setPhase(session, 'descent', start + 10000);
+  const sample = (offset, point, zoneMs, coverage, calories) => {
+    recordSample(session, { heartRate: 100 + offset / 1000, altitude: offset / 1000 });
+    if (zones) {
+      session.hrZones.ms = zoneMs;
+      session.hrCoverageMs = coverage;
+    }
+    if (calories !== null) session.calorieDelta = calories;
+    recordTrace(session, start + offset, { heartRate: 100 + offset / 1000, altitude: offset / 1000, point });
+  };
+  session.gps.pins = [{ lat: 40.0001, lon: -120, at: start + 14000, name: 'Early' }];
+  sample(15000, { lat: 40.0001, lon: -120 }, [1000, 0, 0, 0, 0], 1000, 5);
+  sample(20000, { lat: 40.0002, lon: -120 }, [2000, 1000, 0, 0, 0], 3000, 10);
+  // This pin arrives between retained trace checkpoints and is timestamped.
+  session.gps.pins.push({ lat: 40.0003, lon: -120, at: start + 24000, id: start + 90000, name: 'Middle' });
+  session.gps.pins.push({ lat: 40.00035, lon: -120, id: start + 22000, name: 'Untimed slot' });
+  session.gps.pins.push({ lat: 40.0004, lon: -120, at: start + 22000, name: 'Timed later slot' });
+  session.waypointVisits = [{ course: 'Ridge', name: 'Water', at: start + 18000, durationMs: 10000 },
+    { course: 'Ridge', name: 'Later', at: start + 25000, durationMs: 1000 }];
+  sample(25000, { lat: 40.0003, lon: -120 }, [3000, 2000, 0, 0, 0], 6000, 12);
+  session.gps.pins.push({ lat: 40.0004, lon: -120, id: start + 29000, name: 'Untimed later' });
+  if (pause) {
+    pauseSession(session, start + 27000);
+    resumeSession(session, start + 32000);
+  } else {
+    sample(30000, { lat: 40.0004, lon: -120 }, [6000, 4000, 0, 0, 0], 10000, 20);
+  }
+  if (finishOffset > 32000) sample(finishOffset, { lat: 40.0005, lon: -120 }, [8000, 5000, 0, 0, 0], 13000, 25);
+  finishSession(session, start + finishOffset);
+  // The session owner records active phase duration, excluding pauses.
+  session.durations.descent = finishOffset - 10000 - session.pausedMs;
+  session.recovery = { startedAt: start, samples: [[start + finishOffset, 80]] };
+  session.nativeWorkout = { duration: 'later' };
+  session.pressure = { hPa: 900, lastAt: start + finishOffset };
+  session.pressureAlert = true;
+  session.activityAlerts = { intervals: { distanceM: { index: 7 } } };
+  return session;
+}
+
+test('crop bounds and session use the latest checkpoint, trim GPS and visits, and do not mutate source', () => {
+  const session = outdoor();
+  assert.deepEqual(cropBounds(session), { start: start + 10000, end: start + 40000 });
+  assert.equal(session.descentCuts.at(-1)[0], session.finishedAt, 'a watch checkpoint exactly at finish is valid');
+  const before = JSON.stringify(session);
+  const cropped = cropSession(session, start + 24000);
+  assert.equal(JSON.stringify(session), before);
+  assert.equal(cropped.finishedAt, start + 24000);
+  assert.equal(cropped.phaseStartedAt, start + 24000);
+  assert.equal(cropped.durations.descent, 14000);
+  assert.deepEqual(cropped.hrZones.ms, [2000, 1000, 0, 0, 0]);
+  assert.equal(cropped.hrCoverageMs, 3000);
+  assert.equal(cropped.calorieDelta, 10);
+  assert.equal(cropped.hrCount, 2);
+  assert.equal(cropped.hrSum, 235);
+  assert.equal(cropped.trace.length, 2);
+  assert.deepEqual(cropped.tracePhases, ['descent', 'descent']);
+  assert.equal(cropped.gps.pins.length, 4, 'timestamped pins after the checkpoint retain their original slots');
+  assert.equal(cropped.gps.pins[1].name, 'Middle');
+  assert.equal(cropped.gps.pins[2], null);
+  assert.equal(cropped.gps.pins[3].name, 'Timed later slot');
+  assert.equal(cropped.gps.startAt, start + 23000);
+  assert.equal(cropped.waypointVisits[0].durationMs, 6000);
+  assert.equal(cropped.waypointVisits.length, 1);
+  for (const key of ['descentCuts', 'recovery', 'nativeWorkout', 'pressure', 'pressureAlert', 'activityAlerts']) assert.equal(key in cropped, false);
+
+  const removedStart = cropSession(session, start + 20000);
+  assert.equal(removedStart.gps.start, undefined);
+  assert.equal(removedStart.gps.startAt, undefined);
+  assert.equal(removedStart.gps.pins.length, 1);
+  assert.equal(removedStart.gps.pins[0].name, 'Early');
+  const priorTrailhead = outdoor(); delete priorTrailhead.gps.startAt;
+  assert.deepEqual(cropSession(priorTrailhead, start + 20000).gps.start, priorTrailhead.gps.start);
+});
+
+test('cropped session remains valid for real FIT and GPX export', () => {
+  const cropped = cropSession(outdoor(), start + 24000);
+  const decoder = new Decoder(Stream.fromByteArray(encodeSession(cropped)));
+  assert.equal(decoder.isFIT(), true);
+  assert.equal(decoder.checkIntegrity(), true);
+  const decoded = decoder.read();
+  assert.deepEqual(decoded.errors, []);
+  assert.equal(decoded.messages.sessionMesgs[0].timestamp.getTime(), start + 24000);
+  assert.ok(decoded.messages.recordMesgs.every(row => row.timestamp.getTime() <= start + 24000));
+  const gpx = encodeGPX(cropped);
+  assert.equal((gpx.match(/<trkpt /g) || []).length, 2);
+  assert.equal((gpx.match(/<wpt /g) || []).length, 4);
+  assert.ok(!gpx.includes(new Date(start + 25000).toISOString()));
+});
+
+test('cut inside a pause clips the interval and removes only later active descent', () => {
+  const session = outdoor({ pause: true, finishOffset: 40000 });
+  session.pauses = [[start + 27000, start + 32000]];
+  session.pausedMs = 5000;
+  session.durations.descent = 25000;
+  const cropped = cropSession(session, start + 29000);
+  assert.deepEqual(cropped.pauses, [[start + 27000, start + 29000]]);
+  assert.equal(cropped.pausedMs, 2000);
+  assert.equal(cropped.durations.descent, 17000);
+  assert.equal(cropped.finishedAt, start + 29000);
+});
+
+test('unknown checkpoint zones stay missing and zero measurements stay distinct', () => {
+  const noZones = outdoor({ zones: false });
+  // First checkpoint has no zone data; later samples must not leak it backward.
+  noZones.hrZones = { range: ranges.slice(), ms: [500, 0, 0, 0, 0] };
+  noZones.hrZoneSource = 'device'; noZones.hrCoverageMs = 500;
+  const missing = cropSession(noZones, start + 10000);
+  assert.equal(missing.hrZones, undefined);
+  assert.equal(missing.hrZoneSource, undefined);
+  assert.equal(missing.hrCoverageMs, undefined);
+
+  const zero = outdoor();
+  zero.descentCuts[0][12] = [0, 0, 0, 0, 0]; zero.descentCuts[0][13] = 1000;
+  const measured = cropSession(zero, start + 10000);
+  assert.deepEqual(measured.hrZones.ms, [0, 0, 0, 0, 0]);
+  assert.equal(measured.hrCoverageMs, 1000);
+});
+
+test('legacy, invalid, out-of-bounds and mismatched pause records cannot be cropped', () => {
+  const session = outdoor();
+  assert.equal(cropBounds({ ...session, descentCuts: undefined }), null);
+  assert.equal(cropBounds({ ...session, mode: 'Boulder' }), null);
+  assert.equal(cropBounds({ ...session, descentCuts: [[...session.descentCuts[0].slice(0, 4)]] }), null);
+  assert.equal(cropBounds({ ...session, durations: { ...session.durations, descent: 1 } }), null);
+  assert.equal(cropBounds({ ...session, current: {} }), null);
+  const zeroRange = { ...session, descentCuts: [session.descentCuts[0].map((value, index) => index ? value : session.finishedAt)] };
+  assert.equal(cropBounds(zeroRange), null, 'descent start must precede the original finish');
+  assert.throws(() => cropSession(session, start + 9000));
+  assert.throws(() => cropSession(session, start + 40000));
+  assert.throws(() => cropSession(session, start + 24000.5));
+  assert.equal(cropBounds({ ...session, pausedMs: 1000, pauses: [] }), null);
+  assert.equal(cropBounds({ ...session, pausedMs: 0, pauses: [[start + 20000, start + 21000]] }), null);
+});

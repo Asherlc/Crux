@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { saveMemo, readMemo, clearMemo, memoKey } from '../common/companion.js';
 import { setSessionNotes } from '../common/companion.js';
-import { attemptKey, editAttempt, editPin, resetAttempt, getTotals } from '../common/companion.js';
+import { attemptKey, editAttempt, editPin, resetAttempt, getTotals, cropEntry } from '../common/companion.js';
 import { routeCatalog } from '../common/outdoor.js';
-import { createSession, startAttempt, finishAttempt, finishSession } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, setPhase, recordSample, recordTrace } from '../common/session.js';
+import { cropSession, cropBounds } from '../common/crop.js';
 import { saveClimb, readHistory, nameRoute, setEffort, sessionLoad, routeHardest, aggregate, validatePlan, readPlan, planKey, historyLimit } from '../common/companion.js';
 
 function storage() {
@@ -623,4 +624,92 @@ test('beta bad values reject atomically and incompatible resync prunes notes wit
   assert.deepEqual(readHistory(store)[0].edits, {});
   assert.equal('beta' in readHistory(store)[0].session.attempts[0], false);
   assert.deepEqual(JSON.parse(store.getItem('crux.history'))[0].session, s);
+});
+
+function finalDescent() {
+  const s = createSession('Outdoor', 1000, { system: 'YDS', grade: '5.9' });
+  for (const start of [2000, 3500]) {
+    startAttempt(s, start); recordSample(s, { heartRate: 150, altitude: 110 }); finishAttempt(s, start + 1000);
+  }
+  s.gps = { start: { lat: 37, lon: -122 }, pins: [{ lat: 37, lon: -122, at: 5500 }] };
+  s.hrZones = { range: [100, 120, 140, 160, 180, 200], ms: [1000, 0, 0, 0, 0] }; s.hrCoverageMs = 1000; s.calorieDelta = 2;
+  setPhase(s, 'descent', 6000);
+  [7000, 12000, 17000, 22000].forEach((at, index) => {
+    if (index === 1) s.gps.pins.push({ lat: 37.0001, lon: -122, at: 10000 });
+    if (index === 3) s.gps.pins.push({ lat: 37.0003, lon: -122, at: 20000 });
+    const sample = { heartRate: 140 - index * 10, altitude: 100 - index * 10, point: { lat: 37 + index / 10000, lon: -122 } };
+    recordSample(s, sample); s.hrZones.ms[0] += 5000; s.hrCoverageMs += 5000; s.calorieDelta += 2;
+    recordTrace(s, at, sample);
+  });
+  finishSession(s, 26000);
+  return s;
+}
+
+test('crop overlay applies without phone edits while storing one complete watch original and restoring it exactly', () => {
+  const store = storage(); const s = finalDescent(); const original = JSON.parse(JSON.stringify(s));
+  assert.deepEqual(cropBounds(s), { start: 6000, end: 26000 }); saveClimb(store, s);
+  cropEntry(store, s.startedAt, s.finishedAt, 14500);
+  let entry = readHistory(store)[0];
+  assert.deepEqual(entry.crop, { end: 26000, until: 14500 });
+  assert.deepEqual(entry.session, cropSession(s, 14500));
+  assert.equal(entry.session.finishedAt, 14500); assert.equal(entry.session.gps.pins.length, 2);
+  assert.equal(entry.session.trace.length, 2);
+  const stored = JSON.parse(store.getItem('crux.history'))[0];
+  assert.deepEqual(stored.session, original); assert.deepEqual(stored.crop, entry.crop);
+  assert.equal((store.getItem('crux.history').match(/"trace":/g) || []).length, 1);
+  const before = store.getItem('crux.history');
+  assert.throws(() => cropEntry(store, s.startedAt, 14500, 13000), /Restore/);
+  assert.throws(() => cropEntry(store, s.startedAt, 26000, null), /changed/);
+  assert.equal(store.getItem('crux.history'), before);
+  cropEntry(store, s.startedAt, 14500, null); entry = readHistory(store)[0];
+  assert.equal(entry.crop, undefined); assert.deepEqual(entry.session, original);
+});
+
+test('trim composes with annotations, grade/beta/exclusion and pin overrides through writes, compatible save and undo', () => {
+  const store = storage(); const s = finalDescent(); saveClimb(store, s);
+  const first = attemptKey(s, 0), second = attemptKey(s, 1);
+  editAttempt(store, s.startedAt, first, { grade: '5.10a', style: 'Redpoint', beta: 'High feet' });
+  editAttempt(store, s.startedAt, second, { excluded: true, beta: 'Excluded beta' });
+  for (let slot = 1; slot <= 3; slot++) editPin(store, s.startedAt, slot, s.gps.pins[slot - 1], { kind: 'Pin', name: 'Named ' + slot, note: 'Phone note' });
+  nameRoute(store, s.startedAt, 0, { name: 'Route', notes: 'Route note' }); setEffort(store, s.startedAt, 4); setSessionNotes(store, s.startedAt, 'Session note');
+  cropEntry(store, s.startedAt, 26000, 14500);
+  let entry = readHistory(store)[0];
+  assert.equal(entry.session.attempts[0].grade, '5.10a'); assert.equal(entry.session.attempts[0].beta, 'High feet');
+  assert.equal(entry.excluded[0].attempt.beta, 'Excluded beta');
+  assert.equal(entry.session.gps.pins.length, 2); assert.equal(entry.session.gps.pins[1].name, 'Named 2');
+  const beforePin = store.getItem('crux.history');
+  assert.throws(() => editPin(store, s.startedAt, 3, s.gps.pins[2], { kind: 'Pin', name: 'Hidden', note: '' }), /changed/);
+  assert.equal(store.getItem('crux.history'), beforePin);
+  assert.equal(sessionLoad(entry), 4 * 13500 / 60000);
+  assert.deepEqual(getTotals(entry.session), getTotals({ ...cropSession(s, 14500), attempts: entry.session.attempts }));
+  assert.equal(aggregate([entry]).attempts, 1); assert.equal(aggregate([entry]).sends, 1);
+  setSessionNotes(store, s.startedAt, 'Changed note'); setEffort(store, s.startedAt, 5);
+  editAttempt(store, s.startedAt, first, { falls: 2 }); nameRoute(store, s.startedAt, 0, { notes: 'Changed route note' });
+  editPin(store, s.startedAt, 1, entry.session.gps.pins[0], { kind: 'Water', name: 'Edited while trimmed', note: '' });
+  saveClimb(store, JSON.parse(JSON.stringify(s))); entry = readHistory(store)[0];
+  assert.equal(entry.session.finishedAt, 14500); assert.equal(entry.effort, 5); assert.equal(entry.notes, 'Changed note');
+  cropEntry(store, s.startedAt, 14500, null); entry = readHistory(store)[0];
+  assert.equal(entry.session.finishedAt, 26000); assert.equal(entry.session.gps.pins[2].name, 'Named 3');
+  assert.equal(entry.session.gps.pins[0].name, 'Edited while trimmed');
+  assert.equal(entry.session.attempts[0].falls, 2); assert.equal(entry.session.attempts[0].beta, 'High feet');
+  assert.equal(entry.excluded[0].attempt.beta, 'Excluded beta'); assert.equal(entry.routes[0].notes, 'Changed route note');
+  assert.equal((store.getItem('crux.history').match(/"trace":/g) || []).length, 1);
+  assert.equal(JSON.parse(store.getItem('crux.history'))[0].session.gps.pins.length, 3);
+});
+
+test('stale or invalid crop requests leave storage intact, and incompatible resync prunes only the trim overlay', () => {
+  for (const until of [5999, 26000, 26001, 14500.5, '14500', undefined, NaN]) {
+    const store = storage(); const s = finalDescent(); saveClimb(store, s); const before = store.getItem('crux.history');
+    assert.throws(() => cropEntry(store, s.startedAt, s.finishedAt, until)); assert.equal(store.getItem('crux.history'), before);
+  }
+  for (const change of [s => { s.finishedAt++; }, s => { delete s.descentCuts; }]) {
+    const store = storage(); const s = finalDescent(); saveClimb(store, s); setSessionNotes(store, s.startedAt, 'Kept');
+    cropEntry(store, s.startedAt, 26000, 14500); change(s); saveClimb(store, s);
+    assert.equal(readHistory(store)[0].crop, undefined); assert.equal(JSON.parse(store.getItem('crux.history'))[0].crop, undefined);
+    assert.equal(readHistory(store)[0].session.finishedAt, s.finishedAt); assert.equal(readHistory(store)[0].notes, 'Kept');
+  }
+  const store = storage(); const s = finalDescent(); delete s.descentCuts; saveClimb(store, s);
+  assert.throws(() => cropEntry(store, s.startedAt, 26000, 14500));
+  assert.throws(() => cropEntry(store, s.startedAt, 26000, null), /No active/);
+  assert.throws(() => cropEntry(store, 999, 26000, 14500), /retained/);
 });

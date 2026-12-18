@@ -1,4 +1,4 @@
-# Crux 0.11.0
+# Crux 0.12.0
 
 Crux is a Zepp OS climbing logbook with watch recording and phone review in its Zepp settings. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
 
@@ -29,7 +29,7 @@ rtk proxy npm run preview:workout -- --target "Amazfit T-Rex 3"
 
 It requires **API 3.6+ and compatible firmware offering Workout Extensions**. Install each app separately. On a real watch, add/open the extension inside a supported native climbing Workout. Start the native workout and the Crux session separately. Save/finish Crux and stop/save the native workout separately too. Their clocks and records are independent.
 
-Update the watch app and its Zepp phone settings/side component together for 0.11.0. Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard and optional training fields. Existing climbing sessions, annotations and plans retain their meaning. Recovery, zone load, courses, waypoints, Journal edits, pin tools, Hangboard and Live maps require matching components. Keep exports before replacing or clearing app data.
+Update the watch app and its Zepp phone settings/side component together for 0.12.0. Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard and optional training fields. Existing climbing sessions, annotations and plans retain their meaning. Descent cropping, pause sharing, Resume later, recovery, zone load, courses, waypoints, Journal edits, pin tools, Hangboard and Live maps require matching components. Keep exports before replacing or clearing app data.
 
 The extension collects Crux samples and reads available native workout fields only while focused. Leaving its page stops Crux collection. Returning starts a new measurement interval. Normal Crux and Crux Workout have independent watch and phone-settings storage, including history, workouts and areas. Configure the app you actually use. Neither can retroactively write a Crux session into native Zepp activity history. See the [official Workout Extension guide](https://docs.zepp.com/docs/guides/workout-extension/quick-start/) for compatibility and focus restrictions.
 
@@ -49,6 +49,12 @@ Live data pages include clocks, climb/rest times, route counts, current/last/ses
 On compatible **Zepp API 4.2+** devices, [getUserHrZoneSettings](https://docs.zepp.com/docs/reference/device-app-api/newAPI/sensor/Workout/#getuserhrzonesettings) supplies device HR thresholds by default. In phone **Watch**, select Indoor, Outdoor or Boulder, open **Options** and optionally enter **Maximum HR (bpm, 100–240, blank uses watch zones)**, then **Save** and load the phone profile on watch. This explicit maximum overrides device thresholds, setting zone lower bounds at rounded 50/60/70/80/90% of the supplied value. **Use watch zones** clears the draft maximum. **Save** and load the profile again to apply that change. Crux does not infer maximum HR. Missing thresholds or readings leave zone measurements unavailable.
 
 Outdoor pressure alerts are optional and run only during an active, unpaused Outdoor session. A fall of **4 hPa from a sampled high within three hours** triggers an advisory. This uses raw barometer pressure without elevation compensation. Ascending can trigger it. Treat it as a pressure-drop advisory, unreliable when elevation changes. Weather and safety forecasts are unavailable.
+
+## Outdoor breaks and Resume later
+
+During an Outdoor session, open **Options → Breaks → Share pauses**. Sharing starts Off for each session. Review the location disclosure and choose **Enable sharing** to send stats and recorded GPS, including pins, to the paired phone at pauses. GPS stays opt-in with no additional activation. This is separate from Live. The phone keeps the last pause snapshot after resume or disconnection until replacement, manual clearing in phone Logbook or matching finished-session sync. Turning sharing Off stops future sends and leaves the existing phone copy. In phone **Logbook → Outdoor in progress**, choose **Show paused details** to review it, or **Clear paused snapshot → Confirm clear paused snapshot** to remove it. An offline, unconfirmed pause may need reopening Crux and **Retry phone sync** while still paused.
+
+In normal Crux, pause and choose **Options → Breaks → Resume later → Save & exit**. Crux verifies the paused save, stops HR recovery and exits. Reopen Crux to continue the same paused session, then resume deliberately. Overnight breaks remain pauses. Resume later creates no finished log and never finishes a native workout. Crux Workout and the native log still require separate controls. [COROS in-progress activities](https://support.coros.com/hc/en-us/articles/50115465441172-View-Activities-In-Progress) and [Resume Later](https://support.coros.com/hc/en-us/articles/4409363080980-How-to-Use-Resume-Later) define comparison scope.
 
 ## HR recovery and observed load
 
@@ -103,6 +109,14 @@ The extension preserves formatted native distance/speed/vertical-speed values. [
 Open the chosen app’s Zepp settings. Logbook supports session notes, route names/notes and effort, plus edits to grade, style, falls, longest fall and linked-pitch count. Open Review climb to see an individual climb’s measured altitude and HR, with gaps for missing samples. Correct its ascent, or confirm Not a climb to exclude a false entry. Restore brings it back. Phone edits affect summaries, trends, route suggestions and exported session JSON while preserving the raw trace and watch original. Resync retains edits for unique matching start and finish times with the same discipline and grade scale. **Reset to watch version** removes an entry’s phone edits.
 
 Session detail includes phase time/distance/gain/loss where recorded, HR graphs, difficulty summaries, and an offline GPS overview with phase colors and a full-session elevation profile. Pauses and missing samples remain gaps. Trends offer mode and week/month/year/all filters, plus an inclusive local date range intersected with the selected period. Weeks start Monday. View sends, volume, pyramids, progression and records without mixing grade scales.
+
+### Crop a final Outdoor descent
+
+Phone cropping is reversible and limited to newly recorded Outdoor sessions ending in a verified final **Descent**. In the session’s **Review trim**, use **Earlier GPS fix** / **Later GPS fix** when available, or **Seconds after eligible Descent start (up to 3 decimals)**. Choose an earlier endpoint retaining positive active duration, inspect **Preview retained map** when available, then **Apply trim → Confirm trim**. Earlier phases and legacy sessions without verified checkpoints are ineligible. Use **Restore original end → Confirm restore** before another crop.
+
+Phone summaries and exports use the cropped session. Cumulative HR, descent, zone and calorie statistics come from the latest retained checkpoint at or before the endpoint. Pins with reliable drop timestamps follow the actual cut time, with checkpoint counts used otherwise. Trace thinning limits checkpoint resolution, with no interpolation of missing measurements. Recovery starting after the removed endpoint is omitted. The watch record stays unchanged, and compatible resync retains the phone crop. Review the restored and cropped totals before exporting. [COROS activity cropping](https://support.coros.com/hc/en-us/articles/42397441915284-How-to-Crop-Activities) defines comparison scope.
+
+### Effort and workouts
 
 Effort is optional, 0–10. Session load is effort × unpaused session minutes in arbitrary units. Rest and Outdoor phase time are included. Blank effort is omitted. Zero is a rating. This follows [session-RPE](https://pmc.ncbi.nlm.nih.gov/articles/PMC8229966/).
 
@@ -186,7 +200,11 @@ Watch retention is 12 saved sessions plus the current one. Phone retention is 10
 
 Storage failure, app removal or clearing data can lose records. There is no cloud backup. Review sensor estimates and keep exported files private. Optional hardware, native workout fields and firmware behavior vary by device. Real-watch validation remains necessary for route matching, workout controls and sensor behavior. COROS proprietary training algorithms are unavailable.
 
-## Paired-watch checks for 0.11
+## Paired-watch checks for 0.12
+
+Run multiple Outdoor overnight pauses through Resume later, reopen and resume, including offline service and app-kill recovery. Verify the same paused session survives, paused time stays excluded and no native workout is finished. Confirm Share pauses requires consent each session, includes recorded GPS/pins, remains separate from Live and adds no GPS activation. Test offline retry, replacement and matching finished sync. Confirm manual phone clear, then deliver delayed retries and verify the cleared snapshot stays cleared.
+
+Record a final Descent with pauses, pin drops and enough trace rows to trigger thinning. Crop between checkpoints, inspect duration, HR, zones, descent distance/gain/loss, calories, pins and omitted later recovery, then restore and compare the original. Check compatible and changed resyncs, reset before another crop, rejected non-final/legacy descents and effective JSON/FIT/GPX exports.
 
 Pause with fresh HR, open Recovery, resume and verify discard, then finish from a final pause and directly from active recording. Confirm the session saves immediately, recovery updates the same record, and workout duration/HR statistics stay fixed. Test Stop at 59s and 119s, callback gaps, missing baseline, zero/negative drops, foreground loss and the extension’s focus restrictions. Sync again and inspect the optional FIT fields with a compatible reader.
 

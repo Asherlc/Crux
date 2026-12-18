@@ -1,0 +1,169 @@
+import { locatedPauses } from './navigation.js';
+
+function finite(value) { return Number.isFinite(value); }
+function nonnegative(value) { return finite(value) && value >= 0; }
+function validMax(value) { return value === null || (finite(value) && value >= 1 && value <= 254); }
+
+function validCheckpoint(row) {
+  if (!Array.isArray(row) || row.length !== 16) return false;
+  for (let i = 0; i < 16; i++) if (!Object.prototype.hasOwnProperty.call(row, i)) return false;
+  if (!Number.isSafeInteger(row[0]) || !nonnegative(row[1]) || !Number.isInteger(row[2]) || row[2] < 0 || !validMax(row[3])) return false;
+  for (const index of [4, 5, 6, 7]) if (!nonnegative(row[index])) return false;
+  for (const index of [13, 14]) if (row[index] !== null && !nonnegative(row[index])) return false;
+  for (const index of [8, 10, 11, 15]) if (!Number.isInteger(row[index]) || row[index] < 0) return false;
+  if (!validMax(row[9]) || row[15] > 12) return false;
+  if (row[12] !== null) {
+    if (!Array.isArray(row[12]) || row[12].length !== 5) return false;
+    for (let i = 0; i < 5; i++) if (!Object.prototype.hasOwnProperty.call(row[12], i) || !nonnegative(row[12][i])) return false;
+  }
+  return true;
+}
+
+function pausesFor(session) {
+  const pauses = session.pauses === undefined ? [] : session.pauses;
+  const pausedMs = session.pausedMs === undefined ? 0 : session.pausedMs;
+  if (!Array.isArray(pauses) || !Number.isSafeInteger(pausedMs) || pausedMs < 0 || !locatedPauses(session)) return null;
+  return pausedMs === 0 && pauses.length ? null : pauses;
+}
+
+function eligible(session) {
+  if (!session || session.mode !== 'Outdoor' || session.phase !== 'finished' || session.current
+      || !Number.isSafeInteger(session.startedAt) || !Number.isSafeInteger(session.finishedAt)
+      || session.finishedAt <= session.startedAt || session.pausedAt != null || !Array.isArray(session.attempts)
+      || !Array.isArray(session.descentCuts) || !session.descentCuts.length || session.descentCuts.length > 241
+      || !session.durations || !nonnegative(session.durations.descent)) return null;
+  const pauses = pausesFor(session);
+  if (!pauses) return null;
+  const cuts = session.descentCuts;
+  for (let i = 0; i < cuts.length; i++) {
+    const row = cuts[i];
+    if (!validCheckpoint(row) || row[0] < session.startedAt || row[0] > session.finishedAt || (i && row[0] <= cuts[i - 1][0])) return null;
+    if (i) {
+      const previous = cuts[i - 1];
+      for (const index of [1, 2, 4, 5, 6, 7, 8, 10, 11]) if (row[index] < previous[index]) return null;
+      for (const index of [3, 9]) if (previous[index] !== null && (row[index] === null || row[index] < previous[index])) return null;
+      if (previous[12] !== null && (row[12] === null || row[12].some((value, zone) => value < previous[12][zone]))) return null;
+      for (const index of [13, 14]) if (previous[index] !== null && (row[index] === null || row[index] < previous[index])) return null;
+    }
+  }
+  const start = cuts[0][0];
+  if (start >= session.finishedAt) return null;
+  if (session.attempts.some(attempt => !attempt || !Number.isSafeInteger(attempt.startedAt) || !Number.isSafeInteger(attempt.finishedAt)
+      || attempt.finishedAt < attempt.startedAt || attempt.finishedAt > start)) return null;
+  const trace = Array.isArray(session.trace) ? session.trace : [];
+  const phases = Array.isArray(session.tracePhases) ? session.tracePhases : null;
+  const descentTraceTimes = new Set();
+  trace.forEach((row, index) => {
+    if (Array.isArray(row) && finite(row[0]) && (!phases || phases[index] === 'descent')) {
+      descentTraceTimes.add(Math.round(session.startedAt + row[0] * 1000));
+    }
+  });
+  for (let i = 1; i < cuts.length; i++) {
+    if (!descentTraceTimes.has(cuts[i][0])) return null;
+  }
+  const stats = session.phaseStats && session.phaseStats.descent || {};
+  const gain = stats.gainM === undefined ? 0 : stats.gainM;
+  const loss = stats.lossM === undefined ? 0 : stats.lossM;
+  const distance = stats.distanceM === undefined ? 0 : stats.distanceM;
+  const phaseHrSum = stats.hrSum === undefined ? 0 : stats.hrSum;
+  const phaseHrCount = stats.hrCount === undefined ? 0 : stats.hrCount;
+  const altCount = stats.altCount === undefined ? 0 : stats.altCount;
+  const gpsCount = stats.gpsCount === undefined ? 0 : stats.gpsCount;
+  if (!nonnegative(gain) || !nonnegative(loss) || !nonnegative(distance) || !nonnegative(phaseHrSum)
+      || !Number.isInteger(phaseHrCount) || phaseHrCount < 0 || !validMax(stats.hrMax ?? null)
+      || !Number.isInteger(altCount) || altCount < 0 || !Number.isInteger(gpsCount) || gpsCount < 0) return null;
+  const last = cuts[cuts.length - 1];
+  const fullRemovedDescent = session.finishedAt - start - pausedBetween(pauses, start, session.finishedAt);
+  if (start >= session.finishedAt || fullRemovedDescent > session.durations.descent) return null;
+  if (!nonnegative(session.hrSum) || !Number.isInteger(session.hrCount) || session.hrCount < 0 || !validMax(session.hrMax)
+      || last[1] > session.hrSum || last[2] > session.hrCount
+      || (last[3] !== null && (session.hrMax === null || last[3] > session.hrMax))) return null;
+  if (last[12] !== null) {
+    const currentZones = session.hrZones && session.hrZones.ms;
+    if (!Array.isArray(currentZones) || currentZones.length !== 5) return null;
+    for (let i = 0; i < 5; i++) {
+      if (!Object.prototype.hasOwnProperty.call(currentZones, i) || !nonnegative(currentZones[i]) || last[12][i] > currentZones[i]) return null;
+    }
+  }
+  if (last[13] !== null && (!finite(session.hrCoverageMs) || last[13] > session.hrCoverageMs)) return null;
+  if (last[14] !== null && (!nonnegative(session.calorieDelta) || last[14] > session.calorieDelta)) return null;
+  if (last[4] > gain || last[5] > loss || last[6] > distance
+      || last[7] > phaseHrSum || last[8] > phaseHrCount
+      || (last[9] !== null && (stats.hrMax == null || last[9] > stats.hrMax))
+      || last[10] > altCount || last[11] > gpsCount) return null;
+  return { start, end: session.finishedAt, pauses, cuts };
+}
+
+export function cropBounds(session) {
+  const value = eligible(session);
+  return value ? { start: value.start, end: value.end } : null;
+}
+
+function pausedBetween(pauses, from, to) {
+  return pauses.reduce((sum, pause) => sum + Math.max(0, Math.min(to, pause[1]) - Math.max(from, pause[0])), 0);
+}
+
+export function cropSession(session, until) {
+  const bounds = eligible(session);
+  if (!bounds || !Number.isSafeInteger(until) || until < bounds.start || until >= bounds.end) throw new Error('Session has no eligible descent crop at that time');
+  const retainedPaused = pausedBetween(bounds.pauses, session.startedAt, until);
+  if (until - session.startedAt - retainedPaused <= 0) throw new Error('Crop must retain positive active time');
+  const checkpoint = bounds.cuts.reduce((latest, row) => row[0] <= until ? row : latest, null);
+  if (!checkpoint) throw new Error('No descent checkpoint is available at that time');
+  const removedDescent = bounds.end - until - pausedBetween(bounds.pauses, until, bounds.end);
+
+  const result = { ...session, finishedAt: until, phase: 'finished', phaseStartedAt: until, pausedAt: null,
+    pausedMs: retainedPaused, durations: { ...session.durations, descent: session.durations.descent - removedDescent } };
+  const retainedPauses = bounds.pauses.map(pause => [pause[0], Math.min(pause[1], until)]).filter(pause => pause[0] < until && pause[1] > pause[0]);
+  if (session.pauses !== undefined) result.pauses = retainedPauses;
+  else delete result.pauses;
+  delete result.pausedPhase;
+
+  const stats = session.phaseStats && session.phaseStats.descent || {};
+  result.phaseStats = { ...(session.phaseStats || {}), descent: { ...stats, gainM: checkpoint[4], lossM: checkpoint[5], distanceM: checkpoint[6],
+    hrSum: checkpoint[7], hrCount: checkpoint[8], hrMax: checkpoint[9], altCount: checkpoint[10], gpsCount: checkpoint[11] } };
+  result.hrSum = checkpoint[1]; result.hrCount = checkpoint[2]; result.hrMax = checkpoint[3];
+  if (checkpoint[12] !== null && session.hrZones && Array.isArray(session.hrZones.range)) {
+    result.hrZones = { ...session.hrZones, ms: checkpoint[12].slice() };
+  } else {
+    delete result.hrZones; delete result.hrZoneSource; delete result.hrCoverageMs;
+  }
+  if (checkpoint[12] === null || checkpoint[13] === null || !session.hrZones || !Array.isArray(session.hrZones.range)) delete result.hrCoverageMs;
+  else result.hrCoverageMs = checkpoint[13];
+  if (checkpoint[14] === null) delete result.calorieDelta;
+  else result.calorieDelta = checkpoint[14];
+
+  const trace = Array.isArray(session.trace) ? session.trace : [];
+  const phases = Array.isArray(session.tracePhases) ? session.tracePhases : null;
+  const keptRows = [];
+  const keptPhases = [];
+  trace.forEach((row, index) => {
+    if (Array.isArray(row) && finite(row[0]) && Math.round(session.startedAt + row[0] * 1000) <= until) {
+      keptRows.push(row.slice());
+      if (phases) keptPhases.push(phases[index] === undefined ? null : phases[index]);
+    }
+  });
+  if (session.trace !== undefined) result.trace = keptRows;
+  if (phases) result.tracePhases = keptPhases;
+  else delete result.tracePhases;
+
+  if (session.gps && typeof session.gps === 'object') {
+    result.gps = { ...session.gps };
+    if (finite(session.gps.startAt) && session.gps.startAt > until) {
+      delete result.gps.start; delete result.gps.startAt;
+    }
+    if (Array.isArray(session.gps.pins)) {
+      const retained = session.gps.pins.map((pin, index) => Boolean(pin) && (Number.isSafeInteger(pin.at) ? pin.at <= until : index < checkpoint[15]));
+      let last = retained.lastIndexOf(true);
+      if (last >= 0) result.gps.pins = session.gps.pins.slice(0, last + 1).map((pin, index) => retained[index] ? pin : null);
+      else result.gps.pins = [];
+    }
+  }
+  if (Array.isArray(session.waypointVisits)) result.waypointVisits = session.waypointVisits.filter(visit => visit && Number.isSafeInteger(visit.at) && visit.at <= until)
+    .map(visit => Number.isFinite(visit.durationMs) && visit.durationMs >= 0
+      ? { ...visit, durationMs: Math.min(visit.durationMs, until - visit.at) } : { ...visit });
+
+  ['descentCuts', 'recovery', 'nativeWorkout', 'pressure', 'pressureAlert', 'activityAlerts', 'backgroundAt', 'backgroundSeenAt',
+    'traceSeenAt', 'phaseAltitude', 'phaseGpsPoint', 'phaseGpsAt', 'phaseGpsPhase', 'returnPath', 'returnLimited'].forEach(key => delete result[key]);
+  return result;
+}

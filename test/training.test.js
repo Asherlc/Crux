@@ -13,6 +13,8 @@ import { routeCatalog } from '../common/outdoor.js';
 import { journalView, savedPinsView } from '../setting/journal.js';
 import { courseView } from '../setting/course-view.js';
 import { sessionPerformance, trainingView } from '../setting/performance.js';
+import { cropView } from '../setting/crop-view.js';
+import { inProgressView, savePaused, clearPaused } from '../setting/in-progress.js';
 
 const legacy = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 5, restSeconds: 120 };
 function storage() {
@@ -20,7 +22,7 @@ function storage() {
   return { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) };
 }
 const source = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
-const shared = { ...training, ...workouts, ...companion, ...analytics, ...gradeData, ...session, ...areas, ...areaSettings, routeCatalog };
+const shared = { ...training, ...workouts, ...companion, ...analytics, ...gradeData, ...session, ...areas, ...areaSettings, routeCatalog, savePaused, clearPaused };
 
 test('library names trim, stay unique, overwrite intentionally and cap at 100', () => {
   const store = storage();
@@ -117,7 +119,7 @@ test('side methods return validated names, named plan and preferences and reply 
 function page(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const dependencies = { ...shared, journalView, savedPinsView, courseView, sessionPerformance, trainingView, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const dependencies = { ...shared, journalView, savedPinsView, courseView, sessionPerformance, trainingView, cropView, inProgressView, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
     const nodes = [];
