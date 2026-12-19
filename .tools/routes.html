@@ -106,6 +106,7 @@
     </div>
   </header>
   <main>
+    <!--CATALOGUE-->
     <section class="panel" aria-label="Find routes">
       <div class="filters">
         <div><label for="query">Route or area name</label><input id="query" type="search" maxlength="200" placeholder="Search names and regions" autocomplete="off"></div>
@@ -131,13 +132,13 @@
       </section>
       <section id="review" class="panel" aria-labelledby="review-title">
         <div class="head"><h2 id="review-title" tabindex="-1">Your route map</h2><span id="selection-count">0 / 30 selected</span></div>
-        <p class="hint">Each chosen route starts with its original point and one overall grade reference. Use Pitch guide to enter known grades yourself. Review against a current guidebook before transfer. Guides stay in memory until exported.</p>
+        <p class="hint">Use Pitch guide to review or enter known grades. Verify locations and pitches against a current guidebook before transfer. Guides stay in memory until exported.</p>
         <div id="selected-routes"></div>
         <section id="guide-editor" hidden aria-labelledby="guide-title"></section>
         <div class="pager"><button id="review-previous" type="button">Previous selected</button><span id="review-page"></span><button id="review-next" type="button">Next selected</button></div>
         <details id="reopen-map">
           <summary>Reopen route map</summary>
-          <p class="hint">Paste an unchanged Crux-Routes export from this book to resume its selection and guides. Ambiguous duplicate records cannot be reopened. Nothing is stored.</p>
+          <p class="hint">Paste an unchanged Crux-Routes export from the bundled book to resume its selection and guides. Maps containing online selections and ambiguous duplicate records cannot be reopened. Nothing is stored.</p>
           <label for="saved-route-json">Saved route JSON</label>
           <textarea id="saved-route-json" spellcheck="false"></textarea>
           <div class="actions"><button id="open-map" type="button">Open map</button></div>

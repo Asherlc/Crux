@@ -13,9 +13,11 @@
     "workout": "cd .workout && zeus build",
     "preview:workout": "cd .workout && zeus preview --local",
     "planner": "node .tools/build-planner.js",
-    "routes": "node .tools/build-routes.js"
+    "routes": "node .tools/build-routes.js",
+    "catalogue": "node .tools/build-routes.js --catalogue"
   },
   "devDependencies": {
+    "@dofek/climbing-catalogue": "file:.tools/vendor/dofek-climbing-catalogue-27a8bcc35.tgz",
     "@garmin/fitsdk": "21.223.0",
     "@mapbox/vector-tile": "3.0.0",
     "@zeppos/zeus-cli": "1.10.3",

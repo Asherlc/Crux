@@ -5,6 +5,7 @@ import { pitchResult } from '../common/pitch-grades.js';
 import { routeKey } from '../common/watch-gps.js';
 
 const SOURCE = 'OpenBeta CC0 · 2026-12-13. Approximate points and overall grades only. Pitch counts unknown.';
+const sources = new Map([['openbeta', 'OpenBeta'], ['mountain-project', 'Mountain Project'], ['thecrag', 'theCrag']]);
 const PAGE = 15, REVIEW = 6;
 const YDS = new Set(outdoorGrades.YDS);
 function rockPitches(labels) {
@@ -33,6 +34,7 @@ export function searchRoutes(entries, query = '', grade = '', point = null, radi
   if (point && (!validFix(point) || ![1000, 5000, 25000].includes(radiusM))) throw Error('Use valid coordinates and a 1, 5 or 25 km radius.');
   const terms = String(query).trim().toLowerCase().split(/\s+/).filter(Boolean), distances = new Map(), results = [];
   for (const entry of entries) {
+    if (!entry || entry.provider) continue;
     if ((grade && entry.grade !== grade) || !terms.every(term => entry.search.includes(term))) continue;
     let metres = null;
     if (point) {
@@ -50,9 +52,11 @@ export function routeArea(entries, ids, name, optionalGuides) {
   const selected = [...new Set(ids)].sort((a, b) => a - b);
   if (!selected.length || selected.length > 30) throw Error('Select 1–30 routes for one map.');
   let guided = false;
+  const origins = new Set();
   const routes = selected.map(id => {
     const entry = Number.isInteger(id) && entries[id];
     if (!entry) throw Error('Selected route is unavailable.');
+    origins.add(entry.provider ? sources.get(entry.provider) : 'OpenBeta CC0 · 2026-12-13');
     const labels = optionalGuides?.get(id);
     let pitches = [{ discipline: 'rock', system: 'YDS', grade: entry.grade }];
     if (labels !== undefined) {
@@ -61,7 +65,11 @@ export function routeArea(entries, ids, name, optionalGuides) {
     }
     return { name: entry.name, point: { ...entry.point }, pitches };
   });
-  const source = guided ? 'OpenBeta CC0 · 2026-12-13. Approximate points. Guided routes use user-entered pitch grades. Other routes carry one overall reference only.' : SOURCE;
+  let source = guided ? 'OpenBeta CC0 · 2026-12-13. Approximate points. Guided routes use user-entered pitch grades. Other routes carry one overall reference only.' : SOURCE;
+  if (selected.some(id => entries[id].provider)) {
+    source = [...origins].join(' / ') + '. Approximate area, route or manually entered points. ' +
+      (guided ? 'Pitch grades may be published or user-entered. ' : '') + 'Single grades are overall references only.';
+  }
   return validateArea({ name, source, routes, approach: [], lines: [] });
 }
 export function inertRouteData(groups) {
@@ -72,7 +80,7 @@ export function mount(root = document) {
   const win = root.defaultView || window, $ = id => root.getElementById(id);
   const node = (tag, value = '', className = '') => { const el = root.createElement(tag); el.textContent = String(value); if (className) el.className = className; return el; };
   const button = (label, callback) => { const el = node('button', label); el.type = 'button'; el.addEventListener('click', callback); return el; };
-  let entries = [], results = [], page = 0, reviewPage = 0, revision = 0;
+  let entries = [], bookCount = 0, results = [], page = 0, reviewPage = 0, revision = 0;
   const selected = new Set(), urls = new Set(), guides = new Map();
   let editor = null, renderRevision = 0, closed = false;
   let guideButtons = new Map();
@@ -90,6 +98,7 @@ export function mount(root = document) {
     if (remove || selected.has(id)) {
       if ((guides.has(id) || editor?.id === id) && !win.confirm(`Remove ${entries[id].name} and its pitch guide or draft?`)) return;
       selected.delete(id); guides.delete(id);
+      if (id >= bookCount) entries[id] = null;
       if (editor?.id === id) closeGuide();
     }
     else if (selected.size >= 30) { status('One map holds up to 30 routes. Remove a selected route first.', true); return; }
@@ -100,9 +109,31 @@ export function mount(root = document) {
   function details(entry, metres = null, guided = false) {
     const content = node('div', '', 'route-copy');
     content.append(node('h3', entry.name), node('p', entry.location || 'Region not recorded'),
-      node('p', `${guided ? 'Original overall · ' : ''}YDS ${entry.grade}${distance(metres)} · record ${entry.id + 1}`, 'meta'),
+      node('p', `${guided ? 'Original overall · ' : ''}YDS ${entry.grade}${distance(metres)} · ${entry.provider ? sources.get(entry.provider) : 'record ' + (entry.id + 1)}`, 'meta'),
       node('p', `${entry.point.lat}, ${entry.point.lon}`, 'coordinates'));
     return content;
+  }
+  // Connected selections occupy at most 30 temporary slots beyond the immutable book.
+  function addRoute(entry) {
+    if (closed || editor) throw Error('Save or cancel your pitch guide first.');
+    if (!sources.has(entry.provider) || !validFix(entry.point) || !YDS.has(entry.grade) || !printable(entry.name))
+      throw Error('Choose a supported route with a valid location and YDS grade.');
+    for (const id of selected) {
+      const other = entries[id];
+      if ((other.provider === entry.provider && other.externalId === entry.externalId) || routeKey(other) === routeKey(entry))
+        throw Error('This route is already selected.');
+    }
+    if (selected.size >= 30) throw Error('One map holds up to 30 routes. Remove a selected route first.');
+    if (entry.guide) rockPitches(entry.guide);
+    let id = bookCount;
+    while (entries[id]) id++;
+    const scope = entry.areaPoint ? 'Approximate area point' : entry.provider === 'thecrag' ? 'Manual point' : 'Approximate point';
+    entries[id] = { ...entry, id, location: [entry.location, scope].filter(Boolean).join(' · ') };
+    if (entry.guide) guides.set(id, [...entry.guide]);
+    selected.add(id);
+    reviewPage = Math.floor([...selected].sort((a, b) => a - b).indexOf(id) / REVIEW);
+    changed(); render();
+    status('Added ' + entry.name + '. Review the location and grades before export.');
   }
   function render() {
     const token = ++renderRevision;
@@ -146,7 +177,8 @@ export function mount(root = document) {
     const active = () => !closed && editor === draft && selected.has(id);
     const title = node('h3', entries[id].name + ' · Pitch guide');
     title.id = 'guide-title';
-    const help = node('p', 'Enter 2–64 exact rock YDS grades, one per line. For example 5.9+ or 5.10a/b. These are your guide grades. OpenBeta supplies the original overall grade only.', 'hint');
+    const help = node('p', 'Enter 2–64 exact rock YDS grades, one per line. For example 5.9+ or 5.10a/b. ' +
+      (entries[id].provider ? 'Verify any published grades before saving.' : 'These are your guide grades. OpenBeta supplies the original overall grade only.'), 'hint');
     const label = node('label', 'Ordered pitch grades'); label.htmlFor = 'guide-grades';
     const input = node('textarea'); input.id = 'guide-grades'; input.rows = 6; input.value = draft.text; input.spellcheck = false;
     const summary = node('p', '', 'hint'); summary.id = 'guide-summary';
@@ -222,6 +254,7 @@ export function mount(root = document) {
   $('name').addEventListener('input', changed);
   $('clear').addEventListener('click', () => {
     if (closed || !selected.size || !win.confirm('Clear all selected routes and their pitch guides or drafts?')) return;
+    entries.length = bookCount;
     guides.clear(); closeGuide(); selected.clear(); reviewPage = 0; changed(); render(); status('Selection cleared. Search results stay available.');
   });
   $('saved-route-json').addEventListener('input', () => { revision++; });
@@ -239,7 +272,7 @@ export function mount(root = document) {
       }
       // Match only on explicit Open. Search and typing never rebuild the book.
       for (const entry of entries) {
-        if (!names.has(entry.name)) continue;
+        if (!entry || entry.provider || !names.has(entry.name)) continue;
         const match = wanted.get(routeKey(entry));
         if (!match) continue;
         if (match.id !== null) throw Error('A saved route matches multiple records in this book.');
@@ -257,6 +290,7 @@ export function mount(root = document) {
       }
       if (selected.size && !win.confirm('Replace the selected routes and pitch guides with this saved map?')) return;
       if (token !== revision || text !== $('saved-route-json').value || editor) throw Error('The map or selection changed. Open the saved map again.');
+      entries.length = bookCount;
       selected.clear(); ids.forEach(id => selected.add(id));
       guides.clear(); restored.forEach((labels, id) => guides.set(id, labels));
       $('name').value = canonical.name; $('saved-route-json').value = ''; reviewPage = 0; changed(); render();
@@ -297,6 +331,7 @@ export function mount(root = document) {
   });
   try {
     entries = routeEntries(JSON.parse($('route-data').textContent));
+    bookCount = entries.length;
     const used = new Set(entries.map(entry => entry.grade));
     $('grade').replaceChildren(...['', ...outdoorGrades.YDS.filter(grade => used.has(grade))].map(grade => {
       const option = node('option', grade ? `YDS ${grade}` : 'Any grade'); option.value = grade; return option;
@@ -307,4 +342,5 @@ export function mount(root = document) {
   } catch (error) {
     render(); $('search').disabled = true; status(error.message || 'Bundled route data could not be read.', true);
   }
+  return addRoute;
 }

@@ -32,10 +32,10 @@ function harness(data = groups()) {
   const win = { navigator: {}, confirm() { calls.confirms++; return calls.answer; }, setTimeout(fn) { calls.timers.push(fn); }, addEventListener(type, fn) { calls.events[type] = fn; } };
   const root = { defaultView: win, body: new Element(), createElement: tag => Object.assign(new Element(tag), { ownerDocument: root }), getElementById: id => { assert.ok($(id), id); return $(id); } };
   nodes.forEach(node => { node.ownerDocument = root; });
-  mount(root);
+  const addRoute = mount(root);
   const click = id => $(id).emit('click');
   const select = index => $('results').children[index].children.find(n => n.tagName === 'button').emit('click');
-  return { $, root, win, calls, click, select, text(id) { return walk($(id)).map(node => node.textContent).join(' '); }, async output() { await click('copy'); return JSON.parse($('output-json').value); } };
+  return { $, root, win, calls, click, select, addRoute, text(id) { return walk($(id)).map(node => node.textContent).join(' '); }, async output() { await click('copy'); return JSON.parse($('output-json').value); } };
 }
 
 test('groups retain original precision and distinguish duplicated route names and records', () => {
@@ -405,4 +405,33 @@ test('opening a guide replaces prior errors and reserves readable narrow-screen 
   assert.match(html, /#guide-editor \{[^}]*scroll-margin-bottom: 110px;/);
   assert.match(html, /#guide-editor \.actions button \{ flex: 1 1 100px; scroll-margin-bottom: 110px;/);
   assert.match(html, /@media\(max-width:480px\)[\s\S]*#guide-preview \{ max-height: 140px;/);
+});
+
+test('online routes join the map without entering offline searches, identifiers or private metadata', async () => {
+  const h = harness();
+  const entry = { name: 'Pitch wall', point: { lat: 38, lon: -122 }, areaPoint: true, location: 'Seaside',
+    provider: 'openbeta', externalId: 'private-id', grade: '5.11a', guide: ['5.8', '5.11a'] };
+  await h.select(0);
+  h.addRoute(entry);
+  assert.throws(() => h.addRoute(entry), /already selected/);
+  assert.match(h.text('selected-routes'), /Approximate area point/);
+  assert.match(h.text('selected-routes'), /2 pitches/);
+  assert.throws(() => h.addRoute({ ...entry, provider: 'thecrag', point: null }), /valid location/);
+  h.addRoute({ name: 'My route', provider: 'thecrag', externalId: 'private-id', grade: '5.9', point: { lat: 38, lon: -121 } });
+  const pack = await h.output();
+  assert.match(pack.source, /OpenBeta CC0.*OpenBeta.*theCrag/);
+  assert.equal(pack.routes.length, 3);
+  assert.deepEqual(pack.routes[1].pitches.map(p => p.grade), entry.guide);
+  assert.doesNotMatch(JSON.stringify(pack), /private-id|externalId|Seaside/);
+  h.$('query').value = 'My route';
+  await h.click('search');
+  assert.match(h.text('results'), /No matching/);
+  await h.click('clear');
+  h.addRoute(entry);
+  assert.equal((await h.output()).routes.length, 1);
+  const remove = walk(h.$('selected-routes')).find(n => n.textContent === 'Remove route');
+  await remove.click();
+  assert.equal(h.$('copy').disabled, true);
+  await h.click('search');
+  assert.match(h.text('results'), /No matching/);
 });
