@@ -1,4 +1,4 @@
-# Crux 0.19.0
+# Crux 0.20.0
 
 Crux is a Zepp OS climbing logbook with watch recording and phone review in its Zepp settings. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
 
@@ -14,10 +14,11 @@ rtk proxy npm run fit
 rtk proxy npm run terrain
 rtk proxy npm run journal
 rtk proxy npm run planner
+rtk proxy npm run routes
 rtk proxy npm run preview -- --target "Amazfit T-Rex 3"
 ```
 
-Normal build/preview clear `dist/`. Generate the standalone `dist/Crux-FIT.html`, `dist/Crux-Terrain.html`, `dist/Crux-Journal.html` and `dist/Crux-Planner.html` **after build**, and copy them elsewhere before preview or regenerate afterward. Tests are noninteractive. Keep preview running and computer/phone on the same Wi-Fi. Enable Zepp developer mode through Profile → Settings → About by tapping the Zepp icon seven times, then scan the preview QR code. See [watch preview instructions](https://docs.zepp.com/docs/guides/quick-start/preview/).
+Normal build/preview clear `dist/`. Generate the standalone `dist/Crux-FIT.html`, `dist/Crux-Terrain.html`, `dist/Crux-Journal.html`, `dist/Crux-Planner.html` and `dist/Crux-Routes.html` **after build**, and copy them elsewhere before preview or regenerate afterward. Tests are noninteractive. Keep preview running and computer/phone on the same Wi-Fi. Enable Zepp developer mode through Profile → Settings → About by tapping the Zepp icon seven times, then scan the preview QR code. See [watch preview instructions](https://docs.zepp.com/docs/guides/quick-start/preview/).
 
 **Normal Crux**, temporary development app ID **1142837**, runs from the watch app list and records its own logbook.
 
@@ -30,7 +31,7 @@ rtk proxy npm run preview:workout -- --target "Amazfit T-Rex 3"
 
 It requires **API 3.6+ and compatible firmware offering Workout Extensions**. Install each app separately. On a real watch, add/open the extension inside a supported native climbing Workout. Start the native workout and the Crux session separately. Save/finish Crux and stop/save the native workout separately too. Their clocks and records are independent.
 
-Update the watch app and its Zepp phone settings/side component together for 0.19.0 (code 19). Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard and optional training fields. Existing climbing sessions, annotations and plans retain their meaning. Period comparisons, grade/style breakdowns, phase views, key navigation, climbing defaults, pitch guides, programs, schedule prompts, HR source labels, descent cropping, pause sharing, Resume later, recovery, zone load, courses, waypoints, Journal edits, pin tools, Hangboard and Live maps require matching components. Keep exports before replacing or clearing app data.
+Update the watch app and its Zepp phone settings/side component together for 0.20.0 (code 20). Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard and optional training fields. Existing climbing sessions, annotations and plans retain their meaning. The bundled route book, period comparisons, grade/style breakdowns, phase views, key navigation, climbing defaults, pitch guides, programs, schedule prompts, HR source labels, descent cropping, pause sharing, Resume later, recovery, zone load, courses, waypoints, Journal edits, pin tools, Hangboard and Live maps require matching components. Keep exports before replacing or clearing app data.
 
 The extension collects Crux samples and reads available native workout fields only while focused. Leaving its page stops Crux collection. Returning starts a new measurement interval. Normal Crux and Crux Workout have independent watch and phone-settings storage, including history, workouts and areas. Configure the app you actually use. Neither can retroactively write a Crux session into native Zepp activity history. See the [official Workout Extension guide](https://docs.zepp.com/docs/guides/workout-extension/quick-start/) for compatibility and focus restrictions.
 
@@ -171,7 +172,7 @@ On watch, open **Indoor** or **Bouldering → Workout → Calendar → Sync phon
 
 Completion review chooses the best matching finished session with the same plan on the scheduled local date. Sync finished sessions to the phone for review. Skipping or manually advancing workout steps can move playback ahead without completing the recorded work. Hangboard completion describes timed holds and cannot confirm actual hanging. Partial or missing recordings stay incomplete.
 
-To import, open **Workout → Programs → Import and export**, paste into **Paste program JSON**, then **Validate program JSON → Use imported program → Save program**. The kit’s optional **Crux-Example-0.19.0.json** is a separate example file supplied outside npm builds. **Export current program** or a saved program’s export action provides **Program JSON**. **Export named workouts** provides **Named workouts JSON** for the desktop tool. In offline **Crux-Planner.html**, import or paste the program and library, edit locally, then **Download program** or copy JSON back to the phone. Review snapshots before saving or replacing. There is no cloud account, automatic upload or hosted plan link. [COROS training plans](https://support.coros.com/hc/en-us/articles/360048955151-Creating-and-Using-Training-Plans) and [Training Hub](https://support.coros.com/hc/en-us/articles/4412176269844-COROS-Training-Hub-Manual) define comparison scope.
+To import, open **Workout → Programs → Import and export**, paste into **Paste program JSON**, then **Validate program JSON → Use imported program → Save program**. The kit’s optional **Crux-Example-0.20.0.json** is a separate example file supplied outside npm builds. **Export current program** or a saved program’s export action provides **Program JSON**. **Export named workouts** provides **Named workouts JSON** for the desktop tool. In offline **Crux-Planner.html**, import or paste the program and library, edit locally, then **Download program** or copy JSON back to the phone. Review snapshots before saving or replacing. There is no cloud account, automatic upload or hosted plan link. [COROS training plans](https://support.coros.com/hc/en-us/articles/360048955151-Creating-and-Using-Training-Plans) and [Training Hub](https://support.coros.com/hc/en-us/articles/4412176269844-COROS-Training-Hub-Manual) define comparison scope.
 
 ## Journal and local media
 
@@ -199,17 +200,51 @@ Sharing is explicit through files you choose to save and send. Portable projects
 
 ## Areas, terrain and guidance
 
-In phone Areas, download an OpenBeta area or HTTPS JSON/GeoJSON pack, or validate pasted JSON offline. Use Areas → Add all results or Save reviewed routes and confirm to save sectors independently of the selected navigation map. The library holds 24 sectors total, each with at most 30 routes and 22 KiB of data. Dense OpenBeta areas are split into parts within these limits. OpenBeta may substitute area coordinates or overall grades and omit unsupported climbs. Routes over 64 pitches are omitted whole, with the search-wide count included even when an entire matched area is discarded. Known pitch grades keep their order. An overall-grade fallback is a route reference with unknown pitch count. Review attribution and approximations before saving. Replacing sectors or clearing the library requires an explicit action. [The demo pack](examples/demo-area.json) is fictional.
+In phone Areas, search OpenBeta online by area name through its GraphQL API, download an area or HTTPS JSON/GeoJSON pack, or validate pasted JSON offline. Use Areas → Add all results or Save reviewed routes and confirm to save sectors independently of the selected navigation map. The library holds 24 sectors total, each with at most 30 routes and 22 KiB of data. Dense OpenBeta areas are split into parts within these limits. OpenBeta may substitute area coordinates or overall grades and omit unsupported climbs. Routes over 64 pitches are omitted whole, with the search-wide count included even when an entire matched area is discarded. Known pitch grades keep their order. An overall-grade fallback is a route reference with unknown pitch count. Review attribution and approximations before saving. Replacing sectors or clearing the library requires an explicit action. [The demo pack](examples/demo-area.json) is fictional.
 
 On the paired watch, open Outdoor setup or GPS → Routes → Phone list, choose Get all or one sector and confirm. Interrupted downloads keep completed sectors. Downloaded routes remain available without the phone. With fresh GPS, Outdoor starts and route switches match nearby routes within 150 m and list them by difficulty. If more than two downloaded sectors are near the watch, a sector picker appears first, then shows routes within range of a fresh GPS fix while map and loaded personal matches remain accessible. Confirm a match, cancel or continue with an unlisted route. During rest, choose a route manually. Phone and watch library deletion are independent, so removing a phone sector does not erase its downloaded watch copy.
 
-[COROS route detection](https://support.coros.com/hc/en-us/articles/50075135255956-Climbing-Route-Name-Detection) defines the comparison scope for nearby route names and grades. Crux matches downloaded library sectors, the selected navigation map and already loaded phone history routes. It does not include the full COROS route database. Location accuracy, source coverage and substituted grades affect matching. Confirm results and validate this workflow on a real watch. Outdoor YDS preserves recorded ±, split and broad grade labels. Their ordering is a display convention. Workout grade offsets are unchanged.
+[COROS route detection](https://support.coros.com/hc/en-us/articles/50075135255956-Climbing-Route-Name-Detection) defines the comparison scope for nearby route names and grades. Crux prioritizes downloaded sectors, the selected navigation map and already loaded personal/history routes, with a bundled OpenBeta book as an additional source. It does not include the full COROS route database. Location accuracy, source coverage and substituted grades affect matching. Confirm results and validate this workflow on a real watch. Outdoor YDS preserves recorded ±, split and broad grade labels. Their ordering is a display convention. Workout grade offsets are unchanged.
 
 For real terrain, open the generated **Crux-Terrain.html** locally. Optionally import a GPX track/route and select one segment, or paste existing area JSON from Areas’ **Copy selected JSON** field. Prepare offline. Optionally download terrain. Then copy the generated JSON back into Areas, validate and select it. On watch, open GPS → Maps and load the selected area while paired. One validated area stays cached across sessions. A failed load preserves it. Cached routes can be chosen manually at Outdoor rest without GPS.
 
 Only clicking Download terrain requests public [Mapzen terrain tiles hosted on AWS](https://registry.opendata.aws/terrain-tiles/). Tile locations reveal the requested area to AWS. GPX contents, route names and pasted JSON are not uploaded. Local preparation needs no network. Attribution stays in the output. Downloads cover at most nine tiles. Contours are simplified and can be reduced/omitted to fit. Terrain fills missing approach elevations, preserving supplied heights. The tool requires latitude within 85° and rejects areas crossing the date line. Split those first. Heights and contours provide simplified terrain context with limited precision.
 
 Each selected map area allows 22 KiB, 30 routes, 64 pitches per route, 160 approach points, 12 context lines/320 points, 24 places, and 40 contours/560 contour points. Coordinates use longitude, latitude, optional elevation metres.
+
+### Bundled OpenBeta routes
+
+Both watch builds include a 5.52 MB raw route book (5,518,236 bytes) with 141,192 eligible US/Canada named rock routes and points from the [OpenBeta CC0 snapshot dated 2026-12-13](https://github.com/OpenBeta/parquet-exporter/releases/tag/v2026-12-13). Invalid records, duplicates and conflicting grades are skipped during generation. Coverage is incomplete and coordinates are shared approximate references. Each route provides one overall YDS grade, with unknown pitch count and no automatic individual pitch grades. Local lookup makes no network request or history upload. The phone’s online area search remains a separate workflow.
+
+Before starting, open **Outdoor → Routes → OpenBeta**. First load a map or set a target through **Controls → Maps** to supply the lookup origin. During an Outdoor session, use **GPS → Routes → OpenBeta**. **Live GPS** requires a current GPS-enabled session and a fresh fix. Each lookup labels its origin. A saved-map origin uses the temporary target, otherwise the first map route or final approach point. Browse references within 150 m, hardest grade first, then distance and name, with **Name** and **Grade** filters. Review the reference, then **Prepare route** in Outdoor setup or **Use route** at Outdoor rest. Preparing shows the route name with **Clear** on setup and leaves recording stopped. **Clear** removes that name. Other phases allow preview only. These actions leave GPS preferences and pins unchanged.
+
+At an Outdoor start or route switch, review nearby choices and explicitly choose **Start route** or **Unlisted**. Local sources take priority, and the nearby-route prompt can also open **OpenBeta** explicitly while **Unlisted** remains available. Automatic book suggestions require fresh GPS, and confirmation checks a new fix within 150 m of the selected point. Movement or a lost fix can require another review. Book selection supplies an overall grade reference for deliberate recording. Check names, grades and location against a current guidebook and conditions before relying on them. Real-watch testing is still required.
+
+Open generated **Crux-Routes.html** locally for desktop browsing. Enter **Route or area name**, optionally choose **Overall YDS grade** or **Near entered coordinates**, then **Search routes**. For example, search **Yosemite Snake Dike** with **5.7**. Search uses the snapshot’s dated area and region fields, which may differ from current guidebooks. **Select route** adds up to 30 entries to **Your route map** within the 22 KiB limit. Review points, set **Map name**, then **Copy JSON** or **Download .json**. Paste/import into phone Areas, validate and select the map, then explicitly **Load area** on the paired watch. Only selected routes are exported. The file searches locally without location permission, network requests or coordinate upload.
+
+<details>
+<summary>Optional route-book regeneration</summary>
+
+Existing builds use the packaged book and need no download or database tools. To reproduce it, use GitHub CLI and stock DuckDB **2.0.1** with the [OpenBeta exporter](https://github.com/OpenBeta/parquet-exporter). In a clean temporary directory, download the fixed release and check its SHA-256.
+
+```sh
+rtk proxy gh release download v2026-12-13 -R OpenBeta/parquet-exporter -p openbeta-climbs.parquet
+rtk proxy shasum -a 256 openbeta-climbs.parquet
+```
+
+The expected SHA-256 is `b61e17b4d68e4bf6125f73f87ccbee4af0fdf1310344980bdd3ce8de51a614a5`. Continue only on an exact match, then export the fixed columns and order in that directory.
+
+```sh
+rtk proxy duckdb -c "COPY (SELECT climb_name,grade_yds,country,state_province,region,area,crag,latitude,longitude FROM read_parquet('openbeta-climbs.parquet') WHERE country IN ('USA','Canada') AND (is_sport OR is_trad OR is_top_rope OR is_alpine) ORDER BY climb_id) TO 'routes.json' (FORMAT JSON, ARRAY true)"
+```
+
+From the Crux repository root, regenerate both packaged copies using the exported file’s absolute path.
+
+```sh
+rtk proxy node .tools/route-book.js /path/to/routes.json
+```
+
+</details>
 
 ### Search crags, trails and places
 
@@ -219,7 +254,7 @@ In phone **Logbook → Saved pins**, use **Star pin** / **Unstar pin** and **Fav
 
 In local **Crux-Terrain.html**, prepare a GPX or existing area, then optionally choose **Download trails and places**. This explicitly sends up to nine nearby tile locations to [VersaTiles](https://tiles.versatiles.org/) under its [terms](https://versatiles.org/terms/). GPX and session contents stay local. Extracts can be incomplete or reduced within the 22 KiB budget, twelve lines/320 points and 24 places. Named trails and roads are context lines. OSM-derived packs retain `osm:true` and © OpenStreetMap contributors attribution. Preserve attribution and follow the [OpenStreetMap ODbL distribution terms](https://www.openstreetmap.org/copyright) when sharing extracts.
 
-The kit’s **Crux-Crag-Search-0.19.0.json** copies [examples/crag-search.json](examples/crag-search.json). Its Juniper Ridge climbs, approach, named trail/road and places are fictional. Load it explicitly to practice offline search. [COROS outdoor climbing](https://www.coros.com/stories/coros-coaches/outdoor-climbing-guide), [climbing navigation](https://www.coros.com/stories/coros-coaches/climbing-navigation), its [regional guide](https://coros.com/au/stories/coros-coaches/climbing-navigation) and [pins and waypoints](https://support.coros.com/hc/en-us/articles/360055691511-Using-Pins-and-Waypoints) define comparison scope.
+The kit’s **Crux-Crag-Search-0.20.0.json** copies [examples/crag-search.json](examples/crag-search.json). Its Juniper Ridge climbs, approach, named trail/road and places are fictional. Load it explicitly to practice offline search. [COROS outdoor climbing](https://www.coros.com/stories/coros-coaches/outdoor-climbing-guide), [climbing navigation](https://www.coros.com/stories/coros-coaches/climbing-navigation), its [regional guide](https://coros.com/au/stories/coros-coaches/climbing-navigation) and [pins and waypoints](https://support.coros.com/hc/en-us/articles/360055691511-Using-Pins-and-Waypoints) define comparison scope.
 
 ### Long routes and pitch guides
 
@@ -227,7 +262,7 @@ Phone **Areas** can edit personal routes in the selected map or **Create persona
 
 Before starting, open **Setup → Controls → Maps → Routes**, or a saved offline sector’s **Browse routes**, and tap a route to preview ordered grades without GPS or route selection. At Outdoor rest, explicitly choose a route to use its guide. **Guide** shows the current or next pitch and the saved order. During a climb, tap the group’s end pitch, inspect **Hardest** and **Confirm**. Grouping requires one discipline and grade scale, choosing the highest recorded label within that scale with no conversion. A single overall route grade stays a reference and supplies no known multi-pitch sequence. After **End climb → Done**, rest automatically prefills the next pitch when the selected guide has more pitches. Review it and press **Start climb** deliberately. Use **Options → Outdoor phases → New route** to stop following that guide.
 
-The kit includes **Crux-Long-Wall-0.19.0.json**, a copy of [examples/long-wall.json](examples/long-wall.json), alongside **Crux-Example-0.19.0.json**. Both are separate files outside npm builds. **Long Wall Practice → Granite Lantern** is fictional, never for navigation and represents no real route. Select it for practice, start P1 at 5.7, group through P16 and confirm **Hardest 5.10b YDS**. Choose **End climb → Done**, check the P17 prefill at 5.8, press **Start climb**, then group through P31 and confirm **Hardest 5.11a YDS**. The two entries record 16 + 15 pitches.
+The kit includes **Crux-Long-Wall-0.20.0.json**, a copy of [examples/long-wall.json](examples/long-wall.json), alongside **Crux-Example-0.20.0.json**. Both are separate files outside npm builds. **Long Wall Practice → Granite Lantern** is fictional, never for navigation and represents no real route. Select it for practice, start P1 at 5.7, group through P16 and confirm **Hardest 5.10b YDS**. Choose **End climb → Done**, check the P17 prefill at 5.8, press **Start climb**, then group through P31 and confirm **Hardest 5.11a YDS**. The two entries record 16 + 15 pitches.
 
 Review raw manual counts through **Height / falls / pitches → Linked pitches**. Manual counts do not invent missing individual grades. The phone’s personal-route catalog retains up to 30 routes or 720 pitch records total, with at most 64 per line. A grouped entry without a complete known guide-grade list excludes that whole route from the catalog. Missing coordinates, invalid grades and budget limits can also omit routes. Check the guide against your own source, review counts and sync after edits.
 
@@ -273,7 +308,9 @@ Watch retention is 12 saved sessions plus the current one. Phone retention is 10
 
 Storage failure, app removal or clearing data can lose records. There is no cloud backup. Review sensor estimates and keep exported files private. Optional hardware, native workout fields and firmware behavior vary by device. Real-watch validation remains necessary for route matching, workout controls and sensor behavior. COROS proprietary training algorithms are unavailable.
 
-## Paired-watch checks for 0.19
+## Paired-watch checks for 0.20
+
+Browse the bundled book offline from live GPS and labeled saved-map origins. Check setup preparation, rest selection, name/grade filters, no matches and an unavailable asset. At Outdoor start and route switch, verify local priority, hardest-first order, explicit confirmation/Unlisted, movement beyond 150 m, stale GPS, Back, focus loss and unchanged pins/preferences. Compare the selected overall grade with the source, and confirm it creates no invented pitch sequence. In Crux-Routes.html, select/export/reimport a map, check names and exact points, the 30-route/22 KiB limits, and explicit watch loading with networking disabled. Test both app builds on firmware.
 
 Load the fictional crag-search pack and browse/filter map crags, places and saved sectors offline. Set/clear targets with GPS off, fresh and stale, checking direct bearings without changes to courses, recording or pins. Star/unstar a saved pin, confirm its separate map copy, remove it and explicitly reload the watch. Check download cancellation/failure, tile and size caps, omissions, OSM credit and location privacy.
 

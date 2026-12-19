@@ -1,6 +1,6 @@
 {
   "name": "crux",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,8 @@
     "journal": "node .tools/build-journal.js",
     "workout": "cd .workout && zeus build",
     "preview:workout": "cd .workout && zeus preview --local",
-    "planner": "node .tools/build-planner.js"
+    "planner": "node .tools/build-planner.js",
+    "routes": "node .tools/build-routes.js"
   },
   "devDependencies": {
     "@garmin/fitsdk": "21.223.0",

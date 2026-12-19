@@ -6,6 +6,8 @@ import { strapViews } from './strap-view.js';
 import { scheduleViews } from './schedule-view.js';
 import { guideViews } from './guide-view.js';
 import { placesViews } from './places-view.js';
+import { bookViews } from './book-view.js';
+import { nearbyBook } from './route-book.js';
 import { placeKinds } from './areas.js';
 import { guideState } from './guide.js';
 import { createButtonFocus } from './button-focus.js';
@@ -89,7 +91,11 @@ return BasePage({
   ...scheduleViews,
   ...guideViews,
   ...placesViews,
+  ...bookViews,
   build() {
+    this.closeBook();
+    this.routePrompt = null;
+    this.preparedRoute = null;
     this.closePlaces();
     this.mapTarget = null;
     this.mapTargetMode = null;
@@ -289,6 +295,8 @@ return BasePage({
     }
   },
   onPause() {
+    this.closeBook();
+    this.routePrompt = null;
     this.closePlaces();
     this.clearButtonFocus();
     this.crownAt = null;
@@ -343,6 +351,7 @@ return BasePage({
     this.lastInteraction = Date.now();
     if (this.view === 'straps') this.view = 'home';
     if (this.view === 'places') this.view = 'maps';
+    if (this.view === 'book' || this.view === 'routePrompt') this.view = this.session ? 'live' : 'setup';
     if (this.view === 'guide') this.view = this.session ? 'live' : this.setup ? 'setup' : 'home';
     if (this.view === 'schedule') this.view = ['workout', 'setup', 'hangSetup'].includes(this.scheduleResumeView) ? this.scheduleResumeView : 'home';
     this.scheduleResumeView = null;
@@ -807,6 +816,9 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState(keepRecovery = false) {
+    this.closeBook();
+    this.routePrompt = null;
+    this.preparedRoute = null;
     this.closePlaces();
     if (this.session || keepRecovery || !this.setup || this.setup.mode !== this.mapTargetMode) {
       this.mapTarget = null;
@@ -956,6 +968,12 @@ return BasePage({
     if (this.buttonFocus) this.buttonFocus.add(button, spec, view);
   },
   show(view) {
+    if (this.view === 'book' && view !== 'book') {
+      this.closeBook();
+      if (view !== 'routePrompt') this.routePrompt = null;
+    }
+    if (this.view === 'routePrompt' && view !== 'routePrompt' && view !== 'book') this.routePrompt = null;
+    if (view === 'home' || !this.setup || this.setup.mode !== 'Outdoor') this.preparedRoute = null;
     if (this.view === 'places' && view !== 'places') this.closePlaces();
     const mode = (this.session || this.setup || {}).mode;
     if (view === 'home' || mode !== this.mapTargetMode) { this.mapTarget = null; this.mapTargetMode = null; }
@@ -993,6 +1011,7 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'book') { this.backBook(); return; }
     if (this.view === 'places') { this.backPlaces(); return; }
     if (this.view === 'defaults') { this.show('display'); return; }
     if (this.view === 'guide') { this.backGuide(); return; }
@@ -1080,6 +1099,7 @@ return BasePage({
       return;
     }
     if (this.view === 'home') this.home();
+    else if (this.view === 'book') this.bookView();
     else if (this.view === 'places') this.placesView();
     else if (this.view === 'defaults') this.defaultsView();
     else if (this.view === 'guide') this.guideView();
@@ -1171,6 +1191,24 @@ return BasePage({
     else this.openMap('track');
     return true;
   },
+  prepareRoute(route) {
+    if (!this.alive || !this.foreground() || this.session || !this.setup || this.setup.mode !== 'Outdoor' ||
+        !usableRoute(route) || route.pitches.length !== 1 || route.pitches[0].discipline !== 'rock' || route.pitches[0].system !== 'YDS') return false;
+    const selected = { name: route.name.trim(), point: { lat: route.point.lat, lon: route.point.lon },
+      pitches: route.pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade })) };
+    Object.assign(this.setup, selected.pitches[0]);
+    delete this.setup.plan;
+    this.preparedRoute = { setup: this.setup, route: selected };
+    this.show('setup');
+    return true;
+  },
+  preparedRouteForSetup() {
+    const prepared = this.preparedRoute;
+    if (prepared && prepared.setup === this.setup && this.setup.mode === 'Outdoor' &&
+        ['discipline', 'system', 'grade'].every(key => this.setup[key] === prepared.route.pitches[0][key])) return prepared.route;
+    this.preparedRoute = null;
+    return null;
+  },
   defaultGrade(usePreference = false) {
     const preferred = usePreference && !this.setup.plan && this.preferredGrade(this.setup.discipline);
     if (preferred) { Object.assign(this.setup, preferred); return; }
@@ -1197,9 +1235,15 @@ return BasePage({
     this.render();
   },
   setupView() {
-    this.text('SET YOUR CLIMB', 44, 24, C.cyan);
+    const prepared = this.preparedRouteForSetup();
+    if (prepared) {
+      const name = Array.from(prepared.name);
+      this.button(`${name.length > 12 ? name.slice(0, 11).join('') + '…' : prepared.name} · Clear`, 36,
+        () => { this.preparedRoute = null; this.render(); }, false, 130, 220, 16);
+    } else this.text('SET YOUR CLIMB', 44, 24, C.cyan);
     this.button(title(this.setup.discipline), 92, () => {
       this.gradeRequest = null;
+      this.preparedRoute = null;
       delete this.setup.plan;
       this.setup.discipline = cycle(modes[this.setup.mode], this.setup.discipline);
       this.setup.system = systemsByDiscipline[this.setup.discipline][0];
@@ -1207,6 +1251,7 @@ return BasePage({
     });
     this.button(this.setup.system, 152, () => {
       this.gradeRequest = null;
+      this.preparedRoute = null;
       delete this.setup.plan;
       this.setup.system = cycle(systemsByDiscipline[this.setup.discipline], this.setup.system);
       this.defaultGrade(); this.render();
@@ -1226,11 +1271,13 @@ return BasePage({
   saveSetup(seed = null) {
     const creating = !this.session;
     if (!this.session) {
+      const prepared = this.preparedRouteForSetup();
       const follow = ['Outdoor', 'Boulder'].includes(this.setup.mode) && this.setup.followCourse === true;
       this.resetSessionState();
       if (follow) this.setup.followCourse = true;
       else delete this.setup.followCourse;
       this.session = createSession(this.setup.mode, Date.now(), this.setup);
+      if (prepared) this.session.selectedRoute = { route: prepared, routeIndex: null };
       if (this.session.mode === 'Outdoor') this.session.pauseSync = false;
       if (follow) this.startPreparedCourse();
       this.loadActivityProfile(this.session.mode);
@@ -1353,13 +1400,18 @@ return BasePage({
   },
   requestRouteStart(switching = false) {
     const s = this.session;
-    if (!s || s.mode !== 'Outdoor' || s.phase === 'paused') return;
+    if (!s || s.mode !== 'Outdoor' || ['paused', 'finished'].includes(s.phase) || (s.current && !switching)) return;
     const fix = this.liveFix();
-    if (fix && (switching || !s.selectedRoute || s.selectedRoute.routeIndex !== null)) {
+    if (validFix(fix) && (switching || !s.selectedRoute || s.selectedRoute.routeIndex !== null)) {
       let names = [];
       try { names = nearbySectorNames(fix); } catch (_) {}
       const picker = names.length > 2;
       const routes = this.startRouteMatches(fix, picker ? [] : names);
+      let bookRows = [];
+      try {
+        const listed = new Set(routes.map(routeKey));
+        bookRows = nearbyBook(fix).filter(row => !listed.has(routeKey(row)));
+      } catch (_) { /* Keep the existing local/manual path if assets are unavailable. */ }
       if (routes.length || picker) {
         this.routeNotice = '';
         this.routePrompt = { session: s, current: s.current, phase: s.phase, switching,
@@ -1368,8 +1420,13 @@ return BasePage({
             const label = suffix ? `${name.slice(0, name.length - suffix[0].length).trim().slice(0, Math.max(0, 24 - suffix[0].length))} ${suffix[0]}` : name.slice(0, 26);
             return { name, label };
           }), localChoice: picker && routes.length > 0, level: picker ? 'sectors' : 'routes', scope: picker ? [] : names,
-          local: true, routes: this.routeEntries(routes), page: 0 };
+          local: true, routes: this.routeEntries(routes), bookRows, page: 0 };
         this.show('routePrompt'); return;
+      }
+      if (bookRows.length) {
+        this.routePrompt = null;
+        if (!this.openBook({ rows: bookRows, switching, prompt: null })) { this.routeNotice = 'Fresh nearby GPS needed'; this.show('live'); }
+        return;
       }
     }
     this.commitRouteStart(null, switching);
@@ -1447,6 +1504,13 @@ return BasePage({
     }, false, pages > 1 ? 295 : 140, pages > 1 ? 105 : 200);
     if (prompt.picker && !picking) {
       this.button('Sectors', 392, () => this.back(), false, 125, 110);
+      this.button('Cancel', 392, () => { this.routePrompt = null; this.show('live'); }, false, 245, 110);
+    } else if (prompt.bookRows && prompt.bookRows.length) {
+      this.button('OpenBeta', 392, () => {
+        if (!this.openBook({ rows: prompt.bookRows, switching: prompt.switching, prompt })) {
+          this.routeNotice = 'Fresh nearby GPS needed'; this.render();
+        }
+      }, false, 125, 110, 20);
       this.button('Cancel', 392, () => { this.routePrompt = null; this.show('live'); }, false, 245, 110);
     } else this.button('Cancel', 392, () => { this.routePrompt = null; this.show('live'); }, false, 155, 170);
   },
@@ -2262,6 +2326,9 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.closeBook();
+    this.routePrompt = null;
+    this.preparedRoute = null;
     this.closePlaces();
     this.mapTarget = null;
     this.mapTargetMode = null;

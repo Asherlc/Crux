@@ -24,6 +24,7 @@ function harness(saved=[], origin='setup') {
     render() {this.renders++;this.buttons=[];this.texts=[];if(this.view==='sectors')this.sectorsView();if(this.view==='guide')this.guideView();},
     show(v) {this.view=v;this.render();},
     chooseRoute(...args) {this.chosen.push(args);},
+    openBook(...args) {this.bookCalls=(this.bookCalls||[]).concat([args]);},
     request:async (data,options) => {calls.push(data);assert.equal(options.timeout,15000);return data.method==='climbSectors'?{sectors:[{name:'Phone',count:3}]}:{area:area(data.name)};}
   });
   return {p,api,records,calls,writes,removed,click(label) {const b=p.buttons.find(b => b.label===label);assert.ok(b,label);return b.action();},values:() => p.texts.map(t => t.value)};
@@ -51,6 +52,40 @@ test('offline browsing before a session uses no network, pages all sectors/route
   p.backSectors();assert.ok(p.buttons.some(b => b.label==='Delete sector'));
   p.backSectors();assert.ok(p.buttons.some(b => b.label==='Sector 21 · 30'));
   p.backSectors();assert.equal(p.view,'setup');assert.equal(h.calls.length,0);
+});
+
+test('OpenBeta is centered when alone, shares the offline More row, and never replaces phone controls', async () => {
+  for (const size of [0, 1, 4]) {
+    const h = harness(Array.from({ length: size }, (_, i) => area('Sector ' + i)));
+    const { p } = h;
+    p.openSectors();
+    const book = p.buttons.find(b => b.label === 'OpenBeta');
+    assert.ok(book);
+    assert.equal(book.y, 345);
+    assert.deepEqual([book.x, book.w], size > 3 ? [245, 155] : [140, 200]);
+    noOverlap(p);
+    if (size > 3) assert.deepEqual(p.buttons.filter(b => b.y === 345).map(b => [b.label, b.x, b.w]),
+      [['More', 80, 155], ['OpenBeta', 245, 155]]);
+    h.click('OpenBeta');
+    assert.deepEqual(p.bookCalls, [[]]);
+    await h.click('Phone list');
+    assert.equal(p.buttons.some(b => b.label === 'OpenBeta'), false);
+  }
+});
+
+test('stale OpenBeta entries reject changed setup, session, phase and current attempt', () => {
+  for (const change of ['setup', 'session', 'phase', 'current']) {
+    const { p } = harness([area()], 'gps');
+    p.session = { mode: 'Outdoor', phase: 'rest', current: null };
+    p.openSectors();
+    const action = p.buttons.find(b => b.label === 'OpenBeta').action;
+    if (change === 'setup') p.setup = { ...p.setup };
+    if (change === 'session') p.session = { ...p.session };
+    if (change === 'phase') p.session.phase = 'climb';
+    if (change === 'current') p.session.current = {};
+    action();
+    assert.equal(p.bookCalls, undefined, change);
+  }
 });
 
 test('manual choice requires GPS origin and current Outdoor rest, with no GPS call', () => {
