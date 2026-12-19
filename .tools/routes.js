@@ -118,10 +118,13 @@ export function mount(root = document) {
     if (closed || editor) throw Error('Save or cancel your pitch guide first.');
     if (!sources.has(entry.provider) || !validFix(entry.point) || !YDS.has(entry.grade) || !printable(entry.name))
       throw Error('Choose a supported route with a valid location and YDS grade.');
+    const key = routeKey(entry);
+    let warning = '';
     for (const id of selected) {
       const other = entries[id];
-      if ((other.provider === entry.provider && other.externalId === entry.externalId) || routeKey(other) === routeKey(entry))
+      if (other.provider === entry.provider && other.externalId === entry.externalId)
         throw Error('This route is already selected.');
+      if (routeKey(other) === key) warning = ' The watch may combine routes with the same name and point.';
     }
     if (selected.size >= 30) throw Error('One map holds up to 30 routes. Remove a selected route first.');
     if (entry.guide) rockPitches(entry.guide);
@@ -133,7 +136,7 @@ export function mount(root = document) {
     selected.add(id);
     reviewPage = Math.floor([...selected].sort((a, b) => a - b).indexOf(id) / REVIEW);
     changed(); render();
-    status('Added ' + entry.name + '. Review the location and grades before export.');
+    status('Added ' + entry.name + '. Review the location and grades before export.' + warning);
   }
   function render() {
     const token = ++renderRevision;

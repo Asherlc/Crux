@@ -15,6 +15,10 @@ function routesForMap(provider, candidates, notice) {
   const seen = new Set();
   for (const route of candidates) {
     if (seen.has(route.externalId) || !usable(route.name) || route.kind !== 'route') continue;
+    if (provider !== 'thecrag') {
+      const types = route.tags?.filter(tag => tag.kind === 'climb_type' && tag.scope === 'direct');
+      if (!types?.length || !types.every(tag => /^(sport|trad|tr|top rope)$/i.test(tag.label))) continue;
+    }
     const labels = route.pitches?.map(pitch => pitch.grades.yds);
     const guide = labels && route.pitches.every((pitch, index) => pitch.pitchNumber === index + 1)
       && pitchResult({ discipline: 'rock', system: 'YDS', pitchCount: labels.length }, labels);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { get } from 'node:http';
 import { catalogueServer, lookup } from '../.tools/catalogue.js';
 import { routeArea } from '../.tools/routes.js';
 
@@ -54,6 +55,28 @@ test('Mountain Project area point and summary remain distinct from route coordin
   assert.equal(map.routes[0].pitches.length, 1);
 });
 
+test('public YDS routes require explicit rock types without conflicting disciplines', async () => {
+  const conflicts = ['Alpine', 'Ice', 'Snow', 'Mixed', 'Aid'];
+  const types = [['Sport'], ['Trad', 'TR'], ['TR'], ['Top Rope'], [], ['Scramble'], ['Ice'],
+    ['Sport', 'Boulder'], ...conflicts.map(label => ['Trad', label])];
+  const children = types.map((route_types, index) => ({
+    type: 'Route', id: index + 1, title: route_types.join('/') || 'Unknown', difficulty: '5.9', route_types
+  }));
+  const mp = await lookup({ action: 'routes', provider: 'mountain-project', id: '42' }, async () =>
+    Response.json({ id: 42, title: 'Wall', is_leaf: true, sections: [], access_notes: [],
+      route_type_counts: { total: children.length }, children }));
+  assert.deepEqual(mp.routes.map(r => r.name), ['Sport', 'Trad/TR', 'TR', 'Top Rope']);
+
+  const disciplines = [{ sport: true }, { trad: true, tr: true }, { tr: true }, {}, { deepwatersolo: true },
+    { ice: true }, { sport: true, bouldering: true }, ...conflicts.map(label => ({ trad: true, [label.toLowerCase()]: true }))];
+  const climbs = disciplines.map((type, index) => ({
+    ...climb, uuid: index.toString(16) + climb.uuid.slice(1), name: Object.keys(type).join('/') || 'Unknown', type
+  }));
+  const ob = await lookup({ action: 'routes', provider: 'openbeta', id }, async () =>
+    response({ area: { ...area, totalClimbs: climbs.length, climbs } }));
+  assert.deepEqual(ob.routes.map(r => r.name), ['sport', 'trad/tr', 'tr']);
+});
+
 test('only contiguous supported YDS grades become a Crux guide', async () => {
   const pitch = (pitchNumber, yds) => ({ pitchNumber, grades: { yds } });
   for (const [pitches, expected] of [
@@ -97,6 +120,9 @@ test('local server enforces origin, host, type and body size and sanitizes failu
   const body = JSON.stringify({ action: 'logbook', key: 'secret', page: 1 });
   const post = (opts = {}) => fetch(origin + '/catalogue', { method: 'POST', headers, body, ...opts });
   assert.equal(await (await fetch(origin)).text(), 'library');
+  const [wrongHost] = await once(get(origin, { headers: { Host: 'localhost:' + server.address().port } }), 'response');
+  wrongHost.resume();
+  assert.equal(wrongHost.statusCode, 403);
   assert.equal((await fetch(origin + '/.git/config')).status, 403);
   assert.equal((await post({ headers: { ...headers, origin: 'https://example.com' } })).status, 403);
   assert.equal((await post({ headers: { origin } })).status, 403);

@@ -435,3 +435,22 @@ test('online routes join the map without entering offline searches, identifiers 
   await h.click('search');
   assert.match(h.text('results'), /No matching/);
 });
+
+test('provider and external ID identify a selection even when watch matches overlap', async () => {
+  const h = harness();
+  const route = { provider: 'mountain-project', externalId: '42', name: 'Ridge', grade: '5.8',
+    areaPoint: true, point: { lat: 37, lon: -119 }, location: 'Wall' };
+  h.addRoute(route);
+  assert.doesNotMatch(h.text('status'), /watch/i);
+  assert.throws(() => h.addRoute({ ...route, location: 'East', point: { lat: 38, lon: -120 } }), /already selected/);
+  h.addRoute({ ...route, externalId: '43', grade: '5.9' });
+  assert.match(h.text('status'), /Added Ridge.*watch may combine/i);
+  assert.equal(h.$('status').dataset.error, 'false');
+  h.addRoute({ ...route, provider: 'openbeta' });
+  assert.match(h.text('status'), /watch may combine/i);
+  assert.equal(h.calls.confirms, 0);
+  const pack = await h.output();
+  assert.deepEqual(pack.routes.map(r => r.pitches[0].grade), ['5.8', '5.9', '5.8']);
+  assert.deepEqual(pack.routes[0], pack.routes[2]);
+  assert.doesNotMatch(JSON.stringify(pack), /externalId|provider/);
+});
