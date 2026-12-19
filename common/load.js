@@ -178,3 +178,13 @@ export function loadTrends(history, now = Date.now(), mode = 'all', through = no
     && session.startedAt < end.getTime()).length;
   return { days, current, previous, base, ratio, duplicates, firstMeasurement };
 }
+
+export function zonePercent(ms, totalMs) {
+  if (!Number.isFinite(ms) || !Number.isFinite(totalMs) || ms < 0 || totalMs <= 0 || ms > totalMs) return '—';
+  if (ms === 0) return '0%';
+  if (ms === totalMs) return '100%';
+  const percent = ms / totalMs * 100;
+  if (percent < 1) return '<1%';
+  if (percent > 99) return '>99%';
+  return `${Math.round(percent)}%`;
+}

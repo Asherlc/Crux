@@ -7,7 +7,7 @@ import { sampleMountain } from '../common/mountain.js';
 import { validZoneRange, validZoneStats } from '../common/load.js';
 import { loadDays, zoneLoad } from '../common/load.js';
 import { localDay } from '../common/analytics.js';
-import { activityFields } from '../common/activity.js';
+import { activityFields, profileZoneRange } from '../common/activity.js';
 
 test('Data ascent distinguishes missing, zero, partial and complete heights including the active climb', () => {
   for (const [heights, expected] of [
@@ -602,8 +602,8 @@ function mountainPage(values = {}) {
   const source = readFileSync(new URL('../common/data-view.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   let calls = 0;
   const p = page({ ...createSession('Outdoor', 0), mountain: true });
-  const views = new Function('getTotals', 'activityFields', 'zoneLoad', 'validZoneRange', 'validZoneStats', 'mountainValues', source + '\nreturn dataViews;')(
-    getTotals, activityFields, zoneLoad, validZoneRange, validZoneStats, (session, state, now) => {
+  const views = new Function('getTotals', 'activityFields', 'profileZoneRange', 'zoneLoad', 'validZoneRange', 'validZoneStats', 'mountainValues', source + '\nreturn dataViews;')(
+    getTotals, activityFields, profileZoneRange, zoneLoad, validZoneRange, validZoneStats, (session, state, now) => {
       calls++; assert.equal(session, p.session); assert.equal(state, p.mountainState); assert.ok(Number.isFinite(now)); return values;
     });
   Object.assign(p, views); p.mountainState = {}; p.initDataSensors({});
@@ -856,4 +856,72 @@ test('flat heading guards retain lap then activity then course notice precedence
   p.lapNoticeUntil = 1000; p.activityNoticeUntil = 1000; p.courseNoticeUntil = 1000;
   assert.equal(p.dataHeading(1000), 'HILL PROGRESS');
   p.dataState.page = 10; assert.equal(p.dataHeading(1000), 'WAYPOINT');
+});
+
+
+test('reserve and custom overrides freeze in supported modes and malformed overrides fall back safely', () => {
+  const device = [100, 120, 140, 160, 180, 200];
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor', 'Hangboard']) {
+    for (const profile of [{ maxHr: 200, restHr: 60 }, { zoneStarts: [30, 60, 120, 180, 240] }]) {
+      const p = page(createSession(mode, 0));
+      if (mode === 'Outdoor') p.session.mountain = true;
+      p.activityProfile = profile;
+      let polls = 0;
+      p.initDataSensors({ Workout: class { getUserHrZoneSettings() { polls += 1; return { range: device }; } } });
+      p.sampleHrZones(1000);
+      const expected = mode === 'Hangboard' ? device : profileZoneRange(profile);
+      assert.deepEqual(p.session.hrZones.range, expected);
+      assert.equal(p.session.hrZoneSource, mode === 'Hangboard' ? 'device' : profile.zoneStarts ? 'custom' : 'reserve');
+      assert.equal(polls, mode === 'Hangboard' ? 1 : 0);
+      p.activityProfile = { maxHr: 240 };
+      p.sampleHrZones(2000);
+      assert.deepEqual(p.session.hrZones.range, expected);
+      if (profile.zoneStarts) assert.notEqual(p.session.hrZones.range, profile.zoneStarts);
+    }
+  }
+  for (const profile of [{ maxHr: 200, restHr: null }, { zoneStarts: [30, 60, , 180, 240] }, { zoneStarts: null }, 'bad']) {
+    const p = page(); p.activityProfile = profile;
+    p.initDataSensors({ Workout: class { getUserHrZoneSettings() { return { range: device }; } } });
+    assert.doesNotThrow(() => p.sampleHrZones(1000));
+    assert.equal(p.session.hrZoneSource, 'device');
+    assert.deepEqual(p.session.hrZones.range, device);
+  }
+});
+
+test('custom inclusive zone starts classify real intervals and midnight without filling missing data', () => {
+  const midnight = new Date(2026, 5, 2).getTime();
+  for (const [bpm, index] of [[29, -1], [30, 0], [60, 1], [120, 2], [180, 3], [240, 4], [254, 4]]) {
+    for (const crossing of [false, true]) {
+      const start = midnight - (crossing ? 1000 : 10000);
+      const p = page(createSession('Outdoor', start - 1000));
+      p.activityProfile = { zoneStarts: [30, 60, 120, 180, 240] };
+      p.initDataSensors({});
+      p.hr = bpm; p.hrAt = start; p.sampleHrZones(start);
+      p.hrAt = start + 2000; p.sampleHrZones(start + 2000);
+      assert.deepEqual(p.session.hrZones.ms, [0, 1, 2, 3, 4].map(zone => zone === index ? 2000 : 0));
+      assert.equal(p.session.hrCoverageMs, 2000);
+      assert.equal(p.session.hrDays.length, crossing ? 2 : 1);
+      if (crossing) assert.deepEqual(p.session.hrDays[1].slice(1), [1000, ...[0, 1, 2, 3, 4].map(zone => zone === index ? 1000 : 0)]);
+      p.hr = null; p.hrAt += 1000; p.sampleHrZones(p.hrAt);
+      p.hr = bpm; p.hrAt += 1000; p.sampleHrZones(p.hrAt);
+      assert.equal(p.session.hrCoverageMs, 2000);
+    }
+  }
+});
+
+
+test('custom and reserve time-in-zones rows use saved thresholds with neutral labels only', () => {
+  for (const source of ['custom', 'reserve', 'manual', 'device', undefined]) {
+    const p = page(); p.initDataSensors({});
+    p.session.hrZones = { range: [95, 115, 135, 155, 175, 254], ms: [335000, 0, 0, 0, 0] };
+    if (source !== undefined) p.session.hrZoneSource = source;
+    p.activityProfile = { zoneStarts: [30, 60, 120, 180, 240] };
+    const before = JSON.stringify(p.session);
+    const rows = p.dataPages(1000)[5];
+    assert.deepEqual(rows.slice(0, 5), source === 'custom' || source === 'reserve'
+      ? ['Z1 ≥95 bpm · 5:35', 'Z2 ≥115 bpm · 0:00', 'Z3 ≥135 bpm · 0:00', 'Z4 ≥155 bpm · 0:00', 'Z5 ≥175 bpm · 0:00']
+      : ['Light: 5:35', 'Intensive: 0:00', 'Aerobic: 0:00', 'Anaerobic: 0:00', 'VO₂ max: 0:00']);
+    assert.equal(rows[5], 'Zone load: 5.6 AU');
+    assert.equal(JSON.stringify(p.session), before);
+  }
 });

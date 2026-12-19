@@ -109,11 +109,41 @@ const alertRanges = { lowHr: [30, 240], highHr: [30, 240], timeMinutes: [1, 1440
 function shape(value, keys, label) {
   if (!value || typeof value !== 'object' ||
     (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) throw new Error(label + ' must be a plain object');
-  if (Object.keys(value).some(key => !keys.includes(key))) throw new Error(label + ' has an unknown property');
+  if (keys && Object.keys(value).some(key => !keys.includes(key))) throw new Error(label + ' has an unknown property');
+}
+
+export function profileZoneRange(profile) {
+  if (profile === null || profile === undefined) return null;
+  shape(profile, null, 'Activity profile');
+  const { maxHr, restHr, zoneStarts } = profile;
+  if (zoneStarts !== undefined) {
+    if (maxHr !== undefined || restHr !== undefined) throw new Error('Zone starts cannot be combined with maximum or resting HR');
+    const message = 'Zone starts must contain five increasing integers from 30 to 240 bpm';
+    if (!Array.isArray(zoneStarts) || zoneStarts.length !== 5) throw new Error(message);
+    const range = [];
+    for (let index = 0; index < 5; index += 1) {
+      const value = zoneStarts[index];
+      if (!Object.prototype.hasOwnProperty.call(zoneStarts, index) || !Number.isInteger(value) || value < 30 || value > 240 || (index && value <= range[index - 1])) {
+        throw new Error(message);
+      }
+      range.push(value);
+    }
+    return [...range, 254];
+  }
+  if (maxHr === undefined) {
+    if (restHr !== undefined) throw new Error('Resting HR requires maximum HR');
+    return null;
+  }
+  if (!Number.isInteger(maxHr) || maxHr < 100 || maxHr > 240) throw new Error('Maximum HR must be an integer from 100 to 240 bpm');
+  if (restHr !== undefined && (!Number.isInteger(restHr) || restHr < 30 || restHr > 120 || maxHr - restHr < 10)) {
+    throw new Error('Resting HR must be an integer from 30 to 120 bpm and at least 10 below maximum HR');
+  }
+  const rest = restHr === undefined ? 0 : restHr;
+  return [50, 60, 70, 80, 90, 100].map(percent => Math.round(rest + (maxHr - rest) * percent / 100));
 }
 
 export function validateActivity(value) {
-  shape(value, ['pages', 'autoScroll', 'alerts', 'shortcut', 'maxHr', 'controls'], 'Activity profile');
+  shape(value, ['pages', 'autoScroll', 'alerts', 'shortcut', 'maxHr', 'restHr', 'zoneStarts', 'controls'], 'Activity profile');
   const pages = value.pages === undefined ? [] : value.pages;
   if (!Array.isArray(pages) || pages.length > 6) throw new Error('Activity pages must contain 0–6 pages');
   const canonicalPages = [];
@@ -149,10 +179,10 @@ export function validateActivity(value) {
     if (alerts[low] && alerts[high] && alerts[low] >= alerts[high]) throw new Error(low + ' must be below ' + high);
   }
   const profile = { pages: canonicalPages, autoScroll, alerts };
-  if (value.maxHr !== undefined) {
-    if (!Number.isInteger(value.maxHr) || value.maxHr < 100 || value.maxHr > 240) throw new Error('Maximum HR must be an integer from 100 to 240 bpm');
-    profile.maxHr = value.maxHr;
-  }
+  const range = profileZoneRange(value);
+  if (value.zoneStarts !== undefined) profile.zoneStarts = range.slice(0, 5);
+  if (value.maxHr !== undefined) profile.maxHr = value.maxHr;
+  if (value.restHr !== undefined) profile.restHr = value.restHr;
   if (value.shortcut !== undefined) {
     if (!shortcutActions.includes(value.shortcut)) throw new Error('Shortcut must be Default, Data, Compass, Map, Music or Off');
     profile.shortcut = value.shortcut;

@@ -484,3 +484,165 @@ test('nutrition input is Outdoor only, preserves invalid drafts and omits Off wi
     assert.equal(activity.readActivity(store, 'Outdoor').alerts.timeMinutes, 7);
   }
 });
+
+
+const maximumLabel = 'Maximum HR (bpm, 100–240, blank uses watch zones)';
+const restingLabel = 'Resting HR (bpm)';
+const zoneLabels = Array.from({ length: 5 }, (_, i) => `Zone ${i + 1} start (bpm)`);
+const textValues = ui => ui.render().filter(node => node.type === 'Text').flatMap(node => node.children);
+const inputValue = (ui, label) => ui.render().find(node => node.props.label === label).props.value;
+
+function fillZones(ui, values) {
+  values.forEach((value, index) => ui.input(zoneLabels[index], String(value)));
+}
+
+test('reserve model previews shared thresholds before Save in every mode and blank resting returns maximum-only', () => {
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
+    const store = storage(), ui = nativePage(store);
+    if (mode !== 'Indoor') ui.click(mode);
+    ui.click('Options'); ui.input(maximumLabel, '200'); ui.input(restingLabel, '60');
+    assert.ok(textValues(ui).includes('Model · HR reserve'));
+    assert.ok(textValues(ui).includes('Zone starts · 130 · 144 · 158 · 172 · 186 bpm'));
+    assert.equal(activity.readActivity(store, mode), null);
+    assert.equal(JSON.parse(store.getItem(draftKey(mode))).restHr, '60');
+    ui.click('Save ' + mode);
+    assert.deepEqual(activity.profileZoneRange(activity.readActivity(store, mode)), [130, 144, 158, 172, 186, 200]);
+    ui.input(restingLabel, '');
+    assert.ok(textValues(ui).includes('Model · Maximum HR percentages'));
+    assert.ok(textValues(ui).includes('Zone starts · 100 · 120 · 140 · 160 · 180 bpm'));
+    ui.click('Save ' + mode);
+    assert.equal(Object.hasOwn(activity.readActivity(store, mode), 'restHr'), false);
+    assert.equal(activity.readActivity(store, mode).maxHr, 200);
+  }
+});
+
+test('invalid reserve inputs retain drafts and saved profile while shared helper enforces limits and max dependency', () => {
+  const store = storage(), ui = nativePage(store);
+  ui.click('Options'); ui.input(maximumLabel, '200'); ui.input(restingLabel, '60'); ui.click('Save Indoor');
+  const saved = store.getItem(activity.activityKey('Indoor'));
+  for (const raw of ['29', '121', '191', '1e2', '0xff', '60.5', '-1', ' 60']) {
+    ui.input(restingLabel, raw); ui.click('Save Indoor');
+    assert.equal(store.getItem(activity.activityKey('Indoor')), saved);
+    assert.equal(JSON.parse(store.getItem(draftKey('Indoor'))).restHr, raw);
+  }
+  ui.input(restingLabel, '60'); ui.input(maximumLabel, ''); ui.click('Save Indoor');
+  assert.equal(store.getItem(activity.activityKey('Indoor')), saved);
+  assert.ok(textValues(ui).some(text => text.includes('Resting HR requires maximum HR')));
+  ui.input(maximumLabel, '100'); ui.input(restingLabel, '90'); ui.click('Save Indoor');
+  assert.deepEqual(activity.profileZoneRange(activity.readActivity(store, 'Indoor')), [95, 96, 97, 98, 99, 100]);
+});
+
+test('custom model seeds only valid displayed manual ranges and otherwise leaves all five cells empty', () => {
+  for (const [maxHr, restHr, expected] of [
+    ['200', '', ['100', '120', '140', '160', '180']],
+    ['200', '60', ['130', '144', '158', '172', '186']],
+    ['', '', ['', '', '', '', '']], ['invalid', '60', ['', '', '', '', '']],
+  ]) {
+    const store = storage(), ui = nativePage(store);
+    ui.click('Options'); ui.input(maximumLabel, maxHr); ui.input(restingLabel, restHr); ui.click('Custom zones');
+    assert.deepEqual(zoneLabels.map(label => inputValue(ui, label)), expected);
+    const draft = JSON.parse(store.getItem(draftKey('Indoor')));
+    assert.deepEqual(draft.zoneStarts, expected);
+    assert.equal(Object.hasOwn(draft, 'maxHr'), false); assert.equal(Object.hasOwn(draft, 'restHr'), false);
+    assert.ok(!ui.render().some(node => node.props.label === maximumLabel || node.props.label === restingLabel));
+    assert.ok(textValues(ui).some(text => text.includes('Zone 5 stays open-ended')));
+  }
+});
+
+test('five custom inputs save exact lower bounds and sentinel through real validation without touching unrelated fields', () => {
+  const store = storage();
+  const original = activity.validateActivity({ pages: [['hr', 'time']], autoScroll: 5, controls: { auto: false }, alerts: { highHr: 180 }, maxHr: 200, restHr: 60 });
+  store.setItem(activity.activityKey('Indoor'), JSON.stringify(original));
+  const ui = nativePage(store); ui.click('Options'); ui.click('Custom zones'); fillZones(ui, [30, 60, 120, 180, 240]);
+  assert.ok(textValues(ui).includes('Model · Custom starts'));
+  assert.ok(textValues(ui).includes('Zone starts · 30 · 60 · 120 · 180 · 240 bpm'));
+  ui.click('Save Indoor');
+  const saved = activity.readActivity(store, 'Indoor');
+  assert.deepEqual(saved.zoneStarts, [30, 60, 120, 180, 240]);
+  assert.deepEqual(activity.profileZoneRange(saved), [30, 60, 120, 180, 240, 254]);
+  for (const key of ['pages', 'autoScroll', 'controls', 'alerts']) assert.deepEqual(saved[key], original[key]);
+  assert.equal(Object.hasOwn(saved, 'maxHr'), false); assert.equal(Object.hasOwn(saved, 'restHr'), false);
+  ui.click('Use watch zones');
+  assert.equal(activity.readActivity(store, 'Indoor').zoneStarts.length, 5);
+  ui.click('Save Indoor');
+  assert.equal(activity.profileZoneRange(activity.readActivity(store, 'Indoor')), null);
+  for (const key of ['maxHr', 'restHr', 'zoneStarts']) assert.equal(Object.hasOwn(activity.readActivity(store, 'Indoor'), key), false);
+});
+
+test('custom values require five decimal integer fields and strict order without replacing a valid saved profile', () => {
+  const store = storage(), ui = nativePage(store);
+  ui.click('Options'); ui.click('Custom zones'); fillZones(ui, [90, 110, 130, 150, 170]); ui.click('Save Indoor');
+  const saved = store.getItem(activity.activityKey('Indoor'));
+  for (const raw of ['', '1e2', '0xff', '120.5', ' 120', '-1', '29', '241', '110', '180']) {
+    ui.input(zoneLabels[2], raw); ui.click('Save Indoor');
+    assert.equal(store.getItem(activity.activityKey('Indoor')), saved);
+    assert.equal(inputValue(ui, zoneLabels[2]), raw);
+    ui.input(zoneLabels[2], '130');
+  }
+  for (const invalid of [null, [90, 110, null, 150, 170], [90, 110, 130, 150]]) {
+    const draft = JSON.parse(store.getItem(draftKey('Indoor'))); draft.zoneStarts = invalid;
+    store.setItem(draftKey('Indoor'), JSON.stringify(draft)); ui.click('Save Indoor');
+    assert.equal(store.getItem(activity.activityKey('Indoor')), saved);
+  }
+});
+
+test('custom fields preserve same-tree sibling typing and remain isolated across mode changes', () => {
+  const store = storage(), ui = nativePage(store);
+  ui.click('Options'); ui.click('Custom zones');
+  const fields = ui.render().filter(node => zoneLabels.includes(node.props.label));
+  fields[0].props.onChange('9'); fields[0].props.onChange('90');
+  fields[1].props.onChange('110'); fields[2].props.onChange('130'); fields[3].props.onChange('150'); fields[4].props.onChange('170');
+  assert.deepEqual(JSON.parse(store.getItem(draftKey('Indoor'))).zoneStarts, ['90', '110', '130', '150', '170']);
+  ui.click('Boulder'); ui.click('Options');
+  assert.equal(inputValue(ui, maximumLabel), '');
+  ui.input(maximumLabel, '190'); ui.input(restingLabel, '50'); ui.click('Save Boulder');
+  ui.click('Indoor'); ui.click('Options');
+  assert.deepEqual(zoneLabels.map(label => inputValue(ui, label)), ['90', '110', '130', '150', '170']);
+  const before = store.getItem(draftKey('Indoor'));
+  fields[0].props.onChange('100'); assert.equal(store.getItem(draftKey('Indoor')), before);
+  ui.click('Save Indoor');
+  assert.deepEqual(activity.readActivity(store, 'Indoor').zoneStarts, [90, 110, 130, 150, 170]);
+  assert.equal(activity.readActivity(store, 'Boulder').restHr, 50);
+});
+
+test('model replacement rejects stale manual custom switch watch and Save callbacks even after switching back', () => {
+  const store = storage(), ui = nativePage(store);
+  ui.click('Options'); ui.input(maximumLabel, '200');
+  const manual = ui.render();
+  const oldMax = manual.find(node => node.props.label === maximumLabel).props.onChange;
+  const oldCustom = manual.find(node => node.props.label === 'Custom zones').props.onClick;
+  const oldSave = manual.find(node => node.props.label === 'Save Indoor').props.onClick;
+  const oldWatch = manual.find(node => node.props.label === 'Use watch zones').props.onClick;
+  ui.click('Custom zones');
+  const customInput = ui.render().find(node => node.props.label === zoneLabels[0]).props.onChange;
+  ui.click('Maximum / resting HR');
+  assert.equal(inputValue(ui, maximumLabel), ''); assert.equal(inputValue(ui, restingLabel), '');
+  ui.click('Custom zones');
+  const before = store.getItem(draftKey('Indoor'));
+  oldMax('190'); oldCustom(); oldSave(); oldWatch(); customInput('90');
+  assert.equal(store.getItem(draftKey('Indoor')), before);
+  assert.equal(activity.readActivity(store, 'Indoor'), null);
+  assert.deepEqual(zoneLabels.map(label => inputValue(ui, label)), ['', '', '', '', '']);
+});
+
+test('Reset and Start new draft invalidate retained zone and mode controls without resurrecting removed data', () => {
+  for (const replace of ['reset', 'new']) {
+    const store = storage(), ui = nativePage(store);
+    ui.click('Options'); ui.click('Custom zones'); fillZones(ui, [90, 110, 130, 150, 170]); ui.click('Save Indoor');
+    const nodes = ui.render();
+    const input = nodes.find(node => node.props.label === zoneLabels[0]).props.onChange;
+    const manual = nodes.find(node => node.props.label === 'Maximum / resting HR').props.onClick;
+    const save = nodes.find(node => node.props.label === 'Save Indoor').props.onClick;
+    const boulder = nodes.find(node => node.props.label === 'Boulder').props.onClick;
+    if (replace === 'reset') { ui.click('Reset Indoor'); ui.click('Confirm reset Indoor'); }
+    else { store.setItem(draftKey('Indoor'), '{bad'); ui.click('Start new draft'); }
+    const draft = store.getItem(draftKey('Indoor')), saved = store.getItem(activity.activityKey('Indoor'));
+    const state = store.getItem('crux-activity-editor');
+    input('100'); manual(); save(); boulder();
+    assert.equal(store.getItem(draftKey('Indoor')), draft, replace);
+    assert.equal(store.getItem(activity.activityKey('Indoor')), saved, replace);
+    assert.equal(store.getItem('crux-activity-editor'), state, replace);
+    ui.click('Options'); ui.click('Save Indoor');
+    assert.equal(activity.profileZoneRange(activity.readActivity(store, 'Indoor')), null);
+  }
+});

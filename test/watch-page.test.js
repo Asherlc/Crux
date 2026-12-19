@@ -13,7 +13,7 @@ import { applyPlan } from '../common/watch.js';
 import { targets, validatePlan, localDate } from '../common/workouts.js';
 import { detect } from '../common/detection.js';
 import { recordPressure } from '../common/pressure.js';
-import { activityFields, validateActivity, activityKey, readActivity, shortcutActions, backActions, controlDefaults } from '../common/activity.js';
+import { activityFields, validateActivity, profileZoneRange, activityKey, readActivity, shortcutActions, backActions, controlDefaults } from '../common/activity.js';
 import { createButtonFocus } from '../common/button-focus.js';
 import { gradeBreakdown } from '../common/breakdown.js';
 import { phaseSections, travelDistanceSummary } from '../common/analytics.js';
@@ -34,7 +34,7 @@ import { courseTracking } from '../common/course-tracking.js';
 import { courseHills } from '../common/hills.js';
 import { pitchGradesViews } from '../common/pitch-grades-view.js';
 import { startRecovery, appendRecovery, recoverySummary } from '../common/recovery.js';
-import { zoneLoad, validZoneStats, loadDays, loadTrends, trainingSources } from '../common/load.js';
+import { zoneLoad, zonePercent, validZoneStats, loadDays, loadTrends, trainingSources } from '../common/load.js';
 import { pauseViews } from '../common/pause-view.js';
 import { createHeart as realHeart } from '../common/heart.js';
 import { strapViews } from '../common/strap-view.js';
@@ -1815,8 +1815,8 @@ function page(audio = {}) {
   const ui = { prop: { TEXT: 'text', MORE: 'more' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, event: audio.events || {}, align: {}, deleteWidget: audio.deleteWidget || (() => {}),
     createWidget: audio.createWidget || (() => ({ setProperty() {}, clear() {}, setPaint() {}, drawLine() {}, drawText() {} })) };
   const historyViews = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
-    'motionValues', 'travelDistanceSummary', historySource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn historyViews;')(
-      ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary);
+    'motionValues', 'travelDistanceSummary', 'zonePercent', historySource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn historyViews;')(
+      ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary, zonePercent);
   const compassViews = new Function('Compass', 'ui', 'validFix', 'rangeTo', 'formatDistance', compassSource.replace(/^import .*;\n/gm, '').replace('export const compassViews', 'const compassViews') + '\nreturn compassViews;')(
     audio.Compass || class { start() {} stop() {} getStatus() { return true; } getDirectionAngle() { return 45; } }, ui, validFix, rangeTo, formatDistance);
   const storage = nativeStore ? nativeStore.storage : { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
@@ -4011,12 +4011,90 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   }
 });
 
-test('0.36.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('phone HR profiles record frozen thresholds and saved zone shares through real Stats in both variants', async t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  const profiles = [
+    [{ maxHr: 180 }, 'manual'],
+    [{ maxHr: 180, restHr: 60 }, 'reserve'],
+    [{ zoneStarts: [91, 113, 137, 159, 181] }, 'custom'],
+  ];
+  function rowsAt(p, title) {
+    for (let i = 0; i < 30; i++) {
+      if (p.widgets.some(w => w.spec.text && w.spec.text.startsWith(title + ' · ')))
+        return p.widgets.filter(w => w.type === 'text' && w.spec.y >= 116 && w.spec.y <= 276).map(w => w.spec.text);
+      click(p, 'Next');
+    }
+    assert.fail('Missing Stats page ' + title);
+  }
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Outdoor', 'Boulder']) for (const [profile, source] of profiles) {
+    now += 100000;
+    const disk = new Map(), listeners = new Set();
+    let hr = null, inCallback = false, phoneProfile = profile;
+    const options = { extension,
+      historyStorage: { getItem: key => disk.get(key), setItem: (key, value) => disk.set(key, value), removeItem: key => disk.delete(key) },
+      HeartRate: class {
+        onCurrentChange(callback) { listeners.add(callback); }
+        offCurrentChange(callback) { listeners.delete(callback); }
+        getCurrent() { assert.equal(inCallback, true); return hr; }
+      },
+      Workout: class { getUserHrZoneSettings() { return { range: [80, 100, 120, 140, 160, 180] }; } },
+    };
+    const { p } = inputDevice(options);
+    p.request = async data => data.method === 'climbActivity' ? { profile: phoneProfile } : { ok: true };
+    click(p, mode === 'Boulder' ? 'Bouldering' : mode);
+    click(p, 'Display'); click(p, 'Load phone'); await flushPromises();
+    assert.equal(p.displayNotice, 'Phone display saved');
+    const range = profileZoneRange(profile);
+    click(p, 'Back'); click(p, 'Begin session'); p.tick();
+    const s = p.session;
+    assert.deepEqual(s.hrZones.range, range);
+    assert.equal(s.hrZoneSource, source);
+    assert.deepEqual(s.hrZones.ms, [0, 0, 0, 0, 0]);
+    const emit = bpm => {
+      hr = bpm; inCallback = true;
+      try { for (const callback of Array.from(listeners)) callback(); }
+      finally { inCallback = false; }
+      p.tick();
+    };
+    for (const bpm of [range[0] - 1, ...range.slice(0, 5), 254]) {
+      now += 6000; emit(bpm);
+      now += 1000; emit(bpm);
+    }
+    assert.deepEqual(s.hrZones.ms, [1000, 1000, 1000, 1000, 2000]);
+    assert.equal(s.hrCoverageMs, 7000);
+    phoneProfile = { zoneStarts: [40, 50, 60, 70, 80] };
+    p.openDisplay(); click(p, 'Load phone'); await flushPromises();
+    assert.deepEqual(p.activityProfile.zoneStarts, phoneProfile.zoneStarts);
+    click(p, 'Back'); p.tick();
+    assert.deepEqual(s.hrZones.range, range, 'a new phone profile cannot change recorded thresholds');
+    assert.equal(s.hrZoneSource, source);
+    p.show('finish'); click(p, 'Save & finish'); await flushPromises();
+    const stored = p.historyStore.loadSaved(String(s.startedAt));
+    assert.deepEqual(stored.hrZones, s.hrZones);
+    assert.equal(stored.hrCoverageMs, 7000);
+    assert.equal(stored.hrZoneSource, source);
+    const expected = range.slice(0, 5).map((lower, index) => `Z${index + 1} ≥${lower} bpm · 0:0${index === 4 ? 2 : 1} · ${index === 4 ? 29 : 14}%`);
+    click(p, 'Stats');
+    assert.deepEqual(rowsAt(p, 'Heart rate zones'), expected);
+    assert.ok(rowsAt(p, 'Zone load').includes('Below Z1 · 0:01 · 14%'));
+    p.onDestroy();
+    const q = inputDevice(options).p;
+    click(q, 'Logbook');
+    q.openSavedHistory(q.historyStore.loadIndex()[0]); click(q, 'Stats');
+    assert.deepEqual(rowsAt(q, 'Heart rate zones'), expected);
+    assert.ok(rowsAt(q, 'Zone load').includes('Below Z1 · 0:01 · 14%'));
+    assert.deepEqual(q.saved.hrZones.range, range);
+    q.onDestroy();
+  }
+});
+
+test('0.37.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.36.0');
+  assert.equal(pkg.version, '0.37.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 36, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 37, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }

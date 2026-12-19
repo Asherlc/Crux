@@ -1,4 +1,5 @@
 import { pitchLabels, pitchRanges, pitchResult } from '../common/pitch-grades.js';
+import * as loadData from '../common/load.js';
 import { readImports } from '../common/import.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -137,6 +138,7 @@ function page(store, overrides = {}) {
   const loadCalendar = (path, deps, result) => new Function(...Object.keys(deps), source(path).replace(/^export /gm, '') + '\nreturn ' + result + ';')(...Object.values(deps));
   const calendarDeps = { ...native, ...shared, ...calendarData, ...programData };
   const pitchGradesView = loadCalendar('../setting/pitch-grades.js', { ...native, ...shared }, 'pitchGradesView');
+  const zones = loadCalendar('../setting/zones.js', { ...native, ...loadData }, '({recordedMetrics, zoneDistributionView})');
   const notes = loadCalendar('../setting/calendar-notes.js', calendarDeps, '({readCalendarNotes, calendarNotes})');
   const calendarActions = loadCalendar('../setting/calendar-actions.js', calendarDeps, 'calendarActions');
   const calendarView = loadCalendar('../setting/calendar.js', { ...calendarDeps, ...notes, calendarActions }, 'calendarView');
@@ -144,7 +146,7 @@ function page(store, overrides = {}) {
   const workoutTransferView = new Function(...Object.keys(transferDependencies), source('../setting/workout-transfer.js').replace(/^export /gm, '') + '\nreturn workoutTransferView;')(...Object.values(transferDependencies));
   const importDependencies = { ...native, ...companion, readImports };
   const importView = new Function(...Object.keys(importDependencies), source('../setting/import.js').replace(/^export /gm, '') + '\nreturn importView;')(...Object.values(importDependencies));
-  const dependencies = { pitchGradesView, importView, ...shared, workoutTransferView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, calendarView, pitchProfile: () => null, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput'), ...overrides };
+  const dependencies = { ...zones, pitchGradesView, importView, ...shared, workoutTransferView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, calendarView, pitchProfile: () => null, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput'), ...overrides };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
     const nodes = [];

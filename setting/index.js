@@ -1,3 +1,4 @@
+import { recordedMetrics, zoneDistributionView } from './zones.js';
 import { pitchLabels, pitchRanges } from '../common/pitch-grades.js';
 import { pitchGradesView } from './pitch-grades.js';
 import { importView } from './import.js';
@@ -37,7 +38,7 @@ import { targets, localDate, validDate } from '../common/workouts.js';
 import { readDefaultPlan, readCalendar, schedulePlan, clearScheduledPlan } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
 import { readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors } from './areas.js';
-import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, getTotals, validatePlan, planKey } from '../common/companion.js';
+import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, getTotals, validatePlan, planKey } from '../common/companion.js';
 
 const viewKey = 'crux.view';
 const draftKey = 'crux.planDraft';
@@ -91,25 +92,6 @@ const bars = (values, keys = Object.keys(values), format = value => value) => {
   ]));
 };
 
-const recordedMetrics = session => {
-  const zones = session.hrZones;
-  const range = zones && zones.range;
-  const times = zones && zones.ms;
-  const valid = Array.isArray(range) && range.length === 6 && Array.from(range).every((value, index) =>
-    Number.isInteger(value) && value >= 1 && value <= 254 && (index === 0 || value > range[index - 1])) &&
-    Array.isArray(times) && times.length === 5 && Array.from(times).every(value => Number.isFinite(value) && value >= 0) && times.some(value => value > 0);
-  const labels = ['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'];
-  const values = {};
-  if (valid) labels.forEach((label, index) => { values[`${label} · ≥${range[index]} bpm`] = times[index]; });
-  return View({}, [
-    ...(Number.isFinite(session.calorieDelta) && session.calorieDelta >= 0 ? [text(`Estimated recorded energy: ${session.calorieDelta} kcal`), text('Recorded portions only.')] : []),
-    ...(valid ? [
-      heading('Time in heart-rate zones'),
-      text('Measured active time from a compatible Zepp watch profile. Gaps excluded. Labels show lower BPM boundaries.'),
-      ...bars(values, Object.keys(values), ms => `${Math.floor(ms / 60000)}m ${(ms % 60000) / 1000}s`),
-    ] : [text('No measured zone times available.')]),
-  ]);
-};
 
 const heartGraph = (session, retained) => {
   const graph = heartBuckets(retained === undefined ? session : { startedAt: session.startedAt, finishedAt: session.finishedAt,
@@ -710,10 +692,19 @@ AppSettingsPage({
           if (latest.tab !== 'Trends' || (latest.mode || 'all') !== mode || Boolean(latest.periods) !== Boolean(view.periods) || Boolean(latest.rollingTraining) !== Boolean(view.rollingTraining)) return;
           storage.setItem(viewKey, JSON.stringify({ ...latest, ...changes }));
         };
+        const changeZones = changes => {
+          try {
+            const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+            if (latest.tab !== 'Trends' || (latest.mode || 'all') !== mode || (latest.period || 'all') !== (view.period || 'all') ||
+                JSON.stringify(latest.dateRange || null) !== JSON.stringify(view.dateRange || null) || latest.periods || latest.rollingTraining ||
+                Boolean(latest.hrZonesOpen) !== Boolean(view.hrZonesOpen) || latest.zoneSet !== view.zoneSet || latest.selected !== view.selected) return;
+            storage.setItem(viewKey, JSON.stringify({ ...latest, ...changes }));
+          } catch (_) {}
+        };
         const trendControls = [
           heading('Trends'),
           text('Activities excluded from training keep their activity counts and skip training totals.'),
-          chips(['all', 'Indoor', 'Boulder', 'Outdoor', 'Hangboard'], mode, mode => changeTrend({ mode, trendPage: 0 })),
+          chips(['all', 'Indoor', 'Boulder', 'Outdoor', 'Hangboard'], mode, mode => changeTrend({ mode, trendPage: 0, zoneSet: -1 })),
           ...(view.periods || view.rollingTraining ? [button('Back to activity trends', () => changeTrend({ periods: false, rollingTraining: false }))] : []),
           ...(!view.periods ? [button('Compare periods', () => changeTrend({ periods: true, rollingTraining: false }))] : []),
           ...(!view.rollingTraining ? [button('Show rolling training', () => changeTrend({ periods: false, rollingTraining: true }))] : []),
@@ -734,7 +725,8 @@ AppSettingsPage({
           let range = null;
           let rangeError = '';
           try { range = validateRange(view.dateRange); } catch (error) { rangeError = error.message; }
-          const stats = aggregate(history, view.period || 'all', view.mode || 'all', Date.now(), range);
+          const now = Date.now();
+          const stats = aggregate(history, view.period || 'all', mode, now, range);
           const hanging = hangTotals(stats.entries);
           const hangOnly = view.mode === 'Hangboard';
           const days = paginate(Object.keys(stats.trend).sort().reverse(), 'trendPage');
@@ -748,14 +740,17 @@ AppSettingsPage({
           const record = (label, value, unit) => text(value ? `${label}: ${unit === 'time' ? duration(value.value) : `${value.value} ${unit}`} · ${value.day || localDay(value.at)}` : `${label}: No data`);
           content = card([
             ...trendControls,
-            chips(['week', 'month', 'year', 'all'], view.period || 'all', period => setView({ period, trendPage: 0 })),
+            chips(['week', 'month', 'year', 'all'], view.period || 'all', period => setView({ period, trendPage: 0, zoneSet: -1 })),
             TextInput({ label: 'From local date (YYYY-MM-DD, optional)', value: view.rangeFrom || '', onChange: rangeFrom => setView({ rangeFrom }) }),
             TextInput({ label: 'To local date (YYYY-MM-DD, optional)', value: view.rangeTo || '', onChange: rangeTo => setView({ rangeTo }) }),
             row([
-              button('Apply date range', () => act(() => setView({ dateRange: validateRange({ from: (view.rangeFrom || '').trim(), to: (view.rangeTo || '').trim() }), trendPage: 0, pyramidPage: 0, progressPage: 0 }))),
-              button('Clear date range', () => setView({ dateRange: null, rangeFrom: '', rangeTo: '', trendPage: 0, pyramidPage: 0, progressPage: 0 })),
+              button('Apply date range', () => act(() => setView({ dateRange: validateRange({ from: (view.rangeFrom || '').trim(), to: (view.rangeTo || '').trim() }), trendPage: 0, pyramidPage: 0, progressPage: 0, zoneSet: -1 }))),
+              button('Clear date range', () => setView({ dateRange: null, rangeFrom: '', rangeTo: '', trendPage: 0, pyramidPage: 0, progressPage: 0, zoneSet: -1 })),
             ]),
             text(rangeError ? `Invalid saved date range ignored: ${rangeError}. Clear or reapply it.` : range ? `Inclusive local range: ${range.from || 'earliest'} through ${range.to || 'latest'}, intersected with the selected calendar period.` : 'No custom date range. Blank bounds are unlimited.'),
+            button(view.hrZonesOpen ? 'Hide HR zones' : 'Show HR zones', () => changeZones({ hrZonesOpen: !view.hrZonesOpen, zoneSet: -1 })),
+            ...(view.hrZonesOpen ? [zoneDistributionView(zoneDistribution(history, view.period || 'all', mode, now, range), view.zoneSet,
+              group => changeZones({ zoneSet: group }))] : []),
             text(hangOnly ? `${stats.entries.length} Hangboard sessions` : `${stats.entries.length} sessions · ${stats.sends} sends · ${sendRate(stats)} send rate`),
             ...(!hangOnly ? [text(volume(stats)), text(`${duration(stats.climbMs)} climbing · ${ascent(stats.ascentM, stats.ascentCount, stats.attempts)} ascent`)] : []),
             ...(hanging.sessions || hangOnly ? [text(hangLabel(hanging)), text('Counts and hanging time follow each saved plan’s fixed timeline, excluding pauses and including partial holds in hanging time.')] : []),

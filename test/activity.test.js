@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activityFields, shortcutActions, backActions, controlDefaults, validateActivity, activityKey, readActivity } from '../common/activity.js';
+import { activityFields, shortcutActions, backActions, controlDefaults, profileZoneRange, validateActivity, activityKey, readActivity } from '../common/activity.js';
 import { dataViews } from '../common/data-view.js';
 import { createSession } from '../common/session.js';
 
@@ -282,4 +282,52 @@ test('Mountain alert pairs require increasing bounds and preserve independent le
   profile.alerts.autoLapM = 2000;
   assert.equal(JSON.stringify(input), before);
   assert.equal(validateActivity(input).alerts.autoLapM, 1000);
+});
+
+
+test('zone profiles preserve defaults and use explicit maximum or reserve boundaries', () => {
+  for (const value of [null, undefined, {}, { maxHr: undefined, restHr: undefined, zoneStarts: undefined }]) {
+    assert.equal(profileZoneRange(value), null);
+  }
+  for (const [input, expected] of [
+    [{ maxHr: 183 }, [92, 110, 128, 146, 165, 183]],
+    [{ maxHr: 200, restHr: 60 }, [130, 144, 158, 172, 186, 200]],
+    [{ maxHr: 100, restHr: 90 }, [95, 96, 97, 98, 99, 100]],
+    [{ maxHr: 240, restHr: 30 }, [135, 156, 177, 198, 219, 240]],
+  ]) {
+    const before = JSON.stringify(input);
+    assert.deepEqual(profileZoneRange(input), expected);
+    assert.deepEqual(validateActivity(input), { ...defaults(), ...input });
+    assert.equal(JSON.stringify(input), before);
+  }
+  const input = { zoneStarts: [30, 60, 120, 180, 240] };
+  const range = profileZoneRange(input);
+  const canonical = validateActivity(input);
+  assert.deepEqual(range, [30, 60, 120, 180, 240, 254]);
+  assert.deepEqual(readActivity({ getItem: () => JSON.stringify(canonical) }, 'Outdoor'), canonical);
+  range[0] = 50; canonical.zoneStarts[0] = 40;
+  assert.equal(input.zoneStarts[0], 30);
+  assert.deepEqual(profileZoneRange(input), [30, 60, 120, 180, 240, 254]);
+});
+
+test('zone overrides reject malformed shapes, nulls, conflicts and sparse or unordered starts', () => {
+  const sparse = [30, 60, , 180, 240];
+  const inherited = [30, 60, , 180, 240];
+  Object.setPrototypeOf(inherited, { 2: 120 });
+  const invalid = [
+    { restHr: 60 }, { maxHr: 100, restHr: 91 }, { maxHr: 200, restHr: 29 },
+    { maxHr: 200, restHr: 121 }, { maxHr: 200, restHr: 60.5 },
+    { maxHr: 200, restHr: '60' }, { maxHr: null }, { restHr: null }, { zoneStarts: null },
+    { zoneStarts: [30, 60, 120, 180, 240], maxHr: 200 },
+    { zoneStarts: [30, 60, 120, 180, 240], restHr: 60 },
+    ...[[], [30, 60, 120, 180], sparse, inherited, [29, 60, 120, 180, 240],
+      [30, 60, 120, 180, 241], [30, 60, 60, 180, 240], [30, 60, 120, 180, NaN],
+      [30, 60, 120, 180, Infinity], [30, 60, 120, 180, '240'], [30, 60, 120, 180, 200.5]]
+      .map(zoneStarts => ({ zoneStarts })),
+    [], 1, 'profile', Object.create({ maxHr: 200 }),
+  ];
+  for (const input of invalid) {
+    assert.throws(() => profileZoneRange(input), Error);
+    assert.throws(() => validateActivity(input), Error);
+  }
 });

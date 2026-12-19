@@ -9,6 +9,7 @@ import { cropSession } from './crop.js';
 import { pitchResult } from './pitch-grades.js';
 import { readActive, scheduledDay, startProgram } from './programs.js';
 import { shiftDay, dayIndex, validateSchedule } from './program.js';
+import { trainingSources, loadDays } from './load.js';
 
 export const historyKey = 'crux.history';
 export const planKey = 'crux.plan';
@@ -619,16 +620,21 @@ export function validateRange(range) {
   return from || to ? { from, to } : null;
 }
 
-export function aggregate(history, period = 'all', mode = 'all', now = Date.now(), range = null) {
-  range = validateRange(range);
+function periodStart(period, now) {
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
   if (period === 'week') start.setDate(start.getDate() - (start.getDay() + 6) % 7);
   if (period === 'month') start.setDate(1);
   if (period === 'year') start.setMonth(0, 1);
+  return start.getTime();
+}
+
+export function aggregate(history, period = 'all', mode = 'all', now = Date.now(), range = null) {
+  range = validateRange(range);
+  const start = periodStart(period, now);
   const entries = history.filter(({ session }) => {
     const date = localDate(session.startedAt);
-    return (mode === 'all' || session.mode === mode) && session.startedAt <= now && (period === 'all' || session.startedAt >= start.getTime()) &&
+    return (mode === 'all' || session.mode === mode) && session.startedAt <= now && (period === 'all' || session.startedAt >= start) &&
       (!range || ((!range.from || date >= range.from) && (!range.to || date <= range.to)));
   });
   const result = { entries, sessionLoad: 0, ratedSessions: 0, attempts: 0, indoorAttempts: 0, outdoorPitches: 0, climbMs: 0, ascentM: 0, ascentCount: 0, sends: 0, grades: {}, styles: {}, hardest: {}, trend: {} };
@@ -656,6 +662,56 @@ export function aggregate(history, period = 'all', mode = 'all', now = Date.now(
       if (sent && gradeRank(a.system, a.grade) >= 0 && (!result.hardest[a.system] || gradeRank(a.system, a.grade) > gradeRank(a.system, result.hardest[a.system]))) result.hardest[a.system] = a.grade;
     });
   });
+  return result;
+}
+
+export function zoneDistribution(history, period = 'all', mode = 'all', now = Date.now(), range = null) {
+  range = validateRange(range);
+  const lower = period === 'all' ? '' : localDate(periodStart(period, now));
+  const from = range && range.from > lower ? range.from : lower;
+  const to = range && range.to || '';
+  const inside = date => (!from || date >= from) && (!to || date <= to);
+  const result = { eligible: 0, measured: 0, fallback: 0, legacy: 0, ms: [0, 0, 0, 0, 0], belowMs: 0, totalMs: 0, starts: null, groups: [] };
+  const groups = new Map();
+  for (const session of trainingSources(history, now, mode).sessions) {
+    const days = loadDays(session);
+    if (!days.length) {
+      if (inside(localDate(session.startedAt))) result.eligible++;
+      continue;
+    }
+    const allocated = days.filter(day => inside(day.date));
+    if (!allocated.length) continue;
+    result.eligible++;
+    result.measured++;
+    const legacy = days[0].coverageMs === null;
+    if (legacy) result.legacy++;
+    if (days[0].fallback && localDate(session.startedAt) !== localDate(session.finishedAt)) result.fallback++;
+    const starts = session.hrZones.range.slice(0, 5), key = starts.join(',');
+    if (!groups.has(key)) groups.set(key, { starts, ms: [0, 0, 0, 0, 0], belowMs: 0, totalMs: 0, measured: 0, legacy: 0 });
+    const group = groups.get(key);
+    group.measured++;
+    if (legacy) group.legacy++;
+    for (const day of allocated) {
+      let zoned = 0;
+      for (let index = 0; index < 5; index++) {
+        result.ms[index] += day.ms[index];
+        group.ms[index] += day.ms[index];
+        zoned += day.ms[index];
+      }
+      const below = day.coverageMs === null ? 0 : day.coverageMs - zoned;
+      result.belowMs += below;
+      group.belowMs += below;
+    }
+  }
+  const total = value => value.ms.reduce((sum, ms) => sum + ms, 0) + value.belowMs;
+  result.totalMs = total(result);
+  result.groups = Array.from(groups.values());
+  for (const group of result.groups) group.totalMs = total(group);
+  result.groups.sort((a, b) => {
+    const left = a.starts.join(','), right = b.starts.join(',');
+    return b.totalMs - a.totalMs || (left < right ? -1 : left > right ? 1 : 0);
+  });
+  if (result.groups.length === 1) result.starts = result.groups[0].starts.slice();
   return result;
 }
 

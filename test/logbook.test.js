@@ -59,6 +59,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...pitchGrades, ...liveMap, ...outdoor, ...areaSettings, ...areas, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
   const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers, courseHills }, 'courseView');
   const routeEditor = load('../setting/route-editor.js', { ...native, ...areaSettings, ...areas, ...grades, ...session, ...outdoor }, 'routeEditor');
+  const zones = load('../setting/zones.js', { ...native, ...loadData }, '({recordedMetrics, zoneDistributionView})');
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...loadComparison, ...recoveryData }, '({sessionPerformance, trainingView})');
   const periodsView = load('../setting/periods.js', { ...native, ...periodData, ...workouts, ...programData, ...analytics, ...breakdownData, ...session, ...grades }, 'periodsView');
   const cropView = load('../setting/crop-view.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...cropData, ...track, formatDistance }, 'cropView');
@@ -76,7 +77,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const calendarView = load('../setting/calendar.js', { ...calendarDeps, ...notes, calendarActions }, 'calendarView');
   const importView = load('../setting/import.js', { ...native, readImports, ...companion }, 'importView');
   const pitchGradesView = load('../setting/pitch-grades.js', { ...native, ...companion, ...pitchGrades, ...outdoor }, 'pitchGradesView');
-  const dependencies = { effortView, effortProfile: track.effortProfile, pitchGradesView, ...pitchGrades, importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, programView, scheduleView, calendarView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
+  const dependencies = { ...zones, effortView, effortProfile: track.effortProfile, pitchGradesView, ...pitchGrades, importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, programView, scheduleView, calendarView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -2860,5 +2861,114 @@ test('opened memo payload is tied to its exact slot contents for selected detail
     ui.click('Voice memo');
     const expected = selected && change !== 'audio' ? original : replacement;
     assert.deepEqual(JSON.parse(ui.render().find(node => node.props.label === 'Voice memo JSON').props.value), expected);
+  }
+});
+
+
+function zoneActivity(start, bounds = [90, 110, 130, 150, 170, 190], mode = 'Indoor') {
+  const s = session.createSession(mode, start);
+  session.finishSession(s, start + 600000);
+  s.hrZones = { range: bounds, ms: [60000, 0, 0, 0, 0] }; s.hrCoverageMs = 120000;
+  return s;
+}
+function zonesHistory(t, view = {}) {
+  const now = new Date(2026, 11, 19, 12).getTime();
+  t.mock.method(Date, 'now', () => now);
+  const store = storage(), start = new Date(2026, 11, 18, 12).getTime();
+  companion.saveClimb(store, zoneActivity(start));
+  companion.saveClimb(store, zoneActivity(start + 900000, [100, 120, 140, 160, 180, 200]));
+  companion.saveClimb(store, zoneActivity(start + 1800000, [80, 100, 120, 140, 160, 180], 'Outdoor'));
+  companion.saveClimb(store, zoneActivity(start - 86400000));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Trends', mode: 'Indoor', period: 'all', ...view }));
+  return { store, now };
+}
+const nativeButton = (ui, label) => ui.render().find(node => node.type === 'Button' && node.props.label === label).props.onClick;
+
+test('HR zones stay collapsed and use full fresh history with the exact aggregate filters and clock only when open', t => {
+  const { store, now } = zonesHistory(t, { dateRange: { from: '2026-12-18', to: '2026-12-18' } });
+  const historyBefore = store.getItem(companion.historyKey), calls = { aggregate: [], zones: [] };
+  const ui = page(store, null, null, {
+    aggregate: (...args) => { calls.aggregate.push(args); return companion.aggregate(...args); },
+    zoneDistribution: (...args) => { calls.zones.push(args); return companion.zoneDistribution(...args); },
+  });
+  assert.ok(!texts(ui).includes('HR zones')); assert.equal(calls.zones.length, 0);
+  ui.click('Show HR zones');
+  assert.ok(texts(ui).includes('HR zones')); assert.ok(calls.zones.length > 0);
+  const args = calls.zones.at(-1), aggregated = calls.aggregate.at(-1);
+  assert.equal(args[0].length, 4, 'unfiltered history goes to the measured-date allocator');
+  assert.deepEqual(args, aggregated); assert.equal(args[3], now);
+  assert.ok(texts(ui).includes('Measured 2 / 2 sessions'));
+  ui.click('Hide HR zones'); const count = calls.zones.length; ui.render();
+  assert.equal(calls.zones.length, count);
+  assert.equal(store.getItem(companion.historyKey), historyBefore);
+  const view = JSON.parse(store.getItem('crux.view'));
+  assert.equal(view.zoneSet, -1); assert.equal(view.hrZonesOpen, false);
+  assert.ok(!Object.hasOwn(view, 'zoneScope'));
+});
+
+test('zone set controls are bounded and stale handlers reject changed tab mode period range tools open group and selection', t => {
+  const { store } = zonesHistory(t, { hrZonesOpen: true });
+  const ui = page(store), original = store.getItem('crux.view');
+  const old = nativeButton(ui, 'Next zone set');
+  for (const changes of [{ tab: 'Watch' }, { mode: 'Outdoor' }, { period: 'week' },
+    { dateRange: { from: '2026-12-18', to: '2026-12-18' } }, { periods: true }, { rollingTraining: true },
+    { hrZonesOpen: false }, { zoneSet: 0 }, { selected: 123 }]) {
+    const next = JSON.stringify({ ...JSON.parse(original), ...changes }); store.setItem('crux.view', next);
+    old(); assert.equal(store.getItem('crux.view'), next, JSON.stringify(changes));
+  }
+  store.setItem('crux.view', original); ui.click('Next zone set');
+  assert.equal(JSON.parse(store.getItem('crux.view')).zoneSet, 0);
+  ui.click('Next zone set'); assert.equal(JSON.parse(store.getItem('crux.view')).zoneSet, 1);
+  assert.ok(!ui.render().some(node => node.props.label === 'Next zone set'));
+  ui.click('Previous zone set'); assert.equal(JSON.parse(store.getItem('crux.view')).zoneSet, 0);
+  ui.click('All zone sets'); assert.equal(JSON.parse(store.getItem('crux.view')).zoneSet, -1);
+});
+
+test('changing mode or period and returning resets group selection without reviving old undefined or selected handlers', t => {
+  const { store } = zonesHistory(t);
+  for (const selectedGroup of [undefined, 0]) {
+    for (const switcher of ['mode', 'period']) {
+      store.setItem('crux.view', JSON.stringify({ tab: 'Trends', mode: 'Indoor', period: 'all', hrZonesOpen: true,
+        ...(selectedGroup === undefined ? {} : { zoneSet: selectedGroup }) }));
+      const ui = page(store), stale = nativeButton(ui, 'Next zone set');
+      if (switcher === 'mode') { ui.click('Outdoor climbing'); ui.click('Indoor climbing'); }
+      else {
+        ui.click('This month');
+        ui.render().filter(node => node.type === 'Button' && node.props.label === 'All').at(-1).props.onClick();
+      }
+      const current = store.getItem('crux.view');
+      assert.equal(JSON.parse(current).zoneSet, -1); stale();
+      assert.equal(store.getItem('crux.view'), current, switcher + ' with ' + selectedGroup);
+      assert.ok(texts(ui).some(label => label.startsWith('All 2 zone sets')));
+    }
+  }
+});
+
+test('Apply Clear and Hide Show reset the zone set and guarded group actions cannot follow those transitions', t => {
+  const { store } = zonesHistory(t, { hrZonesOpen: true });
+  const ui = page(store);
+  ui.click('Next zone set'); const first = nativeButton(ui, 'Next zone set');
+  ui.input('From local date (YYYY-MM-DD, optional)', '2026-12-18');
+  ui.input('To local date (YYYY-MM-DD, optional)', '2026-12-18');
+  ui.click('Apply date range'); let saved = store.getItem('crux.view');
+  assert.equal(JSON.parse(saved).zoneSet, -1); first(); assert.equal(store.getItem('crux.view'), saved);
+  ui.click('Next zone set'); const second = nativeButton(ui, 'Next zone set');
+  ui.click('Clear date range'); saved = store.getItem('crux.view'); second();
+  assert.equal(store.getItem('crux.view'), saved); assert.equal(JSON.parse(saved).zoneSet, -1);
+  ui.click('Next zone set'); const third = nativeButton(ui, 'Next zone set');
+  ui.click('Hide HR zones'); ui.click('Show HR zones'); saved = store.getItem('crux.view'); third();
+  assert.equal(store.getItem('crux.view'), saved); assert.equal(JSON.parse(saved).zoneSet, -1);
+});
+
+test('HR zones are available for all activity modes including all-below Hangboard measurements', t => {
+  const now = new Date(2026, 11, 19, 12).getTime(); t.mock.method(Date, 'now', () => now);
+  for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
+    const store = storage(), climb = zoneActivity(now - 3600000, undefined, mode);
+    climb.hrZones.ms = [0, 0, 0, 0, 0]; companion.saveClimb(store, climb);
+    store.setItem('crux.view', JSON.stringify({ tab: 'Trends', mode, period: 'all' }));
+    const ui = page(store); ui.click('Show HR zones');
+    assert.ok(texts(ui).includes('Measured 1 / 1 session'), mode);
+    assert.ok(texts(ui).includes('Below Z1 · 2m 0s'), mode);
+    assert.ok(texts(ui).includes('100%'), mode);
   }
 });

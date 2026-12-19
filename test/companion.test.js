@@ -8,10 +8,11 @@ import { reschedulePlan, readCalendar, schedulePlan, clearScheduledPlan, readSch
 import { readActive, startProgram, saveProgram, readPrograms, activeProgramKey, programsKey } from '../common/programs.js';
 import { shiftDay } from '../common/program.js';
 import { routeCatalog } from '../common/outdoor.js';
+import { zoneLoad, loadDays, trainingSources } from '../common/load.js';
 import { gradeBreakdown } from '../common/breakdown.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase, recordSample, recordTrace } from '../common/session.js';
 import { cropSession, cropBounds } from '../common/crop.js';
-import { saveClimb, readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, validatePlan, readPlan, planKey, historyLimit } from '../common/companion.js';
+import { saveClimb, readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, validatePlan, readPlan, planKey, historyLimit } from '../common/companion.js';
 
 function storage() {
   const data = new Map();
@@ -1680,4 +1681,159 @@ test('rating projection does not add writes and reset prunes expiry with its one
   assert.equal(readHistory(checked, CLOCK)[0].effort, 3); assert.equal(writes, 3);
   const fail = { ...store, setItem() { throw Error('Storage unavailable'); } };
   assert.throws(() => useWatchEffort(fail, 1000, CLOCK), /Storage unavailable/);
+});
+
+
+const distributionRange = [100, 120, 140, 160, 180, 200];
+const zoneAt = (year, month, day, hour = 10) => new Date(year, month - 1, day, hour).getTime();
+function zoneEntry(startedAt, ms = [1000, 2000, 3000, 4000, 5000], extra = {}) {
+  return { session: { mode: 'Outdoor', phase: 'finished', startedAt, finishedAt: startedAt + 60000, pausedMs: 0, attempts: [],
+    hrZones: { range: distributionRange.slice(), ms: ms.slice() }, hrCoverageMs: ms.reduce((sum, value) => sum + value, 0) + 5000, ...extra } };
+}
+function splitZones(midnight) {
+  const startedAt = midnight - 30000;
+  return zoneEntry(startedAt, [10000, 20000, 0, 0, 0], { finishedAt: midnight + 30000, hrCoverageMs: 60000,
+    hrDays: [[startedAt, 0, 0, 0, 0, 0, 0], [midnight, 30000, 10000, 0, 0, 0, 0]] });
+}
+
+test('zone distribution distinguishes eligibility, known below-zone zero load and missing measurements with detached output', () => {
+  const first = zoneEntry(zoneAt(2026, 6, 15, 10));
+  const zero = zoneEntry(zoneAt(2026, 6, 15, 11), [0, 0, 0, 0, 0], { hrCoverageMs: 3000 });
+  const missing = zoneEntry(zoneAt(2026, 6, 15, 12)); delete missing.session.hrZones;
+  const history = [first, zero, missing], before = JSON.stringify(history), now = zoneAt(2026, 6, 15, 15);
+  const result = zoneDistribution(history, 'all', 'all', now);
+  assert.deepEqual(Object.keys(result), ['eligible', 'measured', 'fallback', 'legacy', 'ms', 'belowMs', 'totalMs', 'starts', 'groups']);
+  assert.deepEqual(result, { eligible: 3, measured: 2, fallback: 0, legacy: 0,
+    ms: [1000, 2000, 3000, 4000, 5000], belowMs: 8000, totalMs: 23000, starts: distributionRange.slice(0, 5),
+    groups: [{ starts: distributionRange.slice(0, 5), ms: [1000, 2000, 3000, 4000, 5000], belowMs: 8000, totalMs: 23000, measured: 2, legacy: 0 }] });
+  assert.notEqual(result.ms, result.groups[0].ms);
+  assert.notEqual(result.starts, result.groups[0].starts);
+  result.groups[0].starts[0] = 1; result.groups[0].ms[0] = 999; result.ms[1] = 999; result.starts[1] = 1;
+  assert.equal(JSON.stringify(history), before);
+  assert.equal(zoneDistribution(history, 'all', 'all', now).ms[0], 1000);
+  const empty = zoneDistribution([], 'all', 'all', now);
+  assert.deepEqual(empty, { eligible: 0, measured: 0, fallback: 0, legacy: 0, ms: [0, 0, 0, 0, 0], belowMs: 0, totalMs: 0, starts: null, groups: [] });
+});
+
+test('zone distribution shares period lower bounds, inclusive custom intersections and rollover without changing aggregate keys', () => {
+  const history = [zoneEntry(zoneAt(2026, 1, 1)), zoneEntry(zoneAt(2026, 12, 27)), zoneEntry(zoneAt(2026, 12, 31)), zoneEntry(zoneAt(2027, 1, 1))];
+  const now = zoneAt(2027, 1, 1, 15);
+  for (const [period, count] of [['all', 4], ['week', 2], ['month', 1], ['year', 1]]) {
+    assert.equal(zoneDistribution(history, period, 'all', now).eligible, count);
+    assert.equal(aggregate(history, period, 'all', now).entries.length, count);
+  }
+  const range = { from: '2026-01-01', to: '2026-12-31' }, before = JSON.stringify(range);
+  assert.equal(zoneDistribution(history, 'week', 'all', now, range).measured, 1);
+  assert.equal(zoneDistribution(history, 'year', 'all', now, range).eligible, 0);
+  assert.equal(zoneDistribution(history, 'all', 'all', now, { from: '', to: '2026-12-27' }).measured, 2);
+  assert.equal(zoneDistribution(history, 'all', 'all', now, { from: '2026-12-31' }).measured, 2);
+  assert.equal(JSON.stringify(range), before);
+  for (const invalid of [{ from: '2026-02-30' }, { to: 'bad' }, { from: '2027-01-02', to: '2027-01-01' }, []]) {
+    assert.throws(() => zoneDistribution(history, 'all', 'all', now, invalid));
+  }
+  assert.deepEqual(Object.keys(aggregate(history)).sort(), ['entries', 'sessionLoad', 'ratedSessions', 'attempts', 'indoorAttempts', 'outdoorPitches',
+    'climbMs', 'ascentM', 'ascentCount', 'sends', 'grades', 'styles', 'hardest', 'trend'].sort());
+});
+
+test('overnight measured dates allocate inside week/range even without a session start and count the source once', () => {
+  const midnight = zoneAt(2026, 3, 9, 0), entry = splitZones(midnight), now = zoneAt(2026, 3, 9, 12);
+  assert.equal(loadDays(entry.session).length, 2);
+  const monday = zoneDistribution([entry], 'week', 'Outdoor', now);
+  assert.equal(monday.eligible, 1); assert.equal(monday.measured, 1); assert.equal(monday.fallback, 0);
+  assert.deepEqual(monday.ms, [0, 20000, 0, 0, 0]); assert.equal(monday.belowMs, 10000);
+  assert.equal(aggregate([entry], 'week', 'Outdoor', now).entries.length, 0);
+  const sunday = zoneDistribution([entry], 'all', 'all', now, { from: '2026-03-08', to: '2026-03-08' });
+  assert.deepEqual(sunday.ms, [10000, 0, 0, 0, 0]); assert.equal(sunday.belowMs, 20000);
+  const all = zoneDistribution([entry], 'all', 'all', now);
+  assert.equal(all.eligible, 1); assert.equal(all.groups[0].measured, 1);
+  assert.equal(all.totalMs, sunday.totalMs + monday.totalMs);
+  assert.equal(all.ms.reduce((sum, value, index) => sum + value * (index + 1), 0) / 60000, zoneLoad(entry.session));
+});
+
+test('local DST days preserve actual measured coverage, below-zone time and skipped observation dates', () => {
+  for (const [month, day] of [[3, 8], [11, 1]]) {
+    const startedAt = zoneAt(2026, month, day, 0), next = zoneAt(2026, month, day + 1, 0);
+    const coverage = next - startedAt;
+    const entry = zoneEntry(startedAt, [0, 30000, 0, 0, 0], { finishedAt: next + 30000, hrCoverageMs: coverage + 30000,
+      hrDays: [[startedAt, 0, 0, 0, 0, 0, 0], [next, coverage, 0, 0, 0, 0, 0]] });
+    const date = `${2026}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const result = zoneDistribution([entry], 'all', 'all', next + 60000, { from: date, to: date });
+    assert.equal(result.totalMs, coverage);
+    assert.equal(result.belowMs, coverage);
+    assert.deepEqual(result.ms, [0, 0, 0, 0, 0]);
+    assert.equal(result.measured, 1); assert.equal(result.legacy, 0); assert.equal(result.fallback, 0);
+  }
+  const start = zoneAt(2026, 6, 1), later = zoneAt(2026, 6, 3);
+  const entry = zoneEntry(start, [10000, 20000, 0, 0, 0], { finishedAt: later + 20000, hrCoverageMs: 30000,
+    hrDays: [[start, 0, 0, 0, 0, 0, 0], [later, 10000, 10000, 0, 0, 0, 0]] });
+  assert.equal(zoneDistribution([entry], 'month', 'all', later + 60000).measured, 1);
+  const skipped = zoneDistribution([entry], 'all', 'all', later + 60000, { from: '2026-06-02', to: '2026-06-02' });
+  assert.equal(skipped.eligible, 0); assert.equal(skipped.measured, 0);
+  assert.equal(zoneDistribution([entry], 'all', 'all', later + 60000, { from: '2026-06-03' }).totalMs, 20000);
+});
+
+test('legacy and crossing fallback counts are distinct and never guess below-zone coverage', () => {
+  const edge = zoneAt(2026, 6, 2, 0);
+  const crossing = splitZones(edge); delete crossing.session.hrDays;
+  const legacy = splitZones(edge + 86400000); delete legacy.session.hrDays; delete legacy.session.hrCoverageMs;
+  const sameDay = zoneEntry(zoneAt(2026, 6, 4), [1000, 0, 0, 0, 0]); delete sameDay.session.hrCoverageMs;
+  const history = [crossing, legacy, sameDay], now = zoneAt(2026, 6, 5);
+  const result = zoneDistribution(history, 'all', 'all', now);
+  assert.equal(result.eligible, 3); assert.equal(result.measured, 3);
+  assert.equal(result.fallback, 2); assert.equal(result.legacy, 2);
+  assert.equal(result.belowMs, 30000);
+  assert.equal(result.totalMs, 91000);
+  assert.equal(result.groups[0].legacy, 2);
+  assert.equal(zoneDistribution(history, 'all', 'all', now, { from: '2026-06-02', to: '2026-06-02' }).measured, 1);
+  const malformed = splitZones(edge); malformed.session.hrDays[1][1] = Infinity;
+  assert.equal(zoneDistribution([malformed], 'all', 'all', now).fallback, 1);
+});
+
+test('group thresholds keep distinct first-five boundaries, ignore sixth sentinel and sort totals with deterministic keys', () => {
+  const ranges = [distributionRange, [...distributionRange.slice(0, 5), 220], [101, 121, 141, 161, 181, 201], [90, 110, 130, 150, 170, 190]];
+  const history = ranges.map((range, index) => zoneEntry(zoneAt(2026, 6, 15, 9 + index), [1000, 0, 0, 0, 0], {
+    hrCoverageMs: 1000, hrZones: { range: range.slice(), ms: [1000, 0, 0, 0, 0] } }));
+  const before = JSON.stringify(history), now = zoneAt(2026, 6, 15, 15);
+  const result = zoneDistribution(history, 'all', 'all', now);
+  assert.equal(result.starts, null); assert.equal(result.groups.length, 3);
+  assert.deepEqual(result.groups.map(group => group.starts[0]), [100, 101, 90]);
+  assert.deepEqual(result.groups.map(group => group.measured), [2, 1, 1]);
+  assert.equal(result.groups.reduce((sum, group) => sum + group.totalMs, 0), result.totalMs);
+  const expectedLoad = trainingSources(history, now).sessions.reduce((sum, session) => sum + zoneLoad(session), 0);
+  assert.equal(result.ms.reduce((sum, value, i) => sum + value * (i + 1), 0) / 60000, expectedLoad);
+  assert.equal(JSON.stringify(history), before);
+});
+
+test('distribution uses shared source dedup, exclusions, mode, future and active-duration eligibility', () => {
+  const start = zoneAt(2026, 6, 15, 10), now = zoneAt(2026, 6, 15, 15);
+  const chosen = zoneEntry(start), copy = zoneEntry(start + 1000, [1000, 0, 0, 0, 0], { hrCoverageMs: 1000 });
+  const indoor = { session: { ...chosen.session, mode: 'Indoor' } };
+  const hang = zoneEntry(start + 120000, [2000, 0, 0, 0, 0], { mode: 'Hangboard' });
+  const unmeasured = zoneEntry(start + 240000); delete unmeasured.session.hrZones;
+  const excluded = { ...zoneEntry(start + 360000), trainingExcluded: true };
+  const future = zoneEntry(now + 1), unfinished = zoneEntry(start + 480000, undefined, { phase: 'rest' });
+  const paused = zoneEntry(start + 600000, undefined, { pausedMs: 60000 });
+  const history = [copy, chosen, indoor, hang, unmeasured, excluded, future, unfinished, paused, null, {}];
+  const result = zoneDistribution(history, 'all', 'all', now);
+  assert.equal(result.eligible, 4); assert.equal(result.measured, 3);
+  const outdoor = zoneDistribution(history, 'all', 'Outdoor', now);
+  assert.equal(outdoor.eligible, 2); assert.equal(outdoor.measured, 1);
+  assert.deepEqual(outdoor.ms, chosen.session.hrZones.ms);
+  assert.equal(zoneDistribution(history, 'all', 'Indoor', now).eligible, 1);
+  assert.equal(zoneDistribution(history, 'all', 'Boulder', now).eligible, 0);
+});
+
+test('real descent trim uses retained cumulative zones while the stored original remains intact', () => {
+  const store = storage(), original = finalDescent();
+  saveClimb(store, original);
+  const raw = JSON.stringify(original);
+  cropEntry(store, original.startedAt, original.finishedAt, 14500);
+  const history = readHistory(store), result = zoneDistribution(history, 'all', 'Outdoor', 30000);
+  assert.equal(result.measured, 1);
+  assert.deepEqual(result.ms, history[0].session.hrZones.ms);
+  assert.equal(result.totalMs, history[0].session.hrCoverageMs);
+  assert.ok(result.totalMs < original.hrCoverageMs);
+  assert.equal(result.totalMs, result.ms.reduce((sum, ms) => sum + ms, 0) + result.belowMs);
+  assert.deepEqual(JSON.parse(store.getItem(historyKey))[0].session, original);
+  assert.equal(JSON.stringify(original), raw);
 });

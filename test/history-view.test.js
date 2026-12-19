@@ -8,7 +8,7 @@ import { motionValues, sampleMountain } from '../common/mountain.js';
 import { markDistanceLap } from '../common/session.js';
 import { hangProgress } from '../common/hangboard.js';
 import { validatePlan } from '../common/workouts.js';
-import { validZoneStats, zoneLoad, loadDays, loadTrends, trainingSources } from '../common/load.js';
+import { validZoneStats, zoneLoad, zonePercent, loadDays, loadTrends, trainingSources } from '../common/load.js';
 
 const storeSource = readFileSync(new URL('../common/store.js', import.meta.url), 'utf8');
 const source = readFileSync(new URL('../common/history-view.js', import.meta.url), 'utf8');
@@ -46,8 +46,8 @@ function harness() {
       LocalStorage, (id, pin) => { calls.push(['memo', id, pin]); if (fail.memo === pin) return false; memos.delete(`${id}/${pin}`); return true; });
   const ui = { widget: { TEXT: 'text', CANVAS: 'canvas' }, align: {} };
   const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
-    'motionValues', 'travelDistanceSummary', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
-      ui, getTotals, hangProgress, onError => { reads.index++; return store.loadIndex(onError); }, id => { reads.saved.push(id); return store.loadSaved(id); }, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary);
+    'motionValues', 'travelDistanceSummary', 'zonePercent', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
+      ui, getTotals, hangProgress, onError => { reads.index++; return store.loadIndex(onError); }, id => { reads.saved.push(id); return store.loadSaved(id); }, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary, zonePercent);
   const p = Object.assign({ alive: true, view: 'summary', fields: [], buttons: [],
     foreground() { return !this.focusLost; },
     text(text, y, size = 26) { this.fields.push({ text, y, size }); },
@@ -81,7 +81,7 @@ test('saved metric pages use actual time, measured/partial ascent, sends, grades
   const pages = h.historyPages(s); const rows = pages.flatMap(p => p.rows);
   for (const row of ['Active: 0:10', 'Climbing: 0:03', 'Rest: 0:04', 'Climbs: 2', 'Sends: 1', 'Ascent: ≥4 m',
     'Routes: 1', 'Pitches: 3', 'Approach: 0:01', 'Preparation: 0:01', 'Descent: 0:01', '5.9 YDS · 1 of 1 sent',
-    'Average: 110 bpm', 'Maximum: 120 bpm', 'HR coverage: 2:00', 'Calories: 5.5 kcal', 'Zone 5: 0:05']) assert.ok(rows.includes(row), row);
+    'Average: 110 bpm', 'Maximum: 120 bpm', 'HR coverage: 2:00', 'Calories: 5.5 kcal', 'Z5 ≥160 bpm · 0:05 · 4%']) assert.ok(rows.includes(row), row);
   assert.ok(pages.every(p => p.rows.length <= 5));
 });
 
@@ -443,6 +443,70 @@ test('saved Load Stats show actual total AU, measured below-zone zero and genuin
   s.hrCoverageMs = 120000;
   s.hrZones.range = [80, 80, 120, 140, 160, 180];
   assert.equal(h.historyPages(s).some(page => page.title === 'Zone load'), false);
+});
+
+test('saved zones show inclusive recorded thresholds and measured shares in one five-row page', () => {
+  const h = harness();
+  const s = zoneSession(1000, 121000, {
+    hrZones: { range: [90, 110, 130, 150, 170, 254], ms: [500, 1000, 20000, 0, 78400] },
+    hrCoverageMs: 100000,
+  });
+  const before = JSON.stringify(s);
+  const pages = h.historyPages(s);
+  assert.deepEqual(pages.filter(page => page.title === 'Heart rate zones').map(page => page.rows), [[
+    'Z1 ≥90 bpm · <1s · <1%', 'Z2 ≥110 bpm · 0:01 · 1%', 'Z3 ≥130 bpm · 0:20 · 20%',
+    'Z4 ≥150 bpm · 0:00 · 0%', 'Z5 ≥170 bpm · 1:18 · 78%',
+  ]]);
+  const load = pages.find(page => page.title === 'Zone load');
+  assert.ok(load.rows.includes('Below Z1 · <1s · <1%'));
+  assert.ok(pages.every(page => page.rows.length <= 5));
+  assert.equal(JSON.stringify(s), before);
+  delete s.hrCoverageMs;
+  const legacy = h.historyPages(s);
+  assert.ok(legacy.find(page => page.title === 'Heart rate zones').rows.includes('Z5 ≥170 bpm · 1:18 · 78%'));
+  assert.ok(legacy.find(page => page.title === 'Zone load').rows.includes('Below Z1 · —'));
+  s.hrZones.ms = [1, 0, 0, 0, 99999];
+  const nearAll = h.historyPages(s).find(page => page.title === 'Heart rate zones');
+  assert.equal(nearAll.rows[4], 'Z5 ≥170 bpm · 1:39 · >99%');
+});
+
+test('all-below, known zero and missing coverage stay distinct with compact load rows', () => {
+  const h = harness(), s = zoneSession(1000, 61000);
+  s.hrZones.ms = [0, 0, 0, 0, 0];
+  const pages = h.historyPages(s);
+  assert.ok(pages.find(page => page.title === 'Heart rate zones').rows.every(row => row.endsWith('0%')));
+  const load = pages.find(page => page.title === 'Zone load');
+  assert.equal(load.rows.length, 5);
+  assert.ok(load.rows.includes('Below Z1 · 1:00 · 100%'));
+  s.hrCoverageMs = 0;
+  assert.ok(h.historyPages(s).find(page => page.title === 'Heart rate zones').rows.every(row => row.endsWith(' · —')));
+  delete s.hrCoverageMs;
+  assert.equal(h.historyPages(s).some(page => page.title === 'Zone load'), false);
+  s.hrZones.ms[0] = 60000;
+  s.hrCoverageMs = 60000;
+  const known = h.historyPages(s);
+  assert.equal(known.find(page => page.title === 'Heart rate zones').rows[0], 'Z1 ≥80 bpm · 1:00 · 100%');
+  assert.equal(known.find(page => page.title === 'Zone load').rows.some(row => row.startsWith('Below Z1')), false);
+  h.store.saveHistory(s); h.p.saved = s; h.p.openHistoryStats();
+  h.p.historyStatsPage = known.findIndex(page => page.title === 'Heart rate zones'); h.p.render();
+  const rows = h.p.fields.filter(field => /^Z[1-5] ≥/.test(field.text));
+  assert.equal(rows.length, 5);
+  assert.deepEqual(rows.map(row => row.y), [116, 156, 196, 236, 276]);
+  assert.ok(rows.every(row => row.size === 18 && row.y + row.size + 14 < 330 && row.text.length < 30));
+});
+
+test('zone rows retain full multiday times with BPM units and compact shares', () => {
+  const h = harness();
+  for (const days of [7, 30, 365]) {
+    const ms = days * 86400000;
+    const s = zoneSession(1000, 1000 + ms + 1, {
+      hrZones: { range: [100, 130, 160, 200, 240, 254], ms: [1, 0, 0, 0, ms] }, hrCoverageMs: ms + 1,
+    });
+    const rows = h.historyPages(s).find(page => page.title === 'Heart rate zones').rows;
+    assert.equal(rows[4], `Z5 ≥240 bpm · ${days * 1440}:00 · >99%`);
+    assert.equal(rows.length, 5);
+    assert.ok(rows.every(row => row.length <= 32));
+  }
 });
 
 test('genuine measured daily AU Stats page at five rows and malformed breakdown keeps only the legacy total', () => {

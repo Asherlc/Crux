@@ -1,4 +1,4 @@
-import { activityFields, activityKey, readActivity, validateActivity, shortcutActions, backActions, controlDefaults } from '../common/activity.js';
+import { activityFields, activityKey, readActivity, validateActivity, shortcutActions, backActions, controlDefaults, profileZoneRange } from '../common/activity.js';
 
 const stateKey = 'crux-activity-editor';
 const modes = ['Indoor', 'Boulder', 'Outdoor'];
@@ -18,6 +18,20 @@ const title = value => Text({ style: { color: '#b9f36b', fontSize: '20px', margi
 const row = children => View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' } }, children);
 const button = (label, onClick) => Button({ label, color: 'primary', onClick });
 
+function zoneValues(draft) {
+  const integer = (value, label, required = false) => {
+    if (typeof value !== 'string') return value;
+    if (!/^\d+$/.test(value)) {
+      if (value === '' && !required) return undefined;
+      const hint = required ? '.' : label === 'Resting HR' ? ', or blank for the maximum-only model.' : ', or blank to use watch zones.';
+      throw Error(label + ' requires decimal digits only' + hint);
+    }
+    return Number(value);
+  };
+  return { maxHr: integer(draft.maxHr, 'Maximum HR'), restHr: integer(draft.restHr, 'Resting HR'),
+    zoneStarts: Array.isArray(draft.zoneStarts) ? draft.zoneStarts.map((value, i) => integer(value, `Zone ${i + 1} start`, true)) : draft.zoneStarts };
+}
+
 function readState(storage) {
   let value;
   try { value = JSON.parse(storage.getItem(stateKey) || '{}'); } catch (_) {}
@@ -27,6 +41,7 @@ function readState(storage) {
 
 export function activityView(storage) {
   const state = readState(storage), mode = state.mode;
+  const zoneRevision = state.zoneRevision || 0;
   const setState = (changes, latest = readState(storage)) => {
     if (latest.mode === mode) storage.setItem(stateKey, JSON.stringify({ ...latest, ...changes }));
   };
@@ -43,13 +58,16 @@ export function activityView(storage) {
     button('Confirm reset ' + mode, () => act(latest => {
       if (!latest.confirmReset) return;
       storage.removeItem(activityKey(mode)); storage.removeItem(draftKey(mode));
-      setState({ confirmReset: false, page: 0, field: 0, message: `${mode} reset. Load phone on the watch to use its defaults.` }, latest);
+      setState({ confirmReset: false, page: 0, field: 0, message: `${mode} reset. Load phone on the watch to use its defaults.`, zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
     })),
     button('Cancel reset', () => setState({ confirmReset: false })),
   ] : [button('Reset ' + mode, () => setState({ confirmReset: true, message: '' }))];
   const header = [
     title('Watch display'),
-    choices(modes, mode, mode => setState({ mode, page: 0, field: 0, section: 'Pages', controlField: null, confirmReset: false, message: '' })),
+    choices(modes, mode, mode => act(latest => {
+      if ((latest.zoneRevision || 0) !== zoneRevision) return;
+      setState({ mode, page: 0, field: 0, section: 'Pages', controlField: null, confirmReset: false, message: '', zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
+    })),
     text('Drafts stay separate for each mode. Save explicitly, then on the watch open Display > Load phone. Outdoor nutrition also updates the current session.'),
     text(state.message || ''),
   ];
@@ -65,9 +83,10 @@ export function activityView(storage) {
     if (!draft.alerts || typeof draft.alerts !== 'object') throw new Error('Invalid display draft alerts');
   } catch (error) {
     return View({}, [...header, text('Cannot read this mode’s profile or draft. ' + error.message),
-      button('Start new draft', () => act(() => {
+      button('Start new draft', () => act(latest => {
+        if ((latest.zoneRevision || 0) !== zoneRevision) return;
         storage.setItem(draftKey(mode), JSON.stringify(validateActivity({})));
-        setState({ message: 'New draft started. Saved profile is unchanged until Save.', page: 0, field: 0 });
+        setState({ message: 'New draft started. Saved profile is unchanged until Save.', page: 0, field: 0, zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
       })), ...reset,
     ]);
   }
@@ -77,6 +96,22 @@ export function activityView(storage) {
     storage.setItem(draftKey(mode), JSON.stringify({ ...latest, ...changes }));
     setState({ message: 'Draft only · Save to apply.', confirmReset: false }, latestState);
   };
+  const custom = draft.zoneStarts !== undefined;
+  const changeZones = action => act(latestState => {
+    if (latestState.section !== 'Options' || (latestState.zoneRevision || 0) !== zoneRevision) return;
+    const latest = JSON.parse(storage.getItem(draftKey(mode)) || 'null') || draft;
+    if ((latest.zoneStarts !== undefined) !== custom) return;
+    action(latest, latestState);
+  });
+  const switchZones = target => changeZones((latest, latestState) => {
+    let starts;
+    if (target === 'custom') {
+      let range = null;
+      try { range = profileZoneRange(zoneValues(latest)); } catch (_) {}
+      starts = range ? range.slice(0, 5).map(String) : Array(5).fill('');
+    }
+    update({ maxHr: undefined, restHr: undefined, zoneStarts: starts }, { ...latestState, zoneRevision: (latestState.zoneRevision || 0) + 1 });
+  });
   const pageIndex = Math.max(0, Math.min(state.page || 0, draft.pages.length - 1));
   const fields = draft.pages[pageIndex] || [];
   const fieldIndex = Math.max(0, Math.min(state.field || 0, fields.length - 1));
@@ -113,6 +148,15 @@ export function activityView(storage) {
       ]),
     ];
   } else if (state.section === 'Options') {
+    let model = 'Watch zones';
+    if (custom) model = 'Custom starts';
+    else if (draft.restHr !== undefined && draft.restHr !== '') model = 'HR reserve';
+    else if (draft.maxHr !== undefined && draft.maxHr !== '') model = 'Maximum HR percentages';
+    let zonePreview;
+    try {
+      const range = profileZoneRange(zoneValues(draft));
+      zonePreview = range ? `Zone starts · ${range.slice(0, 5).join(' · ')} bpm` : 'Use watch-provided zones when available.';
+    } catch (error) { zonePreview = 'Zone preview unavailable · ' + error.message; }
     body = [
       title('Scroll and alerts'),
       text('Auto-scroll interval in seconds. 0 keeps pages manual.'),
@@ -125,10 +169,27 @@ export function activityView(storage) {
         text('Only Mountain Approach and Descent use these settings. Auto lap records distance laps. Speed and cadence alerts require recorded measurements. These are independent of the distance notification above. Use 0 or blank to disable. Enabled low thresholds must be below high thresholds.'),
         ...mountainFields.map(([id, label]) => TextInput({ label, value: String(draft.alerts[id] ?? ''), onChange: value => update({ alerts: { ...draft.alerts, [id]: value } }) })),
       ] : []),
-      title('Maximum heart rate'),
-      TextInput({ label: 'Maximum HR (bpm, 100–240, blank uses watch zones)', value: String(draft.maxHr ?? ''), onChange: maxHr => update({ maxHr }) }),
-      text('Optional, supplied by you for this mode. Five HR zones start at 50%, 60%, 70%, 80% and 90% of this maximum. No age estimate is made. Leave blank to use watch zones, which may use HR reserve.'),
-      button('Use watch zones', () => update({ maxHr: undefined })),
+      title('Heart-rate zones'),
+      text(`Model · ${model}`),
+      ...(custom ? [
+        text('Five inclusive lower bounds in bpm, 30–240 and strictly increasing. Zone 5 stays open-ended.'),
+        ...Array.from({ length: 5 }, (_, index) => TextInput({ label: `Zone ${index + 1} start (bpm)`, value: String(draft.zoneStarts?.[index] ?? ''),
+          onChange: value => changeZones((latest, latestState) => {
+            const starts = Array.from({ length: 5 }, (_, i) => latest.zoneStarts?.[i] ?? '');
+            starts[index] = String(value); update({ zoneStarts: starts }, latestState);
+          }) })),
+        button('Maximum / resting HR', () => switchZones('manual')),
+      ] : [
+        TextInput({ label: 'Maximum HR (bpm, 100–240, blank uses watch zones)', value: String(draft.maxHr ?? ''),
+          onChange: value => changeZones((_, latestState) => update({ maxHr: String(value) }, latestState)) }),
+        TextInput({ label: 'Resting HR (bpm)', value: String(draft.restHr ?? ''),
+          onChange: value => changeZones((_, latestState) => update({ restHr: String(value) }, latestState)) }),
+        text('Optional, supplied by you for this mode. Five HR zones start at 50%, 60%, 70%, 80% and 90% of this maximum. No age estimate is made.'),
+        text('Resting HR is optional, 30–120 bpm and at least 10 below maximum. Blank resting HR keeps the maximum-only model. Otherwise percentages use HR reserve plus resting HR.'),
+        button('Custom zones', () => switchZones('custom')),
+      ]),
+      text(zonePreview),
+      button('Use watch zones', () => switchZones('watch')),
       title('Native watch shortcut'),
       choices(shortcutActions.filter(action => mode !== 'Indoor' || action !== 'Map'), draft.shortcut || 'Default', action => update({ shortcut: action === 'Default' ? undefined : action })),
       text('Requires a supported shortcut key on the normal app live page. BACK, SELECT and tracking shortcuts keep their existing actions.'),
@@ -197,8 +258,10 @@ export function activityView(storage) {
     text(saved ? `${saved.pages.length} custom pages saved for ${mode}.` : `No phone profile saved for ${mode}.`),
     choices(['Pages', 'Options', 'Climbing defaults'], ['Options', 'Climbing defaults'].includes(state.section) ? state.section : 'Pages', section => setState({ section, controlField: null })),
     ...body,
-    button('Save ' + mode, () => act(() => {
-      const alerts = { ...draft.alerts };
+    button('Save ' + mode, () => act(latestState => {
+      if ((latestState.zoneRevision || 0) !== zoneRevision) return;
+      const pending = JSON.parse(storage.getItem(draftKey(mode)) || 'null') || draft;
+      const alerts = { ...pending.alerts };
       [...alertFields, nutritionField, ...mountainFields].forEach(([id, label]) => {
         const raw = alerts[id];
         if (typeof raw === 'string') {
@@ -206,13 +269,8 @@ export function activityView(storage) {
           alerts[id] = raw === '' ? 0 : Number(raw);
         }
       });
-      if (mode === 'Indoor' && draft.shortcut === 'Map') throw new Error('Map shortcut is available only in Outdoor or Bouldering.');
-      let maxHr = draft.maxHr;
-      if (typeof maxHr === 'string') {
-        if (maxHr !== '' && !/^\d+$/.test(maxHr)) throw new Error('Maximum HR requires decimal digits only, or blank to use watch zones.');
-        maxHr = maxHr === '' ? undefined : Number(maxHr);
-      }
-      const profile = validateActivity({ ...draft, alerts, maxHr });
+      if (mode === 'Indoor' && pending.shortcut === 'Map') throw new Error('Map shortcut is available only in Outdoor or Bouldering.');
+      const profile = validateActivity({ ...pending, alerts, ...zoneValues(pending) });
       storage.setItem(activityKey(mode), JSON.stringify(profile));
       storage.setItem(draftKey(mode), JSON.stringify(profile));
       setState({ message: `${mode} saved. On the watch use Display > Load phone.`, confirmReset: false });

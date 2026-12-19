@@ -5,7 +5,7 @@ import { phaseSections, travelDistanceSummary } from './analytics.js';
 import { motionValues } from './mountain.js';
 import { hangProgress } from './hangboard.js';
 import { loadIndex, loadSaved, deleteSaved } from './store.js';
-import { validZoneStats, zoneLoad, loadDays, loadTrends, trainingSources } from './load.js';
+import { validZoneStats, zoneLoad, zonePercent, loadDays, loadTrends, trainingSources } from './load.js';
 
 function clock(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '—';
@@ -14,6 +14,7 @@ function clock(ms) {
 }
 const au = value => Number.isFinite(value) ? value > 0 && value < 0.1 ? '<0.1'
   : value >= 1000000 ? value.toExponential(1) : String(Math.round(value * 10) / 10) : '—';
+const zoneTime = ms => ms > 0 && ms < 1000 ? '<1s' : clock(ms);
 const number = (n, unit = '') => Number.isFinite(n) ? `${Math.round(n * 10) / 10}${unit}` : '—';
 function date(at) {
   if (!Number.isFinite(at)) return '—';
@@ -109,8 +110,12 @@ export function historyPages(s) {
     `HR samples: ${number(s.hrCount)}`, `HR coverage: ${clock(s.hrCoverageMs)}`, `Calories: ${number(s.calorieDelta, ' kcal')}`] });
   const trace = historyTrace(s);
   if (trace.length) pages.push({ title: 'HR trace', rows: [], chart: trace });
-  if (validZoneStats(s)) {
-    pages.push({ title: 'Heart rate zones', rows: s.hrZones.ms.map((ms, i) => `Zone ${i + 1}: ${clock(ms)}`) });
+  const zones = validZoneStats(s) ? s.hrZones : null;
+  const zoneMs = zones ? zones.ms.reduce((total, ms) => total + ms, 0) : 0;
+  const coverage = zones && Number.isFinite(s.hrCoverageMs) ? s.hrCoverageMs : null;
+  if (zones) {
+    pages.push({ title: 'Heart rate zones', rows: zones.ms.map((ms, i) =>
+      `Z${i + 1} ≥${zones.range[i]} bpm · ${zoneTime(ms)} · ${zonePercent(ms, coverage === null ? zoneMs : coverage)}`) });
   }
   const load = zoneLoad(s);
   if (load !== null) {
@@ -119,12 +124,15 @@ export function historyPages(s) {
     const attribution = days.length > 1 ? 'Daily dates on next pages'
       : days[0] && days[0].fallback && overnight ? 'Daily split unavailable'
         : days[0] ? `Observed ${days[0].date}` : 'Observed date unavailable';
-    pages.push({ title: 'Zone load', rows: [
+    const rows = [
       `Total · ${au(load)} AU`,
       `HR coverage · ${clock(s.hrCoverageMs)}`,
       load === 0 ? 'Measured below zone 1' : 'HR zones · may be partial',
       attribution,
-    ] });
+    ];
+    if (coverage === null) rows.push('Below Z1 · —');
+    else if (coverage > zoneMs) rows.push(`Below Z1 · ${zoneTime(coverage - zoneMs)} · ${zonePercent(coverage - zoneMs, coverage)}`);
+    pages.push({ title: 'Zone load', rows });
     if (days.length > 1) {
       for (let i = 0; i < days.length; i += 5) {
         pages.push({ title: 'Daily zone load', rows: days.slice(i, i + 5).map(day => `${day.date} · ${au(day.load)} AU`) });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { zoneLoad, loadDays, trainingSources, loadTrends, validZoneRange, validZoneStats } from '../common/load.js';
+import { zoneLoad, loadDays, trainingSources, loadTrends, validZoneRange, validZoneStats, zonePercent } from '../common/load.js';
 
 const range=[50,90,130,170,210,250];
 const measured=(startedAt,load,mode='Outdoor',extra={})=>({session:{mode,startedAt,finishedAt:startedAt+60000,phase:'finished',hrZones:{range:range.slice(),ms:[load*60000,0,0,0,0]},...extra}});
@@ -354,4 +354,20 @@ test('eligibility starts at the first measured day and duplicate counts respect 
   const duplicate = recording(nextDay + 1, nextDay + 59000);
   assert.equal(loadTrends([futureOfThrough, duplicate], now, 'all', nextDay - 1).duplicates, 0);
   assert.equal(loadTrends([futureOfThrough, duplicate], now).duplicates, 1);
+});
+
+
+test('zone percentages retain true zero and full values, show small positives honestly and round interior values', () => {
+  for (const [ms, total, expected] of [[0, 1000, '0%'], [1000, 1000, '100%'], [365, 1000, '37%'],
+    [1, 1000000, '<1%'], [9, 1000, '<1%'], [10, 1000, '1%'], [990, 1000, '99%'],
+    [991, 1000, '>99%'], [999999, 1000000, '>99%'], [5e307, 1e308, '50%']]) {
+    assert.equal(zonePercent(ms, total), expected);
+  }
+});
+
+test('zone percentages reject missing, nonnumeric, nonfinite and inconsistent totals without coercion', () => {
+  for (const [ms, total] of [[0, 0], [1, 0], [-1, 100], [101, 100], [1, -1], [null, 100], [undefined, 100],
+    ['1', 100], [1, '100'], [1, null], [NaN, 100], [Infinity, 100], [1, Infinity], [1, NaN]]) {
+    assert.equal(zonePercent(ms, total), '—');
+  }
 });

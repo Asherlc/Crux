@@ -1,6 +1,6 @@
 import { mountainValues } from './mountain.js';
 import { getTotals } from './session.js';
-import { activityFields } from './activity.js';
+import { activityFields, profileZoneRange } from './activity.js';
 import { zoneLoad, validZoneRange, validZoneStats } from './load.js';
 const PAGE_COUNT = 5;
 const MOUNTAIN_PAGES = [
@@ -184,8 +184,13 @@ export const dataViews = {
       ['battery', 'skin', 'skinRange', 'calories', 'load'],
     ].map(ids => ids.map(id => this.row(id, values[id])));
     if (this.mountainPageCount()) MOUNTAIN_PAGES.forEach(ids => pages.push(ids.map(id => this.row(id, values[id]))));
-    if (validZoneStats(s)) pages.push(['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'].map((name, index) => `${name}: ${clock(s.hrZones.ms[index])}`)
-      .concat([this.row('zoneLoad', values.zoneLoad)]));
+    if (validZoneStats(s)) {
+      const neutral = s.hrZoneSource === 'custom' || s.hrZoneSource === 'reserve';
+      pages.push(['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'].map((name, index) => neutral
+        ? `Z${index + 1} ≥${s.hrZones.range[index]} bpm · ${clock(s.hrZones.ms[index])}`
+        : `${name}: ${clock(s.hrZones.ms[index])}`)
+        .concat([this.row('zoneLoad', values.zoneLoad)]));
+    }
     if (this.hasCoursePage()) {
       const fresh = this.alive !== false && !this.focusLost && (!this.foreground || this.foreground()) &&
         !['paused', 'finished'].includes(s.phase) && this.gpsEnabled && !Number.isFinite(s.backgroundAt) &&
@@ -468,11 +473,13 @@ export const dataViews = {
     const state = this.dataState;
     if (!s || !state) return;
     if (!validZoneRange(s.hrZones && s.hrZones.range)) {
-      const maxHr = this.activityProfile && this.activityProfile.maxHr;
-      const manual = ['Indoor', 'Outdoor', 'Boulder'].includes(s.mode) && Number.isInteger(maxHr) && maxHr >= 100 && maxHr <= 240;
-      if (manual) {
-        s.hrZones = { range: [50, 60, 70, 80, 90, 100].map(percent => Math.round(maxHr * percent / 100)), ms: [0, 0, 0, 0, 0] };
-        s.hrZoneSource = 'manual';
+      let override = null;
+      if (['Indoor', 'Outdoor', 'Boulder'].includes(s.mode)) {
+        try { override = profileZoneRange(this.activityProfile); } catch (_) {}
+      }
+      if (override) {
+        s.hrZones = { range: override, ms: [0, 0, 0, 0, 0] };
+        s.hrZoneSource = this.activityProfile.zoneStarts !== undefined ? 'custom' : this.activityProfile.restHr !== undefined ? 'reserve' : 'manual';
         s.hrCoverageMs = 0;
       } else if (state.lastZonePoll === null || now - state.lastZonePoll >= 60000) {
         state.lastZonePoll = now;
