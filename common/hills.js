@@ -57,8 +57,12 @@ export function courseHills(path, cumulative) {
     }
   }
   finish();
+  const maxElevation = path.reduce((max, row) => {
+    const value = height(row);
+    return validFix(point(row)) && value !== null && (max === null || value > max) ? value : max;
+  }, null);
   return { hills, gain: known ? gain : null, loss: known ? loss : null, complete,
-    distance: along[path.length - 1] || 0 };
+    distance: along[path.length - 1] || 0, maxElevation };
 }
 
 export function hillAt(model, hills) {

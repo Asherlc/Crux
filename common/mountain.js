@@ -1,6 +1,6 @@
 import { validFix, rangeTo } from './outdoor.js';
 import { localDay } from './analytics.js';
-import { travelLapStats } from './session.js';
+import { travelLapStats, travelRise } from './session.js';
 
 const WINDOW = 10000;
 const FRESH = 5000;
@@ -164,8 +164,11 @@ export function sampleMountain(session, state, now, sample = {}) {
       altitude: altValid && Math.abs(altAt - fixAt) <= 2000 ? altitude : null, altAt };
     if (before) {
       const dt = fixAt - before.at;
-      const metres = rangeTo(before.point, current.point).metres;
-      if (dt > 0 && dt <= WINDOW && metres <= 100 && metres / dt * 1000 <= 20) {
+      const horizontal = rangeTo(before.point, current.point).metres;
+      if (dt > 0 && dt <= WINDOW && horizontal <= 100 && horizontal / dt * 1000 <= 20) {
+        const rise = travelRise(before, current);
+        const metres = session.distance3D === true && horizontal > 0 && rise !== null ?
+          Math.hypot(horizontal, rise) : horizontal;
         append(state, 'gpsWindow', { from: before.at, to: fixAt, metres }, now);
         addMotion(session, { distanceM: metres, speedMs: dt, maxSpeed: metres / dt * 3600 }); changed = true;
         const delta = current.steps - before.steps, stepDt = now - before.stepAt;
@@ -176,11 +179,8 @@ export function sampleMountain(session, state, now, sample = {}) {
             addMotion(session, { strideM: metres, strideSteps: delta });
           }
         } else state.strideWindow = [];
-        const rise = current.altitude - before.altitude;
-        const altDt = current.altAt - before.altAt;
-        if (before.altitude !== null && current.altitude !== null && altDt > 0 && altDt <= WINDOW &&
-            Math.abs(rise) <= 50 && Math.abs(rise) / altDt * 1000 <= 5) {
-          append(state, 'slopeWindow', { from: before.at, to: fixAt, metres, rise }, now);
+        if (rise !== null) {
+          append(state, 'slopeWindow', { from: before.at, to: fixAt, metres: horizontal, rise }, now);
         } else state.slopeWindow = [];
       } else {
         state.gpsWindow = []; state.strideWindow = []; state.slopeWindow = [];

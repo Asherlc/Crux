@@ -853,3 +853,65 @@ test("real recorded GPS distance crossing exports a final SDK distance lap with 
   assert.ok(Math.abs(m.lapMesgs[0].totalDistance - marked.distanceM) < 0.01);
   assert.equal(m.lapMesgs[0].totalTimerTime, 10); assert.equal(m.lapMesgs[0].totalAscent, undefined);
 });
+
+
+test("native Mountain FIT uses only measured known phase distances, preserving zero and imported priority", () => {
+  const s = { ...session(), mode: "Outdoor", mountain: true, pausedMs: 0, attempts: [],
+    phaseStats: { approach: { gpsCount: 2, distanceM: 12.34 }, descent: { gpsCount: 1, distanceM: 7.89 },
+      rest: { gpsCount: 1, distanceM: 0 }, climb: { gpsCount: 0, distanceM: 999 },
+      prep: { gpsCount: 1, distanceM: null }, unknown: { gpsCount: 100, distanceM: 1000 } } };
+  for (const distance3D of [undefined, false, true]) {
+    s.distance3D = distance3D;
+    assert.equal(decode(s).messages.sessionMesgs[0].totalDistance, 20.23);
+  }
+  s.trace = [[0, null, null, 40, -120], [60, null, null, 41, -121]];
+  assert.equal(decode(s).messages.sessionMesgs[0].totalDistance, 20.23, "trace never supplies summary distance");
+  s.imported = { format: "FIT", sourceSamples: 2, distanceM: 0 };
+  assert.equal(decode(s).messages.sessionMesgs[0].totalDistance, 0);
+  delete s.imported;
+  s.phaseStats = { descent: { gpsCount: 1, distanceM: 0 } };
+  assert.equal(decode(s).messages.sessionMesgs[0].totalDistance, 0);
+  for (const invalid of [null, undefined, -1, NaN, Infinity, 42949672.95, 1e100]) {
+    s.phaseStats.descent.distanceM = invalid;
+    assert.equal(decode(s).messages.sessionMesgs[0].totalDistance, undefined);
+  }
+  s.phaseStats = { approach: { gpsCount: 1, distanceM: 30000000 }, descent: { gpsCount: 1, distanceM: 30000000 } };
+  assert.equal(decode(s).messages.sessionMesgs[0].totalDistance, undefined, "sum cannot wrap the FIT field");
+  s.phaseStats = { approach: { gpsCount: 0, distanceM: 0 }, descent: { distanceM: 100 } };
+  assert.equal(decode(s).messages.sessionMesgs[0].totalDistance, undefined);
+});
+
+test("phase distance additions leave native non-Mountain FIT byte-equivalent", () => {
+  for (const mode of [undefined, "Outdoor", "Indoor", "Boulder", "Hangboard"]) {
+    const s = mode === "Hangboard" ? hangboardSession() : { ...session(), mode };
+    const before = encodeSession(s);
+    s.distance3D = true;
+    s.mountain = mode !== "Outdoor";
+    s.phaseStats = { approach: { gpsCount: 10, distanceM: 555 }, descent: { gpsCount: 10, distanceM: 555 } };
+    assert.deepEqual(encodeSession(s), before);
+  }
+});
+
+
+test("real Mountain 3D distance mark retains measured lap distance and SDK distance trigger", () => {
+  const s = createSession("Outdoor", start, { discipline: "rock" });
+  s.mountain = true;
+  s.distance3D = true;
+  setPhase(s, "approach", start + 1000);
+  for (const [seconds, lon, altitude] of [[1, -120, 100], [6, -119.9994, 105], [11, -119.9988, 110]]) {
+    const at = start + seconds * 1000;
+    const previous = s.phaseStats.approach?.distanceM || 0;
+    recordTrace(s, at, { altitude, altAt: at, fixAt: at, point: { lat: 40, lon } });
+    const lap = markDistanceLap(s, at, 100, previous);
+    assert.equal(Boolean(lap), seconds === 11);
+  }
+  assert.equal(s.phaseStats.approach.distance3DCount, 2);
+  assert.ok(s.phaseStats.approach.distanceM > s.phaseStats.approach.horizontalM);
+  finishSession(s, start + 16000);
+  const { messages } = decode(s);
+  const marked = messages.lapMesgs.find(lap => lap.timestamp.getTime() === start + 11000);
+  assert.equal(marked.lapTrigger, "distance");
+  assert.ok(Math.abs(marked.totalDistance - s.travelLaps[0].distanceM) < 0.01);
+  assert.equal(marked.totalAscent, undefined);
+  assert.ok(Math.abs(messages.sessionMesgs[0].totalDistance - s.phaseStats.approach.distanceM) < 0.01);
+});

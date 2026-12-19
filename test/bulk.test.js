@@ -351,3 +351,31 @@ test("imported TCX avoids all unlocated pause bridges and follows trackModel gap
   assert.equal(exported, encodeTCX(s));
   delete s.imported; assert.equal((encodeTCX(s).match(/<Track>/g) || []).length, 1);
 });
+
+
+test("TCX shares measured Mountain phase sums, preserves large values and documents enabled 3D fallback", () => {
+  const s = { ...session(), mountain: true, distance3D: true,
+    phaseStats: { approach: { gpsCount: 2, distanceM: 10.25 }, descent: { gpsCount: 2, distanceM: 20.5 },
+      climb: { gpsCount: 0, distanceM: 999 }, rest: { gpsCount: 1, distanceM: null },
+      unknown: { gpsCount: 1, distanceM: 999 } } };
+  assert.match(encodeTCX(s), /<DistanceMeters>30.75<\/DistanceMeters>/);
+  assert.match(encodeTCX(s), /3D travel distance.*horizontal fallback/);
+  assert.equal(fit(encodeSession(s)).sessionMesgs[0].totalDistance, 30.75);
+  s.distance3D = false;
+  assert.ok(!encodeTCX(s).includes("3D travel"));
+  assert.equal(fit(encodeSession(s)).sessionMesgs[0].totalDistance, 30.75);
+  s.phaseStats = { approach: { gpsCount: 1, distanceM: 0 } };
+  assert.match(encodeTCX(s), /<DistanceMeters>0<\/DistanceMeters>/);
+  assert.ok(!encodeTCX(s).includes("Distance is unmeasured"));
+  s.phaseStats.approach.distanceM = 50000000;
+  assert.match(encodeTCX(s), /<DistanceMeters>50000000<\/DistanceMeters>/);
+  assert.equal(fit(encodeSession(s)).sessionMesgs[0].totalDistance, undefined);
+  s.imported = { format: "TCX", sourceSamples: 0, distanceM: 4.5 };
+  assert.match(encodeTCX(s), /<DistanceMeters>4.5<\/DistanceMeters>/);
+  assert.equal(fit(encodeSession(s)).sessionMesgs[0].totalDistance, 4.5);
+  delete s.imported;
+  for (const distanceM of [null, undefined, -1, NaN, Infinity]) {
+    s.phaseStats = { approach: { gpsCount: 1, distanceM }, descent: { gpsCount: 0, distanceM: 999 } };
+    assert.match(encodeTCX(s), /Distance is unmeasured/);
+  }
+});

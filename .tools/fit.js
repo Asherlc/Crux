@@ -12,6 +12,17 @@ const MAX_DURATION = 4294967;
 function check(ok, message) { if (!ok) throw new Error(message); }
 function number(value, min, max) { return Number.isFinite(value) && value >= min && value <= max; }
 
+export function phaseDistance(session) {
+  let distance = null;
+  for (const phase of ["approach", "prep", "rest", "climb", "descent"]) {
+    const stats = session.phaseStats?.[phase];
+    if (stats && Number.isFinite(stats.gpsCount) && stats.gpsCount > 0 && number(stats.distanceM, 0, Number.MAX_VALUE)) {
+      distance = (distance === null ? 0 : distance) + stats.distanceM;
+    }
+  }
+  return Number.isFinite(distance) ? distance : null;
+}
+
 // Original recording totals are separate from reduced trace and mapped climbs.
 export function importedSummary(session, fit = true, avg = null, max = null) {
   const source = session.imported;
@@ -242,8 +253,9 @@ export function encodeSession(session) {
     ...(lap.trigger === null ? {} : { lapTrigger: lap.trigger || (index === laps.length - 1 ? "sessionEnd" : "manual") })
   } }));
   timeline.sort((a,b) => a.ms-b.ms).forEach(m => write(m.type, m.data));
+  const distance = data.imported?.distanceM ?? (session.mode === "Outdoor" && session.mountain === true ? phaseDistance(session) : null);
   const totals = { timestamp: date(finishedAt), startTime: date(startedAt), ...sport, totalElapsedTime: elapsed, totalTimerTime: elapsed - pausedMs / 1000, ...(ascent === null ? {} : { totalAscent: Math.round(ascent) }),
-    ...(data.imported?.distanceM === undefined ? {} : { totalDistance: data.imported.distanceM }) };
+    ...(number(distance, 0, 42949672.94) ? { totalDistance: distance } : {}) };
   if (avg !== null) totals.avgHeartRate = Math.round(avg);
   if (max !== null) totals.maxHeartRate = Math.round(max);
   const calories = Number.isFinite(session.calorieDelta) ? Math.round(session.calorieDelta) : null;

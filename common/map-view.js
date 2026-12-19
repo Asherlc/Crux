@@ -184,13 +184,16 @@ export const mapViews = {
       } catch (_) { this.hillNotice = 'Not saved · retry hill alerts'; }
       this.render();
     }), false, 100, 280);
-    this.text(result.gain === null ? 'Gain / loss unavailable' : `Gain ${Math.round(result.gain)} m · Loss ${Math.round(result.loss)} m`, 140, 18, C.white);
-    this.text(this.hillNotice || (!path.length ? 'No approach loaded' : result.gain === null ? 'Elevation data unavailable' : result.complete ? 'Progress stays on with GPS' : 'Partial elevation data'), 174, 15, C.muted);
+    this.text(result.gain === null
+      ? 'Gain / loss unavailable'
+      : `Gain ${Math.round(result.gain)} m · Loss ${Math.round(result.loss)} m`, 133, 16, C.white);
+    this.text(`Distance ${path.length ? formatDistance(result.distance) : '—'} · Max ${result.maxElevation === null ? '—' : Math.round(result.maxElevation) + ' m'}`, 164, 16, C.white);
+    this.text(this.hillNotice || (!path.length ? 'No approach loaded' : result.maxElevation === null ? 'Elevation data unavailable' : result.complete ? 'Progress stays on with GPS' : 'Partial elevation data'), 196, 14, C.muted);
     if (hill) {
-      this.text(`${hill.change >= 0 ? 'Up' : 'Down'} ${this.hillPage + 1}/${hills.length} · ${formatDistance(hill.start)}–${formatDistance(hill.end)}`, 210, 18, C.white);
-      this.text(`${formatDistance(hill.distance)} · ${signed(hill.change)}`, 244, 18, C.white);
-      this.text(`${hill.difficulty} · ${hill.grade > 0 ? '+' : ''}${Math.round(hill.grade * 10) / 10}% avg`, 278, 18, hill.color);
-    } else this.text(result.gain === null ? 'No elevation-based preview' : 'No qualifying hills', 244, 21, C.muted);
+      this.text(`${hill.change >= 0 ? 'Up' : 'Down'} ${this.hillPage + 1}/${hills.length} · ${formatDistance(hill.start)}–${formatDistance(hill.end)}`, 226, 16, C.white);
+      this.text(`${formatDistance(hill.distance)} · ${signed(hill.change)}`, 258, 16, C.white);
+      this.text(`${hill.difficulty} · ${hill.grade > 0 ? '+' : ''}${Math.round(hill.grade * 10) / 10}% avg`, 290, 16, hill.color);
+    } else this.text(result.gain === null ? 'No elevation-based preview' : 'No qualifying hills', 258, 19, C.muted);
     if (hills.length > 1) {
       this.button('Previous', 322, guard(() => { this.hillPage = (this.hillPage + hills.length - 1) % hills.length; this.render(); }), false, 80, 155);
       this.button('Next', 322, guard(() => { this.hillPage = (this.hillPage + 1) % hills.length; this.render(); }), false, 245, 155);

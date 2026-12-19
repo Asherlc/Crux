@@ -6,9 +6,10 @@ function finite(value) { return Number.isFinite(value); }
 function nonnegative(value) { return finite(value) && value >= 0; }
 function validMax(value) { return value === null || (finite(value) && value >= 1 && value <= 254); }
 
-function validCheckpoint(row) {
-  if (!Array.isArray(row) || row.length !== 16) return false;
-  for (let i = 0; i < 16; i++) if (!Object.prototype.hasOwnProperty.call(row, i)) return false;
+function validCheckpoint(row, distance3D) {
+  const length = distance3D ? 18 : 16;
+  if (!Array.isArray(row) || row.length !== length) return false;
+  for (let i = 0; i < length; i++) if (!Object.prototype.hasOwnProperty.call(row, i)) return false;
   if (!Number.isSafeInteger(row[0]) || !nonnegative(row[1]) || !Number.isInteger(row[2]) || row[2] < 0 || !validMax(row[3])) return false;
   for (const index of [4, 5, 6, 7]) if (!nonnegative(row[index])) return false;
   for (const index of [13, 14]) if (row[index] !== null && !nonnegative(row[index])) return false;
@@ -18,6 +19,7 @@ function validCheckpoint(row) {
     if (!Array.isArray(row[12]) || row[12].length !== 5) return false;
     for (let i = 0; i < 5; i++) if (!Object.prototype.hasOwnProperty.call(row[12], i) || !nonnegative(row[12][i])) return false;
   }
+  if (distance3D && (!nonnegative(row[16]) || row[16] > row[6] || !Number.isInteger(row[17]) || row[17] < 0 || row[17] > row[11])) return false;
   return true;
 }
 
@@ -36,12 +38,14 @@ function eligible(session) {
       || !session.durations || !nonnegative(session.durations.descent)) return null;
   const pauses = pausesFor(session);
   if (!pauses) return null;
+  const distance3D = session.mountain === true && session.distance3D === true;
   const cuts = session.descentCuts;
   for (let i = 0; i < cuts.length; i++) {
     const row = cuts[i];
-    if (!validCheckpoint(row) || row[0] < session.startedAt || row[0] > session.finishedAt || (i && row[0] <= cuts[i - 1][0])) return null;
+    if (!validCheckpoint(row, distance3D) || row[0] < session.startedAt || row[0] > session.finishedAt || (i && row[0] <= cuts[i - 1][0])) return null;
     if (i) {
       const previous = cuts[i - 1];
+      if (distance3D && (row[16] < previous[16] || row[17] < previous[17] || row[11] - row[17] < previous[11] - previous[17])) return null;
       for (const index of [1, 2, 4, 5, 6, 7, 8, 10, 11]) if (row[index] < previous[index]) return null;
       for (const index of [3, 9]) if (previous[index] !== null && (row[index] === null || row[index] < previous[index])) return null;
       if (previous[12] !== null && (row[12] === null || row[12].some((value, zone) => value < previous[12][zone]))) return null;
@@ -75,6 +79,12 @@ function eligible(session) {
       || !Number.isInteger(phaseHrCount) || phaseHrCount < 0 || !validMax(stats.hrMax ?? null)
       || !Number.isInteger(altCount) || altCount < 0 || !Number.isInteger(gpsCount) || gpsCount < 0) return null;
   const last = cuts[cuts.length - 1];
+  if (distance3D) {
+    const horizontal = stats.horizontalM === undefined && gpsCount === 0 ? 0 : stats.horizontalM;
+    const paired = stats.distance3DCount === undefined && gpsCount === 0 ? 0 : stats.distance3DCount;
+    if ((gpsCount > 0 && !nonnegative(stats.distanceM)) || !nonnegative(horizontal) || horizontal > distance || !Number.isInteger(paired) || paired < 0 || paired > gpsCount ||
+        last[16] > horizontal || last[17] > paired || last[11] - last[17] > gpsCount - paired) return null;
+  }
   const fullRemovedDescent = session.finishedAt - start - pausedBetween(pauses, start, session.finishedAt);
   if (start >= session.finishedAt || fullRemovedDescent > session.durations.descent) return null;
   if (!nonnegative(session.hrSum) || !Number.isInteger(session.hrCount) || session.hrCount < 0 || !validMax(session.hrMax)
@@ -93,7 +103,7 @@ function eligible(session) {
       || last[7] > phaseHrSum || last[8] > phaseHrCount
       || (last[9] !== null && (stats.hrMax == null || last[9] > stats.hrMax))
       || last[10] > altCount || last[11] > gpsCount) return null;
-  return { start, end: session.finishedAt, pauses, cuts };
+  return { start, end: session.finishedAt, pauses, cuts, distance3D };
 }
 
 export function cropBounds(session) {
@@ -136,7 +146,12 @@ export function cropSession(session, until) {
 
   const stats = session.phaseStats && session.phaseStats.descent || {};
   result.phaseStats = { ...(session.phaseStats || {}), descent: { ...stats, gainM: checkpoint[4], lossM: checkpoint[5], distanceM: checkpoint[6],
-    hrSum: checkpoint[7], hrCount: checkpoint[8], hrMax: checkpoint[9], altCount: checkpoint[10], gpsCount: checkpoint[11] } };
+    hrSum: checkpoint[7], hrCount: checkpoint[8], hrMax: checkpoint[9], altCount: checkpoint[10], gpsCount: checkpoint[11],
+    ...(bounds.distance3D ? { horizontalM: checkpoint[16], distance3DCount: checkpoint[17] } : {}) } };
+  if (bounds.distance3D && checkpoint[11] === 0) {
+    delete result.phaseStats.descent.horizontalM;
+    delete result.phaseStats.descent.distance3DCount;
+  }
   result.hrSum = checkpoint[1]; result.hrCount = checkpoint[2]; result.hrMax = checkpoint[3];
   if (checkpoint[12] !== null && session.hrZones && Array.isArray(session.hrZones.range)) {
     result.hrZones = { ...session.hrZones, ms: checkpoint[12].slice() };

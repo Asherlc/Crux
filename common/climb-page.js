@@ -926,7 +926,7 @@ return BasePage({
       const point = mountainTravel && !fresh(this.fixAt) ? null : this.liveFix();
       if (recordTrace(this.session, now, { heartRate: fresh(this.hrAt) ? this.hr : null,
         hrSource: fresh(this.hrAt) ? this.hrSource : null,
-        altitude: fresh(this.altAt) ? this.lastAltitude : null, point })) this.dirty = true;
+        altitude: fresh(this.altAt) ? this.lastAltitude : null, altAt: this.altAt, fixAt: this.fixAt, point })) this.dirty = true;
       this.sampleMountainTravel(now, previousDistance, point);
     }
     this.checkSessionControls(Date.now());
@@ -1212,7 +1212,12 @@ return BasePage({
     this.endCourse(); this.cancelAreaLoad();
     const discipline = modes[mode][0];
     this.setup = { mode, discipline, system: systemsByDiscipline[discipline][0] };
-    if (mountain) this.setup.mountain = true;
+    this.distance3DNotice = '';
+    if (mountain) {
+      this.setup.mountain = true;
+      try { this.setup.distance3D = storage.getItem('climb-mountain-3d') === 'true'; }
+      catch (_) { this.setup.distance3D = false; this.distance3DNotice = '3D setting unavailable · Off'; }
+    }
     this.mountainTechnical = false;
     this.loadActivityProfile(mode);
     this.seedControls();
@@ -1286,10 +1291,21 @@ return BasePage({
     } else this.text(this.setup.mountain ? 'MOUNTAIN' : 'SET YOUR CLIMB', 44, 24, C.cyan);
     const mountain = !this.session && this.setup.mountain === true && !this.mountainTechnical;
     if (mountain) {
-      this.text(`${title(this.setup.startPhase || 'approach')} · Uses steps`, 96, 22);
+      const setup = this.setup;
+      this.text(this.distance3DNotice || `${title(this.setup.startPhase || 'approach')} · Uses steps`, 96, this.distance3DNotice ? 18 : 22);
       this.button(`GPS: ${this.setup.gpsEnabled ? 'On' : 'Off'}`, 144, () => {
         this.setup.gpsEnabled = !this.setup.gpsEnabled; this.render();
-      });
+      }, false, 80, 155);
+      this.button(`3D dist: ${setup.distance3D ? 'On' : 'Off'}`, 144, () => {
+        if (this.session || this.setup !== setup || setup.mode !== 'Outdoor' || setup.mountain !== true) return;
+        const value = String(!setup.distance3D);
+        try {
+          if (storage.setItem('climb-mountain-3d', value) === false || storage.getItem('climb-mountain-3d') !== value) throw Error('Save failed');
+          setup.distance3D = value === 'true';
+          this.distance3DNotice = '';
+        } catch (_) { this.distance3DNotice = '3D not saved · retry'; }
+        this.render();
+      }, false, 245, 155, 20);
       this.button('Technical climbing', 207, () => { this.mountainTechnical = true; this.render(); });
     } else {
       this.button(title(this.setup.discipline), 92, () => {
@@ -1330,6 +1346,7 @@ return BasePage({
       else delete this.setup.followCourse;
       this.session = createSession(this.setup.mode, Date.now(), this.setup);
       if (this.setup.mountain === true) this.session.mountain = true;
+      if (this.setup.mode === 'Outdoor' && this.setup.mountain === true && this.setup.distance3D === true) this.session.distance3D = true;
       if (prepared) this.session.selectedRoute = { route: prepared, routeIndex: null };
       if (this.session.mode === 'Outdoor') this.session.pauseSync = false;
       if (follow) this.startPreparedCourse();
@@ -1729,7 +1746,9 @@ return BasePage({
         s.selectedRoute ? this.liveGuideLabel || s.selectedRoute.route.name : '' };
     if (s.mode === 'Outdoor' && s.mountain === true && ['approach', 'descent'].includes(s.phase)) {
       const phase = s.phaseStats && s.phaseStats[s.phase];
-      const distance = !this.gpsEnabled ? 'GPS off' : phase && phase.gpsCount > 0 && Number.isFinite(phase.distanceM) ? formatDistance(phase.distanceM) : 'GPS —';
+      const measured = phase && phase.gpsCount > 0 && Number.isFinite(phase.distanceM);
+      const coverage = s.distance3D === true && measured ? phase.distance3DCount > 0 ? phase.distance3DCount === phase.gpsCount ? '3D ' : 'Mixed ' : 'GPS ' : '';
+      const distance = !this.gpsEnabled ? 'GPS off' : measured ? coverage + formatDistance(phase.distanceM) : 'GPS —';
       const height = key => phase && phase.altCount > 0 && Number.isFinite(phase[key]) ? Math.round(phase[key]) + ' m' : '—';
       values.stats = `${heart} · ${distance}`;
       values.detail = `Gain ${height('gainM')} · Loss ${height('lossM')}`;
@@ -2442,9 +2461,9 @@ return BasePage({
     if (this.saved.mode === 'Outdoor' && this.saved.mountain && !this.saved.attempts.length) {
       const trip = phaseSections(this.saved)[0];
       const metres = value => Number.isFinite(value) ? `${Math.round(value)} m` : '—';
-      this.text(`GPS ${metres(trip.distanceM)}`, 140, 22);
+      this.text(`${this.saved.distance3D === true ? 'Trip distance' : 'GPS'} ${metres(trip.distanceM)}`, 140, 22);
       this.text(`Gain ${metres(trip.gainM)} · Loss ${metres(trip.lossM)}`, 178, 22);
-      this.text('Measured trip', 216, 17, C.muted);
+      this.text(this.saved.distance3D === true ? '3D travel in Stats' : 'Measured trip', 216, 17, C.muted);
     } else {
       this.text(this.saved.mode !== 'Outdoor' ? countLabel(this.saved.attempts.length, 'climb') : `${countLabel(totals.routes, 'route')} · ${countLabel(totals.pitches, 'pitch', 'pitches')}`, 140, 22);
       this.text(`${countLabel(totals.sends, 'send')} · ${ascentText(totals, this.saved.attempts.length)} m`, 178, 22);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recordSample, recordTrace, getTotals, styles, recordedLaps, markTravelLap } from '../common/session.js';
 import { gradeBreakdown } from '../common/breakdown.js';
-import { phaseSections } from '../common/analytics.js';
+import { phaseSections, travelDistanceSummary } from '../common/analytics.js';
 import { motionValues, sampleMountain } from '../common/mountain.js';
 import { markDistanceLap } from '../common/session.js';
 import { hangProgress } from '../common/hangboard.js';
@@ -12,6 +12,27 @@ import { validZoneStats, zoneLoad, loadDays, loadTrends, trainingSources } from 
 
 const storeSource = readFileSync(new URL('../common/store.js', import.meta.url), 'utf8');
 const source = readFileSync(new URL('../common/history-view.js', import.meta.url), 'utf8');
+
+test('saved 3D travel Stats stay compact, preserve overall trip and omit unknown coverage ratios', () => {
+  const h = harness(), s = createSession('Outdoor', 1000);
+  s.mountain = true; s.distance3D = true; finishSession(s, 2000);
+  s.phaseStats = {
+    approach: { distanceM: 5, horizontalM: 3, distance3DCount: 1, gpsCount: 1 },
+    descent: { distanceM: 10, horizontalM: 10, distance3DCount: 0, gpsCount: 1 },
+    rest: { distanceM: 20, gpsCount: 1 },
+  };
+  const original = JSON.stringify(s), pages = h.historyPages(s), page = pages.find(page => page.title === '3D travel');
+  assert.deepEqual(page.rows, ['Travel: 15 m', 'Horizontal: 13 m', 'Height pairs: 1/2 legs', 'Fallback: horizontal', 'Approach + descent only']);
+  assert.ok(pages.find(page => page.title === 'Outdoor trip').rows.includes('Trip distance: 35 m'));
+  assert.ok(page.rows.every(row => row.length < 32)); assert.equal(JSON.stringify(s), original);
+  delete s.phaseStats.descent.horizontalM;
+  assert.ok(h.historyPages(s).find(page => page.title === '3D travel').rows.includes('Height pairs: —'));
+  s.phaseStats = {};
+  assert.deepEqual(h.historyPages(s).find(page => page.title === '3D travel').rows.slice(0, 3), ['Travel: —', 'Horizontal: —', 'Height pairs: —']);
+  s.distance3D = false;
+  assert.ok(!h.historyPages(s).some(page => page.title === '3D travel'));
+  assert.ok(h.historyPages(s).find(page => page.title === 'Outdoor trip').rows.includes('GPS distance: —'));
+});
 function harness() {
   const reads = { index: 0, saved: [] };
   const data = new Map(), memos = new Set(), calls = [], fail = {}, draws = [];
@@ -25,8 +46,8 @@ function harness() {
       LocalStorage, (id, pin) => { calls.push(['memo', id, pin]); if (fail.memo === pin) return false; memos.delete(`${id}/${pin}`); return true; });
   const ui = { widget: { TEXT: 'text', CANVAS: 'canvas' }, align: {} };
   const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
-    'motionValues', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
-      ui, getTotals, hangProgress, onError => { reads.index++; return store.loadIndex(onError); }, id => { reads.saved.push(id); return store.loadSaved(id); }, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues);
+    'motionValues', 'travelDistanceSummary', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
+      ui, getTotals, hangProgress, onError => { reads.index++; return store.loadIndex(onError); }, id => { reads.saved.push(id); return store.loadSaved(id); }, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary);
   const p = Object.assign({ alive: true, view: 'summary', fields: [], buttons: [],
     foreground() { return !this.focusLost; },
     text(text, y, size = 26) { this.fields.push({ text, y, size }); },

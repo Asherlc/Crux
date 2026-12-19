@@ -488,7 +488,7 @@ test('normal source append does not re-read prior row HR and preserves measured 
 });
 
 
-import { markTravelLap, recordedLaps, travelLapStats, markDistanceLap } from '../common/session.js';
+import { markTravelLap, recordedLaps, travelLapStats, markDistanceLap, travelRise } from '../common/session.js';
 import { rangeTo } from '../common/outdoor.js';
 
 const travelPoint = lon => ({ lat: 40, lon });
@@ -852,4 +852,228 @@ test('Mountain distance freshness is ten seconds while ordinary Outdoor keeps fi
   distanceTick(small, 8000, longitudeAtMetres(3.2));
   assert.ok(Math.abs(small.phaseStats.approach.distanceM - 3.2) < 0.001);
   assert.equal(small.phaseStats.approach.gpsCount, 1); assert.equal(small.phaseGpsAt, 8000);
+});
+
+
+function threeDSession(phase = 'approach') {
+  const s = createSession('Outdoor', 0);
+  s.mountain = true; s.distance3D = true; s.traceInterval = 1;
+  setPhase(s, phase, 5000);
+  return s;
+}
+function threeDTick(s, now, metres, altitude = 100, extra = {}) {
+  recordTrace(s, now, { point: travelPoint(longitudeAtMetres(metres)), altitude, fixAt: now, altAt: now, ...extra });
+}
+const nearDistance = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.001, `${actual} != ${expected}`);
+
+test('travelRise validates signed real height pairs, alignment, time, physical range and rate', () => {
+  const a = { at: 10000, altAt: 10000, altitude: 100 };
+  const b = { at: 11000, altAt: 11000, altitude: 104 };
+  assert.equal(travelRise(a, b), 4); assert.equal(travelRise({ ...a, altitude: 108 }, b), -4);
+  assert.equal(travelRise(a, { ...b, altitude: 100 }), 0);
+  assert.equal(travelRise({ at: 0, altAt: 0, altitude: -500 }, { at: 10000, altAt: 10000, altitude: -450 }), 50);
+  assert.equal(travelRise({ at: 0, altAt: 2000, altitude: 9000 }, { at: 10000, altAt: 12000, altitude: 8950 }), -50);
+  for (const endpoint of [null, {}, { ...b, at: NaN }, { ...b, at: 10000 }, { ...b, at: 9999 },
+    { ...b, at: 20001, altAt: 20001 }, { ...b, altAt: 10000 }, { ...b, altAt: 20001 },
+    { ...b, altAt: 13001 }, { ...b, altitude: null }, { ...b, altitude: Infinity },
+    { ...b, altitude: -501 }, { ...b, altitude: 9001 }, { ...b, altitude: 106 }]) {
+    assert.equal(travelRise(a, endpoint), null);
+  }
+  assert.equal(travelRise(a, { at: 20000, altAt: 20000, altitude: 151 }), null);
+});
+
+test('enabled Mountain records real 3-4-5 travel up and down and extends descent cuts only', () => {
+  for (const phase of ['approach', 'descent']) {
+    const s = threeDSession(phase);
+    if (phase === 'descent') assert.deepEqual(s.descentCuts[0].slice(16), [0, 0]);
+    threeDTick(s, 5000, 0); assert.equal(s.phaseStats[phase].horizontalM, undefined);
+    threeDTick(s, 6000, 3.000001, phase === 'approach' ? 104 : 96);
+    const stats = s.phaseStats[phase];
+    nearDistance(stats.distanceM, 5); nearDistance(stats.horizontalM, 3);
+    assert.equal(stats.distance3DCount, 1); assert.equal(stats.gpsCount, 1);
+    assert.equal(s.phaseGpsPoint.at, 6000); assert.equal(s.phaseGpsPoint.altAt, 6000);
+    if (phase === 'descent') {
+      assert.equal(s.descentCuts[1].length, 18);
+      nearDistance(s.descentCuts[1][6], 5); nearDistance(s.descentCuts[1][16], 3);
+      assert.equal(s.descentCuts[1][17], 1);
+    }
+  }
+});
+
+test('repeated one-second polls preserve six real 4m and 3m legs without refreshing the anchor', () => {
+  const s = threeDSession();
+  threeDTick(s, 5000, 0);
+  for (let leg = 0; leg < 6; leg++) {
+    const fixAt = 5000 + leg * 2000;
+    const before = { ...s.phaseGpsPoint };
+    threeDTick(s, fixAt + 1000, leg * 4, 100 + leg * 3 + 1, { fixAt, altAt: fixAt + 1000 });
+    assert.deepEqual(s.phaseGpsPoint, before);
+    threeDTick(s, fixAt + 2000, (leg + 1) * 4, 100 + (leg + 1) * 3);
+  }
+  nearDistance(s.phaseStats.approach.distanceM, 30);
+  nearDistance(s.phaseStats.approach.horizontalM, 24);
+  assert.equal(s.phaseStats.approach.distance3DCount, 6); assert.equal(s.phaseStats.approach.gpsCount, 6);
+});
+
+test('unusable heights or timestamps keep horizontal measurements with no fabricated pairs', () => {
+  const bad = [{ altitude: undefined }, { altitude: NaN }, { altitude: -501 }, { altitude: 9001 },
+    { altitude: 106 }, { altAt: undefined }, { altAt: 999 }, { altAt: 6001 }, { altAt: 5000 },
+    { altAt: 3000 }, { fixAt: undefined }, { fixAt: 6001 }];
+  for (const extra of bad) {
+    const s = threeDSession(); threeDTick(s, 5000, 0);
+    threeDTick(s, 6000, 3.000001, 104, extra);
+    nearDistance(s.phaseStats.approach.distanceM, 3); nearDistance(s.phaseStats.approach.horizontalM, 3);
+    assert.equal(s.phaseStats.approach.distance3DCount, 0);
+  }
+  const stale = threeDSession(); threeDTick(stale, 5000, 0, 100, { fixAt: 0, altAt: 0 });
+  threeDTick(stale, 11000, 3.000001, 104, { fixAt: 5000, altAt: 5000 });
+  nearDistance(stale.phaseStats.approach.distanceM, 3); assert.equal(stale.phaseGpsPoint.altitude, null);
+  const zero = threeDSession(); threeDTick(zero, 5000, 0); threeDTick(zero, 6000, 3.000001);
+  assert.equal(zero.phaseStats.approach.distance3DCount, 1);
+});
+
+test('missing heights, stationary polls and repeated invalid heights never bridge to later travel', () => {
+  for (const middle of [{ metres: 0, altitude: 104 }, { metres: 1, altitude: undefined },
+    { metres: 0, altitude: undefined, fixAt: 5000 }]) {
+    const s = threeDSession(); threeDTick(s, 5000, 0);
+    threeDTick(s, 6000, middle.metres, middle.altitude, { altitude: middle.altitude, ...(middle.fixAt ? { fixAt: middle.fixAt } : {}) });
+    threeDTick(s, 7000, 3.2, 108);
+    nearDistance(s.phaseStats.approach.distanceM, 3.2); assert.equal(s.phaseStats.approach.distance3DCount, 0);
+  }
+  const small = threeDSession(); threeDTick(small, 5000, 0);
+  const anchor = small.phaseGpsPoint;
+  threeDTick(small, 6000, 1, 101); threeDTick(small, 7000, 2, 102);
+  assert.equal(small.phaseGpsPoint, anchor); assert.equal(small.phaseStats.approach.horizontalM, undefined);
+  threeDTick(small, 8000, 3.000001, 104);
+  nearDistance(small.phaseStats.approach.distanceM, 5); assert.equal(small.phaseStats.approach.distance3DCount, 1);
+});
+
+test('actual GPS intervals, wall gaps, jumps and rewinds prevent invalid 3D bridges', () => {
+  const fast = threeDSession(); threeDTick(fast, 5000, 0);
+  threeDTick(fast, 10000, 60, 104, { fixAt: 6000, altAt: 6000 });
+  assert.equal(fast.phaseGpsPoint, null); assert.equal(fast.phaseStats.approach.gpsCount, 0);
+  threeDTick(fast, 11000, 60); threeDTick(fast, 12000, 63.000001, 104);
+  nearDistance(fast.phaseStats.approach.distanceM, 5);
+  for (const extra of [{ fixAt: 4000, altAt: 4000 }, { fixAt: 5000, altAt: 6000 }]) {
+    const s = threeDSession(); threeDTick(s, 5000, 0); threeDTick(s, 6000, 3.2, 104, extra);
+    assert.equal(s.phaseGpsPoint, null); assert.equal(s.phaseStats.approach.gpsCount, 0);
+  }
+  const gap = threeDSession(); threeDTick(gap, 5000, 0);
+  threeDTick(gap, 16000, 3.2, 104, { fixAt: 15000, altAt: 15000 });
+  assert.equal(gap.phaseStats.approach.gpsCount, 0);
+  threeDTick(gap, 17000, 6.400001, 108);
+  nearDistance(gap.phaseStats.approach.distanceM, Math.hypot(3.200001, 4));
+});
+
+test('pause, restore, phase and manual lap boundaries preserve only valid distance continuity', () => {
+  let s = threeDSession(); threeDTick(s, 5000, 0); threeDTick(s, 6000, 4, 103);
+  const first = markTravelLap(s, 6500); nearDistance(first.distanceM, 5);
+  assert.equal(first.horizontalM, undefined); assert.equal(s.travelLap.stats.length, 7);
+  s = restoreSession(serializeSession(s));
+  threeDTick(s, 7000, 8, 106); nearDistance(s.phaseStats.approach.distanceM, 10);
+  pauseSession(s, 8000); resumeSession(s, 12000);
+  threeDTick(s, 13000, 12, 110); nearDistance(s.phaseStats.approach.distanceM, 10);
+  threeDTick(s, 14000, 16, 113); nearDistance(s.phaseStats.approach.distanceM, 15);
+  setPhase(s, 'descent', 15000); assert.deepEqual(s.descentCuts[0].slice(16), [0, 0]);
+  threeDTick(s, 16000, 20, 113); threeDTick(s, 17000, 24, 110);
+  nearDistance(s.phaseStats.descent.distanceM, 5);
+  finishSession(s, 18000);
+  nearDistance(s.travelLaps.reduce((total, lap) => total + lap.distanceM, 0), 20);
+  assert.deepEqual(restoreSession(serializeSession(s)).descentCuts, s.descentCuts);
+});
+
+test('distance-triggered laps use corrected authoritative totals with the same compact lap layout', () => {
+  const s = threeDSession(); threeDTick(s, 5000, 0);
+  threeDTick(s, 15000, 80, 140);
+  const previous = s.phaseStats.approach.distanceM;
+  threeDTick(s, 20000, 95, 140);
+  const lap = markDistanceLap(s, 20000, 100, previous);
+  assert.ok(lap); assert.equal(lap.trigger, 'distance'); assert.equal(lap.manual, false);
+  nearDistance(lap.distanceM, Math.hypot(80, 40) + 15);
+  nearDistance(s.phaseStats.approach.horizontalM, 95);
+  assert.equal(s.travelLap.stats.length, 7); assert.equal(lap.distance3DCount, undefined);
+});
+
+test('Off, non-Mountain and non-travel phases retain legacy distances and metadata shapes', () => {
+  for (const options of [{ mountain: false, distance3D: true }, { mountain: true }, { mountain: true, distance3D: false }]) {
+    const s = threeDSession('descent'); Object.assign(s, options);
+    if (!Object.hasOwn(options, 'distance3D')) delete s.distance3D;
+    setPhase(s, 'rest', 5500); setPhase(s, 'descent', 6000);
+    threeDTick(s, 6000, 0); threeDTick(s, 7000, 4, 103);
+    nearDistance(s.phaseStats.descent.distanceM, 4);
+    assert.equal(s.phaseStats.descent.horizontalM, undefined); assert.equal(s.phaseStats.descent.distance3DCount, undefined);
+    assert.equal(s.phaseGpsPoint.at, undefined); assert.equal(s.descentCuts[0].length, 16);
+  }
+  for (const mode of ['Indoor', 'Boulder']) {
+    const s = createSession(mode, 0); s.mountain = true; s.distance3D = true;
+    threeDTick(s, 5000, 0); threeDTick(s, 6000, 4, 103);
+    nearDistance(s.phaseStats.rest.distanceM, 4); assert.equal(s.phaseStats.rest.horizontalM, undefined);
+  }
+  const s = threeDSession(); setPhase(s, 'rest', 6000);
+  threeDTick(s, 7000, 0); threeDTick(s, 8000, 4, 103);
+  nearDistance(s.phaseStats.rest.distanceM, 4); assert.equal(s.phaseGpsPoint.at, undefined);
+});
+
+
+test('stale, future and rewound sensor anchors cannot seed a later corrected leg', () => {
+  for (const extra of [{ fixAt: 6001 }, { altAt: 6001 }, { altAt: 4999 }]) {
+    const s = threeDSession(); threeDTick(s, 5000, 0);
+    threeDTick(s, 6000, 4, 103, extra);
+    assert.equal(s.phaseGpsPoint.altitude, null);
+    const before = s.phaseStats.approach.distanceM;
+    threeDTick(s, 7000, 8, 106);
+    nearDistance(s.phaseStats.approach.distanceM - before, 4);
+    assert.equal(s.phaseStats.approach.distance3DCount, 0);
+  }
+  const stale = threeDSession();
+  threeDTick(stale, 10000, 0, 100, { fixAt: 4000, altAt: 10000 });
+  assert.equal(stale.phaseGpsPoint.at, null); assert.equal(stale.phaseGpsPoint.altitude, null);
+  threeDTick(stale, 11000, 4, 103);
+  nearDistance(stale.phaseStats.approach.distanceM, 4);
+  assert.equal(stale.phaseStats.approach.distance3DCount, 0);
+});
+
+test('18-column descent checkpoints remain bounded and thin with trace without changing lap schemas', () => {
+  const s = threeDSession('descent');
+  for (let i = 0; i < 500; i++) {
+    threeDTick(s, 5000 + i * 5000, i * 4, 100);
+    assert.ok(s.trace.length <= 240); assert.ok(s.descentCuts.length <= 241);
+  }
+  assert.deepEqual(s.descentCuts[0].slice(16), [0, 0]);
+  assert.ok(s.descentCuts.every(row => row.length === 18));
+  assert.deepEqual(s.descentCuts.slice(1).map(row => row[0]),
+    s.trace.filter(row => row[0] > 5).map(row => s.startedAt + row[0] * 1000));
+  nearDistance(s.phaseStats.descent.horizontalM, 499 * 4);
+  assert.equal(s.phaseStats.descent.distance3DCount, 499);
+});
+
+
+test('3D capture rejects fresh pre-start, previous-phase and pre-resume sensors independently', () => {
+  for (const context of ['start', 'phase', 'resume']) {
+    for (const sensor of ['fixAt', 'altAt', 'both']) {
+      let s, boundary;
+      if (context === 'start') {
+        s = createSession('Outdoor', 5000); s.mountain = true; s.distance3D = true;
+        setPhase(s, 'approach', 5000); boundary = 5000;
+      } else {
+        s = threeDSession();
+        if (context === 'phase') { setPhase(s, 'descent', 10000); boundary = 10000; }
+        else { pauseSession(s, 7000); resumeSession(s, 12000); boundary = 12000; }
+      }
+      const fixAt = sensor === 'altAt' ? boundary : boundary - 1000;
+      const altAt = sensor === 'fixAt' ? boundary : boundary - 1000;
+      const lap = s.travelLap, lapCount = (s.travelLaps || []).length;
+      threeDTick(s, boundary, 0, 100, { fixAt, altAt });
+      assert.equal(s.phaseGpsPoint.at, fixAt); assert.equal(s.phaseGpsPoint.altAt, altAt);
+      assert.equal(s.phaseGpsPoint.altitude, null);
+      threeDTick(s, boundary + 1000, 4, 103);
+      nearDistance(s.phaseStats[s.phase].distanceM, 4);
+      nearDistance(s.phaseStats[s.phase].horizontalM, 4);
+      assert.equal(s.phaseStats[s.phase].distance3DCount, 0);
+      threeDTick(s, boundary + 2000, 8, 106);
+      nearDistance(s.phaseStats[s.phase].distanceM, 9);
+      assert.equal(s.phaseStats[s.phase].distance3DCount, 1);
+      assert.equal(s.travelLap, lap); assert.equal((s.travelLaps || []).length, lapCount);
+    }
+  }
 });

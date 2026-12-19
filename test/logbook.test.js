@@ -263,6 +263,31 @@ function groupedOutdoor() {
   return climb;
 }
 
+test('synced 3D Mountain detail uses shared travel totals, honest coverage and horizontal fallback scope', () => {
+  const store = storage(), climb = smallActivity(1000, 'Outdoor');
+  climb.mountain = true; climb.distance3D = true;
+  climb.phaseStats = {
+    approach: { distanceM: 5, horizontalM: 3, distance3DCount: 1, gpsCount: 1 },
+    descent: { distanceM: 10, horizontalM: 10, distance3DCount: 0, gpsCount: 1 },
+    prep: { distanceM: 20, gpsCount: 1 },
+  };
+  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const raw = store.getItem(companion.historyKey), ui = page(store), values = texts(ui);
+  assert.ok(values.includes('3D travel'));
+  assert.ok(values.includes('Travel 15 m · horizontal reference 13 m'));
+  assert.ok(values.includes('Height-paired legs 1 of 2 accepted legs'));
+  assert.ok(values.some(value => value.includes('Rest, preparation and climbing remain horizontal.')));
+  assert.deepEqual(analytics.travelDistanceSummary(companion.readHistory(store)[0].session), { distanceM: 15, horizontalM: 13, paired: 1, legs: 2 });
+  assert.equal(store.getItem(companion.historyKey), raw);
+  delete climb.phaseStats.descent.distance3DCount; companion.saveClimb(store, climb);
+  assert.ok(texts(ui).includes('Height-paired legs Unavailable'));
+  climb.phaseStats = {}; companion.saveClimb(store, climb);
+  assert.ok(texts(ui).includes('Travel Unavailable · horizontal reference Unavailable'));
+  assert.ok(texts(ui).includes('Height-paired legs Unavailable'));
+  climb.distance3D = false; companion.saveClimb(store, climb);
+  assert.ok(!texts(ui).includes('3D travel'));
+});
+
 test('Mountain detail requires the Outdoor variant flag and omits unknown motion values', () => {
   for (const [mode, mountain, heading] of [['Outdoor', true, 'Mountain'], ['Outdoor', false, 'Outdoor climbing'], ['Indoor', true, 'Indoor climbing']]) {
     const store = storage(), climb = smallActivity(1000, mode); climb.mountain = mountain;

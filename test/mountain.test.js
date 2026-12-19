@@ -23,7 +23,7 @@ function tick(s, state, seconds, changes = {}) {
   const sample = reading(seconds, changes);
   const previous = s.phaseStats[s.phase]?.distanceM || 0;
   recordSample(s, { heartRate: 120, altitude: sample.altitude });
-  recordTrace(s, at(seconds), { altitude: sample.altitude, point: sample.point });
+  recordTrace(s, at(seconds), { altitude: sample.altitude, altAt: sample.altAt, point: sample.point, fixAt: sample.fixAt });
   const changed = sampleMountain(s, state, at(seconds), sample);
   return { changed, previous };
 }
@@ -470,5 +470,173 @@ test('mid-interval manual splits stale boundaries and intervening pause or phase
     assert.equal(s.travelLap.motion, undefined, interruption);
     tick(s, state, next + 1);
     assert.equal(s.travelLap.motion.speedMs, 1000, interruption);
+  }
+});
+
+
+test('explicit 3D Mountain motion uses measured rising and falling legs while slope stays horizontal', () => {
+  for (const phase of ['approach', 'descent']) {
+    const s = session(), state = {};
+    s.distance3D = true;
+    if (phase === 'descent') setPhase(s, phase, start);
+    const sign = phase === 'approach' ? 1 : -1;
+    walk(s, state, 0, 6, i => ({ point: point(i * 4), altitude: 100 + sign * i * 2 }));
+    const horizontal = rangeTo(point(0), point(4)).metres;
+    const distance = Math.hypot(horizontal, 2);
+    const values = mountainValues(s, state, at(6));
+    close(values.travelSpeed, distance * 3.6);
+    close(values.meanSpeed, distance * 3.6);
+    close(values.maxSpeed, distance * 3.6);
+    close(values.travelPace, 1000 / distance);
+    close(values.meanPace, 1000 / distance);
+    close(values.stride, distance / 2);
+    close(values.meanStride, distance / 2);
+    close(values.slope, sign * 2 / horizontal * 100);
+    close(values.travelVertical, sign * 7200);
+    close(values.cadence, 120);
+    close(values.lapSpeed, values.meanSpeed);
+    close(values.lapStride, values.meanStride);
+    const stats = s.phaseStats[phase];
+    close(stats.distanceM, s.motion.distanceM);
+    close(stats.horizontalM, horizontal * 6);
+    assert.equal(stats.distance3DCount, 6);
+    assert.equal(stats.gpsCount, 6);
+    close(values.lapDistance, stats.distanceM);
+  }
+});
+
+test('3D opt-in leaves legacy and disabled Mountain observations horizontal and optional stats absent', () => {
+  for (const enabled of [undefined, false, 'true']) {
+    const s = session(), state = {};
+    if (enabled !== undefined) s.distance3D = enabled;
+    walk(s, state, 0, 6, i => ({ point: point(i * 4), altitude: 100 + i * 2 }));
+    const horizontal = rangeTo(point(0), point(4)).metres;
+    close(mountainValues(s, state, at(6)).travelSpeed, horizontal * 3.6);
+    close(s.motion.distanceM, horizontal * 6);
+    assert.equal(s.phaseStats.approach.horizontalM, undefined);
+    assert.equal(s.phaseStats.approach.distance3DCount, undefined);
+  }
+});
+
+test('3D motion retains horizontal fallback for missing stale misaligned repeated and implausible heights', () => {
+  for (const [label, seconds, changes] of [
+    ['missing', 1, { altitude: null, altAt: null }],
+    ['out of range', 1, { altitude: 9001 }],
+    ['repeated altitude timestamp', 1, { altitude: 102, altAt: at(0) }],
+    ['rewound altitude timestamp', 1, { altitude: 102, altAt: at(-1) }],
+    ['too fast', 1, { altitude: 106 }],
+    ['too much rise', 10, { altitude: 151 }],
+    ['stale', 7, { altitude: 102, altAt: at(1) }],
+    ['misaligned', 4, { altitude: 102, altAt: at(1) }],
+  ]) {
+    const s = session(), state = {};
+    s.distance3D = true;
+    sampleMountain(s, state, at(0), reading(0));
+    sampleMountain(s, state, at(seconds), reading(seconds, { point: point(4), ...changes }));
+    const horizontal = rangeTo(point(0), point(4)).metres;
+    close(s.motion.distanceM, horizontal);
+    close(mountainValues(s, state, at(seconds)).travelSpeed, horizontal / seconds * 3.6);
+    assert.equal(mountainValues(s, state, at(seconds)).slope, null, label);
+    assert.equal(s.motion.speedMs, seconds * 1000, label);
+  }
+});
+
+test('valid zero rise counts as measured 3D but stationary GPS never creates vertical travel distance', () => {
+  const s = session(), state = {};
+  s.distance3D = true;
+  walk(s, state, 0, 3, i => ({ altitude: 0, point: point(i * 4) }));
+  const horizontal = rangeTo(point(0), point(4)).metres;
+  close(s.motion.distanceM, horizontal * 3);
+  assert.equal(s.phaseStats.approach.distance3DCount, 3);
+  const fixed = session(), fixedState = {};
+  fixed.distance3D = true;
+  walk(fixed, fixedState, 0, 6, i => ({ altitude: i, point: point(0) }));
+  assert.equal(fixed.motion.distanceM, 0);
+  assert.equal(mountainValues(fixed, fixedState, at(6)).travelSpeed, 0);
+  assert.equal(mountainValues(fixed, fixedState, at(6)).travelPace, null);
+  assert.equal(mountainValues(fixed, fixedState, at(6)).travelVertical, 3600);
+  assert.equal(fixed.phaseStats.approach.horizontalM, undefined, 'no accepted distance leg');
+});
+
+test('3D motion never bridges GPS jumps invalid fixes gaps pauses or manual splits', () => {
+  for (const interruption of ['jump', 'invalid', 'gap', 'pause', 'manual']) {
+    const s = session(), state = {};
+    s.distance3D = true;
+    walk(s, state, 0, 2, i => ({ point: point(i * 4), altitude: 100 + i * 2 }));
+    const snapshot = { ...s.motion };
+    let next = 3;
+    let changes = { point: point(12), altitude: 106 };
+    if (interruption === 'jump') changes.point = point(1000);
+    if (interruption === 'invalid') changes.point = { lat: 91, lon: 7 };
+    if (interruption === 'gap') next = 13;
+    if (interruption === 'pause') { pauseSession(s, at(2.2)); resumeSession(s, at(2.5)); }
+    if (interruption === 'manual') markTravelLap(s, at(2.5));
+    sampleMountain(s, state, at(next), reading(next, changes));
+    close(s.motion.distanceM, snapshot.distanceM);
+    assert.equal(s.motion.speedMs, snapshot.speedMs, interruption);
+    if (['jump', 'invalid', 'gap'].includes(interruption)) {
+      assert.equal(mountainValues(s, state, at(next)).travelSpeed, null, interruption);
+    }
+  }
+});
+
+test('3D automatic and manual laps snapshot real motion without double counting shared endpoints', () => {
+  const s = session(), state = {};
+  s.distance3D = true;
+  let closed, splitAt;
+  for (let i = 0; i <= 40; i++) {
+    const { previous } = tick(s, state, i, { point: point(i * 4), altitude: 100 + i * 2 });
+    closed = markDistanceLap(s, at(i), 100, previous);
+    if (closed) { splitAt = i; break; }
+  }
+  assert.ok(closed);
+  const frozen = JSON.stringify(closed);
+  const distance = Math.hypot(rangeTo(point(0), point(4)).metres, 2);
+  const prior = s.motion.distanceM;
+  tick(s, state, splitAt + 1, { point: point((splitAt + 1) * 4), altitude: 100 + (splitAt + 1) * 2 });
+  close(s.travelLap.motion.distanceM, distance);
+  close(s.motion.distanceM, prior + distance);
+  close(mountainValues(s, state, at(splitAt + 1)).prevSpeed, motionValues(closed.motion).speed);
+  assert.equal(JSON.stringify(closed), frozen);
+  const manual = markTravelLap(s, at(splitAt + 1));
+  close(manual.motion.distanceM, distance);
+  assert.equal(manual.manual, true);
+  const saved = JSON.stringify(manual);
+  tick(s, state, splitAt + 2, { point: point((splitAt + 2) * 4), altitude: 100 + (splitAt + 2) * 2 });
+  assert.equal(JSON.stringify(manual), saved);
+  close(s.travelLap.motion.distanceM, distance);
+});
+
+test('sustained speed alerts use enabled 3D leg lengths while cadence and legacy speed remain unchanged', () => {
+  for (const enabled of [false, true]) {
+    const s = session(), state = {}, messages = [];
+    s.distance3D = enabled;
+    for (let i = 0; i <= 6; i++) {
+      tick(s, state, i, { point: point(i * 4), altitude: 100 + i * 2 });
+      const notice = mountainAlert(s, state, at(i), { highSpeed: 17 });
+      if (notice) messages.push(notice);
+    }
+    assert.deepEqual(messages, enabled ? ['High speed 17.6 km/h'] : []);
+    close(mountainValues(s, state, at(6)).cadence, 120);
+  }
+});
+
+
+test('3D pairing accepts aligned delayed heights and loses invalid height continuity across repeated GPS fixes', () => {
+  const aligned = session(), alignedState = {};
+  aligned.distance3D = true;
+  sampleMountain(aligned, alignedState, at(0), reading(0));
+  sampleMountain(aligned, alignedState, at(4), reading(4, { point: point(4), altitude: 104, altAt: at(2) }));
+  const horizontal = rangeTo(point(0), point(4)).metres;
+  close(aligned.motion.distanceM, Math.hypot(horizontal, 4));
+  for (const invalid of [{ altitude: null, altAt: null }, { altitude: 500 }, { altitude: 102, altAt: at(0) }]) {
+    const s = session(), state = {};
+    s.distance3D = true;
+    walk(s, state, 0, 2, i => ({ point: point(i * 4), altitude: 100 + i * 2 }));
+    const before = s.motion.distanceM;
+    sampleMountain(s, state, at(3), reading(3, { point: point(8), fixAt: at(2), ...invalid }));
+    assert.equal(s.motion.distanceM, before);
+    sampleMountain(s, state, at(4), reading(4, { point: point(16), altitude: 108 }));
+    close(s.motion.distanceM - before, rangeTo(point(8), point(16)).metres);
   }
 });

@@ -2,6 +2,32 @@ import { gradeRank, outdoorGrades, boulderGrades } from './grades.js';
 import { getTotals } from './session.js';
 import { locatedPauses } from './navigation.js';
 
+export function travelDistanceSummary(session) {
+  if (session?.mode !== 'Outdoor' || session.mountain !== true || session.distance3D !== true) return null;
+  let distanceM = 0, horizontalM = 0, paired = 0, legs = 0;
+  let distanceKnown = true, horizontalKnown = true, coverageKnown = true;
+  for (const phase of ['approach', 'descent']) {
+    const stats = session.phaseStats?.[phase];
+    if (!stats || typeof stats !== 'object' || Array.isArray(stats) || !Number.isSafeInteger(stats.gpsCount) || stats.gpsCount <= 0) continue;
+    legs += stats.gpsCount;
+    const distance = Number.isFinite(stats.distanceM) && stats.distanceM >= 0;
+    const horizontal = distance && Number.isFinite(stats.horizontalM) && stats.horizontalM >= 0 && stats.horizontalM <= stats.distanceM;
+    const coverage = horizontal && Number.isSafeInteger(stats.distance3DCount) && stats.distance3DCount >= 0 && stats.distance3DCount <= stats.gpsCount;
+    if (distance) distanceM += stats.distanceM;
+    else distanceKnown = false;
+    if (horizontal) horizontalM += stats.horizontalM;
+    else horizontalKnown = false;
+    if (coverage) paired += stats.distance3DCount;
+    else coverageKnown = false;
+  }
+  return {
+    distanceM: legs && distanceKnown && Number.isFinite(distanceM) ? distanceM : null,
+    horizontalM: legs && horizontalKnown && Number.isFinite(horizontalM) ? horizontalM : null,
+    paired: coverageKnown && Number.isSafeInteger(paired) ? paired : null,
+    legs: Number.isSafeInteger(legs) ? legs : 0,
+  };
+}
+
 export function phaseSections(session) {
   const totals = getTotals(session, session.finishedAt);
   const phases = session.phaseStats || {};

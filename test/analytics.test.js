@@ -1,6 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateRange } from '../common/companion.js';
+import { travelDistanceSummary } from '../common/analytics.js';
+
+test('3D travel summary uses only accepted Approach and Descent authoritative totals and paired coverage', () => {
+  const s = { mode: 'Outdoor', mountain: true, distance3D: true, phaseStats: {
+    approach: { distanceM: 5, horizontalM: 3, distance3DCount: 1, gpsCount: 1 },
+    descent: { distanceM: 10, horizontalM: 10, distance3DCount: 1, gpsCount: 2 },
+    climb: { distanceM: 500, horizontalM: 500, distance3DCount: 5, gpsCount: 5 },
+    rest: { distanceM: 500, horizontalM: 500, distance3DCount: 5, gpsCount: 5 },
+  } };
+  const original = JSON.stringify(s);
+  assert.deepEqual(travelDistanceSummary(s), { distanceM: 15, horizontalM: 13, paired: 2, legs: 3 });
+  assert.equal(JSON.stringify(s), original);
+  s.phaseStats.descent.distance3DCount = 2;
+  assert.equal(travelDistanceSummary(s).paired, 3);
+  for (const phase of ['approach', 'descent']) {
+    s.phaseStats[phase].distance3DCount = 0;
+    s.phaseStats[phase].horizontalM = s.phaseStats[phase].distanceM;
+  }
+  assert.deepEqual(travelDistanceSummary(s), { distanceM: 15, horizontalM: 15, paired: 0, legs: 3 });
+});
+
+test('3D travel summary distinguishes no GPS, malformed coverage and legacy sessions without guessed values', () => {
+  const enabled = { mode: 'Outdoor', mountain: true, distance3D: true };
+  assert.deepEqual(travelDistanceSummary(enabled), { distanceM: null, horizontalM: null, paired: 0, legs: 0 });
+  for (const patch of [{ mode: 'Indoor' }, { mode: 'Boulder' }, { mode: 'Hangboard' }, { mountain: false }, { distance3D: false }, { distance3D: undefined }]) assert.equal(travelDistanceSummary({ ...enabled, ...patch }), null);
+  for (const stats of [null, [], { gpsCount: -1, distanceM: 5 }, { gpsCount: NaN }, { gpsCount: 1.5 }]) {
+    assert.deepEqual(travelDistanceSummary({ ...enabled, phaseStats: { approach: stats } }), { distanceM: null, horizontalM: null, paired: 0, legs: 0 });
+  }
+  for (const patch of [{ distance3DCount: undefined }, { distance3DCount: -1 }, { distance3DCount: 2 }, { horizontalM: undefined }, { horizontalM: 6 }, { distanceM: NaN }]) {
+    const result = travelDistanceSummary({ ...enabled, phaseStats: { descent: { gpsCount: 1, distanceM: 5, horizontalM: 3, distance3DCount: 1, ...patch } } });
+    assert.equal(result.paired, null); assert.equal(result.legs, 1);
+    if ('horizontalM' in patch) assert.equal(result.horizontalM, null);
+    if ('distanceM' in patch) assert.equal(result.distanceM, null);
+  }
+  assert.deepEqual(travelDistanceSummary({ ...enabled, phaseStats: { approach: { gpsCount: 1, distanceM: 0, horizontalM: 0, distance3DCount: 1 } } }), { distanceM: 0, horizontalM: 0, paired: 1, legs: 1 });
+});
 
 test('inclusive arbitrary local date ranges intersect calendar and mode filters', () => {
   const entries = [

@@ -16,19 +16,41 @@ function resetPhaseSamples(session, phase) {
 
 // Columns: epoch, session HR sum/count/max, descent gain/loss/distance,
 // descent HR sum/count/max and altitude/GPS counts, zones, HR coverage, calories, pins.
+// Enabled 3D travel appends cumulative horizontal distance and paired-height leg count.
 function descentCut(session, now) {
   const stats = session.phaseStats && session.phaseStats.descent || {};
   const zones = session.hrZones && session.hrZones.ms;
-  return [now, session.hrSum || 0, session.hrCount || 0, session.hrMax ?? null,
+  const row = [now, session.hrSum || 0, session.hrCount || 0, session.hrMax ?? null,
     stats.gainM || 0, stats.lossM || 0, stats.distanceM || 0,
     stats.hrSum || 0, stats.hrCount || 0, stats.hrMax ?? null, stats.altCount || 0, stats.gpsCount || 0,
     Array.isArray(zones) ? zones.slice() : null,
     Number.isFinite(session.hrCoverageMs) ? session.hrCoverageMs : null,
     Number.isFinite(session.calorieDelta) ? session.calorieDelta : null,
     session.gps && Array.isArray(session.gps.pins) ? session.gps.pins.length : 0];
+  if (distance3DTravel(session)) row.push(stats.horizontalM || 0, stats.distance3DCount || 0);
+  return row;
 }
 
 const TRAVEL_PHASES = ['approach', 'descent'];
+function mountainTravel(session) {
+  return session.mode === 'Outdoor' && session.mountain === true && TRAVEL_PHASES.includes(session.phase);
+}
+function distance3DTravel(session) {
+  return mountainTravel(session) && session.distance3D === true;
+}
+const freshTravelTime = (at, now) => Number.isFinite(at) && now >= at && now - at <= 5000;
+export function travelRise(a, b) {
+  if (!a || !b) return null;
+  for (const endpoint of [a, b]) {
+    if (!Number.isFinite(endpoint.at) || !Number.isFinite(endpoint.altAt) || !Number.isFinite(endpoint.altitude)
+        || endpoint.altitude < -500 || endpoint.altitude > 9000 || Math.abs(endpoint.altAt - endpoint.at) > 2000) return null;
+  }
+  const gpsMs = b.at - a.at, altitudeMs = b.altAt - a.altAt;
+  const rise = b.altitude - a.altitude;
+  return gpsMs > 0 && gpsMs <= 10000 && altitudeMs > 0 && altitudeMs <= 10000
+    && Math.abs(rise) <= 50 && Math.abs(rise) <= altitudeMs * 0.005 ? rise : null;
+}
+
 // Baseline columns are gain, loss, distance, HR sum/count, altitude/GPS counts.
 const TRAVEL_STATS = ['gainM', 'lossM', 'distanceM', 'hrSum', 'hrCount', 'altCount', 'gpsCount'];
 function openTravelLap(session, now) {
@@ -307,22 +329,50 @@ export function recordTrace(session, now, sample = {}) {
   const stats = SECTION_PHASES.includes(phase) ? phaseStat(session, phase) : null;
   if (geo && stats) {
     const previous = session.phaseGpsPoint;
-    const mountain = session.mode === 'Outdoor' && session.mountain === true && TRAVEL_PHASES.includes(phase);
-    const age = now - session.phaseGpsAt;
-    const fresh = Number.isFinite(session.phaseGpsAt) && age <= (mountain ? 10000 : 15000);
-    if (previous && session.phaseGpsPhase === phase && fresh) {
+    const mountain = mountainTravel(session);
+    const threeD = distance3DTravel(session);
+    const current = { lat: p.lat, lon: p.lon };
+    if (threeD) {
+      const pauses = session.pauses;
+      const resumedAt = Array.isArray(pauses) && pauses.length ? pauses[pauses.length - 1]?.[1] : null;
+      const boundary = Math.max(session.startedAt, session.phaseStartedAt, Number.isFinite(resumedAt) ? resumedAt : session.startedAt);
+      current.at = freshTravelTime(sample.fixAt, now) ? sample.fixAt : null;
+      current.altAt = sample.altAt;
+      current.altitude = current.at !== null && current.at >= boundary && sample.altAt >= boundary
+        && freshTravelTime(sample.altAt, now) && altitude !== null && altitude >= -500 && altitude <= 9000 ? altitude : null;
+    }
+    const timed = threeD && previous && Number.isFinite(previous.at) && Number.isFinite(current.at);
+    const wallAge = now - session.phaseGpsAt;
+    const age = timed ? current.at - previous.at : wallAge;
+    const fresh = Number.isFinite(session.phaseGpsAt) && age <= (mountain ? 10000 : 15000)
+      && (!threeD || (wallAge >= 0 && wallAge <= 10000));
+    if (previous && session.phaseGpsPhase === phase && fresh && timed && age <= 0) {
+      // A repeated poll keeps the original height/time pair, never refreshing it.
+      if (age === 0 && previous.lat === p.lat && previous.lon === p.lon) {
+        if (current.altitude === null || current.altAt < previous.altAt) previous.altitude = null;
+      } else { session.phaseGpsPoint = null; session.phaseGpsAt = null; }
+    } else if (previous && session.phaseGpsPhase === phase && fresh) {
       const range = rangeTo(previous, p);
       if (range && mountain && (range.metres > 100 || range.metres > age * 0.02)) {
         session.phaseGpsPoint = null;
         session.phaseGpsAt = null;
       } else if (range && range.metres >= 3 && range.metres <= 100) {
-        stats.distanceM += range.metres;
+        const rise = threeD ? travelRise(previous, current) : null;
+        if (threeD && Number.isFinite(previous.altAt) && current.altAt < previous.altAt) current.altitude = null;
+        stats.distanceM += rise === null ? range.metres : Math.sqrt(range.metres * range.metres + rise * rise);
         stats.gpsCount += 1;
-        session.phaseGpsPoint = { lat: p.lat, lon: p.lon };
+        if (threeD) {
+          stats.horizontalM = (stats.horizontalM || 0) + range.metres;
+          stats.distance3DCount = (stats.distance3DCount || 0) + (rise === null ? 0 : 1);
+        }
+        session.phaseGpsPoint = current;
         session.phaseGpsAt = now;
+      } else if (threeD && range && (range.metres === 0 || travelRise(previous, current) === null)) {
+        // Keep sub-threshold horizontal accumulation, but never bridge missing heights.
+        previous.altitude = null;
       }
     } else {
-      session.phaseGpsPoint = { lat: p.lat, lon: p.lon };
+      session.phaseGpsPoint = current;
       session.phaseGpsAt = now;
       session.phaseGpsPhase = phase;
     }

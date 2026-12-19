@@ -20,10 +20,11 @@ function hillsPreview(profile, state, change) {
   const elevation = value => value === null ? 'unavailable' : Math.round(value) + ' m' + (profile.complete ? '' : ' (partial)');
   children.push(text('Planned course elevations · ' + (state.hillReverse ? 'reverse preview' : 'forward preview')),
     text('Distance ' + Math.round(profile.distance) + ' m · ascent ' + elevation(profile.gain) + ' · descent ' + elevation(profile.loss)),
+    text('Maximum elevation ' + elevation(profile.maxElevation)),
     text('Preview direction does not change the course or watch direction.'),
     button(state.hillReverse ? 'Forward preview' : 'Reverse preview', () => change({ hillReverse: !state.hillReverse, hillPage: 0, selectedHill: null })));
   if (!profile.hills.length) {
-    children.push(text(profile.gain === null ? 'Elevation unavailable. No usable elevation pairs.' : 'No qualifying hill segments.'));
+    children.push(text(profile.gain === null ? profile.maxElevation === null ? 'Elevation unavailable. No usable elevation pairs.' : 'No usable elevation pairs.' : 'No qualifying hill segments.'));
     return View({}, children);
   }
   const page = Math.min(state.hillPage || 0, Math.ceil(profile.hills.length / 5) - 1);

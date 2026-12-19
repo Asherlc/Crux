@@ -1,7 +1,7 @@
 import * as ui from '@zos/ui';
 import { getTotals, styles, recordedLaps } from './session.js';
 import { gradeBreakdown } from './breakdown.js';
-import { phaseSections } from './analytics.js';
+import { phaseSections, travelDistanceSummary } from './analytics.js';
 import { motionValues } from './mountain.js';
 import { hangProgress } from './hangboard.js';
 import { loadIndex, loadSaved, deleteSaved } from './store.js';
@@ -54,8 +54,14 @@ export function historyPages(s) {
       pages.push({ title: 'Outdoor phases', rows: [`Routes: ${t.routes}`, `Pitches: ${t.pitches}`,
         `Approach: ${clock(t.approach)}`, `Preparation: ${clock(t.prep)}`, `Descent: ${clock(t.descent)}`] });
       const trip = phaseSections(s)[0];
-      pages.push({ title: 'Outdoor trip', rows: [`GPS distance: ${number(trip.distanceM, ' m')}`,
+      const travel = travelDistanceSummary(s);
+      pages.push({ title: 'Outdoor trip', rows: [`${travel ? 'Trip distance' : 'GPS distance'}: ${number(trip.distanceM, ' m')}`,
         `Total gain: ${number(trip.gainM, ' m')}`, `Total loss: ${number(trip.lossM, ' m')}`, 'All phases · measured only'] });
+      if (travel) pages.push({ title: '3D travel', rows: [
+        `Travel: ${number(travel.distanceM, ' m')}`, `Horizontal: ${number(travel.horizontalM, ' m')}`,
+        `Height pairs: ${travel.paired === null || !travel.legs ? '—' : travel.paired + '/' + travel.legs + ' legs'}`,
+        'Fallback: horizontal', 'Approach + descent only',
+      ] });
       if (s.mountain === true) {
         const motion = motionValues(s.motion);
         if (Object.values(motion).some(Number.isFinite)) pages.push({ title: 'Mountain', rows: [

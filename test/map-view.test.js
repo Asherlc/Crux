@@ -55,7 +55,8 @@ test('Hills settings are Outdoor-only before and during a session with round-saf
     h.click('Hills');
     assert.ok(p.texts.includes('Progress stays on with GPS'));
     assert.ok(p.texts.includes('Gain 40 m · Loss 30 m'));
-    assert.equal(p.textSpecs.length, 6);
+    assert.ok(p.texts.includes(`Distance ${formatDistance(courseHills(hillArea.approach).distance)} · Max 140 m`));
+    assert.equal(p.textSpecs.length, 7);
     for (const b of p.buttons) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + 52])
       assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.label);
     const boxes = p.textSpecs.map(t => ({ y: t.y, h: t.size + 14 })).concat(p.buttons.map(b => ({ y: b.y, h: 52 })));
@@ -825,5 +826,41 @@ test('area route count uses singular for one route and plural for multiple route
     const h = harness({ ...area, routes: area.routes.slice(0, count) }), { p } = h;
     p.openMaps(); h.click('Routes');
     assert.ok(p.texts.includes('1 / 1 · ' + count + (count === 1 ? ' route' : ' routes')));
+  }
+});
+
+
+test('watch Hills maximum is shared in forward and reverse previews with compact totals and unchanged controls', () => {
+  const h = harness(hillArea), { p } = h; p.openMaps(); h.click('Settings'); h.click('Hills');
+  const totals = p.texts.find(value => value.startsWith('Distance '));
+  assert.ok(totals.endsWith(' · Max 140 m'));
+  assert.equal(p.texts.filter(value => value.includes('Max ')).length, 1);
+  assert.equal(p.texts.some(value => / m m| km m/.test(value)), false);
+  assert.deepEqual(p.buttons.map(button => [button.label, button.y, button.x, button.w]), [
+    ['Hill alerts: On', 76, 100, 280], ['Previous', 322, 80, 155], ['Next', 322, 245, 155], ['Back', 387, 140, 200],
+  ]);
+  h.click('Next'); assert.ok(p.texts.includes(totals));
+  h.click('Back'); h.click('Approach: Forward'); h.click('Hills');
+  assert.ok(p.texts.includes(totals)); assert.ok(p.texts.includes('Gain 30 m · Loss 40 m'));
+});
+
+test('watch Hills separates empty, no elevation, lone known height, negative and flat planned totals', () => {
+  for (const [approach, notice, max, gains] of [
+    [[], 'No approach loaded', '—', 'Gain / loss unavailable'],
+    [[[10, 40, null], [10.003, 40, null]], 'Elevation data unavailable', '—', 'Gain / loss unavailable'],
+    [[[10, 40, -12], [10.003, 40, null]], 'Partial elevation data', '-12 m', 'Gain / loss unavailable'],
+    [[[10, 40, -30], [10.003, 40, -20]], 'Progress stays on with GPS', '-20 m', 'Gain 10 m · Loss 0 m'],
+    [[[10, 40, 0], [10.003, 40, 0]], 'Progress stays on with GPS', '0 m', 'Gain 0 m · Loss 0 m'],
+  ]) {
+    const h = harness({ ...area, approach }), { p } = h;
+    p.openMaps(); h.click('Settings'); h.click('Hills');
+    assert.ok(p.texts.includes(notice), notice); assert.ok(p.texts.includes(gains), gains);
+    assert.ok(p.texts.some(value => value.startsWith('Distance ') && value.endsWith(' · Max ' + max)));
+    assert.equal(p.texts.some(value => value.includes('Infinity') || value.includes('NaN')), false);
+    for (const text of p.textSpecs) for (const button of p.buttons) {
+      assert.ok(text.y + text.size + 14 <= button.y || button.y + 52 <= text.y, text.value + ' / ' + button.label);
+    }
+    const ordered = p.textSpecs.slice().sort((a, b) => a.y - b.y);
+    for (let i = 1; i < ordered.length; i++) assert.ok(ordered[i - 1].y + ordered[i - 1].size + 14 <= ordered[i].y);
   }
 });

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Decoder, Stream } from '@garmin/fitsdk';
 import { encodeSession, encodeGPX } from '../.tools/fit.js';
-import { createSession, setPhase, recordSample, recordTrace, pauseSession, resumeSession, finishSession } from '../common/session.js';
+import { createSession, setPhase, recordSample, recordTrace, markTravelLap, pauseSession, resumeSession, finishSession } from '../common/session.js';
 import { loadDays } from '../common/load.js';
 import { cropBounds, cropSession } from '../common/crop.js';
 
@@ -311,4 +311,115 @@ test('cropping removes aggregate and partial motion and distance triggers while 
   assert.deepEqual(decoded.errors, []);
   assert.equal(decoded.messages.lapMesgs.find(lap => lap.totalDistance === 120).lapTrigger, 'distance');
   assert.equal(decoded.messages.lapMesgs.at(-1).lapTrigger, 'sessionEnd');
+});
+
+function mountain3D() {
+  const session = createSession('Outdoor', start, { discipline: 'rock' });
+  session.mountain = true;
+  session.distance3D = true;
+  const sample = (seconds, altitude, longitude) => {
+    const at = start + seconds * 1000;
+    recordSample(session, { heartRate: 120, altitude });
+    recordTrace(session, at, { heartRate: 120, altitude, altAt: at, fixAt: at, point: { lat: 40, lon: longitude } });
+  };
+  setPhase(session, 'approach', start + 1000);
+  sample(1, 100, -120);
+  sample(6, 104, -119.9999);
+  sample(11, 104, -119.9998);
+  markTravelLap(session, start + 12000);
+  setPhase(session, 'rest', start + 13000);
+  setPhase(session, 'descent', start + 15000);
+  sample(16, 110, -119.9998);
+  sample(21, 106, -119.9997);
+  sample(26, null, -119.9996);
+  sample(31, 104, -119.9995);
+  sample(36, 104, -119.9994);
+  session.motion = { movingMs: 20000 };
+  session.travelLap.motion = { movingMs: 15000 };
+  finishSession(session, start + 40000);
+  return session;
+}
+
+test('real Mountain 3D crop restores measured checkpoint totals and exports without trace inference', () => {
+  const session = mountain3D();
+  assert.ok(session.descentCuts.every(row => row.length === 18));
+  assert.equal(session.phaseStats.descent.gpsCount, 4);
+  assert.equal(session.phaseStats.descent.distance3DCount, 2, 'zero rise is a measured pair');
+  assert.ok(session.phaseStats.descent.distanceM > session.phaseStats.descent.horizontalM);
+  const before = JSON.stringify(session);
+  const checkpoint = session.descentCuts.find(row => row[0] === start + 26000);
+  const cropped = cropSession(session, start + 28000);
+  assert.equal(JSON.stringify(session), before);
+  assert.equal(cropped.phaseStats.descent.distanceM, checkpoint[6]);
+  assert.equal(cropped.phaseStats.descent.horizontalM, checkpoint[16]);
+  assert.equal(cropped.phaseStats.descent.distance3DCount, 1);
+  assert.equal(cropped.phaseStats.descent.gpsCount, 2);
+  assert.deepEqual(cropped.phaseStats.approach, session.phaseStats.approach);
+  assert.deepEqual(cropped.travelLaps[0], session.travelLaps[0]);
+  assert.equal(cropped.motion, undefined);
+  assert.equal(cropped.travelLaps.at(-1).motion, undefined);
+  assert.equal(cropped.travelLaps.at(-1).distanceM, null);
+  const withoutTrace = { ...cropped, trace: [], tracePhases: [] };
+  const decoder = new Decoder(Stream.fromByteArray(encodeSession(withoutTrace)));
+  assert.equal(decoder.checkIntegrity(), true);
+  const { messages, errors } = decoder.read();
+  assert.deepEqual(errors, []);
+  const distance = cropped.phaseStats.approach.distanceM + cropped.phaseStats.descent.distanceM;
+  assert.ok(Math.abs(messages.sessionMesgs[0].totalDistance - distance) < 0.01);
+  const marked = messages.lapMesgs.find(lap => lap.timestamp.getTime() === start + 12000);
+  assert.ok(Math.abs(marked.totalDistance - cropped.travelLaps[0].distanceM) < 0.01);
+  assert.equal(marked.lapTrigger, 'manual');
+  assert.equal(messages.lapMesgs.at(-1).totalDistance, undefined);
+  assert.equal(encodeGPX(cropped), encodeGPX({ ...cropped, distance3D: false }));
+});
+
+test('enabled Mountain descent with no recorded GPS legs still crops without optional measured fields', () => {
+  const session = mountain3D();
+  const cropped = cropSession(session, start + 17000);
+  assert.equal(cropped.phaseStats.descent.gpsCount, 0);
+  assert.equal(cropped.phaseStats.descent.horizontalM, undefined);
+  assert.equal(cropped.phaseStats.descent.distance3DCount, undefined);
+  const noGPS = createSession('Outdoor', start, { discipline: 'rock' });
+  noGPS.mountain = true;
+  noGPS.distance3D = true;
+  setPhase(noGPS, 'descent', start + 10000);
+  recordSample(noGPS, { heartRate: 120, altitude: 100 });
+  recordTrace(noGPS, start + 15000, { heartRate: 120, altitude: 100 });
+  finishSession(noGPS, start + 20000);
+  assert.ok(cropBounds(noGPS));
+  assert.equal(cropSession(noGPS, start + 16000).phaseStats.descent.horizontalM, undefined);
+});
+
+test('3D crop rejects malformed lengths, impossible counts and recorded upper bounds without mutation', () => {
+  const mutations = [
+    s => { s.distance3D = false; },
+    s => { s.mountain = false; },
+    s => { s.descentCuts[1].pop(); },
+    s => { s.descentCuts[1] = s.descentCuts[1].slice(0, 16); },
+    s => { s.descentCuts[1][16] = null; },
+    s => { s.descentCuts[1][16] = Infinity; },
+    s => { s.descentCuts[2][16] = s.descentCuts[2][6] + 1; },
+    s => { s.descentCuts[2][17] = s.descentCuts[2][11] + 1; },
+    s => { s.descentCuts[2][17] = 0.5; },
+    s => { s.descentCuts[3][16] = 0; },
+    s => { s.descentCuts[3][17] = 0; },
+    s => { s.descentCuts[4][17] = s.descentCuts[4][11]; },
+    s => { s.phaseStats.descent.horizontalM = 0; },
+    s => { s.phaseStats.descent.distance3DCount = 0; },
+    s => { s.phaseStats.descent.distance3DCount = s.phaseStats.descent.gpsCount; },
+    s => { s.phaseStats.descent.distanceM = null; },
+    s => { s.phaseStats.descent.horizontalM = null; },
+    s => { s.phaseStats.descent.distance3DCount = null; }
+  ];
+  for (const mutate of mutations) {
+    const session = mountain3D();
+    mutate(session);
+    const before = JSON.stringify(session);
+    assert.equal(cropBounds(session), null);
+    assert.throws(() => cropSession(session, start + 28000));
+    assert.equal(JSON.stringify(session), before);
+  }
+  const legacy = outdoor();
+  legacy.descentCuts[1].push(0, 0);
+  assert.equal(cropBounds(legacy), null, 'legacy rows remain exactly 16 columns');
 });

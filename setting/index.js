@@ -1,6 +1,6 @@
 import { importView } from './import.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline } from '../common/grades.js';
-import { heartBuckets, analyze, localDay, phaseSections, difficultyRows } from '../common/analytics.js';
+import { heartBuckets, analyze, localDay, phaseSections, difficultyRows, travelDistanceSummary } from '../common/analytics.js';
 import { attemptKeys, editAttempt, resetAttempt } from '../common/companion.js';
 import { styles } from '../common/session.js';
 import { trackView, trackPhases } from './track.js';
@@ -772,6 +772,7 @@ AppSettingsPage({
           const hang = hangboard ? hangProgress(session, session.finishedAt ?? Date.now()) : null;
           const holds = paginate(hang ? hangIntervals(session.plan).filter(interval => interval.startMs < hang.elapsedMs) : [], 'holdPage');
           const totals = getTotals(session, session.finishedAt);
+          const travelDistance = travelDistanceSummary(session);
           const performance = sessionPerformance(session, history);
           const cropControls = cropView(storage, selected, refreshLogbook(session.startedAt));
           const tools = [
@@ -845,6 +846,12 @@ AppSettingsPage({
               text(`HR average ${measure(section.avgHR, 'bpm')} · max ${measure(section.maxHR, 'bpm')}`),
             ]))] : []),
             heartGraph(session),
+            ...(travelDistance ? [
+              heading('3D travel'),
+              text(`Travel ${measure(travelDistance.distanceM, 'm')} · horizontal reference ${measure(travelDistance.horizontalM, 'm')}`),
+              text(`Height-paired legs ${travelDistance.paired === null || !travelDistance.legs ? 'Unavailable' : travelDistance.paired + ' of ' + travelDistance.legs + ' accepted legs'}`),
+              text('Approach and Descent only. Legs without reliable paired heights keep horizontal distance. Rest, preparation and climbing remain horizontal.'),
+            ] : []),
             ...(phases.length ? [
               heading('Recorded track phase'),
               text('Choose recorded phase samples or the overall track. Missing phase labels are excluded from phase views.'),

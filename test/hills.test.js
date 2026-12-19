@@ -60,7 +60,7 @@ test('missing heights, invalid points and repeated legs are hard breaks without 
   }
   assert.equal(courseHills(pathOf([null, NaN, Infinity])).gain, null);
   assert.equal(courseHills(pathOf([null, NaN, Infinity])).loss, null);
-  assert.deepEqual(courseHills(null), { hills: [], gain: null, loss: null, complete: false, distance: 0 });
+  assert.deepEqual(courseHills(null), { hills: [], gain: null, loss: null, complete: false, distance: 0, maxElevation: null });
   assert.equal(courseHills([[0, 0, 20]]).complete, false);
   assert.equal(courseHills(pathOf([5, 5])).gain, 0);
 });
@@ -142,4 +142,28 @@ test('hard breaks cannot reuse an old extreme and plateaus remain outside retain
   for (const bad of [[0, NaN, 200], [0, 200, 100], [0, 100], [0, , 200]]) {
     assert.deepEqual(courseHills(pathOf([0, 10, 20]), bad), courseHills(pathOf([0, 10, 20])));
   }
+});
+
+
+test('one shared maximum uses every finite height at valid points including isolated, negative and zero values', () => {
+  for (const [heights, maximum] of [
+    [[0, 20, 5], 20], [[-100, -20, -50], -20], [[0, 0], 0], [[null, -12, null], -12],
+    [[null, NaN, Infinity, -Infinity], null], [[-Number.MAX_VALUE, Number.MAX_VALUE], Number.MAX_VALUE],
+    [[Number.MIN_VALUE], Number.MIN_VALUE],
+  ]) {
+    const path = pathOf(heights), before = path.map(row => row.slice());
+    for (const points of [path, path.slice().reverse()]) {
+      const result = courseHills(points);
+      assert.equal(result.maxElevation, maximum);
+      assert.notEqual(result.maxElevation, -Infinity);
+      assert.ok(result.hills.every(hill => !Object.hasOwn(hill, 'maxElevation')));
+    }
+    assert.deepEqual(path, before);
+  }
+  for (const invalid of [[181, 0, 9000], [10, 91, 9000], [0, 0, 9000], null, [NaN, 0, 9000]]) {
+    const path = pathOf([-30, -20, -10]); path[1] = invalid;
+    assert.equal(courseHills(path).maxElevation, -10);
+  }
+  const lone = courseHills([[10, 40, -7]]);
+  assert.equal(lone.maxElevation, -7); assert.equal(lone.gain, null); assert.equal(lone.loss, null); assert.equal(lone.complete, false);
 });

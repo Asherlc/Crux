@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { encodeSession, encodeGPX, importedSummary } from "./fit.js";
+import { encodeSession, encodeGPX, importedSummary, phaseDistance } from "./fit.js";
 import { validFix } from "../common/outdoor.js";
 
 import { bulkSessions, MAX_JSON } from "./bulk-sessions.js";
@@ -48,15 +48,14 @@ export function encodeTCX(session) {
     previousFix = fix;
   }
   flush();
-  const distances = ['approach', 'prep', 'rest', 'climb', 'descent'].map(phase => session.phaseStats?.[phase])
-    .filter(stats => stats && stats.gpsCount > 0 && measured(stats.distanceM)).map(stats => stats.distanceM);
   const average = session.hrCount > 0 ? session.hrSum / session.hrCount : hr.length ? hr.reduce((a, b) => a + b, 0) / hr.length : null;
   const maximum = session.hrMax ?? (hr.length ? hr.reduce((a, b) => Math.max(a, b), 0) : null);
   const imported = importedSummary(session, false, average, maximum);
-  const distance = imported?.distanceM ?? (distances.length ? distances.reduce((a, b) => a + b, 0) : null);
+  const distance = imported?.distanceM ?? phaseDistance(session);
   const calories = measured(session.calorieDelta) && Math.round(session.calorieDelta) <= 65535 ? Math.round(session.calorieDelta) : null;
   const heart = (tag, value) => value === null ? "" : "<" + tag + "><Value>" + Math.round(value) + "</Value></" + tag + ">";
   const notes = ["Crux recorded activity. Sport Other."];
+  if (session.mode === "Outdoor" && session.mountain === true && session.distance3D === true) notes.push("Approach and descent use 3D travel distance with reliable paired heights and horizontal fallback.");
   if (distance === null) notes.push("Distance is unmeasured. TCX requires DistanceMeters 0.");
   else notes.push(imported?.distanceM !== undefined ? "Distance is the original recorded activity total." : "Distance is the available recorded phase sum.");
   if (calories === null) notes.push("Calories are unmeasured. TCX requires Calories 0.");

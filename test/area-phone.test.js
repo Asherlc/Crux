@@ -702,3 +702,24 @@ test('saved sectors use singular route labels, short removal labels, and confirm
   assert.deepEqual(areaActions.readSectors(store), []);
   assert.equal(store.getItem(areaActions.areaKey), selected);
 });
+
+
+test('phone Hill segments totals include one shared maximum in either direction without per-hill maxima', () => {
+  for (const [path, maximum, partial] of [
+    [[[-122, 37, 0], [-122, 37.002, 30], [-122, 37.004, 10]], 30, false],
+    [[[-122, 37, -40], [-122, 37.002, -20]], -20, false],
+    [[[-122, 37, 0], [-122, 37.002, 0]], 0, false],
+    [[[-122, 37, -12], [-122, 37.002]], -12, true],
+  ]) {
+    const h = hillsUI(path); h.click('Hill segments');
+    const label = `Maximum elevation ${maximum} m${partial ? ' (partial)' : ''}`;
+    assert.equal(h.text().filter(value => value === label).length, 1);
+    if (partial) assert.ok(h.text().includes('No usable elevation pairs.'));
+    h.click('Reverse preview'); assert.equal(h.text().filter(value => value === label).length, 1);
+  }
+  const unknown = hillsUI([[-122, 37], [-122, 37.002]]); unknown.click('Hill segments');
+  assert.ok(unknown.text().includes('Maximum elevation unavailable'));
+  assert.ok(unknown.text().includes('Elevation unavailable. No usable elevation pairs.'));
+  const empty = hillsUI([]);
+  assert.equal(empty.nodes().some(node => node.props.label === 'Hill segments'), false);
+});
