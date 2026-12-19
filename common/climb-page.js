@@ -25,7 +25,7 @@ import { detect } from './detection.js';
 import { autoSample, autoEnabled, validPlan, planProgress, applyPlan, movePlan } from './watch.js';
 import { targets, validatePlan } from './workouts.js';
 import { validFix, nearbyRoutes, rangeTo, maxRoutePitches } from './outdoor.js';
-import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeKey, routeSignature, mergedRouteMatches, preferCrag, wallFix } from './watch-gps.js';
+import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeKey, routeSignature, mergedRouteMatches, preferCrag, wallFix, bookGuide } from './watch-gps.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase,
   pauseSession, resumeSession, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt,
   modes, styles, markTravelLap, markDistanceLap } from './session.js';
@@ -1254,9 +1254,20 @@ return BasePage({
     else this.openMap('track');
     return true;
   },
+  localBookGuide(row) {
+    if (!row || !validFix(row.point)) return null;
+    try { this.readAreaCache(); } catch (_) {}
+    const local = bookGuide(row, [this.mapArea ? this.mapArea.routes : [], this.routeChoices || []]);
+    if (local) return local;
+    try {
+      const names = nearbySectorNames(row.point);
+      if (names.length > 0 && names.length <= 2) return bookGuide(row, [nearbySectors(row.point, names)]);
+    } catch (_) { /* Keep summary selection available when sectors cannot be read. */ }
+    return null;
+  },
   prepareRoute(route) {
     if (!this.alive || !this.foreground() || this.session || !this.setup || this.setup.mode !== 'Outdoor' ||
-        !usableRoute(route) || route.pitches.length !== 1 || route.pitches[0].discipline !== 'rock' || route.pitches[0].system !== 'YDS') return false;
+        !usableRoute(route) || !route.pitches.every(pitch => pitch.discipline === 'rock' && pitch.system === 'YDS')) return false;
     const selected = { name: route.name.trim(), point: { lat: route.point.lat, lon: route.point.lon },
       pitches: route.pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade })) };
     Object.assign(this.setup, selected.pitches[0]);

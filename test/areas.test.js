@@ -98,6 +98,7 @@ test('OpenBeta uses variables, region labels, known pitch grades and route-grade
   const body = JSON.parse(call.body);
   assert.deepEqual(body.variables, { name: 'Aggro Gully', limit: 6 });
   assert.match(body.query, /\$name/);
+  assert.match(body.query, /pitches\s*\{\s*pitchNumber\s+grades\s*\{yds\}/);
   assert.equal(result.name, 'Gully (Oregon, Test Region)');
   assert.deepEqual(result.routes[0].pitches, [pitch('5.6'), pitch('5.10a')]);
   assert.deepEqual(result.routes[1].pitches, [pitch('5.9')]);
@@ -617,4 +618,61 @@ test('fictional crag-search example preserves named lines places and route grade
   assert.deepEqual(model.lineLabels, result.lineLabels);
   assert.deepEqual(model.places, result.places);
   assert.equal(model.lines.length, result.lines.length);
+});
+
+
+test('OpenBeta sorts fully numbered 2, 31 and 64 pitch lists without mutating server data', async () => {
+  const climbs = [2, 31, 64].map(count => ({ ...climb(), name: 'Numbered ' + count,
+    pitches: Array.from({ length: count }, (_, i) => ({ pitchNumber: i + 1,
+      grades: { yds: i % 2 ? '5.12b/c' : '5.8-' } })).reverse() }));
+  const body = beta(climbs), before = JSON.stringify(body);
+  const results = await downloadAreas('Gully', fetchBody(body));
+  const routes = results.flatMap(area => area.routes);
+  for (let i = 0; i < climbs.length; i++) {
+    assert.deepEqual(routes[i].pitches, climbs[i].pitches.slice().reverse().map(p => pitch(p.grades.yds)));
+  }
+  assert.equal(JSON.stringify(body), before);
+  assert.ok(results.every(area => /0 unsupported climbs omitted/.test(area.source)));
+});
+
+test('OpenBeta omits whole graded routes with unreliable numbering or missing grades', async () => {
+  const numbered = (pitchNumber, yds = '5.8') => ({ pitchNumber, grades: { yds } });
+  const bad = [
+    [numbered(1), { grades: { yds: '5.9' } }],
+    [numbered(1), numbered(1)], [numbered(1), numbered(3)],
+    [numbered(0), numbered(1)], [numbered(1), numbered(-2)],
+    [numbered(1), numbered(2.5)], [numbered(1), numbered('2')],
+    [numbered(null), numbered(null)], [numbered(1), numbered(undefined)],
+    [numbered(1), null], [numbered(1), numbered(2, null)],
+    [numbered(1), numbered(2, '')], [numbered(1), numbered(2, 'unknown')],
+    [numbered(1), numbered(2, 0)], [numbered(1), numbered(2, false)],
+    [numbered(1), numbered(2, ' 5.8')],
+  ];
+  const sparse = [numbered(1), numbered(2)]; delete sparse[1]; bad.push(sparse);
+  const body = beta([climb(), ...bad.map(pitches => ({ ...climb(), pitches }))]);
+  const [result] = await downloadAreas('Gully', fetchBody(body));
+  assert.equal(result.routes.length, 1);
+  assert.match(result.source, new RegExp(bad.length + ' unsupported climbs omitted'));
+  assert.match(result.source, /1 climb uses overall route grades with unknown pitch count/);
+});
+
+test('OpenBeta legacy arrays keep order and only all-blank lists may use overall fallback', async () => {
+  const legacy = { ...climb(), name: 'Legacy', pitches: [{ grades: { yds: '5.12b/c' } }, { grades: { yds: '5.8-' } }] };
+  const blank = { ...climb(), name: 'Blank', pitches: [{ pitchNumber: 9, grades: { yds: null } }, { grades: { yds: '' } }] };
+  const invalid = { ...climb(), pitches: [{ grades: { yds: 0 } }, {}] };
+  const [result] = await downloadAreas('Gully', fetchBody(beta([legacy, blank, climb(), invalid])));
+  assert.deepEqual(result.routes[0].pitches, [pitch('5.12b/c'), pitch('5.8-')]);
+  assert.deepEqual(result.routes.slice(1).map(route => route.pitches), [[pitch('5.9')], [pitch('5.9')]]);
+  assert.match(result.source, /2 climbs use overall route grades with unknown pitch count/);
+  assert.match(result.source, /1 unsupported climb omitted/);
+});
+
+test('numbering omissions remain per-area and 65-pitch lists are oversized before fallback', async () => {
+  const first = beta([{ ...climb(), pitches: [{ pitchNumber: 1, grades: { yds: '5.8' } }, { grades: { yds: '5.9' } }] }, climb()]).data.areas[0];
+  const second = { ...beta([{ ...climb(), pitches: Array.from({ length: 65 }, (_, i) => ({ pitchNumber: i + 1 })) }, climb()]).data.areas[0], area_name: 'Other' };
+  const results = await downloadAreas('Gully', fetchBody({ data: { areas: [first, second] } }));
+  assert.equal(results.length, 2); assert.equal(results[0].routes.length, 1); assert.equal(results[1].routes.length, 1);
+  assert.match(results[0].source, /1 unsupported climb omitted/);
+  assert.match(results[1].source, /0 unsupported climbs omitted/);
+  assert.ok(results.every(area => /1 climb over 64 pitches omitted/.test(area.source)));
 });

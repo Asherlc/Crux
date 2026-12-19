@@ -1,7 +1,7 @@
 import { nearbyBook } from './route-book.js';
 import { validFix, rangeTo } from './outdoor.js';
 import { gradeRank } from './grades.js';
-import { preferCrag } from './watch-gps.js';
+import { preferCrag, routeSignature } from './watch-gps.js';
 
 const GROUPS = ['ABCDEF', 'GHIJKL', 'MNOPQR', 'STUVWX', 'YZ', '01234', '56789', ' ()-./'];
 function short(value, max = 25) {
@@ -67,8 +67,16 @@ function nameLines(name, width) {
   }
   return lines;
 }
+function reviewGuide(state, guide) {
+  state.guide = guide || null;
+  state.guideSignature = guide ? routeSignature(guide) : null;
+  state.guidePitch = 0;
+  state.guideGrade = guide ? guide.pitches.reduce((a, b) =>
+    gradeRank('YDS', b.grade, 'rock') > gradeRank('YDS', a.grade, 'rock') ? b : a).grade : null;
+}
 function lookup(page, state, point, origin) {
   state.rows = []; state.page = 0; state.filter = ''; state.grade = ''; state.selected = null;
+  reviewGuide(state, null);
   state.level = 'list'; state.point = { ...point }; state.origin = origin; state.notice = '';
   try { state.rows = preferCrag(copyRows(nearbyBook(point), point), page.mapTarget); }
   catch (_) { state.notice = 'Route book unavailable · go Back'; }
@@ -81,9 +89,20 @@ function choose(page, state, row) {
       state.notice = point ? 'Now beyond 150 m · review GPS' : 'Fresh GPS needed to start'; page.render(); return;
     }
   }
-  const route = row ? { name: row.name, point: { ...row.point }, pitches: [{ discipline: 'rock', system: 'YDS', grade: row.grade }] } : null;
+  if (row) {
+    const guide = page.localBookGuide?.(row) || null;
+    if (!current(page, state)) return;
+    if ((guide ? routeSignature(guide) : null) !== state.guideSignature) {
+      reviewGuide(state, guide); state.notice = 'Local guide changed · review again'; page.render(); return;
+    }
+  }
+  const route = row ? { name: row.name, point: { ...row.point },
+    pitches: state.guide ? state.guide.pitches : [{ discipline: 'rock', system: 'YDS', grade: row.grade }] } : null;
   const result = state.auto ? page.commitRouteStart(route, state.switching) : page.session ? page.chooseRoute(route, true) : page.prepareRoute(route);
-  if (result === false) { state.notice = 'Route could not be selected'; page.render(); return; }
+  if (result === false) {
+    if (current(page, state)) { state.notice = 'Route could not be selected'; page.render(); }
+    return;
+  }
   if (page.bookPicker === state) page.closeBook();
 }
 
@@ -107,7 +126,7 @@ export const bookViews = {
       phase: s && s.phase, current: s && s.current, startedAt: s && s.startedAt, auto, prompt,
       ownerPrompt: this.routePrompt || null, switching: options.switching === true,
       rows, point, origin: auto ? 'Live GPS · opening fix' : '', level: auto ? 'list' : 'origin',
-      page: 0, gradePage: 0, filter: '', grade: '', selected: null, notice: '', revision: 0 };
+      page: 0, gradePage: 0, filter: '', grade: '', selected: null, guide: null, guideSignature: null, guidePitch: 0, guideGrade: null, notice: '', revision: 0 };
     if (!auto) {
       try { this.readAreaCache(); } catch (_) { state.notice = 'Saved map unavailable'; }
       state.map = mapPoint(this); state.live = s && s.phase !== 'paused' ? livePoint(this) : null;
@@ -121,7 +140,9 @@ export const bookViews = {
     if (!current(this, state)) { this.closeBook(); return; }
     state.notice = '';
     if (state.level === 'letters') state.level = 'groups';
-    else if (['groups', 'grades', 'detail'].includes(state.level)) state.level = 'list';
+    else if (['groups', 'grades', 'detail'].includes(state.level)) {
+      state.level = 'list'; state.selected = null; reviewGuide(state, null);
+    }
     else if (!state.auto && state.level === 'list') state.level = 'origin';
     else {
       this.closeBook();
@@ -188,16 +209,26 @@ export const bookViews = {
     }
     if (state.level === 'detail') {
       const row = state.selected, chars = Array.from(row.name);
-      this.text('ROUTE REFERENCE', 40, 23);
+      this.text(state.guide ? 'LOCAL GUIDE' : 'ROUTE REFERENCE', 40, 23);
       const size = chars.length <= 14 ? 22 : chars.length > 72 ? 13 : 18, width = chars.length > 72 ? 24 : 18;
       const lines = nameLines(row.name, width), height = size + 14;
       const top = Math.floor(80 + (140 - lines.length * height) / 2);
       lines.forEach((line, index) => this.text(line, top + index * height, size));
-      this.text(row.grade + ' YDS · ≈' + Math.round(row.metres) + ' m', 224, 22);
-      this.text(short(row.location || state.origin, 32), 264, 14);
       const canUse = state.auto || (this.session ? this.session.mode === 'Outdoor' && this.session.phase === 'rest' : this.setup.mode === 'Outdoor');
-      this.text(state.notice || (canUse ? 'From ' + short(state.origin, 32) : 'Preview only · Outdoor setup or rest'), 296, 13);
-      this.text('Approximate · overall grade only', 326, 13);
+      if (state.guide) {
+        const pitches = state.guide.pitches, pitch = pitches[state.guidePitch];
+        this.text(canUse ? `${pitches.length} pitches · hardest YDS ${state.guideGrade}`
+          : `Preview only · ${pitches.length} pitches · ${state.guideGrade}`, 224, canUse ? 16 : 14);
+        this.text(state.notice || `Book · ≈${row.grade} YDS overall · ≈${Math.round(row.metres)} m`, 258, 13);
+        button(`P${state.guidePitch + 1}/${pitches.length} · YDS ${pitch.grade} · Next`, 294, () => {
+          state.guidePitch = (state.guidePitch + 1) % pitches.length; this.render();
+        }, false, 78, 324, 18);
+      } else {
+        this.text(row.grade + ' YDS · ≈' + Math.round(row.metres) + ' m', 224, 22);
+        this.text(short(row.location || state.origin, 32), 264, 14);
+        this.text(state.notice || (canUse ? 'From ' + short(state.origin, 32) : 'Preview only · Outdoor setup or rest'), 296, 13);
+        this.text('Approximate · overall grade only', 326, 13);
+      }
       if (canUse) button(state.auto ? 'Start route' : this.session ? 'Use route' : 'Prepare route', 360, () => choose(this, state, row), true, 80, 155, !state.auto && !this.session ? 20 : 24);
       if (state.auto) { unlisted(); button('Back', 418, () => this.backBook(), false, 180, 120); }
       else button('Back', 360, () => this.backBook(), false, canUse ? 245 : 140, canUse ? 155 : 200);
@@ -225,7 +256,11 @@ export const bookViews = {
     button('Name' + (state.filter ? ' · ' + short(state.filter, 4) : ''), 99, () => { state.level = 'groups'; this.render(); }, false, 80, 155);
     button(state.grade || 'Grade', 99, () => { state.level = 'grades'; this.render(); }, false, 245, 155);
     rows.slice(state.page * 3, state.page * 3 + 3).forEach((row, index) => button(short(row.name, Math.max(8, 24 - row.grade.length - 3)) + ' · ' + row.grade,
-      157 + index * 58, () => { state.selected = row; state.level = 'detail'; state.notice = ''; this.render(); }));
+      157 + index * 58, () => {
+        const guide = this.localBookGuide?.(row) || null;
+        if (!current(this, state)) return;
+        state.selected = row; reviewGuide(state, guide); state.level = 'detail'; state.notice = ''; this.render();
+      }));
     if (!rows.length) this.text(state.filter || state.grade ? 'No filter matches' : 'No nearby book references', 220, 21);
     this.text(state.notice || `${rows.length} ${rows.length === 1 ? 'reference' : 'references'}${pages > 1 ? ' · ' + (state.page + 1) + '/' + pages : ''}`, 329, 12);
     footer(pages > 1 ? () => { state.page = (state.page + 1) % pages; this.render(); } : null);

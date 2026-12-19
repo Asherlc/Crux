@@ -18,17 +18,20 @@ class Element {
   async emit(type, props = {}) { if (this.disabled && type === 'click') return; return this.handlers[type]?.({ target: this, preventDefault() {}, ...props }); }
   click() { return this.emit('click'); }
   remove() { this.removed = true; }
-  focus() { this.focused = true; }
+  scrollIntoView(options) { this.scrollOptions = options; }
+  focus(options) { this.focusOptions = options; this.focused = true; if (this.ownerDocument) this.ownerDocument.activeElement = this; }
+  setAttribute(name, value) { this[name] = value; }
   select() { this.selected = true; }
   set innerHTML(value) { assert.fail('Unsafe HTML interpolation ' + value); }
 }
 const walk = node => [node, ...node.children.flatMap(walk)];
 function harness(data = groups()) {
   const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(m => [m[1], new Element()]));
-  const $ = id => nodes.get(id), calls = { confirms: 0, answer: true, timers: [], events: {} };
+  const $ = id => nodes.get(id) || [...nodes.values()].flatMap(walk).find(node => node.id === id), calls = { confirms: 0, answer: true, timers: [], events: {} };
   $('route-data').textContent = JSON.stringify(data); $('name').value = 'My route map'; $('radius').value = '5000';
   const win = { navigator: {}, confirm() { calls.confirms++; return calls.answer; }, setTimeout(fn) { calls.timers.push(fn); }, addEventListener(type, fn) { calls.events[type] = fn; } };
-  const root = { defaultView: win, body: new Element(), createElement: tag => new Element(tag), getElementById: id => { assert.ok(nodes.has(id), id); return $(id); } };
+  const root = { defaultView: win, body: new Element(), createElement: tag => Object.assign(new Element(tag), { ownerDocument: root }), getElementById: id => { assert.ok($(id), id); return $(id); } };
+  nodes.forEach(node => { node.ownerDocument = root; });
   mount(root);
   const click = id => $(id).emit('click');
   const select = index => $('results').children[index].children.find(n => n.tagName === 'button').emit('click');
@@ -113,7 +116,7 @@ test('download contains validated pack and names do not get interpreted as marku
   let blob;t.mock.method(URL,'createObjectURL',value=>{blob=value;return'blob:routes';});t.mock.method(URL,'revokeObjectURL',()=>{});
   await h.click('download');const saved=JSON.parse(await blob.text());assert.equal(saved.name,'<My map>');assert.equal(saved.routes[0].point.lat,37.750123456789);
   assert.equal(h.root.body.children[0].download,'Crux-Routes.json');assert.equal(h.root.body.children[0].removed,true);
-  h.calls.events.pagehide();
+  h.calls.events.pagehide({ persisted: false });
 });
 
 test('late clipboard success or failure cannot overwrite newer output feedback', async () => {
@@ -158,4 +161,248 @@ test('real encoded route-book generator serializes once into inert array data wi
   const pack=routeArea(entries,[0,1],'Real book import');
   assert.equal(pack.routes[1].name,'Élan </script><script>alert(1)</script>');
   assert.deepEqual(pack.routes[0].point,{lat:point.latitude,lon:point.longitude});
+});
+
+
+const guideButton = (h, id = 0) => walk(h.$('selected-routes')).find(node => node.textContent === 'Pitch guide' && node.dataset.routeId === String(id));
+async function editGuide(h, labels, id = 0) {
+  await guideButton(h, id).click();
+  h.$('guide-grades').value = labels.join('\n');
+  await h.$('guide-grades').emit('input');
+}
+
+test('routeArea validates exact split grades and long guides while retaining original references and source order', () => {
+  const entries = routeEntries(groups()), before = JSON.stringify(entries);
+  for (const count of [2, 31, 64]) {
+    const labels = Array.from({ length: count }, (_, i) => i % 2 ? '5.10a/b' : '5.9+');
+    const guides = new Map([[0, labels]]);
+    const pack = routeArea(entries, [3, 0], 'Guided map', guides);
+    assert.deepEqual(pack, validateArea(pack));
+    assert.deepEqual(pack.routes[0].pitches, labels.map(grade => ({ discipline: 'rock', system: 'YDS', grade })));
+    assert.deepEqual(pack.routes[1].pitches, [{ discipline: 'rock', system: 'YDS', grade: '5.9' }]);
+    assert.deepEqual(pack.routes[0].point, entries[0].point);
+    assert.match(pack.source, /OpenBeta CC0 · 2026-12-13.*Approximate.*user-entered pitch grades.*one overall reference/);
+    pack.routes[0].pitches[0].grade = '5.8';
+    assert.equal(labels[0], '5.9+');
+  }
+  assert.equal(JSON.stringify(entries), before);
+  for (const labels of [[], ['5.9'], ['5.9', ''], ['5.9', 'V1'], Array(65).fill('5.9')]) {
+    assert.throws(() => routeArea(entries, [0], 'Map', new Map([[0, labels]])));
+  }
+  assert.throws(() => routeArea(entries, [0], 'Map', { 0: ['5.9', '5.10a'] }), /get/);
+  const large = routeEntries([[40, -100, 'Area', Array.from({ length: 30 }, (_, i) => ['R' + i, '5.9'])]]);
+  assert.throws(() => routeArea(large, large.map(row => row.id), 'Map', new Map(large.map(row => [row.id, Array(64).fill('5.10a/b')]))), /22 KB/);
+});
+
+test('native guide preview and explicit Save preserve points IDs search and one original overall label', async () => {
+  const h = harness(); await h.select(0); await h.select(3);
+  const results = h.text('results');
+  const labels = Array.from({ length: 31 }, (_, i) => i % 2 ? '5.10a/b' : '5.9+');
+  await editGuide(h, labels);
+  const input = h.$('guide-grades');
+  assert.equal(h.root.activeElement, input);
+  assert.deepEqual(input.focusOptions, { preventScroll: true });
+  assert.deepEqual(h.$('guide-editor').scrollOptions, { block: 'start' });
+  assert.equal(h.$('guide-preview').children.length, 31);
+  assert.match(h.$('guide-summary').textContent, /Original overall · YDS 5.9.*Guide hardest · YDS 5.10a\/b.*31 pitches/);
+  assert.equal(h.$('copy').disabled, true); assert.equal(h.$('download').disabled, true);
+  await h.click('guide-save');
+  assert.equal(h.$('guide-editor').hidden, true);
+  assert.equal(h.root.activeElement, guideButton(h));
+  assert.equal(h.text('results'), results);
+  const review = h.$('selected-routes').children[0];
+  assert.equal(walk(review).filter(node => node.textContent.includes('Original overall')).length, 1);
+  const pack = await h.output();
+  assert.deepEqual(pack.routes[0].pitches, labels.map(grade => ({ discipline: 'rock', system: 'YDS', grade })));
+  assert.equal(pack.routes[1].pitches.length, 1);
+  assert.equal(pack.routes[0].point.lat, groups()[0][0]);
+  input.value = '5.1'; await input.emit('input');
+  assert.equal(h.$('output').hidden, false, 'detached input cannot invalidate or overwrite saved work');
+});
+
+test('bad drafts remain editable and Cancel restores the prior guide without applying invalid or stale actions', async () => {
+  const h = harness(); await h.select(0);
+  await editGuide(h, ['5.9+', '5.10a/b']); await h.click('guide-save');
+  const before = await h.output();
+  for (const draft of ['5.9', '5.9\n\n5.10a', '5.9,5.10a', '5.9\n5.99', Array(65).fill('5.9').join('\n')]) {
+    await guideButton(h).click();
+    const input = h.$('guide-grades'), save = h.$('guide-save');
+    input.value = draft; await input.emit('input'); await save.click();
+    assert.equal(input.value, draft); assert.equal(h.$('guide-editor').hidden, false);
+    assert.match(h.$('guide-feedback').textContent, /2–64 exact rock YDS grades/);
+    await h.click('guide-cancel'); await save.click();
+    assert.deepEqual(await h.output(), before, 'cancelled Save callback cannot change the guide');
+  }
+  await guideButton(h).click();
+  h.$('guide-grades').value = Array(64).fill('5.10a/b').join('\n'); await h.$('guide-grades').emit('input');
+  assert.equal(h.$('guide-preview').children.length, 64); await h.click('guide-save');
+  assert.equal((await h.output()).routes[0].pitches.length, 64);
+});
+
+test('Clear guide and removal from either list require confirmation and selection removal forgets its guide', async () => {
+  const h = harness(); await h.select(0);
+  await editGuide(h, ['5.9', '5.10a']); await h.click('guide-save');
+  await guideButton(h).click(); h.calls.answer = false; await h.click('guide-clear');
+  assert.equal(h.$('guide-editor').hidden, false);
+  h.calls.answer = true; await h.click('guide-clear');
+  assert.equal((await h.output()).routes[0].pitches.length, 1);
+  await editGuide(h, ['5.9', '5.10a']); await h.click('guide-save');
+  h.calls.answer = false; await h.select(0);
+  assert.equal((await h.output()).routes.length, 1);
+  h.calls.answer = true; await h.select(0);
+  assert.equal(h.$('copy').disabled, true);
+  await h.select(0); assert.equal((await h.output()).routes[0].pitches.length, 1);
+  await editGuide(h, ['5.9', '5.10a']); await h.click('guide-save');
+  const stale = guideButton(h);
+  const remove = h.$('selected-routes').children[0].children.find(node => node.textContent === 'Remove route');
+  await remove.click(); await h.select(0); await stale.click();
+  assert.equal(h.$('guide-editor').hidden, true, 'old route button cannot reopen a replacement selection');
+  assert.equal((await h.output()).routes[0].pitches.length, 1);
+});
+
+test('guide drafts block output and invalidate pending clipboard success and failure', async () => {
+  for (const fail of [false, true]) {
+    const h = harness(); await h.select(0);
+    let resolve, reject;
+    h.win.navigator.clipboard = { writeText: () => new Promise((a, b) => { resolve = a; reject = b; }) };
+    const pending = h.click('copy');
+    await editGuide(h, ['5.9', '5.10a']);
+    const message = h.$('status').textContent;
+    if (fail) reject(Error('denied')); else resolve();
+    await pending;
+    assert.equal(h.$('status').textContent, message);
+    assert.equal(h.$('output').hidden, true); assert.equal(h.$('output-json').value, '');
+    await h.$('copy').handlers.click();
+    assert.match(h.$('status').textContent, /Save or cancel/);
+    assert.equal(h.$('output-json').value, '');
+    await h.$('download').handlers.click();
+    assert.match(h.$('status').textContent, /Save or cancel/);
+  }
+});
+
+test('persisted pagehide preserves a draft and controls while permanent departure invalidates old editor callbacks', async () => {
+  const h = harness(); await h.select(0); await editGuide(h, ['5.9+', '5.10a/b']);
+  const input = h.$('guide-grades'), save = h.$('guide-save');
+  h.calls.events.pagehide({ persisted: true });
+  assert.equal(h.$('guide-grades'), input);
+  assert.equal(input.value, '5.9+\n5.10a/b'); await save.click();
+  assert.equal(h.$('guide-editor').hidden, true);
+  const pack = await h.output(); assert.equal(pack.routes[0].pitches.length, 2);
+  await guideButton(h).click(); const lateSave = h.$('guide-save');
+  h.calls.events.pagehide({ persisted: false }); await lateSave.click();
+  assert.equal(h.$('guide-editor').hidden, true);
+  assert.equal(h.$('output-json').value, '', 'the open draft and detached Save never regenerate output');
+});
+
+test('saved 31-pitch export reopens atomically with original points selection and guide order', async () => {
+  const original = harness(); await original.select(0); await original.select(3);
+  const labels = Array.from({ length: 31 }, (_, i) => i % 2 ? '5.10a/b' : '5.9+');
+  await editGuide(original, labels); await original.click('guide-save'); const pack = await original.output();
+  const h = harness(); h.$('saved-route-json').value = JSON.stringify(pack);
+  await h.click('open-map');
+  assert.equal(h.$('saved-route-json').value, '', 'successful Open clears the pasted private export');
+  assert.deepEqual(await h.output(), pack); assert.equal(h.calls.confirms, 0);
+  assert.equal(h.$('name').value, pack.name);
+  await guideButton(h).click(); assert.equal(h.$('guide-grades').value, labels.join('\n'));
+  await h.click('guide-cancel');
+  h.calls.answer = false; h.$('saved-route-json').value = JSON.stringify(routeArea(routeEntries(groups()), [5], 'Replacement'));
+  await h.click('open-map'); assert.deepEqual(await h.output(), pack);
+  h.calls.answer = true; await h.click('open-map');
+  assert.equal((await h.output()).name, 'Replacement'); assert.equal(h.$('selection-count').textContent, '1 / 30 selected');
+});
+
+test('reopen rejects altered or foreign packs and parser errors never expose pasted input', async () => {
+  const h = harness(); await h.select(5); const before = await h.output();
+  const canonical = routeArea(routeEntries(groups()), [0], 'Saved');
+  const variants = [
+    { ...canonical, source: 'Another source' },
+    { ...canonical, approach: [[-100, 40, 0], [-100, 40.01, 10]] },
+    { ...canonical, places: [{ name: 'Water', kind: 'Water', point: { lat: 40, lon: -100 } }] },
+    { ...canonical, unexpected: true },
+    { ...canonical, routes: [{ ...canonical.routes[0], name: 'Unknown route' }] },
+    { ...canonical, routes: [{ ...canonical.routes[0], point: { lat: 37, lon: -120 } }] },
+    { ...canonical, routes: [{ ...canonical.routes[0], pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.10a' }] }] },
+    { ...canonical, routes: [canonical.routes[0], canonical.routes[0]] },
+    routeArea(routeEntries(groups()), [1], 'Ambiguous record'),
+  ];
+  for (const pack of variants) {
+    const pasted = JSON.stringify(pack);
+    h.$('saved-route-json').value = pasted; await h.click('open-map');
+    assert.equal(h.$('saved-route-json').value, pasted, 'failed import remains editable');
+    assert.equal(h.$('status').dataset.error, 'true'); assert.deepEqual(await h.output(), before);
+  }
+  h.$('saved-route-json').value = '{"SECRET_PASTED_TEXT"'; await h.click('open-map');
+  assert.equal(h.$('status').textContent, 'Saved route JSON is not valid JSON.');
+  assert.ok(!h.$('status').textContent.includes('SECRET_PASTED_TEXT'));
+  assert.deepEqual(await h.output(), before);
+});
+
+test('opening is blocked by a draft and confirmation cannot commit a changed paste or selection', async () => {
+  const h = harness(); await h.select(0); const before = await h.output();
+  const pack = routeArea(routeEntries(groups()), [5], 'Other');
+  h.$('saved-route-json').value = JSON.stringify(pack);
+  await editGuide(h, ['5.9', '5.10a']); await h.click('open-map');
+  assert.equal(h.calls.confirms, 0); assert.equal(h.root.activeElement, h.$('guide-grades'));
+  await h.click('guide-cancel');
+  h.win.confirm = () => { h.$('saved-route-json').value = JSON.stringify(before); return true; };
+  await h.click('open-map'); assert.match(h.$('status').textContent, /changed/);
+  assert.deepEqual(await h.output(), before);
+});
+
+test('guide and reopen controls retain bounded native layout and no new network capability', () => {
+  assert.match(html, /id="guide-editor" hidden aria-labelledby="guide-title"/);
+  assert.match(html, /<details id="reopen-map">/);
+  assert.match(html, /Saved route JSON/);
+  assert.match(html, /#guide-preview.*max-height: 230px; overflow: auto/);
+  assert.match(html, /#guide-grades.*min-height: 140px/);
+  assert.match(html, /\.pager button, \.actions button \{ flex: 1; \}/);
+  assert.ok(html.includes("connect-src 'none'"));
+});
+
+
+test('guide Save rejects a full-pack byte overflow without committing the last draft', async () => {
+  const h = harness([[40, -100, 'Area', Array.from({ length: 8 }, (_, i) => ['Route ' + i, '5.9'])]]);
+  for (let i = 0; i < 8; i++) await h.select(i);
+  let saved = 0;
+  for (let id = 0; id < 8; id++) {
+    if (id === 6) await h.click('review-next');
+    await editGuide(h, Array(64).fill('5.10a/b'), id);
+    await h.click('guide-save');
+    if (!h.$('guide-editor').hidden) {
+      assert.match(h.$('guide-feedback').textContent, /22 KB/);
+      assert.equal(h.$('guide-grades').value.split('\n').length, 64);
+      await h.click('guide-cancel');
+      const pack = await h.output();
+      assert.equal(pack.routes.filter(route => route.pitches.length === 64).length, saved);
+      assert.equal(pack.routes[id].pitches.length, 1);
+      return;
+    }
+    saved++;
+  }
+  assert.fail('Expected a bounded full-pack overflow');
+});
+
+test('a selection change during reopen confirmation prevents replacing the newer selection', async () => {
+  const h = harness(); await h.select(0);
+  h.$('saved-route-json').value = JSON.stringify(routeArea(routeEntries(groups()), [5], 'Saved map'));
+  h.win.confirm = () => { h.select(3); return true; };
+  await h.click('open-map');
+  assert.match(h.$('status').textContent, /selection changed/);
+  const pack = await h.output();
+  assert.equal(pack.name, 'My route map');
+  assert.deepEqual(pack.routes.map(route => route.point), [routeEntries(groups())[0].point, routeEntries(groups())[3].point]);
+});
+
+
+test('opening a guide replaces prior errors and reserves readable narrow-screen footer clearance', async () => {
+  const h = harness(); await h.select(0);
+  h.$('saved-route-json').value = '{bad'; await h.click('open-map');
+  assert.equal(h.$('status').dataset.error, 'true');
+  await guideButton(h).click();
+  assert.equal(h.$('status').dataset.error, 'false');
+  assert.equal(h.$('status').textContent, 'Edit pitch grades, then Save guide or Cancel.');
+  assert.match(html, /html \{ scroll-padding-top: 16px; scroll-padding-bottom: 110px;/);
+  assert.match(html, /#guide-editor \{[^}]*scroll-margin-bottom: 110px;/);
+  assert.match(html, /#guide-editor \.actions button \{ flex: 1 1 100px; scroll-margin-bottom: 110px;/);
+  assert.match(html, /@media\(max-width:480px\)[\s\S]*#guide-preview \{ max-height: 140px;/);
 });

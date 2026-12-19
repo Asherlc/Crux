@@ -8,7 +8,7 @@ import * as watchBackend from '../common/watch.js';
 import { freshFix, rememberFix, addPin, usableRoute, countLabel, nextRoutePitch } from '../common/watch-gps.js';
 import { validFix, nearbyRoutes, rangeTo, maxRoutePitches } from '../common/outdoor.js';
 import { autoSample, autoEnabled } from '../common/watch.js';
-import { routeMatches, routeKey, routeSignature, mergedRouteMatches, preferCrag } from '../common/watch-gps.js';
+import { routeMatches, routeKey, routeSignature, mergedRouteMatches, preferCrag, bookGuide } from '../common/watch-gps.js';
 import { applyPlan } from '../common/watch.js';
 import { targets, validatePlan, localDate } from '../common/workouts.js';
 import { detect } from '../common/detection.js';
@@ -89,6 +89,110 @@ function bookRow(name = 'Book route', grade = '5.10b/c', point = { lat: 37.7, lo
 function bookRoute(row = bookRow()) {
   return { name: row.name, point: { ...row.point }, pitches: [{ discipline: 'rock', system: 'YDS', grade: row.grade }] };
 }
+
+test('local book guide lookup prioritizes map then personal and limits sector reads to small candidate sets', () => {
+  const row = bookRow();
+  const guide = { ...bookRoute(row), pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.11a' }] };
+  for (const source of ['map', 'personal', 'sector', 'dense', 'failure', 'single', 'conflict']) {
+    const reads = [];
+    const { p } = inputDevice({ nearbySectorNames: () => source === 'dense' ? ['A', 'B', 'C'] : ['A', 'B'],
+      nearbySectors(point, names) { reads.push(names); if (source === 'failure') throw Error('Read failed'); return source === 'sector' ? [guide] : []; } });
+    click(p, 'Outdoor');
+    const personal = { ...guide, pitches: guide.pitches.map(pitch => ({ ...pitch, grade: '5.9' })) };
+    if (source === 'map' || source === 'conflict') p.mapArea = { routes: [guide] };
+    if (source === 'map' || source === 'personal' || source === 'conflict') p.routeChoices = [personal];
+    if (source === 'single') p.mapArea = { routes: [bookRoute(row)] };
+    const result = p.localBookGuide(row);
+    if (['map', 'personal', 'sector', 'conflict'].includes(source)) {
+      assert.deepEqual(result, source === 'personal' ? personal : guide);
+      assert.notEqual(result.pitches, guide.pitches);
+      assert.notEqual(result.point, guide.point);
+    } else assert.equal(result, null);
+    assert.equal(reads.length, ['sector', 'failure', 'single'].includes(source) ? 1 : 0);
+    if (reads.length) assert.deepEqual(reads[0], ['A', 'B']);
+    assert.equal(p.session, null); p.onDestroy();
+  }
+});
+
+test('real book guide confirmation seeds P1 and continues P2 in both apps before start, at rest and automatically', () => {
+  for (const extension of [false, true]) for (const flow of ['prestart', 'rest', 'auto']) {
+    const row = bookRow();
+    const guide = { ...bookRoute(row), pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.11a' }] };
+    let sectorReads = 0, lookups = 0;
+    const { p } = inputDevice({ extension, realSectors: true, nearbyBook: () => [row],
+      nearbySectorNames: () => ['A', 'B', 'C'], nearbySectors() { sectorReads++; return []; } });
+    click(p, 'Outdoor');
+    if (flow !== 'prestart') click(p, 'Begin session');
+    if (flow === 'auto') {
+      p.gpsEnabled = true; p.liveFix = () => row.point;
+      // The local guide becomes available after the opening book snapshot.
+      assert.equal(p.openBook({ rows: [row], switching: false, prompt: null }), true);
+    } else {
+      p.mapTarget = { name: 'Offline', point: row.point }; p.mapTargetMode = 'Outdoor';
+      p.openSectors(); click(p, 'OpenBeta'); click(p, 'Target · Offline');
+    }
+    p.mapArea = { name: 'Guide cache', routes: [guide], approach: [] };
+    const local = p.localBookGuide;
+    p.localBookGuide = function (selected) { lookups++; return local.call(this, selected); };
+    assert.equal(lookups, 0); assert.equal(sectorReads, 0);
+    click(p, 'Book route · 5.10b/c');
+    assert.equal(lookups, 1); assert.ok(p.widgets.some(w => w.spec.text === 'LOCAL GUIDE'));
+    const snapshot = JSON.stringify(p.session);
+    p.render(); click(p, 'P1/2 · YDS 5.8 · Next');
+    assert.ok(p.widgets.some(w => w.spec.text === 'P2/2 · YDS 5.11a · Next'));
+    assert.equal(lookups, 1); assert.equal(JSON.stringify(p.session), snapshot);
+    click(p, flow === 'prestart' ? 'Prepare route' : flow === 'rest' ? 'Use route' : 'Start route');
+    assert.equal(lookups, 2); assert.equal(sectorReads, 0);
+    if (flow === 'prestart') {
+      assert.equal(p.setup.grade, '5.8'); assert.equal(p.session, null);
+      p.setup.startPhase = 'approach'; click(p, 'Begin session');
+      assert.equal(p.session.phase, 'approach'); assert.equal(p.session.current, null);
+      assert.deepEqual(p.checkpoints[0].selectedRoute.route.pitches, guide.pitches);
+    }
+    if (flow !== 'auto') {
+      assert.equal(p.gpsEnabled, false); assert.equal(p.session.current, null); p.toggleClimb();
+    }
+    assert.equal(p.session.current.grade, '5.8');
+    assert.equal(p.session.current.linkedPitch, false);
+    assert.deepEqual(p.session.selectedRoute.route.pitches, guide.pitches);
+    p.continuePitch(); assert.equal(p.session.current.grade, '5.11a'); assert.equal(p.session.current.linkedPitch, true);
+    p.onDestroy();
+  }
+});
+
+test('book guide changes require review again and stale owner confirmation cannot arm a route', () => {
+  for (const extension of [false, true]) {
+    const row = bookRow(), guide = { ...bookRoute(row), pitches: [
+      { discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.11a' }] };
+    const { p } = inputDevice({ extension, realSectors: true, nearbyBook: () => [row] });
+    click(p, 'Outdoor'); p.mapArea = { routes: [guide] };
+    p.mapTarget = { name: 'Offline', point: row.point }; p.mapTargetMode = 'Outdoor';
+    p.openSectors(); click(p, 'OpenBeta'); click(p, 'Target · Offline'); click(p, 'Book route · 5.10b/c');
+    guide.pitches[0].grade = '5.9';
+    click(p, 'Prepare route'); assert.equal(p.view, 'book'); assert.equal(p.preparedRoute || null, null);
+    assert.match(p.bookPicker.notice, /changed/);
+    const old = p.widgets.find(w => w.spec.text === 'Prepare route').spec.click_func;
+    p.setup = { ...p.setup }; old(); assert.equal(p.preparedRoute || null, null);
+    p.onDestroy(); old(); assert.equal(p.preparedRoute || null, null);
+  }
+});
+
+test('automatic duplicate match upgrades a single map summary with a loaded guide without reading book files again', () => {
+  for (const extension of [false, true]) {
+    const row = bookRow(), guide = { ...bookRoute(row), pitches: [
+      { discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.11a' }] };
+    let reads = 0;
+    const { p } = inputDevice({ extension, nearbyBook() { reads++; return [row]; } });
+    click(p, 'Outdoor'); click(p, 'Begin session');
+    p.mapArea = { routes: [bookRoute(row)] }; p.routeChoices = [guide]; p.gpsEnabled = true; p.liveFix = () => row.point;
+    p.requestRouteStart();
+    assert.equal(p.view, 'routePrompt'); assert.equal(p.routePrompt.bookRows.length, 0);
+    click(p, 'Book route · 5.8');
+    assert.deepEqual(p.session.selectedRoute.route.pitches, guide.pitches);
+    assert.equal(p.session.current.grade, '5.8'); assert.equal(reads, 1);
+    p.onDestroy();
+  }
+});
 
 function pitchEditor(extension, saved, known = false, count = 15, mode = 'Outdoor', audio = {}) {
   const { p } = inputDevice({ ...audio, extension });
@@ -1389,9 +1493,9 @@ function page(audio = {}) {
   const scheduleViews = audio.scheduleViews || realScheduleViews;
   const guideViews = audio.guideViews || realGuideViews;
   const nearbyBook = audio.nearbyBook || (() => []);
-  const bookViews = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag',
+  const bookViews = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature',
     bookSource.replace(/^import .*;\n/gm, '').replace('export const bookViews', 'const bookViews') + '\nreturn bookViews;')(
-      nearbyBook, validFix, rangeTo, gradeRank, preferCrag);
+      nearbyBook, validFix, rangeTo, gradeRank, preferCrag, routeSignature);
   const actualSectors = new Function('listSectors', 'saveSector', 'readSector', 'deleteSector', 'clearSectors',
     sectorSource.replace(/^import .*;\n/gm, '').replace('export const sectorViews', 'const sectorViews') + '\nreturn sectorViews;')(
       audio.listSectors || (() => []), audio.saveSector || (() => {}), audio.readSector || (() => null), audio.deleteSector || (() => {}), audio.clearSectors || (() => {}));
@@ -1476,7 +1580,7 @@ function page(audio = {}) {
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
     'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'preferCrag', 'boulderGrades', 'Step', 'sampleMountain', 'mountainAlert', 'markDistanceLap', 'phaseSections',
-    'formatDistance', 'pitchGradesViews', 'maxRoutePitches', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
+    'formatDistance', 'pitchGradesViews', 'maxRoutePitches', 'bookGuide', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
     freshFix, validFix, rememberFix, nearbyRoutes, usableRoute, countLabel,
@@ -1512,7 +1616,7 @@ function page(audio = {}) {
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
     audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState,
     audio.offKey || (() => {}), audio.onDigitalCrown || (() => {}), audio.offDigitalCrown || (() => {}), 'HOME', createButtonFocus, backActions, styles, updateAttempt, placesViews, placeKinds, bookViews, nearbyBook, markTravelLap, preferCrag, boulderGrades,
-    audio.Step || class { constructor() { throw Error('Unavailable'); } }, audio.sampleMountain || sampleMountain, audio.mountainAlert || mountainAlert, audio.markDistanceLap || markDistanceLap, phaseSections, formatDistance, pitchGradesViews, maxRoutePitches);
+    audio.Step || class { constructor() { throw Error('Unavailable'); } }, audio.sampleMountain || sampleMountain, audio.mountainAlert || mountainAlert, audio.markDistanceLap || markDistanceLap, phaseSections, formatDistance, pitchGradesViews, maxRoutePitches, bookGuide);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, historyReads, widgets: [], dynamic: {},
@@ -3626,12 +3730,12 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   }
 });
 
-test('0.30.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.31.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.30.0');
+  assert.equal(pkg.version, '0.31.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 30, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 31, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }

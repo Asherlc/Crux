@@ -109,11 +109,33 @@ export function routeSignature(route) {
   return route.pitches.map(p => `${p.discipline}:${p.system}:${p.grade}`).join('|');
 }
 
+function rockYDS(route) {
+  return route.pitches.every(pitch => pitch.discipline === 'rock' && pitch.system === 'YDS');
+}
+
+export function bookGuide(row, groups) {
+  if (!row || typeof row.name !== 'string' || !row.name.trim() || !validFix(row.point) || !Array.isArray(groups)) return null;
+  const key = routeKey(row);
+  for (const routes of groups) {
+    if (!Array.isArray(routes)) continue;
+    for (const route of routes) {
+      if (!usableRoute(route) || route.pitches.length < 2 || !rockYDS(route) || routeKey(route) !== key) continue;
+      return { name: route.name, point: { lat: route.point.lat, lon: route.point.lon },
+        pitches: route.pitches.map(pitch => ({ discipline: 'rock', system: 'YDS', grade: pitch.grade })) };
+    }
+  }
+  return null;
+}
+
 export function mergedRouteMatches(groups, point) {
   const unique = new Map();
   groups.forEach(routes => {
     if (Array.isArray(routes)) routes.forEach(route => {
-      if (usableRoute(route) && !unique.has(routeKey(route))) unique.set(routeKey(route), route);
+      if (!usableRoute(route)) return;
+      const key = routeKey(route), previous = unique.get(key);
+      if (!previous || (previous.pitches.length === 1 && route.pitches.length > 1 && rockYDS(previous) && rockYDS(route))) {
+        unique.set(key, route);
+      }
     });
   });
   return routeMatches(Array.from(unique.values()), point);

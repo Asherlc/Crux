@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validFix, rangeTo } from '../common/outdoor.js';
 import { gradeRank } from '../common/grades.js';
-import { preferCrag } from '../common/watch-gps.js';
+import { preferCrag, routeSignature, bookGuide } from '../common/watch-gps.js';
 
 const source = readFileSync(new URL('../common/book-view.js', import.meta.url), 'utf8');
 const readerSource = readFileSync(new URL('../common/route-book.js', import.meta.url), 'utf8');
@@ -33,7 +33,7 @@ function asset(rows) {
 }
 function harness(rows = [reference()], options = {}) {
   const bytes = asset(rows);
-  const calls = { opens: 0, closes: 0, lookups: [], ranges: 0, cache: 0, prepared: [], chosen: [], committed: [] };
+  const calls = { opens: 0, closes: 0, lookups: [], ranges: 0, ranks: 0, cache: 0, prepared: [], chosen: [], committed: [] };
   let damaged = false;
   const handle = {};
   const nearbyBook = new Function('openAssetsSync', 'readSync', 'closeSync', 'O_RDONLY', 'validFix', 'rangeTo', 'gradeRank',
@@ -45,9 +45,9 @@ function harness(rows = [reference()], options = {}) {
         new Uint8Array(buffer).set(bytes.subarray(options.position, options.position + length), options.offset);
         return length;
       }, ({ fd }) => { assert.equal(fd, handle); calls.closes++; return 0; }, 0, validFix, rangeTo, gradeRank);
-  const views = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag',
+  const views = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature',
     source.replace(/^import .*;\n/gm, '').replace('export const bookViews', 'const bookViews') + '\nreturn bookViews;')(
-      point => { calls.lookups.push({ ...point }); return nearbyBook(point); }, validFix, (a, b) => { calls.ranges++; return rangeTo(a, b); }, gradeRank, preferCrag);
+      point => { calls.lookups.push({ ...point }); return nearbyBook(point); }, validFix, (a, b) => { calls.ranges++; return rangeTo(a, b); }, (...args) => { calls.ranks++; return gradeRank(...args); }, preferCrag, routeSignature);
   const p = Object.assign({}, views, {
     alive: true, view: 'sectors', session: null, setup: { mode: 'Outdoor' }, gpsEnabled: false, fix: null,
     mapArea: { name: 'Saved crag', routes: [{ point: { ...origin } }], approach: [] }, mapTarget: null,
@@ -508,5 +508,250 @@ test('automatic book ignores non-crag and far targets and never adds a distant m
     assert.ok(h.p.bookPicker.rows.every(row => rangeTo(origin, row.point).metres <= 150));
     assert.equal(h.calls.opens, 1);
     assert.equal(h.calls.committed.length, 0);
+  }
+});
+
+
+function localRoute(row, labels = ['5.7', '5.10b']) {
+  return { name: row.name, point: { ...row.point },
+    pitches: labels.map(grade => ({ discipline: 'rock', system: 'YDS', grade })) };
+}
+
+function guided(rows = [reference()], groups = [[localRoute(rows[0])], [], []]) {
+  const h = harness(rows);
+  h.calls.guides = [];
+  h.p.guideGroups = groups;
+  h.p.localBookGuide = row => { h.calls.guides.push(row); return bookGuide(row, h.p.guideGroups); };
+  return h;
+}
+
+function pitchButton(h) {
+  const button = h.p.buttons.find(button => /^P\d+\/\d+ · YDS .* · Next$/.test(button.label));
+  assert.ok(button, 'Missing pitch review button');
+  return button;
+}
+
+test('manual setup, Outdoor rest and automatic selection confirm real local pitches instead of book summary', () => {
+  for (const entry of ['setup', 'rest', 'auto', 'switch']) {
+    const row = reference('Alpine route', '5.13a'), local = localRoute(row), h = guided([row], [[local], [], []]);
+    const auto = entry === 'auto' || entry === 'switch';
+    if (auto) h.auto(true, entry === 'switch');
+    else {
+      if (entry === 'rest') h.p.session = { mode: 'Outdoor', phase: 'rest', current: null, startedAt: 1 };
+      h.p.openBook(); h.click('Map · Saved crag');
+    }
+    const owner = JSON.stringify(h.p.session || h.p.setup);
+    assert.equal(h.calls.guides.length, 0);
+    h.pick();
+    assert.equal(h.calls.guides.length, 1);
+    assert.match(h.text(), /LOCAL GUIDE/);
+    assert.match(h.text(), /2 pitches · hardest YDS 5.10b/);
+    assert.match(h.text(), /Book · ≈5.13a YDS overall · ≈0 m/);
+    assert.equal(pitchButton(h).label, 'P1/2 · YDS 5.7 · Next');
+    assert.notEqual(h.p.bookPicker.guide, local);
+    assert.notEqual(h.p.bookPicker.guide.pitches[0], local.pitches[0]);
+    assert.equal(h.calls.prepared.length + h.calls.chosen.length + h.calls.committed.length, 0);
+    layout(h.p);
+    h.click(auto ? 'Start route' : entry === 'rest' ? 'Use route' : 'Prepare route');
+    const route = auto ? h.calls.committed[0].route : entry === 'rest' ? h.calls.chosen[0].route : h.calls.prepared[0];
+    if (auto) assert.equal(h.calls.committed[0].switching, entry === 'switch');
+    assert.deepEqual(route, local);
+    assert.deepEqual(Object.keys(route), ['name', 'point', 'pitches']);
+    assert.equal(h.calls.guides.length, 2);
+    assert.equal(JSON.stringify(h.p.session || h.p.setup), owner);
+    assert.equal(h.p.bookPicker, null);
+  }
+});
+
+test('local sources use real exact eligibility and first source, otherwise keep book summary', () => {
+  const row = reference(), exact = localRoute(row), personal = localRoute(row, ['5.8', '5.11a']);
+  const cases = [
+    { groups: [[exact], [personal], []], expected: exact },
+    { groups: [[], [personal], [exact]], expected: personal },
+    { groups: [[], [], [exact]], expected: exact },
+    { groups: [[{ ...exact, name: exact.name.toUpperCase() }], [], []], expected: null },
+    { groups: [[{ ...exact, point: { ...origin, lon: origin.lon + 0.00001 } }], [], []], expected: null },
+    { groups: [[{ ...exact, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.7' }] }], [], []], expected: null },
+    { groups: [[{ ...exact, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.7' }, { discipline: 'lead', system: 'YDS', grade: '5.9' }] }], [], []], expected: null },
+  ];
+  for (const { groups, expected } of cases) {
+    const h = guided([row], groups); h.auto(); h.pick();
+    assert.equal(h.text().includes('LOCAL GUIDE'), !!expected);
+    h.click('Start route');
+    assert.deepEqual(h.calls.committed[0].route, expected || summary(row));
+  }
+});
+
+test('all 64 local pitches and full long names remain accessible without extra guide reads or grade scans', () => {
+  for (const name of ['Short', 'To Bolt Or Not To Be', 'W'.repeat(120), '🧗 Ridge '.repeat(12).trim()]) {
+    const row = reference(name), labels = Array.from({ length: 64 }, (_, i) => i % 2 ? '5.10a/b' : '5.7');
+    const h = guided([row], [[localRoute(row, labels)], [], []]);
+    h.auto(); h.pick();
+    const ranks = h.calls.ranks;
+    for (let index = 0; index < labels.length; index++) {
+      const button = pitchButton(h);
+      assert.equal(button.label, `P${index + 1}/64 · YDS ${labels[index]} · Next`);
+      assert.equal(button.x + button.w / 2, 240);
+      assert.equal(h.p.texts.filter(text => text.y >= 80 && text.y < 224).map(text => text.value).join(''), name);
+      layout(h.p);
+      button.action();
+    }
+    assert.equal(pitchButton(h).label, 'P1/64 · YDS 5.7 · Next');
+    h.p.render();
+    assert.equal(h.calls.guides.length, 1);
+    assert.equal(h.calls.ranks, ranks);
+    assert.equal(h.calls.committed.length, 0);
+  }
+});
+
+test('guide snapshot changes require re-review for appearance disappearance and changed pitch order', () => {
+  for (const change of ['appears', 'disappears', 'grades', 'order']) {
+    const row = reference(), first = localRoute(row), second = localRoute(row, ['5.10b', '5.7']);
+    const h = guided([row], [change === 'appears' ? [] : [first], [], []]);
+    h.auto(true); h.pick();
+    if (h.p.bookPicker.guide) pitchButton(h).action();
+    const oldStart = h.p.buttons.find(button => button.label === 'Start route').action;
+    const next = change === 'disappears' ? null : change === 'grades' ? localRoute(row, ['5.8', '5.11a']) : second;
+    h.p.guideGroups = [next ? [next] : [], [], []];
+    oldStart();
+    assert.equal(h.calls.committed.length, 0, change);
+    assert.match(h.text(), /Local guide changed · review again/);
+    assert.equal(h.p.bookPicker.guidePitch, 0);
+    assert.deepEqual(h.p.bookPicker.guide, next);
+    layout(h.p);
+    const reads = h.calls.guides.length;
+    oldStart();
+    assert.equal(h.calls.guides.length, reads);
+    assert.equal(h.calls.committed.length, 0);
+    h.click('Start route');
+    assert.deepEqual(h.calls.committed[0].route, next || summary(row));
+  }
+});
+
+test('changes to original local route never mutate the displayed snapshot and are checked again on confirm', () => {
+  const row = reference(), local = localRoute(row), h = guided([row], [[local], [], []]);
+  h.auto(); h.pick();
+  local.pitches[0].grade = '5.9+';
+  h.p.render();
+  assert.equal(pitchButton(h).label, 'P1/2 · YDS 5.7 · Next');
+  h.click('Start route');
+  assert.equal(h.calls.committed.length, 0);
+  assert.equal(pitchButton(h).label, 'P1/2 · YDS 5.9+ · Next');
+  h.click('Start route');
+  assert.equal(h.calls.committed[0].route.pitches[0].grade, '5.9+');
+});
+
+test('Back and a new selected route discard guide details and reset pitch review to P1', () => {
+  const first = reference('First'), second = reference('Second', '5.8');
+  const h = guided([first, second], [[localRoute(first), localRoute(second, ['5.8', '5.9+', '5.10a'])], [], []]);
+  h.auto(); h.pick(); pitchButton(h).action();
+  assert.equal(h.p.bookPicker.guidePitch, 1);
+  h.click('Back');
+  assert.equal(h.p.bookPicker.selected, null);
+  assert.equal(h.p.bookPicker.guide, null);
+  assert.equal(h.p.bookPicker.guideSignature, null);
+  assert.equal(h.p.bookPicker.guideGrade, null);
+  assert.equal(h.p.bookPicker.guidePitch, 0);
+  h.pick(1);
+  assert.equal(pitchButton(h).label, 'P1/3 · YDS 5.8 · Next');
+  h.click('Back'); h.pick();
+  assert.equal(pitchButton(h).label, 'P1/2 · YDS 5.7 · Next');
+});
+
+test('automatic guide confirmation keeps fresh GPS and 150 m guards before local lookups', () => {
+  for (const fix of [null, { lat: 40.01, lon: -105 }]) {
+    const h = guided(); h.auto(true); h.pick(); h.p.fix = fix;
+    h.click('Start route');
+    assert.equal(h.calls.committed.length, 0);
+    assert.equal(h.calls.guides.length, 1);
+    assert.match(h.text(), fix ? /Now beyond 150 m/ : /Fresh GPS needed/);
+    layout(h.p);
+    h.p.fix = { ...origin };
+    h.click('Start route');
+    assert.equal(h.calls.committed.length, 1);
+    assert.deepEqual(h.calls.committed[0].route.pitches, localRoute(reference()).pitches);
+  }
+});
+
+test('Unlisted skips all local guide reads and remains reachable in guide detail and after guide failures', () => {
+  for (const fail of [false, true]) {
+    const h = guided(); h.auto(); h.pick();
+    if (fail) {
+      h.p.localBookGuide = () => { throw Error('Cache unavailable'); };
+      h.click('Start route');
+      assert.equal(h.calls.committed.length, 0);
+      assert.match(h.text(), /Selection unavailable/);
+    }
+    const reads = h.calls.guides.length;
+    h.click('Unlisted');
+    assert.deepEqual(h.calls.committed, [{ route: null, switching: false }]);
+    assert.equal(h.calls.guides.length, reads);
+  }
+});
+
+test('preview-only guide details do not expose selection or mutate owner', () => {
+  for (const mode of ['Outdoor', 'Boulder']) {
+    const h = guided();
+    h.p.setup.mode = mode;
+    h.p.session = { mode, phase: mode === 'Outdoor' ? 'climb' : 'rest', current: null };
+    const original = JSON.stringify(h.p.session);
+    h.p.openBook(); h.click('Map · Saved crag'); h.pick();
+    assert.match(h.text(), /LOCAL GUIDE[\s\S]*Preview only/);
+    assert.ok(!h.p.buttons.some(button => ['Start route', 'Use route', 'Prepare route'].includes(button.label)));
+    pitchButton(h).action(); layout(h.p);
+    assert.equal(JSON.stringify(h.p.session), original);
+    assert.equal(h.calls.chosen.length, 0);
+  }
+});
+
+test('guide controls cannot read or commit after stale owner focus revision or close', () => {
+  for (const change of ['session', 'phase', 'prompt', 'focus', 'render', 'close']) {
+    const h = guided(); h.auto(true); h.pick();
+    const cycle = pitchButton(h).action;
+    const confirm = h.p.buttons.find(button => button.label === 'Start route').action;
+    if (change === 'session') h.p.session = { ...h.p.session };
+    if (change === 'phase') h.p.session.phase = 'paused';
+    if (change === 'prompt') h.p.routePrompt = { ...h.p.routePrompt };
+    if (change === 'focus') h.p.focusLost = true;
+    if (change === 'render') h.p.render();
+    if (change === 'close') h.p.closeBook();
+    const reads = h.calls.guides.length, renders = h.p.renders;
+    cycle(); confirm();
+    assert.equal(h.calls.guides.length, reads, change);
+    assert.equal(h.p.renders, renders, change);
+    assert.equal(h.calls.committed.length, 0, change);
+  }
+});
+
+test('guide lookup failures cannot silently select summary and retry preserves explicit confirmation', () => {
+  const h = guided(); h.auto();
+  const lookup = h.p.localBookGuide;
+  h.p.localBookGuide = () => { throw Error('Failed to read local guides'); };
+  h.pick();
+  assert.equal(h.p.bookPicker.level, 'list');
+  assert.equal(h.p.bookPicker.selected, null);
+  assert.match(h.text(), /Selection unavailable/);
+  h.p.localBookGuide = lookup; h.pick();
+  const snapshot = h.p.bookPicker.guide;
+  h.p.localBookGuide = () => { throw Error('Failed to read local guides'); };
+  h.click('Start route');
+  assert.equal(h.p.bookPicker.guide, snapshot);
+  assert.equal(h.calls.committed.length, 0);
+  h.p.localBookGuide = lookup; h.click('Start route');
+  assert.deepEqual(h.calls.committed[0].route, snapshot);
+});
+
+test('a guide helper or fallback leaving the screen cannot redraw stale status or commit', () => {
+  for (const moment of ['selection', 'confirmation', 'fallback']) {
+    const h = guided(); h.auto();
+    const lookup = h.p.localBookGuide;
+    if (moment !== 'selection') h.pick();
+    if (moment === 'fallback') h.p.commitRouteStart = () => { h.p.show('live'); return false; };
+    else h.p.localBookGuide = row => { const guide = lookup(row); h.p.show('live'); return guide; };
+    if (moment === 'selection') h.pick(); else h.click('Start route');
+    assert.equal(h.p.view, 'live');
+    assert.equal(h.p.bookPicker, null);
+    assert.equal(h.calls.committed.length, 0);
+    assert.deepEqual(h.p.texts, []);
   }
 });

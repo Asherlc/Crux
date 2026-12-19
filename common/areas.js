@@ -4,7 +4,7 @@ import { usableRoute, countLabel } from './watch-gps.js';
 const MAX_BYTES = 22 * 1024;
 export const placeKinds = ['Crag', 'Trailhead', 'Parking', 'Water', 'Toilets', 'Camp', 'Hut', 'View', 'Peak', 'Other'];
 const OPENBETA = 'https://api.openbeta.io';
-const QUERY = 'query Areas($name: String!, $limit: Int!) { areas(filter:{area_name:{match:$name}},limit:$limit) { area_name pathTokens metadata {lat lng} climbs { name grades {yds} metadata {lat lng} type {sport trad} pitches { grades {yds} } } } }';
+const QUERY = 'query Areas($name: String!, $limit: Int!) { areas(filter:{area_name:{match:$name}},limit:$limit) { area_name pathTokens metadata {lat lng} climbs { name grades {yds} metadata {lat lng} type {sport trad} pitches { pitchNumber grades {yds} } } } }';
 
 function fail(message) { throw new Error(message); }
 function record(value) {
@@ -202,8 +202,19 @@ function openBetaAreas(value, sectorLimit, oversized) {
     const located = validFix({ lat: metadata.lat, lon: metadata.lng });
     const point = located ? { lat: metadata.lat, lon: metadata.lng } : { lat: fallback.lat, lon: fallback.lng };
     const knownPitches = Array.isArray(climb.pitches) && climb.pitches.length &&
-      climb.pitches.some(pitch => pitch && pitch.grades && pitch.grades.yds);
-    const pitches = knownPitches ? climb.pitches : [{ grades: climb.grades }];
+      climb.pitches.some(pitch => pitch && pitch.grades && pitch.grades.yds !== undefined && pitch.grades.yds !== null && pitch.grades.yds !== '');
+    let pitches = knownPitches ? climb.pitches : [{ grades: climb.grades }];
+    if (knownPitches && pitches.some(pitch => pitch && Object.prototype.hasOwnProperty.call(pitch, 'pitchNumber'))) {
+      let numbered = true;
+      for (let i = 0; i < pitches.length; i++) {
+        const pitch = pitches[i];
+        if (!Object.prototype.hasOwnProperty.call(pitches, i) || !record(pitch)
+            || !Object.prototype.hasOwnProperty.call(pitch, 'pitchNumber') || !Number.isInteger(pitch.pitchNumber)) numbered = false;
+      }
+      if (!numbered) { omitted += 1; continue; }
+      pitches = pitches.slice().sort((a, b) => a.pitchNumber - b.pitchNumber);
+      if (pitches.some((pitch, index) => pitch.pitchNumber !== index + 1)) { omitted += 1; continue; }
+    }
     const route = { name: typeof climb.name === 'string' ? climb.name.trim().slice(0, 120) : '', point,
       pitches: pitches.map(pitch => ({ discipline: 'rock', system: 'YDS', grade: pitch && pitch.grades && pitch.grades.yds })) };
     if (!usableRoute(route)) { omitted += 1; continue; }

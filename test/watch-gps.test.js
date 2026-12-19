@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freshFix, wallFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeMatches, mergedRouteMatches, preferCrag } from '../common/watch-gps.js';
+import { freshFix, wallFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeMatches, mergedRouteMatches, preferCrag, bookGuide } from '../common/watch-gps.js';
 import { createSession, startAttempt, finishAttempt } from '../common/session.js';
 
 const point = { lat: 37.7, lon: -122.4 };
@@ -290,4 +290,83 @@ test('preferCrag uses physical distances across the dateline and leaves nearby d
   assert.deepEqual(routeMatches([easy, harder], point), [harder, easy]);
   assert.deepEqual(mergedRouteMatches([[easy], [harder, easy]], point), [harder, easy]);
   assert.deepEqual(preferCrag(mergedRouteMatches([[easy], [harder, easy]], point), { kind: 'Crag', name: 'Easy', point }), [easy, harder]);
+});
+
+
+test('bookGuide chooses the first usable exact local group and returns a fresh canonical snapshot', () => {
+  const row = Object.freeze({ name: route.name, point: Object.freeze({ ...point }), grade: '5.15d', location: 'Reference' });
+  const area = Object.freeze({ ...route, point: Object.freeze({ ...point, extra: true }), extra: 'ignored',
+    pitches: Object.freeze(route.pitches.map(pitch => Object.freeze({ ...pitch, note: 'ignored' }))) });
+  const personal = { ...route, pitches: route.pitches.slice().reverse() };
+  const sector = { ...route, pitches: Array(3).fill(route.pitches[0]) };
+  const groups = Object.freeze([Object.freeze([area]), Object.freeze([personal]), Object.freeze([sector])]);
+  const result = bookGuide(row, groups);
+  assert.deepEqual(result, route, 'overall book grade is not compared or copied');
+  assert.notEqual(result, area);
+  assert.notEqual(result.point, area.point);
+  assert.notEqual(result.pitches, area.pitches);
+  assert.notEqual(result.pitches[0], area.pitches[0]);
+  result.point.lat = 50;
+  result.pitches[0].grade = '5.7';
+  assert.deepEqual(bookGuide(row, groups), route);
+  assert.deepEqual(bookGuide(row, [[], [personal], [sector]]).pitches, personal.pitches);
+  assert.deepEqual(bookGuide(row, [[], [], [sector]]).pitches, sector.pitches);
+});
+
+test('bookGuide never fuzzy-matches names or points and rejects missing or invalid inputs', () => {
+  for (const row of [null, {}, { name: route.name, point: { lat: 0, lon: 0 } },
+    { name: route.name.toLowerCase(), point }, { name: route.name + ' ', point }, { name: 'Gran', point },
+    { name: route.name, point: { ...point, lat: point.lat + 0.0000001 } },
+    { name: route.name, point: { ...point, lon: point.lon + 0.0000001 } }, { name: '', point }]) {
+    assert.equal(bookGuide(row, [[route]]), null);
+  }
+  for (const groups of [null, {}, [], [null, {}, []]]) assert.equal(bookGuide(route, groups), null);
+});
+
+test('bookGuide skips single, sparse, oversized, invalid, nonrock and mixed candidates without joining guides', () => {
+  const invalid = [null, { ...route, pitches: [] }, { ...route, pitches: [route.pitches[0]] },
+    { ...route, pitches: Array(2) }, { ...route, pitches: Array(65).fill(route.pitches[0]) },
+    { ...route, pitches: [route.pitches[0], { ...route.pitches[1], grade: '5.16a' }] },
+    { ...route, pitches: [{ discipline: 'rock', system: 'French', grade: '6a' }, { discipline: 'rock', system: 'French', grade: '6b' }] },
+    { ...route, pitches: [{ discipline: 'ice', system: 'Ice', grade: 'WI3' }, { discipline: 'ice', system: 'Ice', grade: 'WI4' }] },
+    { ...route, pitches: [route.pitches[0], { discipline: 'ice', system: 'Ice', grade: 'WI4' }] }];
+  assert.equal(bookGuide(route, [invalid]), null);
+  assert.deepEqual(bookGuide(route, [invalid, [route]]), route);
+  for (const count of [2, 31, 64]) {
+    const full = { ...route, pitches: Array.from({ length: count }, (_, i) => ({ ...route.pitches[i % 2] })) };
+    assert.equal(bookGuide(route, [[full]]).pitches.length, count);
+  }
+});
+
+test('merged routes upgrade only exact single rock YDS references and preserve winner identities and tie order', () => {
+  const single = { ...route, pitches: [{ ...route.pitches[0], grade: '5.15d' }] };
+  const sameDifficulty = { ...route, name: 'Other full' };
+  const fuller = { ...route, pitches: [route.pitches[0], route.pitches[1], route.pitches[0]] };
+  const groups = [[single, sameDifficulty], [route], [fuller]];
+  const before = structuredClone(groups);
+  const result = mergedRouteMatches(groups, point);
+  assert.deepEqual(result, [route, sameDifficulty], 'replacement keeps original position before tied route');
+  assert.equal(result[0], route);
+  assert.equal(result[1], sameDifficulty);
+  assert.deepEqual(groups, before);
+  assert.equal(mergedRouteMatches([[route], [single, fuller]], point)[0], route, 'first full list always wins');
+  const invalidFirst = { ...single, pitches: [{ discipline: 'rock', system: 'YDS', grade: 'invalid' }] };
+  assert.equal(mergedRouteMatches([[invalidFirst], [route]], point)[0], route);
+  const renamed = { ...route, name: route.name + ' ' };
+  const moved = { ...route, point: { ...point, lat: point.lat + 0.0000001 } };
+  const exactOnly = mergedRouteMatches([[single], [renamed, moved]], point);
+  assert.ok(exactOnly.includes(single) && exactOnly.includes(renamed) && exactOnly.includes(moved));
+});
+
+test('merged routes keep first priority for nonrock, mixed and equal single lists', () => {
+  const rockSingle = { ...route, pitches: [route.pitches[0]] };
+  const french = { ...route, pitches: [{ discipline: 'rock', system: 'French', grade: '6a' }] };
+  const ice = { ...route, pitches: [{ discipline: 'ice', system: 'Ice', grade: 'WI3' }] };
+  const mixed = { ...route, pitches: [route.pitches[0], { discipline: 'ice', system: 'Ice', grade: 'WI3' }] };
+  for (const first of [french, ice, mixed]) assert.equal(mergedRouteMatches([[first], [route]], point)[0], first);
+  for (const later of [french, ice, mixed, { ...rockSingle }]) {
+    assert.equal(mergedRouteMatches([[rockSingle], [later]], point)[0], rockSingle);
+  }
+  const oversized = { ...route, pitches: Array(65).fill(route.pitches[0]) };
+  assert.equal(mergedRouteMatches([[rockSingle], [oversized]], point)[0], rockSingle);
 });

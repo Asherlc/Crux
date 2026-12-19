@@ -19,6 +19,7 @@
       background: var(--bg);
     }
     * { box-sizing: border-box; }
+    html { scroll-padding-top: 16px; scroll-padding-bottom: 110px; }
     body { margin: 0; }
     [hidden] { display: none !important; }
     h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
@@ -57,6 +58,18 @@
     .route-copy .coordinates { color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
     .pager, .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
     #review { scroll-margin-top: 20px; }
+    #selected-routes .route-row { flex-wrap: wrap; }
+    #selected-routes .route-copy { flex-basis: 100%; }
+    #guide-editor { margin-top: 16px; padding: 16px; border: 1px solid var(--lime); border-radius: 10px; scroll-margin-top: 16px; scroll-margin-bottom: 110px; }
+    #guide-editor label { margin-top: 12px; }
+    #guide-preview { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 4px 28px; max-height: 230px; overflow: auto; padding-left: 26px; font-size: .85rem; }
+    #guide-preview li { padding-right: 4px; }
+    #guide-feedback { color: #ffb5a0; }
+    #guide-editor .actions { padding: 8px 0; scroll-margin-bottom: 110px; }
+    #guide-editor .actions button { flex: 1 1 100px; scroll-margin-bottom: 110px; }
+    #guide-grades { min-height: 140px; font: .9rem/1.5 ui-monospace, monospace; }
+    #reopen-map { margin: 16px 0; }
+    #saved-route-json { min-height: 100px; }
     #selection-count { color: var(--lime); font-size: .9rem; }
     #result-count, #review-page { font-size: .82rem; color: var(--muted); }
     #name { margin: 12px 0; }
@@ -80,6 +93,7 @@
       .route-row { align-items: stretch; flex-direction: column; gap: 10px; }
       .route-row button { align-self: start; }
       .pager button, .actions button { flex: 1; }
+      #guide-preview { max-height: 140px; }
       #status, footer { padding-left: 16px; padding-right: 16px; }
     }
   </style>
@@ -116,10 +130,18 @@
         <div class="pager"><button id="previous" type="button">Previous results</button><button id="next" type="button">Next results</button></div>
       </section>
       <section id="review" class="panel" aria-labelledby="review-title">
-        <div class="head"><h2 id="review-title">Your route map</h2><span id="selection-count">0 / 30 selected</span></div>
-        <p class="hint">Each chosen route carries its original point and one overall grade reference. Review names and coordinates before transfer. Record actual pitches on the watch.</p>
+        <div class="head"><h2 id="review-title" tabindex="-1">Your route map</h2><span id="selection-count">0 / 30 selected</span></div>
+        <p class="hint">Each chosen route starts with its original point and one overall grade reference. Use Pitch guide to enter known grades yourself. Review against a current guidebook before transfer. Guides stay in memory until exported.</p>
         <div id="selected-routes"></div>
+        <section id="guide-editor" hidden aria-labelledby="guide-title"></section>
         <div class="pager"><button id="review-previous" type="button">Previous selected</button><span id="review-page"></span><button id="review-next" type="button">Next selected</button></div>
+        <details id="reopen-map">
+          <summary>Reopen route map</summary>
+          <p class="hint">Paste an unchanged Crux-Routes export from this book to resume its selection and guides. Ambiguous duplicate records cannot be reopened. Nothing is stored.</p>
+          <label for="saved-route-json">Saved route JSON</label>
+          <textarea id="saved-route-json" spellcheck="false"></textarea>
+          <div class="actions"><button id="open-map" type="button">Open map</button></div>
+        </details>
         <label for="name" style="margin-top:18px">Map name</label><input id="name" maxlength="120" value="My route map">
         <div class="actions"><button id="copy" class="primary" type="button" disabled>Copy JSON</button><button id="download" type="button" disabled>Download .json</button><button id="clear" type="button" disabled>Clear selection</button></div>
         <p class="hint">In phone Areas, paste or import the JSON, validate the pack and select it for the watch. This exports your selection only.</p>
