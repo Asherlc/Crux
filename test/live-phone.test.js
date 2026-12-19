@@ -1,3 +1,4 @@
+import { daylight } from '../common/daylight.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -18,9 +19,9 @@ import { createSession, startAttempt, recordSample, finishAttempt, pauseSession 
 const mapCalls=[],pinCalls=[];
 let failArea=false,pathChecks=0,areaReads=0;
 const liveSource=readFileSync(new URL('../setting/live.js',import.meta.url),'utf8').replace(/^import .*;\n/gm,'').replace(/export /g,'');
-const live=new Function('validateLiveMap','validatePinRequest','validFix','liveTrackView','readArea','livePinView',
+const live=new Function('daylight','validateLiveMap','validatePinRequest','validFix','liveTrackView','readArea','livePinView',
   liveSource+'\nreturn {liveKey,validateLiveFrame,isLiveTab,clearLive,receiveLive,liveView};')(
-  validateLiveMap,validatePinRequest,point=>{pathChecks++;return validFix(point);},
+  daylight,validateLiveMap,validatePinRequest,point=>{pathChecks++;return validFix(point);},
   (frame,path,area,focus)=>{mapCalls.push({frame,path,area,focus});return Text({},['Live map']);},
   storage=>{areaReads++;if(failArea)throw Error('Bad area');return areaActions.readArea(storage);},
   (storage,frame,receivedAt)=>{pinCalls.push({storage,frame,receivedAt});return Text({},['Pin editor']);});
@@ -738,4 +739,20 @@ test('real native course renderer focus and pin editor expire together without h
   env.fire(service.liveExpiry.id);
   assert.equal(store.getItem('crux.livePin'), undefined);
   assert.equal(store.getItem(live.liveKey), undefined);
+});
+
+test('Live daylight uses shared GPS only, including transit age, and expires without changing the frame', t => {
+  const env = environment(t), store = storage(), service = side(store, undefined, realLive);
+  const at = Date.UTC(2026, 5, 21, 10);
+  const frame = mapped(at, {map: { fix:{lat:40,lon:-105}, fixAt:at-14000, start:null, pins:[] }});
+  env.clock.now = at; send(service, frame);
+  const saved = store.getItem(live.liveKey);
+  const message = () => texts(realLive.liveView(store)).find(s => s.startsWith('Daylight estimate'));
+  env.clock.now += 1000;
+  assert.equal(message(), 'Daylight estimate · Sunrise in 1h 32m');
+  env.clock.now++;
+  assert.equal(message(), undefined);
+  assert.equal(store.getItem(live.liveKey), saved);
+  send(service, mapped(at+1001, {map:null}));
+  assert.equal(message(), undefined);
 });

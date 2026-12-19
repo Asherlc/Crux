@@ -1,3 +1,4 @@
+import { daylight } from '../common/daylight.js';
 import { pitchLabels, pitchRanges, pitchResult } from '../common/pitch-grades.js';
 import { readImports } from '../common/import.js';
 import test from 'node:test';
@@ -140,7 +141,7 @@ test('offline import validates before replacement and selection survives invalid
 function nativePage(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const courseDependencies = { ...companion, ...areas, ...areaActions, ...courseHelpers, validFix, rangeTo, courseHills, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const courseDependencies = { ...companion, ...areas, ...areaActions, ...courseHelpers, daylight, validFix, rangeTo, courseHills, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const courseView = new Function(...Object.keys(courseDependencies), source('../setting/course-view.js').replace(/^export /gm, '') + '\nreturn courseView;')(...Object.values(courseDependencies));
   const routeDependencies = { ...areaActions, ...areas, ...gradeData, ...sessionData, maxRoutePitches, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const routeEditor = new Function(...Object.keys(routeDependencies), source('../setting/route-editor.js').replace(/^export /gm, '') + '\nreturn routeEditor;')(...Object.values(routeDependencies));
@@ -177,7 +178,7 @@ function hillsUI(path) {
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   let tree, calls = 0, refreshes = 0;
   const node = type => (props, children = []) => ({ type, props, children });
-  const deps = { ...companion, ...areas, ...areaActions, ...courseHelpers, validFix, rangeTo,
+  const deps = { ...companion, ...areas, ...areaActions, ...courseHelpers, daylight, validFix, rangeTo,
     courseHills: (...args) => { calls++; return courseHills(...args); }, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const courseView = new Function(...Object.keys(deps), source('../setting/course-view.js').replace(/^export /gm, '') + '\nreturn courseView;')(...Object.values(deps));
   const render = () => { tree = courseView(store, { history: [] }, () => { refreshes++; render(); }); };
@@ -724,4 +725,16 @@ test('phone Hill segments totals include one shared maximum in either direction 
   assert.ok(unknown.text().includes('Elevation unavailable. No usable elevation pairs.'));
   const empty = hillsUI([]);
   assert.equal(empty.nodes().some(node => node.props.label === 'Hill segments'), false);
+});
+
+test('course daylight stays private and uses the final approach point', t => {
+  t.mock.method(Date, 'now', () => Date.UTC(2026, 5, 21, 10));
+  const h = hillsUI([[10,40,10], [-105,40,20]]);
+  h.store.setItem = () => assert.fail('preview cannot write');
+  const stale = h.callback('Daylight');
+  assert.ok(!h.text().some(s => s.includes('Approach end')));
+  h.click('Daylight');
+  assert.ok(h.text().includes('Sunrise in 1h 32m'));
+  h.click('Hide daylight'); stale();
+  assert.ok(!h.text().some(s => s.includes('Approach end')));
 });

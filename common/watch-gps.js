@@ -3,6 +3,16 @@ import { gradeRank } from './grades.js';
 
 export const FIX_MAX_AGE = 15000;
 
+export function mapPoint(page) {
+  if (page.mapTarget && validFix(page.mapTarget.point)) return { label: 'Target · ' + page.mapTarget.name, point: { ...page.mapTarget.point } };
+  const area = page.mapArea;
+  if (!area) return null;
+  if (area.routes && area.routes[0] && validFix(area.routes[0].point)) return { label: 'Map · ' + area.name, point: { ...area.routes[0].point } };
+  const last = area.approach && area.approach[area.approach.length - 1];
+  const point = last && { lon: last[0], lat: last[1] };
+  return validFix(point) ? { label: 'Approach · ' + area.name, point } : null;
+}
+
 export function freshFix(point, at, now) {
   return validFix(point) && Number.isFinite(at) && now >= at && now - at <= FIX_MAX_AGE;
 }

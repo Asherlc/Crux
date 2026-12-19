@@ -1,3 +1,5 @@
+import { daylight } from '../common/daylight.js';
+import { mapPoint } from '../common/watch-gps.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -41,8 +43,8 @@ function harness(saved = null, sharedStorage = null) {
   const storage = sharedStorage || { getItem:k => records.get(k), setItem(k,v) { records.set(k,v); }, removeItem:k => records.delete(k) };
   const calls = { navigation: 0, readings: [], resets: 0, interrupts: 0, disposed: 0, pans: [], navArgs: [], draws: [] };
   const views = new Function('ui','storage','validateArea','validFix','navigation','returnPath','returnLimited','drawNavigation','bindMapPan','formatDistance','rangeTo',
-    'courseHills', source.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
-      {widget:{CANVAS:'canvas',FILL_RECT:'fill'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance,rangeTo,courseHills);
+    'courseHills', 'mapPoint', 'daylight', source.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
+      {widget:{CANVAS:'canvas',FILL_RECT:'fill'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance,rangeTo,courseHills, mapPoint, daylight);
   const p = Object.assign({}, views, guideViews, {
     alive:true, gpsEnabled:true, setup:{mode:'Outdoor',gpsEnabled:true}, session:{startedAt:1,mode:'Outdoor',phase:'rest',trace:[[0,null,10,40,10],[1,null,20,40,10.001],[2,null,30,40,10.002]]},
     dynamic:{}, widgets:[], buttons:[], texts:[], textSpecs:[], fix:null, renders:0, chosen:[],
@@ -1017,4 +1019,26 @@ test('Appearance explains missing offline area and Data cannot open after the se
   const old=p.buttons.find(button=>button.label==='Data').action;
   p.session.phase='paused';old();assert.equal(p.dataOpened,undefined);assert.equal(p.view,'map');
   p.render();assert.equal(p.buttons.some(button=>button.label==='Data'),false);
+});
+
+test('saved daylight preview uses the route book origin, no GPS, and returns to Settings', t => {
+  const now = Date.UTC(2026, 5, 21, 10);
+  t.mock.method(Date, 'now', () => now);
+  for (const mode of ['Outdoor', 'Boulder']) {
+    const h = harness(hillArea), { p } = h;
+    p.session = null; p.setup = {mode, gpsEnabled: false};
+    p.liveFix = () => assert.fail('preview must use the saved location');
+    p.openMaps(); h.click('Settings'); h.click('Daylight');
+    assert.ok(p.texts.includes('Map · Offline crag'));
+    assert.ok(p.texts.includes(daylight(area.routes[0].point, now).sunNext));
+    p.mapTarget = { name: 'Far', point: {lat:40, lon:-105} };
+    h.click('Refresh'); assert.ok(p.texts.includes('Target · Far'));
+    assert.ok(p.texts.includes('Sunrise in 1h 32m'));
+    p.mapTarget = null; p.mapArea.routes = [];
+    h.click('Refresh'); assert.ok(p.texts.includes('Approach · Offline crag'));
+    p.backMaps(); assert.ok(p.texts.includes('MAP SETTINGS'));
+    p.mapArea = null; h.click('Daylight');
+    assert.ok(p.texts.includes('Set a target or load a map'));
+    h.click('Back'); assert.ok(p.texts.includes('MAP SETTINGS'));
+  }
 });

@@ -13,7 +13,7 @@ test('field ids have stable legacy order and labels match the existing data pool
     'calories', 'load', 'hr', 'grade', 'elapsed', 'phaseTime', 'pitches', 'sends', 'nowFalls', 'maxFall', 'nowMaxFall',
     'lastAscent', 'lastLoss', 'totalLoss', 'avgHR', 'maxHR', 'zone', 'approach', 'descent', 'vertSpeed', 'nativeDistance', 'speed', 'avgSpeed', 'zoneLoad'
   ]);
-  assert.equal(new Set(activityFields.map(field => field.id)).size, 76);
+  assert.equal(new Set(activityFields.map(field => field.id)).size, 81);
   const data = { ...dataViews, session: createSession('Indoor', 0), dataState: { temperatures: [] } };
   const labels = data.customFieldPool(1000).map(value => value.split(':')[0]);
   assert.deepEqual(activityFields.slice(0, 27).map(field => field.label), labels.slice(0, 27));
@@ -237,7 +237,7 @@ test('Mountain fields append in default page order without changing native field
     ['lapSpeed', 'lapPace', 'lapCadence', 'lapStride', 'lapVertical'],
     ['prevTime', 'prevSpeed', 'prevPace', 'prevHR', 'prevGain', 'prevLoss'],
   ];
-  const fields = activityFields.slice(47);
+  const fields = activityFields.slice(47, 76);
   assert.deepEqual(fields.map(field => field.id), pages.flat());
   assert.ok(fields.every(field => field.group === 'Mountain' && field.label.length <= 15));
   assert.deepEqual(activityFields.slice(43, 47).map(field => field.id), ['nativeDistance', 'speed', 'avgSpeed', 'zoneLoad']);

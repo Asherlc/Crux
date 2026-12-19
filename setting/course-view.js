@@ -1,3 +1,4 @@
+import { daylight } from '../common/daylight.js';
 import { courseSegments, courseFromSegment } from './courses.js';
 import { readArea, selectArea, areaKey, readCourses, saveCourse, removeCourse, clearCourses, coursesKey, editWaypoint } from './areas.js';
 import { readHistory, samePin } from '../common/companion.js';
@@ -104,11 +105,11 @@ export function courseView(storage, options, refresh = () => {}) {
     try {
       const selected = readArea(storage);
       const expectedArea = storage.getItem(areaKey);
-      if (state.areaRaw !== expectedArea) { state.areaRaw = expectedArea; state.name = undefined; state.editor = null; state.confirm = null; state.waypointPage = 0; state.pinPage = 0; state.hillExpanded = false; state.hillReverse = false; state.hillPage = 0; state.selectedHill = null; }
+      if (state.areaRaw !== expectedArea) { state.areaRaw = expectedArea; state.name = undefined; state.editor = null; state.confirm = null; state.waypointPage = 0; state.pinPage = 0; state.daylight = false; state.hillExpanded = false; state.hillReverse = false; state.hillPage = 0; state.selectedHill = null; }
       if (selected?.approach.length >= 2) {
         const profile = courseHills(state.hillExpanded && state.hillReverse ? selected.approach.slice().reverse() : selected.approach);
         const { areaName, areaSource, areaReviewResult } = JSON.parse(storage.getItem('crux.view') || '{}');
-        const changeHills = changes => {
+        const changePreview = changes => {
           try {
             const view = JSON.parse(storage.getItem('crux.view') || '{}');
             if (current !== state || state.revision !== revision || view.tab !== 'Areas' || view.areaName !== areaName || view.areaSource !== areaSource || Boolean(view.areaReviewResult) !== Boolean(areaReviewResult) || storage.getItem(areaKey) !== expectedArea) return;
@@ -120,7 +121,18 @@ export function courseView(storage, options, refresh = () => {}) {
           TextInput({ label: 'Course name', value: state.name ?? selected.name, onChange: value => act(() => { state.name = String(value).slice(0, 120); state.confirm = null; }) }),
           button('Save selected map as course', () => act(() => requestSave(validateArea({ ...selected, name: state.name ?? selected.name }), () => {
             if (storage.getItem(areaKey) !== expectedArea) throw Error('Selected map changed. Review it again.');
-          }))), hillsPreview(profile, state, changeHills), text('Named waypoints · point numbers follow the approach order'));
+          }))), hillsPreview(profile, state, changePreview),
+          button(state.daylight ? 'Hide daylight' : 'Daylight', () => changePreview({ daylight: !state.daylight })));
+        if (state.daylight) {
+          const [lon, lat] = selected.approach[selected.approach.length - 1];
+          const sun = daylight({ lat, lon }, Date.now());
+          children.push(text('Approach end · phone time · clear horizon'));
+          if (sun) children.push(text(sun.sunNext),
+            text('Sunrise ' + sun.sunrise + ' · Sunset ' + sun.sunset),
+            text('Civil dawn ' + sun.dawn + ' · Civil dusk ' + sun.dusk));
+          else children.push(text('Daylight unavailable'));
+        }
+        children.push(text('Named waypoints · point numbers follow the approach order'));
         page(selected.waypoints || [], 'waypointPage', 'waypoints', waypoint => View({}, [
           text(`Point ${waypoint.index + 1} · ${waypoint.name} · alert ${waypoint.alert ? 'on' : 'off'}`),
           button('Edit waypoint ' + (waypoint.index + 1), () => act(() => { state.editor = { previous: waypoint.index, point: String(waypoint.index + 1), name: waypoint.name, alert: waypoint.alert, expected: expectedArea }; state.confirm = null; state.pinPage = 0; })),

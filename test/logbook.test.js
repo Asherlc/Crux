@@ -1,3 +1,4 @@
+import { daylight } from '../common/daylight.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -55,9 +56,9 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   if (!trackView) trackView = track.trackView;
   const { liveTrackView } = track;
   const effortView = extensions.effortView || load('../setting/effort.js', { ...native, ...track }, 'effortView');
-  const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
+  const liveView = load('../setting/live.js', { daylight, ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
   const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...pitchGrades, ...liveMap, ...outdoor, ...areaSettings, ...areas, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
-  const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers, courseHills }, 'courseView');
+  const courseView = load('../setting/course-view.js', { daylight, ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers, courseHills }, 'courseView');
   const routeEditor = load('../setting/route-editor.js', { ...native, ...areaSettings, ...areas, ...grades, ...session, ...outdoor }, 'routeEditor');
   const zones = load('../setting/zones.js', { ...native, ...loadData }, '({recordedMetrics, zoneDistributionView})');
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...loadComparison, ...recoveryData }, '({sessionPerformance, trainingView})');

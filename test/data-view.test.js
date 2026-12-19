@@ -403,16 +403,18 @@ test('named course Data page follows ordinary/HR pages, precedes custom fields a
   p.activityProfile = { pages: [['hr']], autoScroll: 0 };
   p.workoutForeground = true;
   p.session.hrZones = { range: [100, 120, 140, 160, 180, 200], ms: [0, 0, 0, 0, 0] };
-  assert.equal(p.standardPageCount(), 7);
+  assert.equal(p.standardPageCount(), 8);
   p.dataState.page = p.phonePageCount() + p.nativePageCount() + 6;
   assert.equal(p.dataHeading(1000), 'WAYPOINT');
   assert.deepEqual(p.displayedDataFields(1000), ['Crag approach', 'Water', 'Remaining: 123.4 m', 'Gain: 45.6 m']);
   const pool = p.customFieldPool(1000);
   assert.equal(pool.length, 28); assert.equal(pool.some(row => row.includes('Water')), false);
   p.dataState.page += 1;
+  assert.equal(p.dataHeading(1000), 'DAYLIGHT');
+  p.dataState.page += 1;
   assert.equal(p.displayedDataFields(1000).length, 4);
   assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
-  p.mapNextWaypoint.ascent = null; p.dataState.page -= 1;
+  p.mapNextWaypoint.ascent = null; p.dataState.page -= 2;
   assert.equal(p.displayedDataFields(1000)[3], 'Gain: —');
 });
 
@@ -725,10 +727,10 @@ function hillPage() {
   return p;
 }
 
-test('fresh Outdoor hill progress is last, six planned rows with signed grades, gain or loss and no mutations', t => {
+test('fresh Outdoor hill progress precedes daylight, six planned rows with signed grades, gain or loss and no mutations', t => {
   t.mock.method(Date, 'now', () => 1000);
   const p = hillPage(), before = JSON.stringify([p.session, p.mapHill]);
-  assert.equal(p.hasHillPage(1000), true); assert.equal(p.standardPageCount(1000), 6);
+  assert.equal(p.hasHillPage(1000), true); assert.equal(p.standardPageCount(1000), 7);
   const expected = ['Up hill 2 · Steep', 'Progress: 37.5%', 'Distance left: 123.4 m', 'Planned gain left: 25 m', 'Course grade: +12.4%', 'Avg grade: +20%'];
   assert.deepEqual(p.dataPages(1000)[5], expected);
   p.dataState.page = 5; assert.equal(p.dataHeading(1000), 'HILL PROGRESS');
@@ -757,7 +759,7 @@ test('hill freshness requires foreground Outdoor following, 2.5s course reading 
   ]) {
     const p = hillPage(); mutate(p);
     assert.equal(p.hasHillPage(1000), false);
-    assert.equal(p.dataPages(1000).length, 5);
+    assert.equal(p.dataPages(1000).length, p.gpsEnabled ? 6 : 5);
   }
   const p = hillPage(); p.courseReadingAt = -1500; p.fixAt = -4000;
   assert.equal(p.hasHillPage(1000), true);
@@ -766,14 +768,14 @@ test('hill freshness requires foreground Outdoor following, 2.5s course reading 
 test('hill and waypoint transitions preserve real custom editor and never turn a removed guidance page into custom', t => {
   t.mock.method(Date, 'now', () => 1000);
   const p = hillPage(); p.mapHill = null;
-  p.dataState.page = 5; p.dataView(); assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
+  p.dataState.page = 6; p.dataView(); assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
   const hill = hillPage().mapHill;
   p.mapHill = hill; p.updateData(1000);
-  assert.equal(p.dataState.page, 6); assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
+  assert.equal(p.dataState.page, 7); assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
   p.fields = []; p.buttons = []; p.dataView();
   assert.equal(p.buttons.filter(button => button.text.endsWith(' ›')).length, 4);
   p.mapArea = { name: 'Ridge', waypoints: [{ name: 'Top' }] }; p.updateData(1000);
-  assert.equal(p.dataState.page, 7); assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
+  assert.equal(p.dataState.page, 8); assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
   p.dataState.page = 5; p.dataView(); assert.equal(p.dataHeading(1000), 'WAYPOINT');
   p.mapHill = null; p.updateData(1000);
   assert.equal(p.dataState.page, 5); assert.equal(p.dataHeading(1000), 'WAYPOINT');
@@ -796,7 +798,7 @@ test('Mountain, configured and native page offsets stay intact and HR insertion 
     p.mapArea = { name: 'Ridge', waypoints: [{ name: 'Top' }] };
     p.activityProfile = { pages: [['time'], ['hr']], autoScroll: 3 }; p.workoutForeground = true;
     const base = p.phonePageCount() + p.nativePageCount() + 10;
-    p.dataState.page = base + (selected === 'hill' ? 1 : selected === 'custom' ? 2 : 0); p.dataView();
+    p.dataState.page = base + (selected === 'hill' ? 1 : selected === 'custom' ? 3 : 0); p.dataView();
     p.dataSensors.Workout = { getUserHrZoneSettings() { return { range: [100, 120, 140, 160, 180, 200] }; } };
     const old = p.dataState.page; p.sampleData(1000);
     assert.equal(p.dataState.page, old + 1);
@@ -923,5 +925,32 @@ test('custom and reserve time-in-zones rows use saved thresholds with neutral la
       : ['Light: 5:35', 'Intensive: 0:00', 'Aerobic: 0:00', 'Anaerobic: 0:00', 'VO₂ max: 0:00']);
     assert.equal(rows[5], 'Zone load: 5.6 AU');
     assert.equal(JSON.stringify(p.session), before);
+  }
+});
+
+test('Daylight uses only foreground fresh GPS and shares values with configured pages', () => {
+  const now = Date.UTC(2026, 5, 21, 10);
+  for (const mode of ['Outdoor', 'Boulder', 'Indoor', 'Hangboard']) {
+    const p = page({ mode }); p.initDataSensors({});
+    p.gpsEnabled = true; p.position = {lat: 40, lon: -105}; p.fixAt = now;
+    p.activityProfile = { pages: [['sunNext', 'sunrise']] };
+    const before = JSON.stringify(p.session);
+    if (mode === 'Indoor' || mode === 'Hangboard') {
+      assert.equal(p.standardPageCount(now), 5);
+      assert.equal(p.displayedDataFields(now)[0], 'Daylight: —');
+      continue;
+    }
+    assert.equal(p.displayedDataFields(now)[0], 'Daylight: Sunrise in 1h 32m');
+    p.dataState.page = 6;
+    assert.equal(p.dataHeading(now), 'DAYLIGHT');
+    assert.match(p.displayedDataFields(now + 15000)[1], /^Sunrise: \d/);
+    for (const time of [now - 1, now + 15001]) assert.equal(p.displayedDataFields(time)[1], 'Sunrise: —');
+    for (const key of ['focusLost', 'backgroundLeaving', 'backgroundRequest']) {
+      p[key] = true; assert.equal(p.displayedDataFields(now)[0], 'Daylight: —'); p[key] = false;
+    }
+    assert.equal(JSON.stringify(p.session), before);
+    p.session.phase = 'paused'; assert.equal(p.displayedDataFields(now)[0], 'Daylight: —');
+    p.syncDataPages(now); p.gpsEnabled = false; p.syncDataPages(now);
+    assert.equal(p.dataState.page, 0);
   }
 });

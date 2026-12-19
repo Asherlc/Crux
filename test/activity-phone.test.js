@@ -148,10 +148,11 @@ test('Indoor and Boulder retain every existing picker group while hiding Mountai
     if (mode === 'Boulder') ui.click(mode);
     ui.click('Add page'); ui.click('Edit field 1 · HR now');
     const seen = new Set();
-    const expected = [...new Set(activity.activityFields.filter(field => field.group !== 'Mountain').map(field => field.group))];
+    const expected = [...new Set(activity.activityFields.filter(field => field.group !== 'Mountain' && (mode === 'Boulder' || field.group !== 'Daylight')).map(field => field.group))];
     while (true) {
       const options = ui.render().filter(node => node.type === 'Button').map(node => node.props.label.replace(/^✓ /, ''));
       assert.ok(!options.includes('Mountain'));
+      if (mode === 'Indoor') assert.ok(!options.includes('Daylight'));
       for (const group of expected) if (options.includes(group)) seen.add(group);
       if (!options.includes('More groups')) break;
       ui.click('More groups');
@@ -679,4 +680,18 @@ test('stale Indoor lead-fall choice cannot write another mode or a replacement p
   ui.click('Boulder'); ui.click('Climbing defaults'); on();
   assert.equal(store.getItem(draftKey('Boulder')), undefined);
   assert.equal(activity.readActivity(store, 'Indoor'), null);
+});
+
+test('GPS activities can select the next solar event on a custom page', () => {
+  for (const mode of ['Outdoor', 'Boulder']) {
+    const store = storage(), ui = nativePage(store);
+    ui.click(mode); ui.click('Add page'); ui.click('Edit field 1 · HR now');
+    while (ui.render().some(node => node.props.label === 'More groups')) ui.click('More groups');
+    ui.click('Daylight');
+    for (const label of ['Daylight','Sunrise','Sunset','Civil dawn','Civil dusk']) {
+      assert.ok(ui.render().some(node => node.props.label === 'Use ' + label));
+    }
+    ui.click('Use Daylight'); ui.click('Save ' + mode);
+    assert.deepEqual(activity.readActivity(store, mode).pages, [['sunNext']]);
+  }
 });

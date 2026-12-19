@@ -1,6 +1,6 @@
 {
   "name": "crux",
-  "version": "0.38.0",
+  "version": "0.39.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -30,6 +30,7 @@
   },
   "dependencies": {
     "@zeppos/zml": "0.0.43",
-    "base64-js": "1.5.1"
+    "base64-js": "1.5.1",
+    "suncalc": "2.1.4"
   }
 }

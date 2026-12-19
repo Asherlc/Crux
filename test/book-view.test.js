@@ -1,3 +1,4 @@
+import { mapPoint } from '../common/watch-gps.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -45,9 +46,9 @@ function harness(rows = [reference()], options = {}) {
         new Uint8Array(buffer).set(bytes.subarray(options.position, options.position + length), options.offset);
         return length;
       }, ({ fd }) => { assert.equal(fd, handle); calls.closes++; return 0; }, 0, validFix, rangeTo, gradeRank);
-  const views = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature',
+  const views = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature', 'mapPoint',
     source.replace(/^import .*;\n/gm, '').replace('export const bookViews', 'const bookViews') + '\nreturn bookViews;')(
-      point => { calls.lookups.push({ ...point }); return nearbyBook(point); }, validFix, (a, b) => { calls.ranges++; return rangeTo(a, b); }, (...args) => { calls.ranks++; return gradeRank(...args); }, preferCrag, routeSignature);
+      point => { calls.lookups.push({ ...point }); return nearbyBook(point); }, validFix, (a, b) => { calls.ranges++; return rangeTo(a, b); }, (...args) => { calls.ranks++; return gradeRank(...args); }, preferCrag, routeSignature, mapPoint);
   const p = Object.assign({}, views, {
     alive: true, view: 'sectors', session: null, setup: { mode: 'Outdoor' }, gpsEnabled: false, fix: null,
     mapArea: { name: 'Saved crag', routes: [{ point: { ...origin } }], approach: [] }, mapTarget: null,

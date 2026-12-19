@@ -3,6 +3,8 @@ import { storage } from './store.js';
 import { validateArea } from './areas.js';
 import { validFix, rangeTo } from './outdoor.js';
 import { navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance } from './navigation.js';
+import { mapPoint } from './watch-gps.js';
+import { daylight } from './daylight.js';
 import { courseHills } from './hills.js';
 
 const AREA_KEY = 'climb-area';
@@ -64,6 +66,7 @@ export const mapViews = {
     }
   },
   cancelAreaLoad() {
+    this.mapDaylight = false;
     this.mapAppearanceOpen = false;
     this.mapHills = false;
     this.areaRequest = null;
@@ -75,12 +78,10 @@ export const mapViews = {
       this.mapViewport = { zoom: this.mapViewport.zoom, panX: 0, panY: 0 };
       this.mapDrawKey = null; this.updateMap(); return;
     }
-    const appearance = this.mapAppearanceOpen;
-    const hills = this.mapHills;
+    const fromSettings = this.mapAppearanceOpen || this.mapHills || this.mapDaylight;
     this.cancelAreaLoad();
     this.closeMapPan();
-    if (appearance) { this.mapSettings = true; this.render(); return; }
-    if (hills) { this.mapSettings = true; this.render(); return; }
+    if (fromSettings) { this.mapSettings = true; this.render(); return; }
     if (this.view === 'map' || this.view === 'areaRoutes') { this.show('maps'); return; }
     if (this.mapSettings || this.mapSections) {
       this.mapSettings = false; this.mapSections = false; this.render(); return;
@@ -89,6 +90,7 @@ export const mapViews = {
   },
   mapsView() {
     if (this.mapAppearanceOpen) { this.mapAppearanceView(); return; }
+    if (this.mapDaylight) { this.daylightView(); return; }
     if (this.mapHills) { this.hillsView(); return; }
     if (this.mapSettings) { this.mapSettingsView(); return; }
     if (this.mapSections) { this.mapSectionsView(); return; }
@@ -142,7 +144,13 @@ export const mapViews = {
     });
     this.button(this.mapHeadingUp ? 'Orientation: Heading' : 'Orientation: North', 204, () => {
       this.mapHeadingUp = !this.mapHeadingUp; this.mapRefreshKey = null; this.mapCourseCache = null; this.render();
-    });
+    }, false, 80, 190, 16);
+    if (['Outdoor', 'Boulder'].includes((this.session || this.setup || {}).mode)) {
+      this.button('Daylight', 204, () => {
+        if (!foreground(this) || this.view !== 'maps' || !this.mapSettings) return;
+        this.cancelAreaLoad(); this.mapSettings = false; this.mapDaylight = true; this.render();
+      }, false, 280, 120, 19);
+    }
     this.button(`Deviate alert: ${this.mapDeviateAlert ? 'On' : 'Off'}`, 265, () => {
       this.mapDeviateAlert = !this.mapDeviateAlert; this.resetCourseReading(); this.render();
     }, false, 80, 155, 16);
@@ -152,6 +160,25 @@ export const mapViews = {
     const outdoor = (this.session || this.setup || {}).mode === 'Outdoor';
     if (outdoor) this.button('Hills', 387, () => this.openHills(), false, 110, 125);
     this.button('Back', 387, () => this.backMaps(), false, outdoor ? 245 : 140, outdoor ? 125 : 200);
+  },
+  daylightView() {
+    const origin = mapPoint(this);
+    const sun = origin && daylight(origin.point, Date.now());
+    this.text('DAYLIGHT', 42, 25, C.cyan);
+    if (sun) {
+      this.text(short(origin.label, 23), 85, 18, C.white);
+      this.text(sun.sunNext, 127, 28, C.cyan);
+      this.text('Sunrise   ' + sun.sunrise, 175, 20, C.white);
+      this.text('Sunset   ' + sun.sunset, 212, 20, C.white);
+      this.text('Civil dawn   ' + sun.dawn, 249, 19, C.muted);
+      this.text('Civil dusk   ' + sun.dusk, 286, 19, C.muted);
+      this.text('Watch time · clear horizon', 329, 17, C.muted);
+      this.button('Refresh', 382, () => this.render(), false, 100, 135, 19);
+    } else {
+      this.text(origin ? 'Daylight unavailable' : 'Set a target or load a map', 190, 21, C.white);
+      if (!origin) this.text('with a route or approach', 230, 19, C.muted);
+    }
+    this.button('Back', 382, () => this.backMaps(), false, sun ? 245 : 140, sun ? 135 : 200);
   },
   readMapAppearance() {
     if (this.mapAppearanceRead) return;

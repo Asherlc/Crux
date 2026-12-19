@@ -1,3 +1,4 @@
+import { daylight } from '../common/daylight.js';
 import { validateLiveMap, validatePinRequest } from '../common/live-map.js';
 import { validFix } from '../common/outdoor.js';
 import { liveTrackView } from './track.js';
@@ -247,7 +248,8 @@ function progressText(frame) {
 
 export function liveView(storage) {
   const saved = isLiveTab(storage) ? snapshot(storage) : null;
-  const age = saved ? Date.now() - saved.receivedAt : null;
+  const now = Date.now();
+  const age = saved ? now - saved.receivedAt : null;
   const frame = saved && age >= 0 && age < freshMs ? saved.frame : null;
   const config = choices(storage);
   const mode = config.editing ? config.mode : frame ? frame.mode : saved ? saved.frame.mode : config.mode;
@@ -279,6 +281,10 @@ export function liveView(storage) {
         try { area = readArea(storage); } catch (_) { /* Cached terrain is optional. */ }
       }
       children.push(course ? liveTrackView(frame, saved.path || [], null, focused) : liveTrackView(frame, saved.path || [], area));
+      if (!paused && frame.phase !== 'finished' && frame.map.fix && frame.at - frame.map.fixAt + age <= 15000) {
+        const sun = daylight(frame.map.fix, now);
+        if (sun) children.push(text('Daylight estimate · ' + sun.sunNext, C.cyan));
+      }
       if (course) children.push(button(focused ? 'Show all' : 'Focus course', () => {
         try {
           const age = Date.now() - saved.receivedAt;

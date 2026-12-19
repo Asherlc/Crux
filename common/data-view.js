@@ -2,6 +2,10 @@ import { mountainValues } from './mountain.js';
 import { getTotals } from './session.js';
 import { activityFields, profileZoneRange } from './activity.js';
 import { zoneLoad, validZoneRange, validZoneStats } from './load.js';
+import { freshFix } from './watch-gps.js';
+import { daylight } from './daylight.js';
+
+const DAYLIGHT = activityFields.filter(field => field.group === 'Daylight').map(field => field.id);
 const PAGE_COUNT = 5;
 const MOUNTAIN_PAGES = [
   ['travelSpeed', 'travelPace', 'cadence', 'stride', 'slope', 'travelVertical'],
@@ -103,7 +107,7 @@ export const dataViews = {
     this.loadDataFields();
   },
   loadDataFields() {
-    this.dataState = { page: 0, lastPoll: 0, temperatures: [], tempTime: null, calorie: null, calorieDay: null,
+    this.dataState = { sun: {}, page: 0, lastPoll: 0, temperatures: [], tempTime: null, calorie: null, calorieDay: null,
       calorieAt: null, paused: false, workout: null, lastZonePoll: null, zoneAt: null, zoneHr: null, lastScroll: 0 };
     this.dataBattery = null;
     this.lastAltitude = null;
@@ -214,6 +218,17 @@ export const dataViews = {
         field(`Planned ${change} left`, mountainText('lapGain', Math.abs(progress.change))),
         field('Course grade', signed(progress.grade)), field('Avg grade', signed(hill.grade))]);
     }
+    if (this.hasDaylightPage()) {
+      const active = this.alive !== false && !this.focusLost && (!this.foreground || this.foreground()) &&
+        !['paused', 'finished'].includes(s.phase) && !Number.isFinite(s.backgroundAt) &&
+        !this.backgroundRequest && !this.backgroundLeaving;
+      const fresh = active && freshFix(this.position, this.fixAt, now);
+      const sun = fresh && daylight(this.position, now, this.dataState && this.dataState.sun);
+      if (sun) Object.assign(values, sun);
+      const rows = DAYLIGHT.map(id => id === 'sunNext' && sun ? sun.sunNext : this.row(id, values[id]));
+      rows.push(sun ? 'Watch time · clear horizon' : !active ? 'Daylight paused' : fresh ? 'Unavailable' : 'Waiting for GPS');
+      pages.push(rows);
+    }
     this.dataValues = values;
     return pages;
   },
@@ -233,6 +248,9 @@ export const dataViews = {
   standardPageIndex() {
     return this.dataState.page - this.phonePageCount() - this.nativePageCount();
   },
+  hasDaylightPage() {
+    return this.gpsEnabled === true && !!this.session && ['Outdoor', 'Boulder'].includes(this.session.mode);
+  },
   hasCoursePage() {
     return Boolean(this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) && this.mapFollowing === 'approach' &&
       this.mapArea && this.mapArea.waypoints && this.mapArea.waypoints.length);
@@ -249,20 +267,27 @@ export const dataViews = {
       Number.isFinite(hill.change) && Number.isFinite(hill.grade) && typeof hill.difficulty === 'string' && hill.difficulty.length > 0);
   },
   syncDataPages(now) {
-    const course = this.hasCoursePage(), hill = this.hasHillPage(now);
+    const course = this.hasCoursePage(), hill = this.hasHillPage(now), sun = this.hasDaylightPage();
     const oldCourse = this.dataCourseShown === undefined ? course : this.dataCourseShown;
     const oldHill = this.dataHillShown === undefined ? hill : this.dataHillShown;
-    this.dataCourseShown = course; this.dataHillShown = hill;
-    if (oldCourse === course && oldHill === hill) return false;
+    const oldSun = this.dataSunShown === undefined ? sun : this.dataSunShown;
+    this.dataCourseShown = course; this.dataHillShown = hill; this.dataSunShown = sun;
+    if (oldCourse === course && oldHill === hill && oldSun === sun) return false;
     const base = this.phonePageCount() + this.nativePageCount() + PAGE_COUNT + this.mountainPageCount() + (validZoneStats(this.session) ? 1 : 0);
     const page = this.dataState.page;
-    if (page === base + Number(oldCourse) + Number(oldHill)) this.dataState.page = base + Number(course) + Number(hill);
+    const oldEnd = base + Number(oldCourse) + Number(oldHill);
+    const end = base + Number(course) + Number(hill);
+    if (page === oldEnd + Number(oldSun)) this.dataState.page = end + Number(sun);
+    else if (oldSun && page === oldEnd) this.dataState.page = sun ? end : 0;
     else if (oldCourse && page === base) this.dataState.page = course ? base : 0;
     else if (oldHill && page === base + Number(oldCourse)) this.dataState.page = hill ? base + Number(course) : course ? base : 0;
     return true;
   },
   mountainPageCount() { return this.session && this.session.mode === 'Outdoor' && this.session.mountain === true ? MOUNTAIN_PAGES.length : 0; },
-  standardPageCount(now = Date.now()) { return PAGE_COUNT + this.mountainPageCount() + (validZoneStats(this.session) ? 1 : 0) + (this.hasCoursePage() ? 1 : 0) + (this.hasHillPage(now) ? 1 : 0); },
+  standardPageCount(now = Date.now()) {
+    return PAGE_COUNT + this.mountainPageCount() + (validZoneStats(this.session) ? 1 : 0) +
+      Number(this.hasCoursePage()) + Number(this.hasHillPage(now)) + Number(this.hasDaylightPage());
+  },
   displayedDataFields(now = Date.now(), data) {
     const result = data || this.dataPages(now);
     const nativeCount = this.nativePageCount();
@@ -322,8 +347,10 @@ export const dataViews = {
     const page = this.dataState.page, phone = this.phonePageCount(), native = this.nativePageCount();
     if (page < phone) return `PAGE ${page + 1} / ${phone}`;
     const index = page - phone - native, hill = this.hasHillPage(now), course = this.hasCoursePage();
+    const sun = this.hasDaylightPage();
     const last = PAGE_COUNT + mountain + (validZoneStats(this.session) ? 1 : 0) + Number(course) + Number(hill) - 1;
-    if (index === last + 1) return 'TAP TO CHANGE';
+    if (index === last + 1 && sun) return 'DAYLIGHT';
+    if (index === last + 1 + Number(sun)) return 'TAP TO CHANGE';
     if (this.workoutForeground === true && page === phone + 2) return 'NATIVE NAV';
     if (this.workoutForeground === true && native > 3 && page === phone + 3) return 'ZEPP EFFECT';
     if (index >= PAGE_COUNT && index < PAGE_COUNT + mountain) return 'MOUNTAIN DATA';
@@ -362,7 +389,7 @@ export const dataViews = {
           const labelY = fields.length === 1 ? 145 : 91 + index * 119;
           const valueY = fields.length === 1 ? 195 : 130 + index * 120;
           this.text(definition ? definition.label : id, labelY, 20);
-          const largeSize = fields.length === 1 ? (value.length > 12 ? 30 : 42) : (value.length > 14 ? 24 : 30);
+          const largeSize = DAYLIGHT.includes(id) ? 28 : fields.length === 1 ? (value.length > 12 ? 30 : 42) : (value.length > 14 ? 24 : 30);
           this.text(value, valueY, largeSize, undefined, `data${index}`);
         } else {
           const y = 94 + index * 42;

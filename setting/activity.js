@@ -197,7 +197,8 @@ export function activityView(storage) {
       text('Map opens the Maps menu in Outdoor or Bouldering without enabling GPS. Music asks for confirmation before opening the watch Music app and may interrupt tracking.'),
     ];
   } else if (state.section === 'Fields' && fields.length) {
-    const available = activityFields.filter(field => mode === 'Outdoor' || field.group !== 'Mountain');
+    const available = activityFields.filter(field => mode === 'Outdoor' ||
+      (field.group !== 'Mountain' && (field.group !== 'Daylight' || mode === 'Boulder')));
     const groups = [...new Set(available.map(field => field.group))];
     const currentGroup = available.find(field => field.id === fields[fieldIndex])?.group || groups[0];
     const group = groups.includes(state.group) ? state.group : currentGroup;

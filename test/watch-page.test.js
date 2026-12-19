@@ -1,3 +1,5 @@
+import { daylight } from '../common/daylight.js';
+import { mapPoint } from '../common/watch-gps.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -987,8 +989,12 @@ test('real followed hills update before Data, coexist with waypoints and clear o
     assert.ok(p.mapHill.remaining < firstRemaining);
     assert.ok(p.mapHill.percent > 0);
     p.openData('live');
+    p.position = point;
     p.dataState.page = p.phonePageCount() + p.nativePageCount() + p.standardPageCount() - 1;
     p.render();
+    assert.ok(p.widgets.some(w => w.spec.text === 'DAYLIGHT'));
+    assert.ok(p.widgets.some(w => w.spec.text === daylight(point, now).sunNext));
+    p.moveData(-1);
     assert.ok(p.widgets.some(w => w.spec.text === 'HILL PROGRESS'));
     const custom = p.phonePageCount() + p.nativePageCount() + p.standardPageCount();
     p.dataState.page = custom; p.render();
@@ -1764,9 +1770,9 @@ function page(audio = {}) {
   const scheduleViews = audio.scheduleViews || realScheduleViews;
   const guideViews = audio.guideViews || realGuideViews;
   const nearbyBook = audio.nearbyBook || (() => []);
-  const bookViews = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature',
+  const bookViews = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature', 'mapPoint',
     bookSource.replace(/^import .*;\n/gm, '').replace('export const bookViews', 'const bookViews') + '\nreturn bookViews;')(
-      nearbyBook, validFix, rangeTo, gradeRank, preferCrag, routeSignature);
+      nearbyBook, validFix, rangeTo, gradeRank, preferCrag, routeSignature, mapPoint);
   const actualSectors = new Function('listSectors', 'saveSector', 'readSector', 'deleteSector', 'clearSectors',
     sectorSource.replace(/^import .*;\n/gm, '').replace('export const sectorViews', 'const sectorViews') + '\nreturn sectorViews;')(
       audio.listSectors || (() => []), audio.saveSector || (() => {}), audio.readSector || (() => null), audio.deleteSector || (() => {}), audio.clearSectors || (() => {}));
@@ -1826,9 +1832,9 @@ function page(audio = {}) {
   const placesViews = new Function('listSectors', 'readSector', 'placeKinds', 'validFix', 'rangeTo', 'formatDistance',
     placesSource.replace(/^import .*;\n/gm, '').replace('export const placesViews', 'const placesViews') + '\nreturn placesViews;')(
       audio.listSectors || (() => []), audio.readSector || (() => null), placeKinds, validFix, rangeTo, formatDistance);
-  const actualMaps = new Function('ui', 'storage', 'validateArea', 'validFix', 'navigation', 'returnPath', 'returnLimited', 'drawNavigation', 'bindMapPan', 'formatDistance', 'rangeTo', 'courseHills',
+  const actualMaps = new Function('ui', 'storage', 'validateArea', 'validFix', 'navigation', 'returnPath', 'returnLimited', 'drawNavigation', 'bindMapPan', 'formatDistance', 'rangeTo', 'courseHills', 'mapPoint', 'daylight',
     mapSource.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
-      ui, storage, validateArea, validFix, navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance, rangeTo, courseHills);
+      ui, storage, validateArea, validFix, navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance, rangeTo, courseHills, mapPoint, daylight);
   const readyViews = new Function('Geolocation', 'freshFix', 'validFix',
     readySource.replace(/^import .*;\n/gm, '').replace('export const readyViews', 'const readyViews') + '\nreturn readyViews;')(
       audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, freshFix, validFix);
@@ -4306,12 +4312,12 @@ test('Indoor falls-off hides detector fall activity and stale tracking controls 
   }
 });
 
-test('0.38.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.39.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.38.0');
+  assert.equal(pkg.version, '0.39.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 38, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 39, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }

@@ -75,7 +75,12 @@ export const activityFields = [
   { id: 'prevPace', label: 'Last pace', group: 'Mountain' },
   { id: 'prevHR', label: 'Last HR', group: 'Mountain' },
   { id: 'prevGain', label: 'Last gain', group: 'Mountain' },
-  { id: 'prevLoss', label: 'Last loss', group: 'Mountain' }
+  { id: 'prevLoss', label: 'Last loss', group: 'Mountain' },
+  { id: 'sunNext', label: 'Daylight', group: 'Daylight' },
+  { id: 'sunrise', label: 'Sunrise', group: 'Daylight' },
+  { id: 'sunset', label: 'Sunset', group: 'Daylight' },
+  { id: 'dawn', label: 'Civil dawn', group: 'Daylight' },
+  { id: 'dusk', label: 'Civil dusk', group: 'Daylight' }
 ];
 
 export const shortcutActions = ['Default', 'Data', 'Compass', 'Map', 'Music', 'Off'];

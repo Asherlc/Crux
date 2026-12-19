@@ -1,7 +1,7 @@
 import { nearbyBook } from './route-book.js';
 import { validFix, rangeTo } from './outdoor.js';
 import { gradeRank } from './grades.js';
-import { preferCrag, routeSignature } from './watch-gps.js';
+import { preferCrag, routeSignature, mapPoint } from './watch-gps.js';
 
 const GROUPS = ['ABCDEF', 'GHIJKL', 'MNOPQR', 'STUVWX', 'YZ', '01234', '56789', ' ()-./'];
 function short(value, max = 25) {
@@ -24,15 +24,6 @@ function current(page, state) {
 function livePoint(page) {
   const point = page.gpsEnabled !== false && typeof page.liveFix === 'function' ? page.liveFix() : null;
   return validFix(point) ? { lat: point.lat, lon: point.lon } : null;
-}
-function mapPoint(page) {
-  if (page.mapTarget && validFix(page.mapTarget.point)) return { label: 'Target · ' + page.mapTarget.name, point: { ...page.mapTarget.point } };
-  const area = page.mapArea;
-  if (!area) return null;
-  if (area.routes && area.routes[0] && validFix(area.routes[0].point)) return { label: 'Map · ' + area.name, point: { ...area.routes[0].point } };
-  const last = area.approach && area.approach[area.approach.length - 1];
-  const point = last && { lon: last[0], lat: last[1] };
-  return validFix(point) ? { label: 'Approach · ' + area.name, point } : null;
 }
 function copyRows(rows, point) {
   if (!Array.isArray(rows)) throw Error('Invalid route book');
