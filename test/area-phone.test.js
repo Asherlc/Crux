@@ -24,6 +24,7 @@ import { programView } from '../setting/programs.js';
 import { periodsView } from '../setting/periods.js';
 import { workoutTransferView } from '../setting/workout-transfer.js';
 import { scheduleView } from '../setting/schedule.js';
+import { calendarView } from '../setting/calendar.js';
 import * as programStorage from '../common/programs.js';
 
 const pack = { name: 'Test crag', source: 'Test pack, approximate', routes: [{ name: 'Corner', point: { lat: 37, lon: -122 }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.9' }] }] };
@@ -145,7 +146,7 @@ function nativePage(store) {
   const logbook = new Function(...Object.keys(bookDependencies), source('../setting/logbook.js').replace(/^export /gm, '') + '\nreturn {logbookView, activityDetails};')(...Object.values(bookDependencies));
   const importDependencies = { ...companion, readImports, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const importView = new Function(...Object.keys(importDependencies), source('../setting/import.js').replace(/^export /gm, '') + '\nreturn importView;')(...Object.values(importDependencies));
-  const dependencies = { importView, ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...programStorage, ...logbook, compareView, lapsView, inspectorView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, programView, scheduleView, workoutTransferView,
+  const dependencies = { importView, ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...programStorage, ...logbook, compareView, lapsView, inspectorView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, programView, scheduleView, calendarView, workoutTransferView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {

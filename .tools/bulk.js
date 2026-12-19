@@ -2,7 +2,8 @@ import JSZip from "jszip";
 import { encodeSession, encodeGPX, importedSummary } from "./fit.js";
 import { validFix } from "../common/outdoor.js";
 
-const MAX_JSON = 16 * 1024 * 1024;
+import { bulkSessions, MAX_JSON } from "./bulk-sessions.js";
+export { bulkSessions } from "./bulk-sessions.js";
 const formats = { fit: encodeSession, gpx: encodeGPX, tcx: encodeTCX };
 function check(ok, message) { if (!ok) throw new Error(message); }
 const object = value => value && typeof value === "object" && !Array.isArray(value);
@@ -11,13 +12,6 @@ const date = ms => new Date(ms).toISOString();
 const xml = value => String(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "")
   .replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, value => value.length === 2 ? value : "")
   .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
-
-export function bulkSessions(payload) {
-  check(object(payload) && Object.keys(payload).length === 1 && Array.isArray(payload.sessions), "Bulk JSON must contain only a sessions array");
-  check(payload.sessions.length >= 1 && payload.sessions.length <= 100, "Choose 1–100 sessions");
-  check(new TextEncoder().encode(JSON.stringify(payload)).byteLength <= MAX_JSON, "Bulk JSON exceeds 16 MiB");
-  return payload.sessions;
-}
 
 // The stock FIT encoder remains the authority for completed-session validation.
 // TCX uses one summary lap, with separate tracks for observed sample segments.

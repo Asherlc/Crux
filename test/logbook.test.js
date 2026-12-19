@@ -26,6 +26,7 @@ import * as programStorage from '../common/programs.js';
 import * as watchData from '../common/watch.js';
 import * as breakdownData from '../common/breakdown.js';
 import * as periodData from '../common/periods.js';
+import * as calendarData from '../common/calendar.js';
 
 function storage() {
   const values = new Map();
@@ -62,9 +63,13 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
   const programView = load('../setting/programs.js', { ...native, ...programData, ...programStorage, ...training }, 'programView');
   const workoutTransferView = load('../setting/workout-transfer.js', { ...native, ...training }, 'workoutTransferView');
-  const scheduleView = load('../setting/schedule.js', { ...native, ...programData, ...programStorage, ...companion, ...watchData, ...hangboard, ...workouts }, 'scheduleView');
+  const scheduleView = load('../setting/schedule.js', { ...native, ...programData, ...programStorage, ...companion, ...watchData, ...hangboard, ...workouts, ...calendarData }, 'scheduleView');
+  const calendarDeps = { ...native, ...programData, ...programStorage, ...companion, ...watchData, ...hangboard, ...workouts, ...training, ...calendarData };
+  const notes = load('../setting/calendar-notes.js', calendarDeps, '({readCalendarNotes, calendarNotes})');
+  const calendarActions = load('../setting/calendar-actions.js', calendarDeps, 'calendarActions');
+  const calendarView = load('../setting/calendar.js', { ...calendarDeps, ...notes, calendarActions }, 'calendarView');
   const importView = load('../setting/import.js', { ...native, readImports, ...companion }, 'importView');
-  const dependencies = { importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, inspectorView, compareView, programView, scheduleView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
+  const dependencies = { importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, inspectorView, compareView, programView, scheduleView, calendarView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -115,7 +120,7 @@ test('Workout integrates real Programs and Schedule while preserving editor draf
   ui.input('Start date (YYYY-MM-DD)', workouts.localDate());
   ui.click('Start program'); ui.click('Confirm start');
   assert.equal(programStorage.readActive(store).program.name, 'Block');
-  assert.ok(texts(ui).includes('Today follows the program workout Routes.'));
+  assert.ok(texts(ui).includes('Today follows the program workout Routes.'), texts(ui).join('\n'));
   ui.click('Leave program');
   const leave = ui.render().find(node => node.props.label === 'Confirm leave').props.onClick;
   ui.click('Logbook'); ui.render(); leave();
@@ -254,6 +259,79 @@ function groupedOutdoor() {
   session.finishSession(climb, 20000);
   return climb;
 }
+
+test('Calendar context is fresh and navigation preserves a library day with guarded entry return', () => {
+  const store = storage(), date = '2026-12-18';
+  companion.saveClimb(store, smallActivity(1000));
+  const plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
+  training.saveWorkout(store, 'Routes', plan);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Calendar', calendarDate: date }));
+  let context, refresh;
+  const ui = page(store, null, null, { calendarView: (storage, value, callback) => { if (value) { context = value; refresh = callback; } return null; } });
+  ui.render();
+  assert.deepEqual(context.history, companion.readHistory(store)); assert.equal(context.initialDate, date);
+  const oldChoose = context.chooseLibrary;
+  context.chooseLibrary(date); ui.render();
+  assert.equal(JSON.parse(store.getItem('crux.view')).workoutSection, 'Library');
+  ui.click('Schedule Routes'); ui.render();
+  assert.equal(context.scheduleName, 'Routes'); assert.equal(context.initialDate, date);
+  context.useDefault(); ui.render(); assert.equal(context.scheduleName, null);
+  refresh(); ui.render();
+  context.openEntry(1000, date); ui.render();
+  assert.equal(JSON.parse(store.getItem('crux.view')).savedPins, false);
+  assert.ok(ui.render().some(node => node.props.label === 'Back to calendar'));
+  oldChoose('2026-12-19'); assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Logbook');
+  ui.click('Back to calendar'); ui.render();
+  assert.equal(context.initialDate, date);
+  context.openEntry(1000, date); ui.render();
+  const oldBack = ui.render().find(node => node.props.label === 'Back to calendar').props.onClick;
+  ui.click('Trends'); ui.render(); oldBack();
+  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Trends');
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: 1000 }));
+  assert.ok(!ui.render().some(node => node.props.label === 'Back to calendar'));
+});
+
+test('real Calendar actions and notes retain the chosen library and Logbook day while fresh visits start today', () => {
+  const store = storage(), date = '2026-12-18', at = new Date(date + 'T12:00:00').getTime();
+  const plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
+  companion.saveClimb(store, smallActivity(at)); store.setItem(companion.planKey, JSON.stringify(plan));
+  training.saveWorkout(store, 'Routes', plan);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Calendar' }));
+  const ui = page(store);
+  ui.input('Go to date (YYYY-MM-DD)', date); ui.click('Go to date');
+  ui.click('Add day event'); ui.input('Day event', 'Private calendar reminder'); ui.click('Save day event');
+  ui.input('Dates (YYYY-MM-DD, comma separated)', date); ui.click('Schedule selected plan');
+  assert.deepEqual(companion.readCalendar(store)[date], plan);
+  ui.click('Choose from library'); ui.click('Schedule Routes');
+  assert.ok(texts(ui).includes('Selected · ' + date));
+  assert.equal(JSON.parse(store.getItem('crux.view')).scheduleName, 'Routes');
+  ui.click('Use saved default');
+  assert.ok(texts(ui).includes('Selected · ' + date));
+  const activity = ui.render().find(node => node.type === 'Button' && node.props.label.startsWith('Indoor ·'));
+  assert.ok(activity); activity.props.onClick();
+  assert.equal(JSON.parse(store.getItem('crux.view')).selected, at);
+  ui.click('Back to calendar');
+  assert.ok(texts(ui).includes('Selected · ' + date));
+  assert.ok(!store.getItem('crux.view').includes('Private calendar reminder'));
+  ui.click('Logbook'); ui.click('Workout');
+  assert.ok(texts(ui).includes('Selected · ' + workouts.localDate()));
+  assert.equal(JSON.parse(store.getItem('crux.view')).calendarDate, null);
+});
+
+test('library Schedule rejects stale plan contents and an independent Library visit clears the chosen calendar day', () => {
+  const store = storage(), plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
+  training.saveWorkout(store, 'Routes', plan);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Library', calendarDate: '2026-12-18' }));
+  const ui = page(store, null, null, { calendarView: () => null });
+  const stale = ui.render().find(node => node.props.label === 'Schedule Routes').props.onClick;
+  training.saveWorkout(store, 'Routes', { ...plan, reps: 7 }, true); stale();
+  assert.equal(JSON.parse(store.getItem('crux.view')).workoutSection, 'Library');
+  ui.click('Editor'); ui.click('Library');
+  assert.equal(JSON.parse(store.getItem('crux.view')).calendarDate, null);
+  const navigation = ui.render().find(node => node.props.label === 'Schedule Routes').props.onClick;
+  ui.click('Logbook'); ui.render(); navigation();
+  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Logbook');
+});
 
 test('grade/style breakdown is optional, paged, scale-specific and uses effective grouped entries once', () => {
   const store = storage(), climb = session.createSession('Outdoor', 1000, { discipline: 'rock', system: 'YDS' });
@@ -829,6 +907,7 @@ test('native sets apply deliberately, save compactly, change runs and round-trip
   assert.deepEqual(draft().sets, [{ start: 2, end: 3, repeats: 3 }]);
   ui.click('Library'); ui.click('Schedule Set circuit');
   ui.input('Dates (YYYY-MM-DD, comma separated)', '2026-12-18'); ui.click('Schedule selected plan');
+  ui.input('Go to date (YYYY-MM-DD)', '2026-12-18'); ui.click('Go to date');
   assert.deepEqual(companion.readCalendar(store)['2026-12-18'].sets, draft().sets);
   const summary = ui.render().filter(node => node.type === 'Text').flatMap(node => node.children).find(value => typeof value === 'string' && value.includes('2026-12-18 ·'));
   assert.ok(summary.includes('Exercises 2–3 ×3 per round'));

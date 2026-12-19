@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mount, readLibrary, transferDay, workoutSummary } from '../.tools/planner-calendar.js';
+import { mount, readLibrary, transferDay, workoutSummary, readTrainingHistory } from '../.tools/planner-calendar.js';
 import { validateProgram, shiftDay } from '../common/program.js';
 import { readLibrary as phoneLibrary } from '../common/training.js';
+import { readImports } from '../common/import.js';
+import { trainingWeek } from '../common/calendar.js';
+import { createSession, startAttempt, finishAttempt, finishSession, recordSample, pauseSession, resumeSession } from '../common/session.js';
+import { hangIntervals } from '../common/hangboard.js';
+import { bulkSessions, MAX_JSON } from '../.tools/bulk-sessions.js';
 import { bytes } from '../common/areas.js';
 
 const plan = () => ({ discipline: 'lead', system: 'YDS', grade: '5.10a', reps: 3, restSeconds: 60 });
@@ -170,7 +175,6 @@ test('summaries resolve actual grade offsets, repeats and Hangboard timing witho
   assert.equal(html.includes("connect-src 'none'"), true); assert.equal(html.includes('<!--SCRIPT-->'), true);
 });
 
-
 test('file guards reject oversized files before reading and download contains only compact canonical program', async t => {
   const h = harness(); let read = false;
   h.$('library-file').files = [{ size: 512 * 1024 + 1, text() { read = true; return '[]'; } }];
@@ -192,7 +196,6 @@ test('compact top controls precede the calendar and imports have reachable top l
   assert.ok(html.includes('grid-template-columns: repeat(7, minmax(0, 1fr))'));
   assert.ok(html.split('\n').every(line => line.length < 300));
 });
-
 
 test('blank library import preserves existing choices while explicit empty array clears them', async () => {
   const h = harness(); await h.open('library', [{ name: 'Routes', plan: plan() }]);
@@ -220,7 +223,6 @@ test('Assign confirms occupied workout or rest destination and declined replacem
   await h.$('calendar').children[2].emit('click'); await h.click('assign-workout');
   assert.equal(h.calls.confirms.length, count); assert.equal((await h.output()).weeks[0].days[2].name, 'New routes');
 });
-
 
 test('library and single-workout copy and download use the shared array format with descriptions', async t => {
   const h = harness(); const extended = { exercises: [{ ...plan(), climbSeconds: 0, offset: 0 }], rounds: 2, description: 'Footwork focus\nRest fully' };
@@ -261,7 +263,6 @@ test('workout dialog layout is scoped, readable and responsive without a second 
   assert.equal(html.includes('id="workout-name"'),false);
 });
 
-
 test('Escape uses the editor discard button and honors its dirty confirmation',async()=>{
   const h=harness();await h.click('new-workout');await h.input('workout-name','Unsaved name');
   let prevented=0;
@@ -280,7 +281,6 @@ test('confirmed removal leaves independently assigned plans and descriptions int
   await h.click('copy-library');assert.deepEqual(JSON.parse(h.$('output-json').value),[]);
   const saved=await h.output();assert.equal(saved.weeks[0].days[0].plan.description,extended.description);
 });
-
 
 test('real editor creates, edits and duplicates with conflict errors while assigned days stay independent',async()=>{
   const h=harness();await h.click('new-workout');await h.input('workout-name','Alpha');await h.input('workout-description','Original notes');await h.saveWorkout();
@@ -322,4 +322,235 @@ test('export destinations and output labels distinguish workouts from programs w
     assert.equal(h.$('output-label').textContent,kind==='workout'?'Selected workout JSON array':'Workout library JSON array');
   }
   await h.click('copy-program');assert.ok(h.$('status').textContent.includes('phone Programs'));assert.equal(h.$('output-label').textContent,'Portable program JSON');
+});
+
+function recordedTraining(day = 0, count = 3, grade = '5.10a') {
+  const at = new Date(2026, 2, 7 + day, 9).getTime();
+  const s = createSession('Indoor', at, { discipline: 'lead', system: 'YDS', grade });
+  s.plan = { ...plan(), grade }; s.planStartedAt = at;
+  for (let i = 0; i < count; i++) {
+    startAttempt(s, at + i * 10000 + 1000, { grade });
+    recordSample(s, { heartRate: 231, altitude: 1234.5 });
+    finishAttempt(s, at + i * 10000 + 5000);
+  }
+  finishSession(s, at + count * 10000 + 10000);
+  s.notes = 'PRIVATE_HISTORY_NOTE'; s.gps = { pins: [{ lat: 47.123456, lon: -123.654321 }] };
+  return s;
+}
+const overlay = h => h.$('calendar').children.map(card => card.children.find(el => el.className === 'day-history')?.textContent || '');
+async function showHistory(h, sessions) {
+  await h.input('history-json', JSON.stringify({ sessions }));
+  await h.click('show-history');
+}
+
+test('history parser retains only matching fields, accepts real legacy and Hangboard sessions and rejects malformed sources atomically', () => {
+  const s = recordedTraining(), raw = JSON.stringify({ sessions: [s] });
+  const [safe] = readTrainingHistory(raw);
+  assert.equal(safe.attempts.length, 3); assert.equal(safe.planStartedAt, s.startedAt);
+  assert.equal(JSON.stringify({ sessions: [s] }), raw);
+  assert.ok(!JSON.stringify(safe).includes('PRIVATE_HISTORY_NOTE')); assert.equal(safe.gps, undefined);
+  assert.equal(safe.hrMax, undefined); assert.equal(safe.attempts[0].ascentM, undefined);
+  const legacy = { ...s, plan: null }; delete legacy.planStartedAt; delete legacy.pausedMs;
+  assert.equal(readTrainingHistory(JSON.stringify({ sessions: [legacy] }))[0].pausedMs, 0);
+  const badChanges = [s => s.phase = 'rest', s => s.mode = 'Run', s => s.mode = 'toString', s => s.mode = ['Indoor'], s => s.current = {},
+    s => s.startedAt = Infinity, s => s.finishedAt = s.startedAt, s => s.pausedMs = -1, s => s.pausedMs = 1.5,
+    s => s.pausedMs = s.finishedAt - s.startedAt, s => s.attempts = null, s => s.attempts = [null],
+    s => s.attempts[0].duration = -1, s => s.attempts[0].finishedAt = s.finishedAt + 1,
+    s => s.attempts[0].grade = {}, s => s.attempts[0].system = {}, s => s.attempts[0].auto = 'true',
+    s => s.attempts[1].startedAt = s.startedAt, s => s.plan = {}, s => s.planStartedAt = s.startedAt - 1,
+    s => s.pauses = [[s.startedAt + 1, s.finishedAt]],
+    s => { s.pausedMs = 2; s.pauses = [[s.startedAt + 100, s.startedAt + 101], [s.startedAt + 100, s.startedAt + 101]]; }];
+  for (const change of badChanges) {
+    const value = JSON.parse(raw).sessions[0]; change(value);
+    assert.throws(() => readTrainingHistory(JSON.stringify({ sessions: [value] })));
+  }
+  for (const value of ['{', '{}', '{"sessions":[]}', JSON.stringify({ sessions: [s, s] }), JSON.stringify({ sessions: [s], extra: true })]) assert.throws(() => readTrainingHistory(value));
+  assert.throws(() => readTrainingHistory('é'.repeat(MAX_JSON / 2 + 1)), /16 MiB/);
+  assert.equal(bulkSessions({ sessions: [s] })[0], s);
+});
+
+test('history remains opt-in, requests a valid preview and clear removes all overlay and pasted data without changing exports', async () => {
+  const h = harness(); await h.open('program', program()); const before = await h.output();
+  assert.equal(h.$('history-json').value, ''); assert.equal(h.$('history-summary').hidden, true);
+  await h.input('history-json', JSON.stringify({ sessions: [recordedTraining()] }));
+  assert.ok(overlay(h).every(value => !value));
+  await h.click('show-history'); assert.match(h.$('history-status').textContent, /1 session loaded.*2026-03-07/);
+  assert.match(h.$('history-status').textContent, /Start date preview/); assert.ok(overlay(h).every(value => !value));
+  h.$('preview-date').value = '2026-03-07'; await h.$('preview-date').emit('change');
+  assert.equal(h.$('history-summary').hidden, false); assert.match(overlay(h)[0], /1 session.*Indoor.*3\/3 reps recorded/);
+  assert.match(h.$('history-summary').textContent, /1 actual session.*1 full/);
+  assert.deepEqual(await h.output(), before);
+  assert.ok(!h.$('output-json').value.includes('PRIVATE_HISTORY_NOTE'));
+  const text = h.$('calendar').querySelectorAll('*').map(el => el.textContent).join(' ');
+  assert.ok(!text.includes('PRIVATE_HISTORY_NOTE')); assert.ok(!text.includes('47.123456')); assert.ok(!text.includes('231'));
+  h.$('preview-date').value = '9999-12-31'; await h.$('preview-date').emit('change');
+  assert.equal(h.$('history-summary').hidden, true); assert.match(h.$('history-status').textContent, /1 session loaded/);
+  await h.click('clear-history'); assert.equal(h.$('history-json').value, ''); assert.equal(h.$('history-status').textContent, '');
+  assert.equal(h.$('history-summary').hidden, true); assert.ok(overlay(h).every(value => !value));
+  assert.deepEqual(await h.output(), before);
+});
+
+test('history weekly and per-day summaries use real trainingWeek for arbitrary weekday starts, partial reps and timed holds', async () => {
+  const h = harness(); const p = program();
+  const timed = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
+  p.weeks[0].days[1] = { name: 'Routes again', plan: plan() };
+  p.weeks[0].days[2] = { name: 'Holds', plan: timed };
+  p.weeks[0].days[4] = { name: 'Unmatched workout', plan: plan() };
+  const sessions = [recordedTraining(), recordedTraining(1, 1), recordedTraining(4, 1, '5.9')];
+  const at = new Date(2026, 2, 9, 9).getTime();
+  const hang = createSession('Hangboard', at, { discipline: 'hangboard' }); hang.plan = timed;
+  pauseSession(hang, at + 10000); resumeSession(hang, at + 12000); finishSession(hang, at + 24000);
+  sessions.push(hang);
+  await h.open('program', p); h.$('preview-date').value = '2026-03-07'; await h.$('preview-date').emit('change');
+  await showHistory(h, sessions);
+  const expected = trainingWeek('2026-03-07', { program: validateProgram(p), start: '2026-03-07' }, {}, sessions.map(session => ({ session })));
+  assert.equal(expected.start, '2026-03-07'); assert.equal(expected.completed, 1); assert.equal(expected.partial, 2);
+  assert.match(h.$('history-summary').textContent, /4 actual sessions.*1 full.*2 partial of 4 planned workouts.*4\/9 reps.*1\/2 timed holds/);
+  assert.match(overlay(h)[1], /2026-03-08.*1\/3 reps recorded/);
+  assert.match(overlay(h)[2], /Hangboard.*1\/2 timed holds/);
+  assert.match(overlay(h)[4], /No matching finished session/);
+  assert.equal(hangIntervals(timed).length, 2);
+});
+
+test('history reacts to assignments, open days, preview changes and week navigation and malformed reload keeps the prior overlay', async () => {
+  const h = harness(); await h.open('program', program());
+  h.$('preview-date').value = '2026-03-07'; await h.$('preview-date').emit('change');
+  await showHistory(h, [recordedTraining()]); const prior = overlay(h);
+  await h.input('history-json', '{'); await h.click('show-history');
+  assert.deepEqual(overlay(h), prior); assert.match(h.$('history-status').textContent, /Previously loaded history/);
+  await h.click('next-week'); assert.match(h.$('history-summary').textContent, /0 actual sessions/);
+  await h.click('previous-week'); assert.match(overlay(h)[0], /3\/3 reps recorded/);
+  await h.open('library', [{ name: 'Different workout', plan: { ...plan(), grade: '5.9' } }]);
+  await h.click('assign-workout'); assert.match(overlay(h)[0], /No matching finished session/);
+  await h.click('open-day'); assert.match(overlay(h)[0], /No planned workout/);
+  h.$('preview-date').value = '2026-03-08'; await h.$('preview-date').emit('change');
+  assert.match(h.$('history-summary').textContent, /0 actual sessions/);
+  await showHistory(h, [recordedTraining(1, 2)]); assert.match(overlay(h)[0], /2026-03-08.*1 session/);
+});
+
+test('planner history UI is local, collapsible, accessible and imports no FIT or ZIP dependency graph', () => {
+  assert.ok(html.includes('<summary>Training history · optional</summary>'));
+  for (const id of ['history-json', 'show-history', 'clear-history', 'history-status', 'history-summary']) assert.ok(html.includes(`id="${id}"`));
+  assert.ok(html.includes('private health and location')); assert.ok(html.includes('Phone one-offs and events are excluded'));
+  assert.ok(html.includes('aria-live="polite"')); assert.ok(html.includes('overflow-wrap: anywhere'));
+  const seen = new Set();
+  const inspect = url => {
+    if (seen.has(url.href)) return; seen.add(url.href);
+    assert.ok(!/fitsdk|jszip|\/fit\.js|\/bulk\.js/i.test(url.href), url.href);
+    const source = readFileSync(url, 'utf8');
+    for (const match of source.matchAll(/(?:import|export).*?from ['"]([^'"]+)['"]/g)) {
+      assert.ok(match[1].startsWith('.'), match[1]); inspect(new URL(match[1], url));
+    }
+  };
+  inspect(new URL('../.tools/planner-calendar.js', import.meta.url));
+});
+
+test('history validates pause-adjusted real climb durations before they can match timed targets', () => {
+  const at = new Date(2026, 2, 7, 9).getTime();
+  const s = createSession('Indoor', at, { discipline: 'lead', system: 'YDS', grade: '5.10a' });
+  s.plan = plan(); s.planStartedAt = at;
+  startAttempt(s, at + 1000, { grade: '5.10a' });
+  pauseSession(s, at + 3000); resumeSession(s, at + 5000);
+  finishAttempt(s, at + 8000); finishSession(s, at + 10000);
+  assert.equal(readTrainingHistory(JSON.stringify({ sessions: [s] }))[0].attempts[0].duration, 5000);
+  s.attempts[0].duration = 6000;
+  assert.throws(() => readTrainingHistory(JSON.stringify({ sessions: [s] })), /does not match recorded pauses/);
+});
+
+test('real unplanned watch and imported unknown-grade sessions count without fabricating plan matches', async () => {
+  const at = new Date(2026, 2, 7, 9).getTime();
+  const watch = createSession('Indoor', at);
+  watch.plan = null; watch.planStartedAt = at;
+  startAttempt(watch, at + 1000); finishAttempt(watch, at + 5000); finishSession(watch, at + 10000);
+  assert.equal(watch.attempts[0].grade, null); assert.equal(watch.attempts[0].system, null);
+  const [imported] = readImports({ activities: [{ format: 'FIT', mode: 'Outdoor', startedAt: at + 60000, finishedAt: at + 120000,
+    pausedMs: 0, pauses: [], trace: [], traceInterval: 5, sourceSamples: 0, attempts: [
+      { startedAt: at + 60000, finishedAt: at + 120000, discipline: 'rock', system: 'YDS', grade: null, style: 'Attempt' }
+    ] }] });
+  const safe = readTrainingHistory(JSON.stringify({ sessions: [watch, imported] }));
+  assert.equal(safe.length, 2); assert.equal(safe[0].plan, undefined); assert.equal(safe[0].planStartedAt, undefined);
+  assert.equal(safe[1].attempts[0].grade, null); assert.equal(safe[1].imported, undefined);
+  const h = harness(); h.win.localStorage = new Proxy({}, { get() { throw Error('No storage'); } });
+  h.$('preview-date').value = '2026-03-07'; await h.$('preview-date').emit('change');
+  await showHistory(h, [watch, imported]);
+  assert.match(overlay(h)[0], /2 sessions.*Indoor, Outdoor.*No planned workout/);
+  assert.match(h.$('history-summary').textContent, /2 actual sessions/);
+  assert.ok(!h.$('history-summary').textContent.includes('0/0'));
+  assert.ok(!h.$('history-summary').textContent.includes(' reps'));
+  assert.ok(!h.$('history-summary').textContent.includes('timed holds'));
+  await h.open('program', program()); assert.match(overlay(h)[0], /No matching finished session/);
+  assert.match(h.$('history-summary').textContent, /0\/3 reps/);
+  assert.ok(!h.$('history-summary').textContent.includes('0/0'));
+  const unknown = JSON.parse(JSON.stringify(watch)); unknown.attempts[0].system = 'Unknown'; unknown.attempts[0].grade = 'Unknown';
+  assert.equal(readTrainingHistory(JSON.stringify({ sessions: [unknown] }))[0].attempts[0].grade, 'Unknown');
+});
+
+test('Boulder UIAA IV/V plans and real attempts match by their recorded values without rope-grade gating', async () => {
+  const at = new Date(2026, 2, 7, 9).getTime();
+  const boulderPlan = { discipline: 'boulder', system: 'UIAA', grade: 'IV/V', reps: 1, restSeconds: 0 };
+  const s = createSession('Boulder', at, boulderPlan); s.plan = boulderPlan; s.planStartedAt = at;
+  startAttempt(s, at + 1000, boulderPlan); finishAttempt(s, at + 4000); finishSession(s, at + 5000);
+  const p = program(); p.weeks[0].days[0] = { name: 'UIAA boulder', plan: boulderPlan };
+  const h = harness(); await h.open('program', p);
+  h.$('preview-date').value = '2026-03-07'; await h.$('preview-date').emit('change');
+  await showHistory(h, [s]);
+  assert.match(overlay(h)[0], /Boulder.*1\/1 reps recorded/);
+  assert.match(h.$('history-summary').textContent, /1 actual session.*1 full.*1\/1 reps/);
+  assert.ok(!h.$('history-summary').textContent.includes('timed holds'));
+  const unlocated = { ...s, pausedMs: 1000, attempts: [{ ...s.attempts[0], duration: 2000 }] };
+  delete unlocated.pauses;
+  assert.equal(readTrainingHistory(JSON.stringify({ sessions: [unlocated] }))[0].pausedMs, 1000);
+  unlocated.pauses = [];
+  assert.equal(readTrainingHistory(JSON.stringify({ sessions: [unlocated] }))[0].pausedMs, 1000);
+});
+
+test('Hangboard-only overlay omits rep goals, handles clear and malformed status, and never serializes history into downloads', async t => {
+  const at = new Date(2026, 2, 7, 9).getTime();
+  const timed = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
+  const s = createSession('Hangboard', at, { discipline: 'hangboard' }); s.plan = timed;
+  finishSession(s, at + 30000); s.notes = 'NEVER_EXPORT_HISTORY';
+  const p = program(); p.weeks[0].days[0] = { name: 'Holds', plan: timed };
+  const h = harness(); await h.open('program', p);
+  h.$('preview-date').value = '2026-03-07'; await h.$('preview-date').emit('change');
+  await showHistory(h, [s]);
+  assert.match(h.$('history-summary').textContent, /1 actual session.*1 full.*2\/2 timed holds/);
+  assert.ok(!h.$('history-summary').textContent.includes(' reps'));
+  let blob;
+  t.mock.method(URL, 'createObjectURL', value => { blob = value; return 'blob:private-history-test'; });
+  t.mock.method(URL, 'revokeObjectURL', () => {});
+  await h.click('download-program');
+  assert.deepEqual(JSON.parse(await blob.text()), validateProgram(p));
+  assert.ok(!h.$('output-json').value.includes('NEVER_EXPORT_HISTORY'));
+  await h.click('copy-library'); assert.deepEqual(JSON.parse(h.$('output-json').value), []);
+  await h.input('history-json', '{'); await h.click('show-history');
+  assert.equal(h.$('history-status').dataset.error, 'true'); assert.match(h.$('history-status').textContent, /Previously loaded history/);
+  assert.match(overlay(h)[0], /2\/2 timed holds/);
+  await h.click('clear-history');
+  assert.equal(h.$('history-status').textContent, ''); assert.equal(h.$('history-status').dataset.error, 'false');
+  assert.equal(h.$('history-json').value, ''); assert.equal(h.$('history-summary').hidden, true);
+  assert.ok(overlay(h).every(value => !value));
+});
+
+test('history paste clears only on success and private malformed JSON never echoes while comparison stays active', async () => {
+  const h = harness(); await h.open('program', program());
+  h.$('preview-date').value = '2026-03-07'; await h.$('preview-date').emit('change');
+  await showHistory(h, [recordedTraining()]);
+  assert.equal(h.$('history-json').value, '');
+  const before = overlay(h), summary = h.$('history-summary').textContent;
+  const invalid = '{"PRIVATE_INVALID_HEALTH_LOCATION"';
+  await h.input('history-json', invalid); await h.click('show-history');
+  assert.equal(h.$('history-json').value, invalid);
+  assert.match(h.$('history-status').textContent, /History JSON could not be parsed/);
+  assert.ok(!h.$('history-status').textContent.includes('PRIVATE_INVALID_HEALTH_LOCATION'));
+  assert.equal(h.$('history-status').dataset.error, 'true');
+  assert.deepEqual(overlay(h), before);
+  assert.equal(h.$('history-summary').textContent, summary); assert.equal(h.$('history-summary').hidden, false);
+  await h.click('clear-history');
+  assert.equal(h.$('history-json').value, ''); assert.equal(h.$('history-status').textContent, '');
+  assert.equal(h.$('history-summary').textContent, ''); assert.equal(h.$('history-summary').hidden, true);
+  assert.ok(html.includes('id="history-json" rows="3" spellcheck="false" autocomplete="off"'));
+  const empty = harness(); empty.$('preview-date').value = '2026-03-07'; await empty.$('preview-date').emit('change');
+  await showHistory(empty, [recordedTraining()]);
+  assert.match(empty.$('history-summary').textContent, /No workouts planned/);
+  assert.ok(!empty.$('history-summary').textContent.includes('0/0'));
 });

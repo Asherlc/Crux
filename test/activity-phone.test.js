@@ -16,6 +16,7 @@ import { inspectorView } from '../setting/inspector.js';
 import { programView } from '../setting/programs.js';
 import { workoutTransferView } from '../setting/workout-transfer.js';
 import { scheduleView } from '../setting/schedule.js';
+import { calendarView } from '../setting/calendar.js';
 import { routeEditor } from '../setting/route-editor.js';
 import { periodsView } from '../setting/periods.js';
 import * as programStorage from '../common/programs.js';
@@ -40,7 +41,7 @@ function nativePage(store, root = false) {
   if (root) {
     const importDependencies = { ...native, ...companion, readImports };
     const importView = new Function(...Object.keys(importDependencies), source('../setting/import.js') + '\nreturn importView;')(...Object.values(importDependencies));
-    const imports = { importView, ...native, ...companion, ...programStorage, activityView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, workoutTransferView, AppSettingsPage: value => { definition = value; } };
+    const imports = { importView, ...native, ...companion, ...programStorage, activityView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, calendarView, workoutTransferView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {

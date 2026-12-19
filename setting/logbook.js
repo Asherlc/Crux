@@ -86,7 +86,7 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
     text('Dates use local time. Search includes activity titles, routes, notes, grades and beta.'));
   children.push(button(state.bulk ? 'Close bulk export' : 'Bulk export', () => act(() => { state.bulk = !state.bulk; state.generated = false; })));
   if (state.bulk) children.push(
-    text('Copy into offline Crux-FIT.html. Includes recorded location, pins, notes, beta and HR when present. Keep the copied JSON private.'),
+    text('Copy into offline Crux-FIT.html, or Crux-Planner.html to compare recorded activities with the program preview. Includes recorded location, pins, notes, beta and HR when present. Keep the copied JSON private.'),
     text('Converter limits are 16 MiB total and 2 MiB per session.'),
     row([button('Select all activities', () => act(() => { state.selected = new Set(history.map(entry => entry.session.startedAt)); state.generated = false; })),
       button('Select filtered activities', () => act(() => { state.selected = new Set(filtered.map(entry => entry.session.startedAt)); state.generated = false; })),

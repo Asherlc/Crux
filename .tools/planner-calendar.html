@@ -121,6 +121,12 @@
     .day.rest { border-top-color: #78a8b7; background: #f0f5f6; }
     .day-date { font-size: .74rem; color: var(--muted); font-weight: 600; }
     .day strong { font-size: 1.04rem; line-height: 1.3; }
+    .day-history { font-size: .76rem; line-height: 1.5; border-top: 1px solid var(--line); padding-top: 8px; overflow-wrap: anywhere; }
+    #history-summary { font-size: .85rem; line-height: 1.6; margin: 12px 0; }
+    #history-status { font-size: .8rem; line-height: 1.5; overflow-wrap: anywhere; }
+    #history-status[data-error="true"] { color: #9d3028; }
+    .history-import { margin-top: 10px; }
+    .history-import p { font-size: .8rem; line-height: 1.5; }
     .day-detail { font-size: .78rem; font-weight: 400; line-height: 1.5; }
     .edit-panel { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 20px; }
     .edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
@@ -259,6 +265,19 @@
         <label for="preview-date">Start date preview · optional</label>
         <input id="preview-date" type="date" min="0001-01-01" max="9999-12-31">
         <small id="preview-hint"></small>
+        <details class="history-import" id="history-import">
+          <summary>Training history · optional</summary>
+          <p>Paste Logbook bulk session JSON to compare with this program preview.</p>
+          <p>History can include private health and location data. It stays local to this page and is never saved, uploaded or included in exports.</p>
+          <label for="history-json">Logbook bulk JSON</label>
+          <textarea id="history-json" rows="3" spellcheck="false" autocomplete="off"></textarea>
+          <div class="actions">
+            <button id="show-history" type="button">Show history</button>
+            <button id="clear-history" type="button">Clear history</button>
+          </div>
+          <p id="history-status" role="status" aria-live="polite"></p>
+          <p>Matches use the current program preview only. Phone one-offs and events are excluded.</p>
+        </details>
       </div>
       <details>
         <summary>Description · optional</summary>
@@ -278,6 +297,7 @@
         <label for="week-goal">Week goal</label>
         <input id="week-goal" maxlength="80" placeholder="A focus for these seven days">
       </div>
+      <p id="history-summary" role="status" hidden></p>
       <div id="calendar" class="calendar" aria-label="Weekly training days"></div>
       <div class="actions">
         <button id="add-week" type="button">Add week</button>

@@ -1,8 +1,12 @@
+import { bulkSessions, MAX_JSON } from './bulk-sessions.js';
+import { trainingWeek } from '../common/calendar.js';
+import { modes } from '../common/session.js';
+import { locatedPauses } from '../common/navigation.js';
 import { validateProgram, shiftDay } from '../common/program.js';
 import { parseLibrary } from '../common/training.js';
 import { editWorkout } from './workout-editor.js';
 import { bytes } from '../common/areas.js';
-import { validatePlan, targets, validDate } from '../common/workouts.js';
+import { validatePlan, targets, validDate, localDate } from '../common/workouts.js';
 
 const LIMIT = 512 * 1024;
 export function readLibrary(value) { return parseLibrary(value); }
@@ -25,6 +29,64 @@ export function transferDay(program, from, to, copy = false) {
   return validateProgram(next);
 }
 
+export function readTrainingHistory(text) {
+  if (typeof text !== 'string' || new TextEncoder().encode(text).byteLength > MAX_JSON) throw Error('History JSON must be up to 16 MiB.');
+  const starts = new Set();
+  const timestamp = value => Number.isSafeInteger(value) && value >= 0 && Number.isFinite(new Date(value).getTime()) && validDate(localDate(value));
+  let payload;
+  try { payload = JSON.parse(text); }
+  catch (_) { throw Error('History JSON could not be parsed. Check the pasted JSON.'); }
+  return bulkSessions(payload).map(s => {
+    if (!s || typeof s.mode !== 'string' || !Object.hasOwn(modes, s.mode) || s.phase !== 'finished' || s.current != null || s.pausedAt != null ||
+        !timestamp(s.startedAt) || !timestamp(s.finishedAt) || s.finishedAt <= s.startedAt || starts.has(s.startedAt) || !Array.isArray(s.attempts)) {
+      throw Error('History needs unique finished Indoor, Boulder, Outdoor or Hangboard sessions with usable attempts.');
+    }
+    starts.add(s.startedAt);
+    const pausedMs = s.pausedMs === undefined ? 0 : s.pausedMs;
+    if (!Number.isSafeInteger(pausedMs) || pausedMs < 0 || pausedMs >= s.finishedAt - s.startedAt) throw Error('Invalid history pause duration.');
+    const located = locatedPauses(s);
+    if (s.pauses !== undefined && (!Array.isArray(s.pauses) ||
+        (s.pauses.length && (pausedMs === 0 || !located)))) throw Error('Invalid history pause intervals.');
+    const pauses = located && Array.isArray(s.pauses) ? s.pauses : [];
+    const next = { mode: s.mode, phase: 'finished', startedAt: s.startedAt, finishedAt: s.finishedAt, pausedMs, attempts: [] };
+    if (s.mode === 'Hangboard') {
+      if (s.discipline !== 'hangboard') throw Error('Invalid Hangboard history discipline.');
+      next.discipline = 'hangboard';
+    }
+    let previous = s.startedAt, pauseIndex = 0, climbMs = 0;
+    for (const a of s.attempts) {
+      if (!a || s.mode === 'Hangboard' || !modes[s.mode].includes(a.discipline) ||
+          (a.system !== null && typeof a.system !== 'string') || (a.grade !== null && typeof a.grade !== 'string') ||
+          !Number.isSafeInteger(a.startedAt) || !Number.isSafeInteger(a.finishedAt) || a.startedAt < previous || a.finishedAt < a.startedAt || a.finishedAt > s.finishedAt ||
+          !Number.isFinite(a.duration) || a.duration < 0 || a.duration > a.finishedAt - a.startedAt ||
+          ['auto', 'manualEnd'].some(key => a[key] !== undefined && typeof a[key] !== 'boolean')) throw Error('History contains an unusable climb attempt.');
+      if (located) {
+        while (pauseIndex < pauses.length && pauses[pauseIndex][1] <= a.startedAt) pauseIndex++;
+        let available = a.finishedAt - a.startedAt;
+        for (let i = pauseIndex; i < pauses.length && pauses[i][0] < a.finishedAt; i++) {
+          available -= Math.max(0, Math.min(a.finishedAt, pauses[i][1]) - Math.max(a.startedAt, pauses[i][0]));
+        }
+        if (a.duration !== available) throw Error('Climb duration does not match recorded pauses.');
+      }
+      climbMs += a.duration;
+      if (climbMs > s.finishedAt - s.startedAt - pausedMs) throw Error('Climb durations exceed active session time.');
+      previous = a.finishedAt;
+      next.attempts.push({ startedAt: a.startedAt, finishedAt: a.finishedAt, duration: a.duration, discipline: a.discipline, system: a.system, grade: a.grade,
+        ...(a.auto === undefined ? {} : { auto: a.auto }), ...(a.manualEnd === undefined ? {} : { manualEnd: a.manualEnd }) });
+    }
+    if (s.plan != null) {
+      const { description, ...plan } = validatePlan(s.plan);
+      next.plan = plan;
+      if (!targets(next.plan).every(step => modes[s.mode].includes(step.discipline))) throw Error('History workout does not match its session mode.');
+    }
+    if (next.plan && s.planStartedAt !== undefined) {
+      if (!Number.isSafeInteger(s.planStartedAt) || s.planStartedAt < s.startedAt || s.planStartedAt > s.finishedAt) throw Error('Invalid history workout start.');
+      next.planStartedAt = s.planStartedAt;
+    }
+    return next;
+  });
+}
+
 export function mount(root = document) {
   const win = root.defaultView || window, $ = id => root.getElementById(id);
   const node = (tag, text = '', className = '') => {
@@ -33,6 +95,7 @@ export function mount(root = document) {
   const button = (label, callback) => { const el = node('button', label); el.type = 'button'; el.addEventListener('click', callback); return el; };
   const emptyWeek = () => ({ goal: '', days: Array(7).fill(null) });
   let program = validateProgram({ name: 'My program', description: '', weeks: [emptyWeek()] });
+  let history = null;
   let library = [], week = 0, selected = 0, pending = null, dragging = null, revision = 0, dirty = false, operation = 0, workoutName = '', editor = null, libraryDirty = false;
   const status = (message, error = false) => { $('status').textContent = message; $('status').dataset.error = String(error); };
   const invalidateOutput = () => {
@@ -88,6 +151,33 @@ export function mount(root = document) {
     if (editor) return;
     week = index; selected = week * 7 + selected % 7; dragging = null; render();
   }
+  function historyWeek() {
+    $('history-summary').hidden = true;
+    $('history-summary').textContent = '';
+    if (!history) return null;
+    const dates = history.map(s => localDate(s.startedAt)).sort();
+    const loaded = `${history.length} ${history.length === 1 ? 'session' : 'sessions'} loaded · local dates ${dates[0]} – ${dates[dates.length - 1]}.`;
+    try {
+      const start = $('preview-date').value;
+      if (!validDate(start)) throw Error('preview');
+      const visible = shiftDay(start, week * 7);
+      shiftDay(visible, 6);
+      const result = trainingWeek(visible, { program, start }, {}, history.map(session => ({ session })));
+      $('history-status').textContent = loaded + ' Comparing the current program preview only.';
+      $('history-status').dataset.error = 'false';
+      const seconds = Math.floor(result.activeMs / 1000);
+      const summary = [`${result.sessions} actual ${result.sessions === 1 ? 'session' : 'sessions'} · ${Math.floor(seconds / 60)}m ${seconds % 60}s active`,
+        result.planned ? `${result.completed} full · ${result.partial} partial of ${result.planned} planned ${result.planned === 1 ? 'workout' : 'workouts'}` : 'No workouts planned'];
+      if (result.repGoal) summary.push(`${result.reps}/${result.repGoal} reps`);
+      if (result.holdGoal) summary.push(`${result.holds}/${result.holdGoal} timed holds`);
+      $('history-summary').textContent = summary.join(' · ');
+      $('history-summary').hidden = false;
+      return result;
+    } catch (_) {
+      $('history-status').textContent = loaded + ' Choose a supported Start date preview to compare.';
+      return null;
+    }
+  }
   function render() {
     const preview = $('preview-date').value;
     $('preview-hint').textContent = '';
@@ -104,6 +194,7 @@ export function mount(root = document) {
       const el = button(`Week ${index + 1}`, () => setWeek(index));
       el.setAttribute('aria-pressed', String(index === week)); return el;
     }));
+    const matched = historyWeek();
     $('calendar').replaceChildren(...program.weeks[week].days.map((day, index) => {
       const absolute = week * 7 + index;
       const card = button('', () => act(() => {
@@ -114,6 +205,14 @@ export function mount(root = document) {
       card.setAttribute('aria-pressed', String(selected === absolute));
       card.append(node('span', label(absolute), 'day-date'), node('strong', day?.name || 'Open day'),
         node('span', day?.plan ? workoutSummary(day.plan) : day ? 'Rest or note' : 'Choose your training or leave open', 'day-detail'));
+      if (matched) {
+        const actual = matched.days[index];
+        const count = actual.entries.length;
+        const modeNames = [...new Set(actual.entries.map(entry => entry.session.mode))].join(', ');
+        const progress = actual.progress;
+        const result = progress ? `${progress.done}/${progress.goal} ${progress.unit}` : actual.slot?.plan ? 'No matching finished session' : 'No planned workout';
+        card.append(node('span', `${actual.date} · ${count} ${count === 1 ? 'session' : 'sessions'}${modeNames ? ' · ' + modeNames : ''} · ${result}`, 'day-history'));
+      }
       card.draggable = Boolean(day);
       card.addEventListener('dragstart', event => {
         if (!day || editor) return;
@@ -156,6 +255,26 @@ export function mount(root = document) {
       if (file) importText(type, () => { if (file.size > LIMIT) throw Error('Choose JSON up to 512 KiB.'); return file.text(); });
     });
   }
+  $('show-history').addEventListener('click', () => {
+    if (editor) return;
+    try {
+      const next = readTrainingHistory($('history-json').value);
+      history = next;
+      $('history-json').value = '';
+      render();
+    } catch (error) {
+      $('history-status').textContent = (error.message || 'Could not read history.') + (history ? ' Previously loaded history is still shown.' : ' No history loaded.');
+      $('history-status').dataset.error = 'true';
+    }
+  });
+  $('clear-history').addEventListener('click', () => {
+    if (editor) return;
+    history = null;
+    $('history-json').value = '';
+    $('history-status').textContent = '';
+    $('history-status').dataset.error = 'false';
+    render();
+  });
   $('program-name').value = program.name; $('description').value = program.description;
   $('program-name').addEventListener('input', event => { if (editor) return; program.name = event.target.value; touch(); });
   $('description').addEventListener('input', event => { if (editor) return; program.description = event.target.value; touch(); });

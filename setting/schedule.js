@@ -1,40 +1,13 @@
 import { shiftDay, dayIndex } from '../common/program.js';
 import { readPrograms, readActive, startProgram, leaveProgram, scheduledDay, activeProgramKey } from '../common/programs.js';
 import { readHistory, readCalendar } from '../common/companion.js';
-import { planProgress, validPlan } from '../common/watch.js';
-import { hangProgress } from '../common/hangboard.js';
-import { validatePlan, validDate, localDate } from '../common/workouts.js';
+import { completion } from '../common/calendar.js';
+import { validDate, localDate } from '../common/workouts.js';
 
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6', overflowWrap: 'anywhere' } }, [String(value)]);
 const button = (label, onClick) => Button({ label, color: 'primary', onClick });
 const card = children => View({ style: { padding: '14px', margin: '10px 0', borderRadius: '12px', backgroundColor: '#182330' } }, children);
 let current = null;
-
-function planShape(plan) {
-  const { description, ...shape } = validatePlan(plan);
-  return JSON.stringify(shape);
-}
-
-function completion(history, date, plan) {
-  let key;
-  try { key = planShape(plan); } catch (_) { return 'No measured completion'; }
-  let best = null;
-  for (const entry of history) {
-    const session = entry.session;
-    if (session.phase !== 'finished' || !Number.isFinite(session.finishedAt) || localDate(session.startedAt) !== date) continue;
-    try { if (planShape(session.plan) !== key) continue; } catch (_) { continue; }
-    if (session.mode === 'Hangboard') {
-      const result = hangProgress(session, session.finishedAt);
-      if (result && (!best || result.done > best.done)) best = { done: result.done, goal: result.goal, hangMs: result.hangMs, unit: 'timed holds' };
-    } else if (validPlan(session.plan, session.mode)) {
-      const result = planProgress({ ...session, planCursor: null, planManual: false }, session.finishedAt);
-      if (result && (!best || result.done > best.done)) best = { done: result.done, goal: result.goal, unit: 'reps recorded' };
-    }
-  }
-  if (!best) return 'No matching finished session';
-  return best.hangMs === undefined ? `${best.done}/${best.goal} ${best.unit}` :
-    `${best.done}/${best.goal} ${best.unit} · ${Math.floor(best.hangMs / 1000)}s timed`;
-}
 
 export function scheduleView(storage, refresh = () => {}, history) {
   let view;

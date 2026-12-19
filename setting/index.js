@@ -23,13 +23,14 @@ import { lapsView } from './laps.js';
 import { inspectorView } from './inspector.js';
 import { programView } from './programs.js';
 import { scheduleView } from './schedule.js';
+import { calendarView } from './calendar.js';
 import { pitchProfile } from './pitch-profile.js';
 import { readActive, scheduledDay } from '../common/programs.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
 import { readLibrary, readWorkout, saveWorkout, removeWorkout, readPreferences, setPreference, newExercise, preferenceDisciplines, libraryKey, preferencesKey } from '../common/training.js';
-import { targets, localDate } from '../common/workouts.js';
+import { targets, localDate, validDate } from '../common/workouts.js';
 import { readDefaultPlan, readCalendar, schedulePlan, clearScheduledPlan } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
 import { readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors } from './areas.js';
@@ -39,6 +40,7 @@ const viewKey = 'crux.view';
 const draftKey = 'crux.planDraft';
 const messageKey = 'crux.message';
 let detailTools = null;
+let calendarReturn = null;
 let placeRemoval = null;
 function resetDetailTools(storage) {
   compareView(storage, null, []);
@@ -124,6 +126,8 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
+      if (calendarReturn && (calendarReturn.storage !== storage || (view.tab && view.tab !== 'Logbook') || view.selected !== calendarReturn.startedAt)) calendarReturn = null;
+      if (view.tab !== 'Workout' || view.workoutSection !== 'Calendar') calendarView(storage, null);
       if (view.tab !== 'Areas') placeRemoval = null;
       if ((view.tab && view.tab !== 'Logbook') || view.selected != null || view.savedPins) importView(storage, null);
       if (view.tab !== 'Trends' || !view.periods) periodsView(storage, null);
@@ -137,7 +141,11 @@ AppSettingsPage({
       if (view.tab !== 'Areas' && (view.selected == null || (view.tab && view.tab !== 'Logbook'))) courseView(storage, null);
       if (!view.savedPins || view.selected != null || (view.tab && view.tab !== 'Logbook')) savedPinsView(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) journalView(storage, null);
-      const setView = changes => storage.setItem(viewKey, JSON.stringify({ ...view, reviewAttemptKey: null, confirmExcludeKey: null, confirmNewHangboard: false, setEnd: null, setRuns: null, ...changes }));
+      const setView = changes => {
+        if (((changes.tab && changes.tab !== view.tab) || (changes.workoutSection && changes.workoutSection !== view.workoutSection)) && !('calendarDate' in changes)) changes = { ...changes, calendarDate: null };
+        if ((changes.tab && changes.tab !== 'Logbook') || ('selected' in changes && changes.selected !== calendarReturn?.startedAt)) calendarReturn = null;
+        storage.setItem(viewKey, JSON.stringify({ ...view, reviewAttemptKey: null, confirmExcludeKey: null, confirmNewHangboard: false, setEnd: null, setRuns: null, ...changes }));
+      };
       const refreshJournal = changes => setView({ ...changes, journalRedraw: !JSON.parse(storage.getItem(viewKey) || '{}').journalRedraw });
       const refreshWorkout = section => () => {
         const latest = JSON.parse(storage.getItem(viewKey) || '{}');
@@ -425,7 +433,14 @@ AppSettingsPage({
                     storage.setItem(hangboard ? 'crux.hangboardDraft' : 'crux.planDraft', JSON.stringify(item.plan));
                     setView({ workoutSection: 'Editor', exerciseIndex: 0, libraryName: item.name, planKind: hangboard ? 'Hangboard' : 'Climbing' });
                   }),
-                  button('Schedule ' + item.name, () => setView({ workoutSection: 'Calendar', scheduleName: item.name })),
+                  button('Schedule ' + item.name, () => {
+                    const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+                    if (latest.tab !== 'Workout' || latest.workoutSection !== 'Library' || latest.calendarDate !== view.calendarDate || latest.scheduleName !== view.scheduleName) return;
+                    act(() => {
+                      if (JSON.stringify(readWorkout(storage, item.name)) !== JSON.stringify(item.plan)) throw Error('Workout changed. Choose it again.');
+                      setView({ workoutSection: 'Calendar', scheduleName: item.name, calendarDate: latest.calendarDate || null });
+                    });
+                  }),
                   button('Remove ' + item.name, () => act(() => removeWorkout(storage, item.name))),
                 ]),
               ])),
@@ -463,24 +478,22 @@ AppSettingsPage({
             body = [text('Preferences could not be read: ' + error.message), button('Clear grade preferences', () => act(() => { storage.setItem(preferencesKey, '{}'); setView({ preferenceDraft: null }); }))];
           }
         } else if (section === 'Calendar') {
-          const page = paginate(Object.keys(calendar).sort(), 'calendarPage');
-          body = [
-            heading('Calendar'),
-            text(view.scheduleName ? `Scheduling library copy: ${view.scheduleName}` : 'Scheduling saved default'),
-            button('Use saved default', () => setView({ scheduleName: null })),
-            button('Choose from library', () => setView({ workoutSection: 'Library' })),
-            text('Up to 16 local dates. Each saves a separate copy. Later library/default edits or removal leave dated copies unchanged.'),
-            TextInput({ label: 'Dates (YYYY-MM-DD, comma separated)', value: view.scheduleDates || '', onChange: scheduleDates => setView({ scheduleDates }) }),
-            button('Schedule selected plan', () => act(() => {
-              const plan = view.scheduleName ? readWorkout(storage, view.scheduleName) : saved;
-              if (!plan) throw new Error('Save a default or select a library workout first.');
-              schedulePlan(storage, (view.scheduleDates || '').split(',').map(value => value.trim()), plan);
-            })),
-            ...page.items.map(date => View({ style: { marginBottom: '12px' } }, [
-              text(`${date} · ${summary(calendar[date])}`), button('Clear ' + date, () => act(() => clearScheduledPlan(storage, date))),
-            ])),
-            ...(!page.items.length ? [text('No dated workouts.')] : []), page.controls,
-          ];
+          const navigateCalendar = action => {
+            const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+            if (latest.tab !== 'Workout' || latest.workoutSection !== 'Calendar' || latest.calendarDate !== view.calendarDate || (latest.scheduleName || null) !== (view.scheduleName || null)) return;
+            action();
+          };
+          const panel = calendarView(storage, {
+            history, active: program, calendar, saved, summary, scheduleName: view.scheduleName || null, initialDate: view.calendarDate || undefined,
+            chooseLibrary: date => navigateCalendar(() => { if (validDate(date)) setView({ workoutSection: 'Library', calendarDate: date }); }),
+            useDefault: () => navigateCalendar(() => setView({ scheduleName: null })),
+            openEntry: (startedAt, date) => navigateCalendar(() => {
+              if (!validDate(date) || !history.some(entry => entry.session.startedAt === startedAt)) return;
+              setView({ tab: 'Logbook', selected: startedAt, savedPins: false, attemptPage: 0, excludedPage: 0, routePage: 0, holdPage: 0, editAttemptKey: null, editRoute: null, exportSession: null });
+              calendarReturn = { storage, startedAt, date };
+            }),
+          }, refreshWorkout('Calendar'));
+          body = panel ? [panel] : [];
         } else {
           try {
             let expectedDraft = storage.getItem(draftKey);
@@ -629,7 +642,7 @@ AppSettingsPage({
           heading('Workout'),
           text(`Active today (${localDate()}) · ${summary(active)}`),
           text(activeSource),
-          chips(['Editor', 'Library', 'Grades', 'Calendar', 'Programs', 'Schedule'], section, workoutSection => setView({ workoutSection })),
+          chips(['Editor', 'Library', 'Grades', 'Calendar', 'Programs', 'Schedule'], section, workoutSection => setView({ workoutSection, ...(workoutSection === 'Library' ? { calendarDate: null } : {}) })),
           ...(section === 'Editor' ? [
             row([
               button('Climbing editor', () => setView({ planKind: 'Climbing', exerciseIndex: 0, confirmNewHangboard: false })),
@@ -792,8 +805,14 @@ AppSettingsPage({
           const longest = Math.max(1, ...session.attempts.map(a => a.duration || 0));
           const routePage = paginate(Object.keys(selected.routes).concat(session.attempts.map(a => String(a.routeIndex))).filter((key, index, keys) => keys.indexOf(key) === index), 'routePage');
           const waypointVisits = paginate((Array.isArray(session.waypointVisits) ? session.waypointVisits : []).filter(visit => visit && typeof visit.course === 'string' && typeof visit.name === 'string' && Number.isSafeInteger(visit.at) && visit.at >= 0 && Number.isFinite(visit.durationMs) && visit.durationMs >= 0), 'waypointVisitPage');
+          const backCalendar = calendarReturn;
           content = card([
             button(view.savedPins ? 'Back to saved pins' : 'Back to logbook', () => setView({ selected: null, editAttemptKey: null, editRoute: null })),
+            ...(calendarReturn ? [button('Back to calendar', () => {
+              const back = backCalendar, latest = JSON.parse(storage.getItem(viewKey) || '{}');
+              if (!back || calendarReturn !== back || back.storage !== storage || back.startedAt !== session.startedAt || (latest.tab && latest.tab !== 'Logbook') || latest.selected !== back.startedAt) return;
+              setView({ tab: 'Workout', workoutSection: 'Calendar', calendarDate: back.date, selected: null, savedPins: false, editAttemptKey: null, editRoute: null });
+            })] : []),
             ...(selected.title ? [heading(selected.title)] : []),
             heading(human(session.mode)), text(new Date(session.startedAt).toLocaleString()),
             ...tools,

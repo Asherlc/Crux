@@ -22,6 +22,8 @@ import { lapsView } from '../setting/laps.js';
 import { inspectorView } from '../setting/inspector.js';
 import { programView } from '../setting/programs.js';
 import { scheduleView } from '../setting/schedule.js';
+import * as calendarData from '../common/calendar.js';
+import * as programData from '../common/program.js';
 import { routeEditor } from '../setting/route-editor.js';
 import { periodsView } from '../setting/periods.js';
 import * as programStorage from '../common/programs.js';
@@ -131,11 +133,16 @@ function page(store, overrides = {}) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
   const native = { View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const loadCalendar = (path, deps, result) => new Function(...Object.keys(deps), source(path).replace(/^export /gm, '') + '\nreturn ' + result + ';')(...Object.values(deps));
+  const calendarDeps = { ...native, ...shared, ...calendarData, ...programData };
+  const notes = loadCalendar('../setting/calendar-notes.js', calendarDeps, '({readCalendarNotes, calendarNotes})');
+  const calendarActions = loadCalendar('../setting/calendar-actions.js', calendarDeps, 'calendarActions');
+  const calendarView = loadCalendar('../setting/calendar.js', { ...calendarDeps, ...notes, calendarActions }, 'calendarView');
   const transferDependencies = { ...training, ...native };
   const workoutTransferView = new Function(...Object.keys(transferDependencies), source('../setting/workout-transfer.js').replace(/^export /gm, '') + '\nreturn workoutTransferView;')(...Object.values(transferDependencies));
   const importDependencies = { ...native, ...companion, readImports };
   const importView = new Function(...Object.keys(importDependencies), source('../setting/import.js').replace(/^export /gm, '') + '\nreturn importView;')(...Object.values(importDependencies));
-  const dependencies = { importView, ...shared, workoutTransferView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, pitchProfile: () => null, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput'), ...overrides };
+  const dependencies = { importView, ...shared, workoutTransferView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, calendarView, pitchProfile: () => null, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput'), ...overrides };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
     const nodes = [];

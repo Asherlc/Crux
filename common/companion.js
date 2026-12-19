@@ -6,8 +6,8 @@ import { getTotals, styles } from './session.js';
 import { validFix } from './outdoor.js';
 import { validatePinDetails } from './live-map.js';
 import { cropSession } from './crop.js';
-import { readActive, scheduledDay } from './programs.js';
-import { shiftDay, validateSchedule } from './program.js';
+import { readActive, scheduledDay, startProgram } from './programs.js';
+import { shiftDay, dayIndex, validateSchedule } from './program.js';
 
 export const historyKey = 'crux.history';
 export const planKey = 'crux.plan';
@@ -452,20 +452,59 @@ export function readCalendar(storage) {
   return result;
 }
 
+function writeCalendar(storage, calendar) {
+  if (Object.keys(calendar).length > 16) throw new Error('Calendar holds up to 16 dates. Clear an old date first.');
+  const raw = JSON.stringify(calendar);
+  storage.setItem(calendarKey, raw);
+  if (storage.getItem(calendarKey) !== raw) throw new Error('Workout calendar save could not be verified');
+}
+
 export function schedulePlan(storage, dates, plan) {
   if (!Array.isArray(dates) || !dates.length || dates.some(date => !validDate(date))) throw new Error('Use valid YYYY-MM-DD dates');
   const calendar = readCalendar(storage);
   const validated = validatePlan(plan);
   dates.forEach(date => { calendar[date] = validated; });
-  if (Object.keys(calendar).length > 16) throw new Error('Calendar holds up to 16 dates. Clear an old date first.');
-  storage.setItem(calendarKey, JSON.stringify(calendar));
+  writeCalendar(storage, calendar);
 }
 
 export function clearScheduledPlan(storage, date) {
   if (!validDate(date)) throw new Error('Use a valid YYYY-MM-DD date');
   const calendar = readCalendar(storage);
   delete calendar[date];
-  storage.setItem(calendarKey, JSON.stringify(calendar));
+  writeCalendar(storage, calendar);
+}
+
+// Caller confirms replacement and checks that the active program and calendar are unchanged.
+export function reschedulePlan(storage, from, to, action) {
+  if (!validDate(from) || !validDate(to) || from === to) throw new Error('Choose distinct valid YYYY-MM-DD dates');
+  if (!['copy', 'move', 'swap'].includes(action)) throw new Error('Choose copy, move or swap');
+  const calendar = readCalendar(storage);
+  const oneOff = date => Object.prototype.hasOwnProperty.call(calendar, date);
+  if (action === 'copy') {
+    const day = scheduledDay(oneOff(from) ? null : readActive(storage), calendar, from);
+    if (!day?.plan) throw new Error('Source workout no longer exists');
+    schedulePlan(storage, [to], day.plan);
+    return;
+  }
+  if (action === 'move') {
+    if (!oneOff(from)) throw new Error('Only a dated one-off workout can be moved');
+    calendar[to] = calendar[from];
+    delete calendar[from];
+    writeCalendar(storage, calendar);
+    return;
+  }
+  if (oneOff(from) || oneOff(to)) throw new Error('Clear dated one-off workouts before swapping program days');
+  const active = readActive(storage);
+  if (!active || !scheduledDay(active, calendar, from)) throw new Error('Source program day no longer exists');
+  const source = dayIndex(active.start, from), destination = dayIndex(active.start, to);
+  if (destination < 0 || destination >= active.program.weeks.length * 7) throw new Error('Destination must be within the active program');
+  const sourceDays = active.program.weeks[Math.floor(source / 7)].days;
+  const destinationDays = active.program.weeks[Math.floor(destination / 7)].days;
+  const day = sourceDays[source % 7];
+  sourceDays[source % 7] = destinationDays[destination % 7];
+  destinationDays[destination % 7] = day;
+  startProgram(storage, active.program, active.start, true);
+  if (JSON.stringify(readActive(storage)) !== JSON.stringify(active)) throw new Error('Active program save could not be verified');
 }
 
 function activeForSchedule(storage) {
