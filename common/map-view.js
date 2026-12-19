@@ -556,6 +556,11 @@ export const mapViews = {
     let summary = this.mapProfile && model.minElevation !== null ? `${formatDistance(model.totalDistance)} · ↑${Math.round(model.ascent)} ↓${Math.round(model.descent)} m`
       : !this.session && model.path.length ? `${formatDistance(model.totalDistance)} · ${(model.sections || []).length} ${(model.sections || []).length === 1 ? 'stop' : 'stops'}`
       : model.offTrack ? `Off course · ${formatDistance(model.offTrackMetres)}` : waypoint || model.summary;
+    if (this.mapProfile && mode === 'approach' && model.path.length && model.minElevation !== null) {
+      const legs = model.path.length - 1;
+      if (model.profileGaps.length >= legs) summary = `${formatDistance(model.totalDistance)} · gain unavailable`;
+      else if (model.profileGaps.length) summary += ' · partial';
+    }
     const direct = target && mode === 'track' && !this.mapProfile;
     if (direct) {
       summary = short(target.name, 27);

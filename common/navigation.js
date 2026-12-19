@@ -169,18 +169,24 @@ export function navigation(session = {}, area = {}, fix = null, mode = 'track', 
   const trailGaps = recorded.gaps;
   const pathGaps = mode === 'track' ? trailGaps : [];
   const gapSet = new Set(pathGaps);
+  const profileGaps = pathGaps.slice();
   const cumulative = [0];
-  let totalDistance = 0, totalAscent = 0, ascentKnown = !path.length || path[0][2] !== null;
+  const profileGap = i => gapSet.has(i) || path[i - 1][2] === null || path[i][2] === null ||
+    (mode === 'approach' && cumulative[i] === cumulative[i - 1]);
+  let totalDistance = 0, ascent = 0, descent = 0, ascentKnown = !path.length || path[0][2] !== null;
   const cumulativeAscent = [ascentKnown ? 0 : null];
   for (let i = 1; i < path.length; i++) {
-    if (gapSet.has(i)) ascentKnown = false;
-    else {
-      totalDistance += distance(path[i - 1], path[i]);
-      if (path[i - 1][2] === null || path[i][2] === null) ascentKnown = false;
-      if (ascentKnown) totalAscent += Math.max(0, path[i][2] - path[i - 1][2]);
-    }
+    if (!gapSet.has(i)) totalDistance += distance(path[i - 1], path[i]);
     cumulative.push(totalDistance);
-    cumulativeAscent.push(ascentKnown ? totalAscent : null);
+    if (profileGap(i)) {
+      ascentKnown = false;
+      if (mode === 'approach') profileGaps.push(i);
+    } else {
+      const rise = path[i][2] - path[i - 1][2];
+      ascent += Math.max(0, rise);
+      descent += Math.max(0, -rise);
+    }
+    cumulativeAscent.push(ascentKnown ? ascent : null);
   }
   let routeProjection = nearestSegment(path, fix, gapSet, cumulative,
     options.join === true || options.follow !== true ? null : cursor, options.follow === true && options.join !== true);
@@ -203,14 +209,6 @@ export function navigation(session = {}, area = {}, fix = null, mode = 'track', 
   const heights = path.map(p => p[2]).filter(n => n !== null);
   const min = heights.length ? heights.reduce((a, b) => Math.min(a, b)) : null;
   const max = heights.length ? heights.reduce((a, b) => Math.max(a, b)) : null;
-  const profileGaps = pathGaps.slice();
-  let ascent = 0, descent = 0;
-  for (let i = 1; i < path.length; i++) {
-    if (gapSet.has(i) || path[i - 1][2] === null || path[i][2] === null) continue;
-    const rise = path[i][2] - path[i - 1][2];
-    ascent += Math.max(0, rise);
-    descent += Math.max(0, -rise);
-  }
   const sourceWaypoints = mode === 'approach' && Array.isArray(area.waypoints) ? area.waypoints : [];
   const waypoints = sourceWaypoints.map(waypoint => {
     const index = reversed ? path.length - 1 - waypoint.index : waypoint.index;
@@ -234,7 +232,7 @@ export function navigation(session = {}, area = {}, fix = null, mode = 'track', 
           let height = first + (second - first) * routeProjection.fraction;
           gain = 0;
           for (let i = routeProjection.index + 1; i <= nextWaypoint.index; i++) {
-            if (path[i][2] === null) { gain = null; break; }
+            if (profileGap(i)) { gain = null; break; }
             gain += Math.max(0, path[i][2] - height);
             height = path[i][2];
           }

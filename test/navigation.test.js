@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { navigation, returnPath, returnLimited, drawNavigation, formatDistance } from '../common/navigation.js';
+import { courseHills } from '../common/hills.js';
 
 const path = [[10, 40, 100], [10.001, 40, 120], [10.002, 40, null], [10.003, 40, 110]];
 const trace = path.map((p, i) => [i * 10, null, p[2], p[1], p[0]]);
@@ -14,6 +15,60 @@ function canvas() {
     this.lines.push({ ...l, ...this.paint });
   } };
 }
+
+test('approach duplicate coordinates break elevation profiles and waypoint gain without changing travel geometry', () => {
+  const approach = [[-119, 37, 10], [-119, 37.0009, 20], [-119, 37.0009, 120], [-119, 37.0018, 130]];
+  for (const mode of ['Outdoor', 'Boulder']) for (const reverseApproach of [false, true]) {
+    const waypoints = [{ index: reverseApproach ? 0 : 3, name: 'Last stop', alert: true }];
+    const fix = { lon: -119, lat: reverseApproach ? 37.00135 : 37.00045 };
+    const model = navigation({ mode }, { approach, waypoints }, fix, 'approach', 0, { reverseApproach, join: true });
+    const hills = courseHills(model.path, model.cumulative);
+    assert.deepEqual(model.path, reverseApproach ? approach.slice().reverse() : approach);
+    assert.deepEqual(model.trailGaps, []);
+    assert.deepEqual(model.profileGaps, [2]);
+    assert.equal(model.ascent, hills.gain); assert.equal(model.descent, hills.loss);
+    assert.equal(hills.complete, false);
+    assert.equal(model.ascent + model.descent, 20);
+    assert.equal(model.sections[0].ascent, null); assert.equal(model.nextWaypoint.ascent, null);
+    assert.equal(model.sections[0].alert, true);
+    assert.ok(model.projection && model.projection.metres < 1);
+    assert.equal(model.totalDistance, hills.distance);
+    const after = navigation({ mode }, { approach, waypoints }, { lon: -119, lat: reverseApproach ? 37.00045 : 37.00135 }, 'approach', 0, { reverseApproach, join: true });
+    assert.equal(after.projection.index, 2);
+    assert.ok(reverseApproach ? after.nextWaypoint.ascent === 0 : Math.abs(after.nextWaypoint.ascent - 5) < 0.001);
+    const drawing = canvas(); drawNavigation(drawing, model, true);
+    assert.equal(drawing.lines.some(line => line.color === 0xc4ed76 && line.x1 === line.x2 && Math.abs(line.y2 - line.y1) > 1), false);
+  }
+});
+
+test('approach missing heights and known flat zero use the same measured-pair policy as courseHills', () => {
+  for (const approach of [
+    [[-119, 37, 10], [-119, 37.0005, 20], [-119, 37.001, null], [-119, 37.0015, 40], [-119, 37.002, 50]],
+    [[-119, 37, 10], [-119, 37.0005, 10]],
+  ]) for (const reverseApproach of [false, true]) {
+    const model = navigation({}, { approach }, null, 'approach', 0, { reverseApproach });
+    const measured = courseHills(model.path, model.cumulative);
+    assert.equal(model.ascent, measured.gain); assert.equal(model.descent, measured.loss);
+    assert.deepEqual(model.profileGaps, approach.length === 2 ? [] : [2, 3]);
+    assert.equal(model.totalDistance, measured.distance);
+    if (approach.length === 5) {
+      const a = model.path[3], b = model.path[4];
+      const after = navigation({}, { approach, waypoints: [{ index: reverseApproach ? 0 : 4, name: 'Finish', alert: false }] },
+        { lon: (a[0] + b[0]) / 2, lat: (a[1] + b[1]) / 2 }, 'approach', 0, { reverseApproach, join: true });
+      assert.equal(after.sections[0].ascent, null);
+      assert.ok(reverseApproach ? after.nextWaypoint.ascent === 0 : Math.abs(after.nextWaypoint.ascent - 5) < 0.001);
+    }
+  }
+});
+
+test('duplicate vertical changes retain existing track and return profile accounting', () => {
+  const approach = [[-119, 37, 10], [-119, 37.0009, 20], [-119, 37.0009, 120], [-119, 37.0018, 130]];
+  const s = { startedAt: 0, traceInterval: 10, trace: approach.map((p, i) => [i * 10, null, p[2], p[1], p[0]]), returnPath: approach };
+  for (const mode of ['track', 'return']) {
+    const model = navigation(s, {}, null, mode);
+    assert.equal(model.ascent, 120); assert.equal(model.descent, 0); assert.deepEqual(model.profileGaps, []);
+  }
+});
 
 test('approach follows order, advances only nearby next waypoint, supports manual cursor', () => {
   const area = { approach: path };
@@ -354,7 +409,7 @@ test('track gaps include pauses, missing and implausible samples and limit retur
   assert.equal(model.ascent,20);
   assert.equal(returnLimited(s),true);
   assert.deepEqual(returnPath(s),[[10.004,40,140],[10.003,40,130]]);
-  assert.deepEqual(navigation(s,{approach:path},null,'approach').profileGaps,[]);
+  assert.deepEqual(navigation(s,{approach:path},null,'approach').profileGaps,[2,3]);
   const paused={...s,traceInterval:10,trace:[[0,null,100,40,10],[5,null,110,40,10.001],[15,null,120,40,10.002]],pauses:[[6000,12000]]};
   assert.deepEqual(navigation(paused,{},null,'track').trailGaps,[2]);
   const trailing={trace:[[0,null,100,40,10],[5,null,110,40,10.001],[10,null,null,null,null]],gps:s.gps};

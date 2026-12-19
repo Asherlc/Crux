@@ -5,6 +5,8 @@ import { validateArea } from '../common/areas.js';
 import { countLabel } from '../common/watch-gps.js';
 import { rangeTo } from '../common/outdoor.js';
 import { courseHills } from '../common/hills.js';
+import { coursePoints } from './course-points.js';
+import { smoothElevations } from './course-elevation.js';
 
 const TILE_ROOT = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 const credit = 'Mapzen terrain via AWS. Elevation contours simplified.';
@@ -24,19 +26,7 @@ function reducedApproach(points, limit, keep = []) {
   points.forEach(checkPoint);
   const fixed = [...new Set([0, ...keep, points.length - 1])].sort((a,b) => a-b);
   if (fixed.length > limit || fixed.some(i => !Number.isInteger(i) || i < 0 || i >= points.length)) throw new Error('Too many required approach vertices');
-  const scale = Math.cos(points[0][1] * Math.PI / 180);
-  const projected = points.map((point, index) => ({ x: point[0] * scale, y: point[1], point, index }));
-  let tolerance = 0.000001;
-  let reduced = projected;
-  while (reduced.length > limit && tolerance < 1000) {
-    reduced = [];
-    for (let i = 1; i < fixed.length; i += 1) {
-      const span = simplify(projected.slice(fixed[i - 1], fixed[i] + 1), tolerance, true);
-      (i === 1 ? span : span.slice(1)).forEach(vertex => reduced.push(vertex));
-    }
-    tolerance *= 2;
-  }
-  return reduced;
+  return coursePoints(points, limit, fixed).map(index => ({ point: points[index], index }));
 }
 
 export function simplifyApproach(points, limit = 160) {
@@ -99,7 +89,25 @@ export function parseGPX(text, Parser = globalThis.DOMParser) {
   return result;
 }
 
-export function prepareGPX(segment) {
+const elevationOptions = { smooth: 'Smooth small reversals', original: 'Original heights', none: 'Ignore heights' };
+function elevationPoints(points, option) {
+  if (!Object.prototype.hasOwnProperty.call(elevationOptions, option)) throw new Error('Choose a valid course elevation option.');
+  if (!Array.isArray(points) || points.length === 1 || points.length > 100000) throw new Error('Invalid approach size');
+  points.forEach(checkPoint);
+  return option === 'smooth' && points.length ? smoothElevations(points) :
+    points.map(point => [point[0], point[1], option === 'none' ? null : point[2] ?? null]);
+}
+function elevationNotice(source, prepared, option, label) {
+  if (!source.length) return '';
+  const totals = points => {
+    const values = courseHills(points);
+    return values.gain === null ? 'unavailable' : `↑${Math.round(values.gain * 10) / 10} m ↓${Math.round(values.loss * 10) / 10} m${values.complete ? '' : ' (partial)'}`;
+  };
+  return `${label} · ${source.length} → ${prepared.length} points · Source ${totals(source)} · Prepared ${totals(prepared)} · ${elevationOptions[option]} applied.`;
+}
+
+export function prepareGPX(segment, elevation = 'smooth') {
+  const points = elevationPoints(segment.points, elevation);
   const omitted = { ...segment.omitted };
   const selected = new Map();
   const add = (index, name) => {
@@ -117,10 +125,11 @@ export function prepareGPX(segment) {
     if (nearest < 0) omitted.far += 1;
     else add(nearest, stop.name);
   }
-  const reduced = reducedApproach(segment.points, 160, [...selected.keys()]);
+  const reduced = reducedApproach(points, 160, [...selected.keys()]);
   const waypoints = [];
   reduced.forEach((vertex, index) => { if (selected.has(vertex.index)) waypoints.push({ index, name: selected.get(vertex.index), alert: false }); });
-  return { approach: reduced.map(({ point }) => [point[0], point[1], point[2] ?? null]), waypoints, omitted };
+  const approach = reduced.map(({ point }) => [point[0], point[1], point[2] ?? null]);
+  return { approach, waypoints, omitted, notice: elevationNotice(segment.points, approach, elevation, 'GPX') };
 }
 
 function importNotice(omitted, included) {
@@ -464,6 +473,8 @@ function drawHillProfile(canvas, path, along, hill) {
 export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
   const $ = selector => document.querySelector(selector);
   let segments = []; let current = null; let draft = null; let url; let project;
+  let draftElevation = 'original';
+  $('#course-elevation').value = 'original';
   let hillData = null; let hillAlong = []; let selectedHill = -1;
   let selected = 0; let editorDirty = false; let revision = 0;
   let gpxRevision = 0; let readingGPX = false; let downloading = false; let planning = null;
@@ -546,10 +557,10 @@ export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
       redraw();
     }
   };
-  const show = area => {
+  const show = (area, elevation = draftElevation) => {
     const canonical = validateArea(area);
     areaBounds(canonical);
-    release(); current = canonical; draft = canonical; const json = JSON.stringify(canonical);
+    release(); current = canonical; draft = canonical; draftElevation = elevation; const json = JSON.stringify(canonical);
     $('#output').value = json; $('#copy').disabled = false;
     url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
     $('#save').href = url; $('#save').hidden = false; $('#restore').hidden = true;
@@ -570,15 +581,19 @@ export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
   const prepare = () => {
     if (readingGPX) throw new Error('Wait for the selected GPX file to finish reading.');
     let base = $('#existing').value.trim() ? validateArea($('#existing').value) : { name: $('#name').value.trim(), source: 'User GPX approach', routes: [], approach: [], lines: [] };
-    let notice = '';
+    let notice = ''; const elevation = $('#course-elevation').value;
     if (segments.length) {
-      const imported = prepareGPX(segments[Number($('#segment').value)]);
+      const imported = prepareGPX(segments[Number($('#segment').value)], elevation);
       // A new path never inherits indices from the previously selected map.
       base = { ...base, approach: imported.approach, waypoints: imported.waypoints };
-      notice = importNotice(imported.omitted, imported.waypoints.length);
+      notice = imported.notice + ' ' + importNotice(imported.omitted, imported.waypoints.length);
+    } else {
+      const source = base.approach;
+      base = { ...base, approach: elevationPoints(source, elevation) };
+      notice = elevationNotice(source, base.approach, elevation, 'Existing area');
     }
     const area = validateArea(base);
-    return { area, notice };
+    return { area, notice, elevation };
   };
   const inputChanged = () => {
     if (planning) return;
@@ -593,7 +608,9 @@ export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
     clear(); segments = []; readingGPX = false; $('#segment').replaceChildren();
     status('Choose a GPX file or paste an existing Crux area to begin.');
     try {
-      const file = $('#gpx').files[0]; if (!file) return;
+      const file = $('#gpx').files[0];
+      $('#course-elevation').value = file ? 'smooth' : 'original';
+      if (!file) return;
       if (file.size > 10 * 1024 * 1024) throw new Error('GPX exceeds 10 MB');
       readingGPX = true; status('Reading selected GPX file…');
       const text = await file.text();
@@ -601,19 +618,20 @@ export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
       segments = parseGPX(text);
       segments.forEach((s,i) => { const option = document.createElement('option'); option.value = i; option.textContent = s.name; $('#segment').append(option); });
       status('Choose one segment then prepare. Endpoints and up to 24 accepted named vertices are retained. Other names are disclosed after Prepare.');
-    } catch (error) { if (readRevision === gpxRevision) status(error.message); }
+    } catch (error) { if (readRevision === gpxRevision) { $('#course-elevation').value = 'original'; status(error.message); } }
     finally { if (readRevision === gpxRevision) readingGPX = false; }
   });
   ['#existing','#name','#segment'].forEach(id => $(id).addEventListener('input', inputChanged));
+  $('#course-elevation').addEventListener('change', inputChanged);
   $('#interval').addEventListener('input', () => { revision += 1; });
   $('#prepare').addEventListener('click', () => {
     if (planning) return;
     if (editorDirty) { status('Save or discard the stop edit before replacing the area.'); return; }
     revision += 1;
-    try { const prepared = prepare(); selected = 0; show(prepared.area); status('Area ready with ' + current.approach.length + ' approach points. ' + prepared.notice); }
+    try { const prepared = prepare(); selected = 0; show(prepared.area, prepared.elevation); status('Area ready.' + (prepared.notice ? ' ' + prepared.notice : '')); }
     catch (error) { clear(); status(error.message); }
   });
-  $('#restore').addEventListener('click', () => { if (draft && !planning) { revision += 1; show(draft); status('Prepared area restored with its stop edits. Prepare again only to replace it with the current inputs.'); } });
+  $('#restore').addEventListener('click', () => { if (draft && !planning) { revision += 1; $('#course-elevation').value = draftElevation; show(draft); status('Prepared area restored with its stop edits. Prepare again only to replace it with the current inputs.'); } });
   $('#point').addEventListener('change', () => choose(Number($('#point').value)));
   ['#waypoint-name','#waypoint-alert'].forEach(id => $(id).addEventListener('input', () => { if (planning) return; editorDirty = true; revision += 1; status('Stop edit not saved yet. Save stop or discard the edit.'); }));
   $('#waypoint-reset').addEventListener('click', () => { if (planning) return; editor(); status('Unsaved stop edit discarded.'); });
@@ -643,12 +661,13 @@ export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
     try {
       if (editorDirty) throw new Error('Save or discard the stop edit before downloading terrain.');
       if (readingGPX) throw new Error('Wait for the selected GPX file to finish reading.');
-      const area = current || prepare().area; const plan = planTiles(areaBounds(area));
+      const prepared = current ? { area: current, elevation: draftElevation } : prepare();
+      const area = prepared.area; const plan = planTiles(areaBounds(area));
       controls.forEach(el => { el.disabled = true; });
       status('Downloading ' + countLabel(plan.tiles.length, 'public elevation tile') + ' from AWS…');
       const result = await downloadTerrain(area, Number($('#interval').value));
       if (token !== revision) return;
-      show(result.area);
+      show(result.area, prepared.elevation);
       status('Terrain ready from ' + countLabel(result.tiles, 'tile') + '. ' + countLabel(result.omitted, 'contour line') + ' omitted. Only missing elevations were filled. Stop edits retained.');
     } catch (error) { if (token === revision) status(error.message); }
     finally { downloading = false; controls.forEach(el => { el.disabled = false; }); $('#copy').disabled = !current; $('#waypoint-remove').disabled = !current?.waypoints?.some(stop => stop.index === selected); $('#draw-course').disabled = typeof mountPlanner !== 'function'; }
@@ -703,7 +722,7 @@ export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
         try {
           const area = validateArea(nextArea); areaBounds(area);
           revision += 1; gpxRevision += 1;
-          show(area);
+          show(area, 'original'); $('#course-elevation').value = 'original';
           segments = []; $('#segment').replaceChildren(); $('#gpx').value = '';
           $('#existing').value = JSON.stringify(area); $('#name').value = area.name;
           close();

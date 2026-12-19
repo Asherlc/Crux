@@ -15,6 +15,13 @@
 <label class="studio-label" for="name">Area name for GPX imports</label><input class="studio-control" id="name" value="My climbing area" maxlength="120">
 <label class="studio-label" for="gpx">Local GPX file</label><input class="studio-control" id="gpx" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml">
 <label class="studio-label" for="segment">Track segment or route</label><select class="studio-control" id="segment" aria-describedby="segment-note"></select><p class="studio-copy note" id="segment-note">One segment per area. Long tracks are simplified to at most 160 points with endpoints and accepted named vertices retained. Latitude must be within 85 degrees.</p>
+<label class="studio-label" for="course-elevation">Course elevations</label>
+<select class="studio-control" id="course-elevation" aria-describedby="course-elevation-note">
+  <option value="smooth">Smooth small reversals</option>
+  <option value="original" selected>Original heights</option>
+  <option value="none">Ignore heights</option>
+</select>
+<p class="studio-copy note" id="course-elevation-note">Planned elevations only. New GPX defaults to Smooth, filtering sub-5 m reversals before reduction. Endpoints and accepted named coordinates stay fixed. The same 160-point cap applies, including elevation gaps. Choose Ignore heights for overly fragmented segments. Original keeps supplied heights at retained vertices while GPX geometry is still reduced. Pasted paths keep every vertex.</p>
 <label class="studio-label" for="existing">Existing Crux area JSON · optional</label><textarea class="studio-control" id="existing" placeholder="Paste an area to keep its routes and context lines" spellcheck="false"></textarea><p class="studio-copy note">Without a GPX file, the existing approach is used. Files and pasted JSON stay on this device.</p>
 <button id="prepare" class="studio-control secondary">Prepare area offline</button> <button id="restore" class="studio-control secondary" hidden>Restore prepared area</button><p class="studio-copy note">Preparing a new path replaces its stops. If inputs change, restore the prepared area to recover saved stop edits.</p>
 <p class="studio-copy note" id="planner-help">Draw a course on this page to create or change an approach. Drawing stays separate until you apply it. Cancel keeps your prepared area and saved stops.</p><button class="studio-control secondary" id="draw-course" type="button" aria-describedby="planner-help">Draw course</button>

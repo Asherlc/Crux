@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { checkPoint, simplifyApproach, parseGPX, prepareGPX, editWaypoint, areaBounds, planTiles, decodeTerrarium, deriveContours, addTerrain, downloadTerrain, cropTerrain, prioritizeContours, mount } from '../.tools/terrain.js';
 import { validateArea } from '../common/areas.js';
 import { courseHills } from '../common/hills.js';
+import { smoothElevations } from '../.tools/course-elevation.js';
 
 const area = () => ({ name: 'Trail', source: 'User GPX', routes: [{ name: 'Ridge', point: { lat: 38, lon: -120 }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.7' }] }],
   approach: [[-120.01, 37.99, 1200.123], [-120, 38, null]], lines: [] });
@@ -175,7 +176,7 @@ test('a newer GPX selection wins over slow reads and stale failures, and clears 
   const previousDocument = globalThis.document; const previousWindow = globalThis.window; const previousParser = globalThis.DOMParser;
   const nodes = {};
   const context = Object.fromEntries(['clearRect', 'beginPath', 'lineTo', 'moveTo', 'stroke', 'arc', 'fill', 'fillText', 'fillRect'].map(name => [name, () => {}]));
-  for (const name of ['gpx', 'segment', 'existing', 'name', 'interval', 'status', 'output', 'copy', 'save', 'size', 'prepare', 'terrain', 'canvas', 'waypoint-editor', 'point', 'stops', 'waypoint-name', 'waypoint-alert', 'waypoint-save', 'waypoint-remove', 'waypoint-reset', 'restore', 'draw-course', 'planner', 'planner-cancel','landmarks','osm-credit','landmark-key','hill-segments','hill-list','hill-summary','hill-detail','hill-profile']) {
+  for (const name of ['gpx', 'segment', 'course-elevation', 'existing', 'name', 'interval', 'status', 'output', 'copy', 'save', 'size', 'prepare', 'terrain', 'canvas', 'waypoint-editor', 'point', 'stops', 'waypoint-name', 'waypoint-alert', 'waypoint-save', 'waypoint-remove', 'waypoint-reset', 'restore', 'draw-course', 'planner', 'planner-cancel','landmarks','osm-credit','landmark-key','hill-segments','hill-list','hill-summary','hill-detail','hill-profile']) {
     nodes[name] = { value: '', hidden: false, disabled: false, style: {}, files: [], children: [], handlers: {}, width: 900, height: 720,
       addEventListener(event, callback) { this.handlers[event] = callback; },
       setAttribute(name, value) { this[name] = value; },
@@ -307,7 +308,7 @@ async function withTerrainUI(run, planner, landmarks) {
     addEventListener(event,callback){this.handlers[event]=callback;}, removeAttribute(name){delete this[name];}, setAttribute(name,value){this[name]=value;},
     replaceChildren(){this.children=[];this.value='';}, append(child){this.children.push(child);if(this.children.length===1)this.value=child.value;},
     getContext(){return context;}, getBoundingClientRect(){return {left:0,top:0,width:900,height:720};} });
-  const ids=['gpx','segment','existing','name','interval','status','output','copy','save','size','prepare','terrain','preview','waypoint-editor','point','stops','waypoint-name','waypoint-alert','waypoint-save','waypoint-remove','waypoint-reset','restore','draw-course','planner','planner-cancel','landmarks','osm-credit','landmark-key','hill-segments','hill-list','hill-summary','hill-detail','hill-profile'];
+  const ids=['gpx','segment','course-elevation','existing','name','interval','status','output','copy','save','size','prepare','terrain','preview','waypoint-editor','point','stops','waypoint-name','waypoint-alert','waypoint-save','waypoint-remove','waypoint-reset','restore','draw-course','planner','planner-cancel','landmarks','osm-credit','landmark-key','hill-segments','hill-list','hill-summary','hill-detail','hill-profile'];
   const nodes=Object.fromEntries(ids.map(id=>[id,node()])); nodes.interval.value='20'; nodes.name.value='My area';
   const controls=ids.filter(id=>!['status','size','preview','waypoint-editor','stops','planner','save'].includes(id)).map(id=>nodes[id]);
   globalThis.document={querySelector:selector=>nodes[selector.slice(1)],querySelectorAll:()=>controls,createElement:()=>node()};
@@ -761,5 +762,186 @@ test('replacing a hill course with a route-only area clears hills and redraws th
     oldButton.handlers.click();
     assert.deepEqual(markers, [5], 'old selection cannot redraw the previous course');
     assert.deepEqual(JSON.parse(n.output.value), validateArea(routeOnly));
+  });
+});
+
+
+function elevationSegment(points, names = []) {
+  return { points, names, saved: [], omitted: { malformed: 0, excess: 0, far: 0, duplicate: 0, other: 0 } };
+}
+const ridgePoints = () => Array.from({ length: 401 }, (_, i) => [-120, 38 + i / 100000, (i <= 200 ? i : 400 - i) / 2]);
+function gpxParser(points, names = []) {
+  return parserFor(xmlNode('gpx', {}, [xmlNode('trkseg', {}, points.map((point, i) =>
+    namedPoint('trkpt', point[0], point[1], names.find(name => name.index === i)?.name, point[2] ?? undefined)))]));
+}
+async function readGPX(nodes, points, names = []) {
+  globalThis.DOMParser = gpxParser(points, names);
+  nodes.gpx.files = [{ size: 100, text: async () => '<gpx/>' }];
+  await nodes.gpx.handlers.change();
+}
+
+test('GPX height reduction retains an unnamed summit, original tuples and named original indices', () => {
+  const source = ridgePoints(), before = JSON.stringify(source);
+  for (const elevation of ['smooth', 'original']) {
+    const result = prepareGPX(elevationSegment(source, [{ index: 123, name: 'Water' }]), elevation);
+    assert.ok(result.approach.length <= 160 && result.approach.length >= 3);
+    assert.ok(result.approach.some(point => point[2] === 100), 'unnamed summit is retained');
+    assert.deepEqual(result.approach[0], source[0]); assert.deepEqual(result.approach.at(-1), source.at(-1));
+    assert.deepEqual(result.approach[result.waypoints[0].index].slice(0, 2), source[123].slice(0, 2));
+    assert.equal(result.waypoints[0].name, 'Water');
+    if (elevation === 'original') assert.ok(result.approach.every(point => source.some(original => original.every((value, i) => value === point[i]))));
+    const totals = courseHills(result.approach); assert.equal(totals.gain, 100); assert.equal(totals.loss, 100);
+    assert.match(result.notice, /GPX · 401 → \d+ points · Source ↑100 m ↓100 m · Prepared ↑100 m ↓100 m/);
+  }
+  assert.equal(JSON.stringify(source), before);
+  assert.throws(() => prepareGPX(elevationSegment(source), 'auto'), /elevation option/);
+});
+
+test('default smoothing filters rough flat GPX before reduction, keeps valid zero and does not bridge missing heights', () => {
+  const points = Array.from({ length: 401 }, (_, i) => [-120 + i / 100000, 38, i === 400 ? 0 : i % 2]);
+  const filtered = smoothElevations(points), prepared = prepareGPX(elevationSegment(points));
+  assert.ok(prepared.approach.every(point => filtered.some(original => original.every((value, i) => value === point[i]))));
+  assert.equal(courseHills(prepared.approach).gain, 0); assert.equal(courseHills(prepared.approach).loss, 0);
+  assert.match(prepared.notice, /Prepared ↑0 m ↓0 m.*Smooth small reversals applied/);
+  assert.ok(prepared.approach.every(point => point[2] === 0));
+  const missing = [[-120, 38, 0], [-120, 38.001, 10], [-120, 38.002, null], [-120, 38.003, 50], [-120, 38.004, 60]];
+  const gap = prepareGPX(elevationSegment(missing), 'original');
+  assert.ok(gap.approach.some(point => point[2] === null));
+  assert.equal(courseHills(gap.approach).gain, 20); assert.match(gap.notice, /Source ↑20 m ↓0 m \(partial\).*Prepared ↑20 m ↓0 m \(partial\)/);
+  const none = prepareGPX(elevationSegment(missing), 'none');
+  assert.ok(none.approach.every(point => point[2] === null));
+  assert.match(none.notice, /Source ↑20 m ↓0 m \(partial\).*Prepared unavailable.*Ignore heights/);
+});
+
+test('overly fragmented heights fail safely while Ignore heights retains the XY fallback and size validations', () => {
+  const fragmented = Array.from({ length: 401 }, (_, i) => [-120, 38 + i / 100000, i % 2 ? null : i]);
+  assert.throws(() => prepareGPX(elevationSegment(fragmented), 'original'));
+  const ignored = prepareGPX(elevationSegment(fragmented), 'none');
+  assert.ok(ignored.approach.length <= 160 && ignored.approach.every(point => point[2] === null));
+  assert.deepEqual(ignored.approach[0].slice(0, 2), fragmented[0].slice(0, 2));
+  assert.deepEqual(ignored.approach.at(-1).slice(0, 2), fragmented.at(-1).slice(0, 2));
+  assert.throws(() => prepareGPX(elevationSegment([[0, 0, 2], [-120, 38, 3]]), 'none'), /Invalid coordinate/);
+  assert.throws(() => prepareGPX(elevationSegment([[-120, 38, Infinity], [-120, 38.1, 3]]), 'none'), /Invalid coordinate/);
+  assert.throws(() => prepareGPX(elevationSegment(Array(100001).fill([-120, 38, 0]))), /size/);
+});
+
+test('native pasted course defaults to Original and explicit filtering preserves every vertex stop route layer and source', async () => {
+  await withTerrainUI(async ({ nodes: n, click }) => {
+    const pack = { ...area(), source: 'Original survey attribution', approach: [[-120, 38, 0], [-120, 38.001, 1], [-120, 38.002, 0]],
+      waypoints: [{ index: 1, name: 'Water', alert: true }], lines: [[[-120, 38], [-120, 38.01]]],
+      lineLabels: [{ index: 0, kind: 'Trail', name: 'Trail' }], places: [{ name: 'Camp', kind: 'Camp', point: { lat: 38, lon: -120 } }] };
+    const original = validateArea(pack); n.existing.value = JSON.stringify(pack);
+    assert.equal(n['course-elevation'].value, 'original'); await click('prepare');
+    assert.deepEqual(JSON.parse(n.output.value), original);
+    assert.match(n.status.textContent, /Original heights applied/);
+    n['course-elevation'].value = 'smooth'; n['course-elevation'].handlers.change();
+    assert.equal(n.output.value, ''); assert.equal(n.save.hidden, true);
+    await click('prepare'); const smoothed = JSON.parse(n.output.value);
+    assert.deepEqual(smoothed, { ...original, approach: smoothElevations(original.approach) });
+    assert.equal(smoothed.approach.length, original.approach.length);
+    n['course-elevation'].value = 'none'; n['course-elevation'].handlers.change(); await click('restore');
+    assert.equal(n['course-elevation'].value, 'smooth'); assert.deepEqual(JSON.parse(n.output.value), smoothed);
+    n['course-elevation'].value = 'none'; n['course-elevation'].handlers.change(); await click('prepare');
+    assert.deepEqual(JSON.parse(n.output.value), { ...original, approach: original.approach.map(point => [point[0], point[1], null]) });
+    n['course-elevation'].value = 'invalid'; n['course-elevation'].handlers.change(); await click('prepare');
+    assert.match(n.status.textContent, /elevation option/); assert.equal(n.output.value, '');
+  });
+});
+
+test('native GPX defaults to Smooth, replacing pasted approach with the applied choice and comparison', async () => {
+  await withTerrainUI(async ({ nodes: n, click }) => {
+    const pack = area(); n.existing.value = JSON.stringify(pack);
+    await readGPX(n, ridgePoints(), [{ index: 123, name: 'Summit approach' }]);
+    assert.equal(n['course-elevation'].value, 'smooth'); await click('prepare');
+    const result = JSON.parse(n.output.value);
+    assert.deepEqual(result.routes, validateArea(pack).routes); assert.equal(result.source, pack.source);
+    assert.ok(result.approach.some(point => point[2] === 100)); assert.equal(result.waypoints[0].name, 'Summit approach');
+    assert.match(n.status.textContent, /Area ready\. GPX · 401 → \d+ points · Source ↑100 m ↓100 m.*Prepared ↑100 m ↓100 m.*Smooth small reversals applied/);
+    assert.ok(!n.status.textContent.includes('approach points. GPX'), 'prepared point count is not repeated');
+    n['course-elevation'].value = 'none'; n['course-elevation'].handlers.change(); await click('prepare');
+    assert.ok(JSON.parse(n.output.value).approach.every(point => point[2] === null));
+    await readGPX(n, ridgePoints()); assert.equal(n['course-elevation'].value, 'smooth');
+    n.gpx.files = []; await n.gpx.handlers.change(); assert.equal(n['course-elevation'].value, 'original');
+    await click('prepare'); assert.deepEqual(JSON.parse(n.output.value).approach, validateArea(pack).approach);
+  });
+});
+
+test('a changed course option defeats stale terrain replies and unsaved stop guards remain active', async () => {
+  await withTerrainUI(async ({ nodes: n, click, response }) => {
+    n.existing.value = JSON.stringify(area()); await click('prepare');
+    let release, first = true;
+    globalThis.fetch = () => {
+      if (first) { first = false; return new Promise(resolve => { release = resolve; }); }
+      return Promise.resolve(response);
+    };
+    const pending = click('terrain');
+    assert.equal(typeof release, 'function', 'fetch gate is installed before the option changes');
+    n['course-elevation'].value = 'none'; n['course-elevation'].handlers.change();
+    const message = n.status.textContent; release(response); await pending;
+    assert.equal(n.output.value, ''); assert.equal(n.status.textContent, message);
+    await click('prepare');
+    n['waypoint-name'].value = 'Unsaved'; n['waypoint-name'].handlers.input();
+    n['course-elevation'].value = 'smooth'; n['course-elevation'].handlers.change(); await click('prepare');
+    assert.match(n.status.textContent, /Save or discard the stop edit/);
+    assert.ok(JSON.parse(n.output.value).approach.every(point => point[2] === null));
+  });
+});
+
+test('course elevation controls explain planned filtering original retained heights and gap budgets without new fetches', () => {
+  const html = readFileSync(new URL('../.tools/terrain.html', import.meta.url), 'utf8');
+  assert.match(html, /id="course-elevation"/); assert.match(html, /value="smooth">Smooth small reversals/);
+  assert.match(html, /value="original" selected>Original heights/); assert.match(html, /value="none">Ignore heights/);
+  assert.match(html, /Planned elevations only/); assert.match(html, /sub-5 m reversals/);
+  assert.match(html, /160-point cap.*elevation gaps/); assert.match(html, /supplied heights at retained vertices/);
+});
+
+
+test('35k missing-height zigzags and Ignore heights use the bounded course reducer without recursive simplification', () => {
+  const points = Array.from({ length: 35000 }, (_, i) => [-119 + 0.0001 * (i % 2), 37 + i * 0.00001, null]);
+  for (const option of ['original', 'none']) {
+    const result = prepareGPX(elevationSegment(points), option);
+    assert.equal(result.approach.length, 160);
+    assert.deepEqual(result.approach[0], points[0]); assert.deepEqual(result.approach.at(-1), points.at(-1));
+    assert.ok(result.approach.every(point => point[2] === null));
+  }
+  assert.equal(simplifyApproach(points).length, 160);
+});
+
+test('repeated XY vertices leave no vertical elevation stroke across their unknown travel distance', async () => {
+  await withTerrainUI(async ({ nodes: n, click }) => {
+    const pack = { ...editableArea(), approach: [[-120, 38, 0], [-120, 38.001, 10], [-120, 38.001, 100], [-120, 38.002, 110]] };
+    let lines = [], current = [];
+    const ctx = { clearRect() { lines = []; }, beginPath() { current = []; }, moveTo(x, y) { current.push([x, y]); },
+      lineTo(x, y) { current.push([x, y]); }, stroke() { lines.push(current.slice()); }, arc() {}, fill() {}, fillText() {} };
+    n['hill-profile'].getContext = () => ctx;
+    n.existing.value = JSON.stringify(pack); await click('prepare');
+    assert.equal(lines.length, 3, 'distance axis and two distinct adjacent elevation legs only');
+    assert.ok(lines.slice(1).every(line => line[0][0] < line[1][0]));
+    assert.match(n.status.textContent, /Source ↑20 m ↓0 m \(partial\).*Prepared ↑20 m ↓0 m \(partial\)/);
+  });
+});
+
+test('Ignore heights is local and a separate explicit terrain download still fills missing heights', async () => {
+  await withTerrainUI(async ({ nodes: n, click, response }) => {
+    let fetches = 0; globalThis.fetch = async () => { fetches++; return response; };
+    n.existing.value = JSON.stringify(area());
+    n['course-elevation'].value = 'none'; n['course-elevation'].handlers.change(); await click('prepare');
+    assert.equal(fetches, 0); assert.ok(JSON.parse(n.output.value).approach.every(point => point[2] === null));
+    await click('terrain');
+    assert.ok(fetches > 0); assert.ok(JSON.parse(n.output.value).approach.every(point => point[2] === 1000));
+  });
+});
+
+test('failed or removed GPX resets to Original for pasted paths and route-only notices omit empty comparisons', async () => {
+  await withTerrainUI(async ({ nodes: n, click }) => {
+    n.existing.value = JSON.stringify(area());
+    await readGPX(n, ridgePoints()); n['course-elevation'].value = 'none';
+    n.gpx.files = [{ size: 100, text: async () => { throw Error('File unavailable'); } }];
+    await n.gpx.handlers.change(); assert.equal(n['course-elevation'].value, 'original');
+    assert.match(n.status.textContent, /File unavailable/); await click('prepare');
+    assert.deepEqual(JSON.parse(n.output.value).approach, validateArea(area()).approach);
+    n.existing.value = JSON.stringify({ ...area(), approach: [] }); n.existing.handlers.input(); await click('prepare');
+    assert.equal(JSON.parse(n.output.value).approach.length, 0);
+    assert.equal(n.status.textContent, 'Area ready.'); assert.ok(!n.status.textContent.includes('0 → 0'));
   });
 });

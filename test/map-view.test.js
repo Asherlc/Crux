@@ -11,6 +11,31 @@ const source = readFileSync(new URL('../common/map-view.js', import.meta.url), '
 const route = i => ({ name: `Route ${i}`, point: {lat:40,lon:10 + i/1000}, pitches:[{discipline:'rock',system:'YDS',grade:'5.9'}] });
 const area = {name:'Offline crag',source:'Test pack',routes:Array.from({length:30}, (_,i) => route(i)),approach:[[10,40,10],[10.001,40,20],[10.002,40,null]],lines:[]};
 const hillArea = { ...area, approach: [[10, 40, 100], [10.003, 40, 140], [10.006, 40, 110]] };
+
+test('approach profile distinguishes partial, unavailable and fully measured gain without changing other labels', () => {
+  const duplicate = [[-119, 37, 10], [-119, 37.0009, 20], [-119, 37.0009, 120], [-119, 37.0018, 130]];
+  for (const mode of ['Outdoor', 'Boulder']) for (const reverse of [false, true]) for (const kind of ['duplicate', 'missing', 'flat', 'lone', 'none', 'zeroDistance']) {
+    const approach = kind === 'duplicate' ? duplicate : kind === 'missing' ? duplicate.map((p, i) => [p[0], p[1], i === 2 ? null : p[2]]) :
+      kind === 'flat' ? [[-119, 37, 10], [-119, 37.001, 10]] : kind === 'lone' ? [[-119, 37, 10], [-119, 37.001, null]] :
+        kind === 'zeroDistance' ? [[-119, 37, 10], [-119, 37, 20]] : [[-119, 37], [-119, 37.001]];
+    const h = harness({ ...area, osm: true, approach }), { p } = h;
+    p.session.mode = mode; p.openMaps();
+    if (reverse) { h.click('Settings'); h.click('Approach: Forward'); h.click('Back'); }
+    h.click('Approach'); h.click('Profile');
+    const summary = p.dynamic.mapSummary.value;
+    assert.equal(p.dynamic.mapTopo.value, '© OpenStreetMap · ODbL');
+    if (kind === 'duplicate' || kind === 'missing') {
+      const result = courseHills(reverse ? approach.slice().reverse() : approach);
+      assert.equal(summary, `${formatDistance(result.distance)} · ↑${Math.round(result.gain)} ↓${Math.round(result.loss)} m · partial`);
+    } else if (kind === 'flat') assert.match(summary, / · ↑0 ↓0 m$/);
+    else if (kind === 'lone' || kind === 'zeroDistance') { assert.equal(summary, `${formatDistance(courseHills(approach).distance)} · gain unavailable`); assert.doesNotMatch(summary, /↑0|↓0/); }
+    else {
+      assert.equal(p.dynamic.mapCue.value, 'No elevation data available');
+      assert.equal(p.dynamic.mapEmpty.value, 'No elevation data available');
+      assert.doesNotMatch(summary, /↑0|↓0/);
+    }
+  }
+});
 function harness(saved = null, sharedStorage = null) {
   const records = new Map(saved ? [['climb-area', JSON.stringify(saved)]] : []);
   const storage = sharedStorage || { getItem:k => records.get(k), setItem(k,v) { records.set(k,v); }, removeItem:k => records.delete(k) };
