@@ -1,5 +1,5 @@
-import { validFix } from './outdoor.js';
-import { usableRoute } from './watch-gps.js';
+import { validFix, maxRoutePitches } from './outdoor.js';
+import { usableRoute, countLabel } from './watch-gps.js';
 
 const MAX_BYTES = 22 * 1024;
 const OPENBETA = 'https://api.openbeta.io';
@@ -143,12 +143,16 @@ async function request(fetchFn, options) {
   return body;
 }
 
-function openBetaAreas(value, sectorLimit) {
+function oversizedNotice(count) {
+  return 'Search total ' + countLabel(count, 'climb') + ' over ' + maxRoutePitches + ' pitches omitted.';
+}
+function openBetaAreas(value, sectorLimit, oversized) {
   if (!record(value) || !Array.isArray(value.climbs)) return [];
   const supported = [];
   let omitted = 0;
   for (const climb of value.climbs) {
     if (!record(climb) || !climb.type || !(climb.type.sport || climb.type.trad)) { omitted += 1; continue; }
+    if (Array.isArray(climb.pitches) && climb.pitches.length > maxRoutePitches) continue;
     const metadata = climb.metadata || {};
     const fallback = value.metadata || {};
     const located = validFix({ lat: metadata.lat, lon: metadata.lng });
@@ -157,9 +161,9 @@ function openBetaAreas(value, sectorLimit) {
       climb.pitches.some(pitch => pitch && pitch.grades && pitch.grades.yds);
     const pitches = knownPitches ? climb.pitches : [{ grades: climb.grades }];
     const route = { name: typeof climb.name === 'string' ? climb.name.trim().slice(0, 120) : '', point,
-      pitches: pitches.slice(0, 24).map(pitch => ({ discipline: 'rock', system: 'YDS', grade: pitch && pitch.grades && pitch.grades.yds })) };
+      pitches: pitches.map(pitch => ({ discipline: 'rock', system: 'YDS', grade: pitch && pitch.grades && pitch.grades.yds })) };
     if (!usableRoute(route)) { omitted += 1; continue; }
-    supported.push({ route, fallback: located ? 0 : 1, inferred: knownPitches ? 0 : 1, truncated: Math.max(0, pitches.length - 24) });
+    supported.push({ route, fallback: located ? 0 : 1, inferred: knownPitches ? 0 : 1 });
   }
   if (!supported.length) return [];
   const regions = Array.isArray(value.pathTokens) ? value.pathTokens.filter(token =>
@@ -167,10 +171,11 @@ function openBetaAreas(value, sectorLimit) {
   const name = (String(value.area_name || '').trim() + (regions.length ? ' (' + regions.map(region => region.trim()).join(', ') + ')' : '')).slice(0, 120);
   const sector = (entries, sectorName) => ({
     name: sectorName,
-    source: 'OpenBeta approximate. Area total ' + omitted + ' unsupported climbs omitted. This sector has ' +
-      entries.reduce((n, entry) => n + entry.fallback, 0) + ' climbs using area coordinates. ' +
-      entries.reduce((n, entry) => n + entry.truncated, 0) + ' pitches truncated. ' +
-      entries.reduce((n, entry) => n + entry.inferred, 0) + ' climbs use overall route grades with unknown pitch count.',
+    source: 'OpenBeta approximate. Area total ' + countLabel(omitted, 'unsupported climb') + ' omitted. ' +
+      oversizedNotice(oversized) + ' This sector has ' +
+      countLabel(entries.reduce((n, entry) => n + entry.fallback, 0), 'climb') + ' using area coordinates. ' +
+      countLabel(entries.reduce((n, entry) => n + entry.inferred, 0), 'climb') +
+      (entries.filter(entry => entry.inferred).length === 1 ? ' uses' : ' use') + ' overall route grades with unknown pitch count.',
     routes: entries.map(entry => entry.route), approach: [], lines: []
   });
   const groups = [];
@@ -212,10 +217,13 @@ export async function downloadAreas(input, fetchFn) {
     body: JSON.stringify({ query: QUERY, variables: { name: input, limit: 6 } }) });
   if (!record(body) || (body.errors && body.errors.length) || !body.data || !Array.isArray(body.data.areas)) fail('OpenBeta API error');
   if (body.data.areas.length > 6) fail('OpenBeta returned more than 6 matched areas');
+  const oversized = body.data.areas.reduce((count, area) => count +
+    (record(area) && Array.isArray(area.climbs) ? area.climbs.filter(climb =>
+      record(climb) && Array.isArray(climb.pitches) && climb.pitches.length > maxRoutePitches).length : 0), 0);
   const areas = [];
   for (const matched of body.data.areas) {
-    areas.push(...openBetaAreas(matched, 24 - areas.length));
+    areas.push(...openBetaAreas(matched, 24 - areas.length, oversized));
   }
-  if (!areas.length) fail('No supported areas found');
+  if (!areas.length) fail('No supported areas found. ' + oversizedNotice(oversized));
   return areas;
 }

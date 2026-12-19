@@ -7,7 +7,7 @@ import * as companion from '../common/companion.js';
 import * as workouts from '../common/workouts.js';
 import * as analytics from '../common/analytics.js';
 import * as gradeData from '../common/grades.js';
-import { routeCatalog, validFix, rangeTo } from '../common/outdoor.js';
+import { routeCatalog, validFix, rangeTo, maxRoutePitches } from '../common/outdoor.js';
 import { journalView, savedPinsView } from '../setting/journal.js';
 import * as courseHelpers from '../setting/courses.js';
 import * as sessionData from '../common/session.js';
@@ -135,9 +135,11 @@ function nativePage(store) {
   const node = type => (props, children = []) => ({ type, props, children });
   const courseDependencies = { ...companion, ...areas, ...areaActions, ...courseHelpers, validFix, rangeTo, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const courseView = new Function(...Object.keys(courseDependencies), source('../setting/course-view.js').replace(/^export /gm, '') + '\nreturn courseView;')(...Object.values(courseDependencies));
+  const routeDependencies = { ...areaActions, ...areas, ...gradeData, ...sessionData, maxRoutePitches, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const routeEditor = new Function(...Object.keys(routeDependencies), source('../setting/route-editor.js').replace(/^export /gm, '') + '\nreturn routeEditor;')(...Object.values(routeDependencies));
   const bookDependencies = { ...companion, ...analytics, validFix, hangProgress, bytes: areas.bytes, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const logbook = new Function(...Object.keys(bookDependencies), source('../setting/logbook.js').replace(/^export /gm, '') + '\nreturn {logbookView, activityDetails};')(...Object.values(bookDependencies));
-  const dependencies = { ...companion, ...workouts, ...analytics, ...gradeData, ...areas, ...areaActions, ...programStorage, ...logbook, compareView, lapsView, inspectorView, journalView, savedPinsView, courseView, sessionPerformance, trainingView, cropView, inProgressView, programView, scheduleView,
+  const dependencies = { ...companion, ...workouts, ...analytics, ...gradeData, ...areas, ...areaActions, ...programStorage, ...logbook, compareView, lapsView, inspectorView, journalView, savedPinsView, courseView, routeEditor, sessionPerformance, trainingView, cropView, inProgressView, programView, scheduleView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
@@ -159,6 +161,82 @@ function courseUI(store) {
 
 const coursePack = name => ({ ...pack, name, approach: [[-122, 37, 100], [-122, 37.001, 110]],
   contours: [{ elevation: 100, points: [[-122, 37], [-122, 37.001]] }], waypoints: [{ index: 1, name: 'Summit', alert: true }] });
+
+test('selected route editor saves edited imported grades to reviewed sectors while preserving the original result and map context', () => {
+  const store = storage(); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const imported = areas.validateArea(coursePack('Imported'));
+  areaActions.importArea(store, JSON.stringify(imported));
+  const ui = courseUI(store);
+  ui.click('Select for watch'); ui.click('Details');
+  assert.ok(ui.render().some(node => node.props.label === 'Review selected map'));
+  const resultsBefore = store.getItem(areaActions.resultsKey);
+  ui.click('Edit selected routes');
+  ui.input('Pitch grades · one per line or comma separated', '5.10a/b, rock UK Trad HVS');
+  ui.click('Review route');
+  assert.deepEqual(areaActions.readArea(store), imported);
+  ui.click('Confirm selected map');
+  const edited = areaActions.readArea(store);
+  assert.equal(edited.name, imported.name); assert.equal(edited.source, imported.source);
+  assert.deepEqual(edited.routes[0].pitches, [
+    { discipline: 'rock', system: 'YDS', grade: '5.10a/b' }, { discipline: 'rock', system: 'UK Trad', grade: 'HVS' },
+  ]);
+  for (const key of ['approach', 'contours', 'waypoints', 'lines']) assert.deepEqual(edited[key], imported[key]);
+  assert.equal(store.getItem(areaActions.resultsKey), resultsBefore);
+  assert.ok(ui.text().some(label => label.includes('Corner · pitch 1 · rock · YDS 5.10a/b')));
+  ui.click('Save reviewed routes');
+  assert.deepEqual(areaActions.readSector(store, imported.name).routes, edited.routes);
+  ui.click('Details');
+  assert.ok(ui.text().some(label => label.includes('Corner · pitch 1 · rock · YDS 5.9')));
+  ui.click('Save reviewed routes');
+  const originalConfirm = ui.callback('Confirm sector replacement');
+  ui.click('Review selected map');
+  originalConfirm();
+  assert.ok(!ui.render().some(node => node.props.label === 'Confirm sector replacement'));
+  assert.deepEqual(areaActions.readSector(store, imported.name).routes, edited.routes);
+  assert.ok(ui.text().some(label => label.includes('Corner · pitch 1 · rock · YDS 5.10a/b')));
+  ui.click('Save reviewed routes');
+  const selectedConfirm = ui.callback('Confirm sector replacement');
+  ui.click('Details'); selectedConfirm();
+  assert.ok(!ui.render().some(node => node.props.label === 'Confirm sector replacement'));
+  assert.deepEqual(areaActions.readSector(store, imported.name).routes, edited.routes);
+  assert.equal(store.getItem(areaActions.resultsKey), resultsBefore);
+});
+
+test('route editor creates explicit personal packs with 64 grades and resets ephemeral drafts on tab exit', () => {
+  const store = storage(); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const ui = courseUI(store);
+  ui.click('Create personal routes'); ui.input('Area name', 'Local wall'); ui.input('Route name', 'Long route');
+  ui.input('Latitude · −90 to 90', '37'); ui.input('Longitude · −180 to 180', '-122');
+  ui.input('Pitch grades · one per line or comma separated', Array(64).fill('5.9').join(','));
+  ui.click('Review route');
+  assert.equal(areaActions.readArea(store), null);
+  ui.click('Confirm selected map');
+  const selected = areaActions.readArea(store);
+  assert.equal(selected.source, 'Personal routes'); assert.equal(selected.routes[0].pitches.length, 64);
+  assert.deepEqual(areaActions.readSectors(store), []);
+  assert.ok(ui.text().some(label => label.includes('64 pitch entries per route')));
+  ui.click('Edit selected routes'); ui.input('Route name', 'Unsaved'); ui.click('Review route');
+  const confirm = ui.callback('Confirm selected map');
+  ui.click('Logbook'); ui.render(); confirm();
+  assert.equal(areaActions.readArea(store).routes[0].name, 'Long route');
+  ui.click('Areas');
+  assert.ok(!ui.render().some(node => node.props.label === 'Route name'));
+  assert.ok(!store.getItem('crux.view').includes('Unsaved'));
+});
+
+test('route editor stale review cannot replace a different selected map and invalid removal leaves selection intact', () => {
+  const store = storage(); areaActions.selectArea(store, pack);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const ui = courseUI(store);
+  ui.click('Edit selected routes'); ui.input('Route name', 'Changed'); ui.click('Review route');
+  const confirm = ui.callback('Confirm selected map');
+  const replacement = { ...pack, name: 'Replacement' }; areaActions.selectArea(store, replacement);
+  confirm(); assert.equal(areaActions.readArea(store).name, 'Replacement');
+  assert.equal(areaActions.readArea(store).routes[0].name, 'Corner');
+  ui.click('Edit selected routes'); ui.click('Review removal');
+  assert.ok(!ui.render().some(node => node.props.label === 'Confirm selected map'));
+  assert.equal(areaActions.readArea(store).routes.length, 1);
+});
 
 test('course library keeps complete canonical packs with case-sensitive names, atomic bounds and independent clear', () => {
   const store = storage(); const original = coursePack('Course'); areaActions.selectArea(store, original);

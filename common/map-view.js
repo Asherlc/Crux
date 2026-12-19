@@ -76,7 +76,15 @@ export const mapViews = {
     this.text(this.areaNotice || this.mapNotice || (gpsOff ? 'GPS off · enable in Setup / GPS' : `Offline maps · ${this.mapHeadingUp ? 'heading-up' : 'north-up'}`), 102, 17, C.muted);
     if (!this.session) {
       this.button('Approach', 139, () => this.openMap('approach'));
-      this.button('Sections', 196, () => this.openSections());
+      const routes = this.mapArea && this.mapArea.routes.length;
+      this.button('Sections', 196, () => this.openSections(), false, routes ? 80 : 78, routes ? 155 : 324);
+      if (routes) {
+        const setup = this.setup, area = this.mapArea;
+        this.button('Routes', 196, () => {
+          if (!this.alive || this.focusLost || this.view !== 'maps' || this.session || this.setup !== setup || this.mapArea !== area) return;
+          this.cancelAreaLoad(); this.areaRoutePage = 0; this.show('areaRoutes');
+        }, false, 245, 155);
+      }
       this.button(`Follow at start: ${this.setup && this.setup.followCourse ? 'On' : 'Off'}`, 253, () => {
         if (!this.setup || !this.mapArea || !this.mapArea.approach.length) { this.areaNotice = 'Load an approach first'; this.render(); return; }
         this.setup.followCourse = !this.setup.followCourse;
@@ -203,17 +211,24 @@ export const mapViews = {
     const routes = this.mapArea ? this.mapArea.routes : [];
     const page = Math.max(0, Math.min(this.areaRoutePage || 0, Math.ceil(routes.length / 3) - 1));
     this.areaRoutePage = page;
+    const revision = this.areaRoutesRevision = (this.areaRoutesRevision || 0) + 1;
+    const setup = this.setup, session = this.session, area = this.mapArea;
     this.text('AREA ROUTES', 37, 24, C.cyan);
     this.text(this.mapArea ? short(this.mapArea.name) : 'No saved area', 75, 19, C.white);
-    this.text(this.routeNotice || (this.session && this.session.mode === 'Outdoor' && this.session.phase === 'rest' ? 'Choose a route · no GPS needed' : 'Browse · choose at Outdoor rest'), 106, 17, C.muted);
+    this.text(this.routeNotice || (!this.session ? 'Tap a route to inspect pitches' : this.session && this.session.mode === 'Outdoor' && this.session.phase === 'rest' ? 'Choose a route · no GPS needed' : 'Browse · choose at Outdoor rest'), 106, 17, C.muted);
     if (!routes.length) this.text('No routes in saved area', 195, 22, C.muted);
     routes.slice(page * 3, page * 3 + 3).forEach((route, i) => {
       this.button(short(route.name, 26), 143 + i * 76, () => {
+        if (!this.alive || this.focusLost || this.view !== 'areaRoutes' || this.areaRoutesRevision !== revision || this.setup !== setup || this.session !== session || this.mapArea !== area || !area.routes.includes(route)) return;
+        if (!session) { this.previewGuide(route, 'areaRoutes'); return; }
         if (this.session && this.session.mode === 'Outdoor' && this.session.phase === 'rest') this.chooseRoute(route, true);
       });
-      this.text(route.pitches.map(p => `${p.system} ${p.grade}`).join(' / ').slice(0, 37), 193 + i * 76, 16, C.muted);
+      const first = route.pitches[0];
+      const hint = !session ? (route.pitches.length > 1 ? `${route.pitches.length} pitches · ${first.system} ${first.grade}…` : `Route grade · ${first.system} ${first.grade}`)
+        : route.pitches.map(p => `${p.system} ${p.grade}`).join(' / ').slice(0, 37);
+      this.text(hint, 193 + i * 76, 16, C.muted);
     });
-    this.text(routes.length ? `${page + 1} / ${Math.ceil(routes.length / 3)} · ${routes.length} routes` : 'Load an area from Maps', 369, 17, C.muted);
+    this.text(routes.length ? `${page + 1} / ${Math.ceil(routes.length / 3)} · ${routes.length} ${routes.length === 1 ? 'route' : 'routes'}` : 'Load an area from Maps', 369, 17, C.muted);
     if (routes.length > 3) this.button('More', 402, () => { this.areaRoutePage = (page + 1) % Math.ceil(routes.length / 3); this.render(); }, false, 130, 105);
     this.button('Back', 402, () => this.backMaps(), false, routes.length > 3 ? 245 : 140, routes.length > 3 ? 105 : 200);
   },

@@ -210,3 +210,21 @@ test('invalid coordinates and invalid clocks are rejected without fabricating a 
   assert.equal(wallFix(state, session, north(300), 1000), false);
   assert.equal(wallFix(state, session, north(5), 2000), true);
 });
+
+
+test('guidebook route eligibility accepts 31 and 64 pitches without changing linked pitch indexing', () => {
+  for (const count of [31, 64]) {
+    const pitches = Array.from({ length: count }, (_, index) => ({ discipline: 'rock', system: 'YDS', grade: index % 2 ? '5.11b/c' : '5.9+' }));
+    const long = { ...route, pitches };
+    assert.equal(usableRoute(long), true);
+    const s = createSession('Outdoor', 0);
+    s.selectedRoute = { route: long, routeIndex: null };
+    assert.deepEqual(nextRoutePitch(s), pitches[0]);
+    s.selectedRoute.routeIndex = 1;
+    s.attempts = [{ routeIndex: 1, pitchCount: count - 1 }];
+    assert.deepEqual(nextRoutePitch(JSON.parse(JSON.stringify(s))), pitches[count - 1]);
+    s.attempts[0].pitchCount = count;
+    assert.equal(nextRoutePitch(s), null);
+  }
+  assert.equal(usableRoute({ ...route, pitches: Array(65).fill(route.pitches[0]) }), false);
+});

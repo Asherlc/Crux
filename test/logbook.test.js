@@ -47,6 +47,7 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
   const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
   const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...liveMap, ...outdoor, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
   const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers }, 'courseView');
+  const routeEditor = load('../setting/route-editor.js', { ...native, ...areaSettings, ...areas, ...grades, ...session, ...outdoor }, 'routeEditor');
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...recoveryData }, '({sessionPerformance, trainingView})');
   const cropView = load('../setting/crop-view.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...cropData, ...track, formatDistance }, 'cropView');
   const inProgressView = load('../setting/in-progress.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...pauseData, ...outdoor, ...track, attemptView, locatedPauses }, 'inProgressView');
@@ -56,7 +57,7 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
   const programView = load('../setting/programs.js', { ...native, ...programData, ...programStorage, ...training }, 'programView');
   const scheduleView = load('../setting/schedule.js', { ...native, ...programData, ...programStorage, ...companion, ...watchData, ...hangboard, ...workouts }, 'scheduleView');
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, lapsView, inspectorView, compareView, programView, scheduleView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, cropView, inProgressView, ...extensions,
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, lapsView, inspectorView, compareView, programView, scheduleView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -232,6 +233,71 @@ test('native paginated phone editors change effective data and exported JSON, th
   const labels = render().filter(value => value.type === 'Text').flatMap(value => value.children);
   assert.ok(!labels.includes('Session sections'));
   assert.ok(labels.some(value => typeof value === 'string' && value.startsWith('Hardest sent:')));
+});
+
+function groupedOutdoor() {
+  const climb = session.createSession('Outdoor', 1000, { discipline: 'rock', system: 'YDS' });
+  [16, 15, 1, 3, 1, 2, 1].forEach((pitchCount, index) => {
+    const attempt = session.startAttempt(climb, 2000 + index * 2000, {
+      pitchCount, nextPitch: [1, 4, 6].includes(index), discipline: 'rock', system: 'YDS', grade: index === 1 ? '5.11b/c' : '5.9', style: 'Redpoint',
+    });
+    if (index < 2) attempt.guidePitches = Array.from({ length: pitchCount }, (_, i) => ({ discipline: 'rock', system: 'YDS', grade: i % 2 ? '5.10a/b' : '5.9' }));
+    session.finishAttempt(climb, 3000 + index * 2000);
+  });
+  session.finishSession(climb, 20000);
+  return climb;
+}
+
+test('Outdoor pitch ranges accumulate per route through 31 pitches, reset on a new route and cross entry pages', () => {
+  const store = storage(), climb = groupedOutdoor();
+  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store), labels = texts(ui);
+  assert.ok(labels.includes('1. Route 1 · P1–16'));
+  assert.ok(labels.includes('2. Route 1 · P17–31'));
+  assert.ok(labels.includes('3. Route 2 · P1'));
+  assert.ok(labels.includes('4. Route 3 · P1–3'));
+  assert.ok(labels.includes('5. Route 3 · P4'));
+  assert.ok(labels.includes('Hardest recorded: YDS 5.11b/c'));
+  const guideRows = labels.filter(label => /^P\d+ YDS/.test(label));
+  assert.equal(guideRows.length, 8);
+  assert.ok(guideRows.every(label => label.split(' · ').length <= 4));
+  assert.ok(guideRows[4].startsWith('P17 YDS 5.9'));
+  assert.ok(guideRows[7].endsWith('P31 YDS 5.9'));
+  assert.equal(labels.filter(label => label === 'Guide grades only. This grouped effort has one overall recorded result.').length, 2);
+  ui.click('Next');
+  assert.equal(JSON.parse(store.getItem('crux.view')).attemptPage, 1);
+  assert.ok(texts(ui).includes('6. Route 4 · P1–2'));
+  assert.ok(texts(ui).includes('7. Route 4 · P3'));
+});
+
+test('phone pitch-count edits hide unmatched guides, keep overall grade and restore the watch ranges', () => {
+  const store = storage(); companion.saveClimb(store, groupedOutdoor());
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store);
+  ui.click('Edit'); ui.input('Linked outdoor pitches', '8');
+  assert.ok(texts(ui).includes('1. Route 1 · P1–8'));
+  assert.ok(texts(ui).includes('2. Route 1 · P9–23'));
+  assert.equal(texts(ui).filter(label => label === 'Guide grades only. This grouped effort has one overall recorded result.').length, 1);
+  assert.ok(!texts(ui).some(label => label.startsWith('P1 YDS')));
+  assert.ok(texts(ui).includes('Hardest recorded: YDS 5.11b/c'));
+  ui.click('Reset to watch version');
+  assert.ok(texts(ui).includes('1. Route 1 · P1–16'));
+  assert.ok(texts(ui).some(label => label.startsWith('P1 YDS')));
+  ui.input('Linked outdoor pitches', '1');
+  assert.ok(texts(ui).includes('1. Route 1 · P1'));
+  assert.ok(!texts(ui).some(label => label.startsWith('P1 YDS')));
+});
+
+test('legacy grouped and single efforts do not invent guide grades and Indoor labels stay unchanged', () => {
+  for (const mode of ['Outdoor', 'Indoor']) {
+    const store = storage(), climb = session.createSession(mode, 1000, { system: 'YDS' });
+    session.startAttempt(climb, 2000, { grade: '5.9', pitchCount: mode === 'Outdoor' ? 31 : 1 });
+    session.finishAttempt(climb, 3000); session.finishSession(climb, 4000);
+    companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+    const ui = page(store), labels = texts(ui);
+    assert.ok(!labels.some(label => label.startsWith('Guide grades only') || /^P\d+ YDS/.test(label)));
+    assert.ok(labels.includes(mode === 'Outdoor' ? '1. Route 1 · P1–31' : '1. Route 1'));
+  }
 });
 
 test('Outdoor rock editor selects actual split grades while Indoor keeps its regular ladder', () => {

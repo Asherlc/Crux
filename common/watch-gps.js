@@ -1,6 +1,5 @@
-import { validFix, rangeTo } from './outdoor.js';
-import { systemsByDiscipline, gradeRank } from './grades.js';
-import { modes } from './session.js';
+import { validFix, rangeTo, maxRoutePitches, validOutdoorPitch } from './outdoor.js';
+import { gradeRank } from './grades.js';
 
 export const FIX_MAX_AGE = 15000;
 
@@ -65,11 +64,13 @@ export function addPin(session, point) {
 }
 
 export function usableRoute(route) {
-  return Boolean(route && typeof route.name === 'string' && route.name.trim() &&
+  if (!(route && typeof route.name === 'string' && route.name.trim() &&
     validFix(route.point) && Array.isArray(route.pitches) && route.pitches.length > 0 &&
-    route.pitches.length <= 24 && route.pitches.every(pitch => pitch &&
-      modes.Outdoor.includes(pitch.discipline) && systemsByDiscipline[pitch.discipline].includes(pitch.system) &&
-      gradeRank(pitch.system, pitch.grade) >= 0));
+    route.pitches.length <= maxRoutePitches)) return false;
+  for (let index = 0; index < route.pitches.length; index++) {
+    if (!Object.prototype.hasOwnProperty.call(route.pitches, index) || !validOutdoorPitch(route.pitches[index])) return false;
+  }
+  return true;
 }
 
 // Count linked pitches only in the route that was actually started from this selection.

@@ -1,3 +1,13 @@
+import { systemsByDiscipline, gradeRank } from './grades.js';
+
+export const maxRoutePitches = 64;
+export const outdoorDisciplines = ['rock', 'ice', 'mixed', 'alpine', 'aid'];
+
+export function validOutdoorPitch(pitch) {
+  return Boolean(pitch && outdoorDisciplines.includes(pitch.discipline) &&
+    systemsByDiscipline[pitch.discipline].includes(pitch.system) && gradeRank(pitch.system, pitch.grade) >= 0);
+}
+
 const EARTH_RADIUS_METRES = 6371000;
 
 export function validFix(point) {
@@ -34,32 +44,75 @@ export function nearbyRoutes(routes, fix) {
     .map(item => ({ ...item.route, metres: Math.round(item.distance) }));
 }
 
+const own = (value, key) => value != null && Object.prototype.hasOwnProperty.call(value, key);
+function catalogName(value) {
+  if (typeof value !== 'string') return '';
+  const name = value.trim().replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, pair => pair.length === 2 ? pair : '').slice(0, 120);
+  return (/[\ud800-\udbff]$/.test(name) ? name.slice(0, -1) : name).trim();
+}
+function catalogPitch(value, guide = false) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      !['discipline', 'system', 'grade'].every(key => own(value, key))) return null;
+  if (guide && (Object.keys(value).length !== 3 ||
+      (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null))) return null;
+  const pitch = { discipline: value.discipline, system: value.system, grade: value.grade };
+  return validOutdoorPitch(pitch) ? pitch : null;
+}
+
 export function routeCatalog(history) {
   if (!Array.isArray(history)) return [];
   const catalog = [];
   const seen = new Set();
+  let pitchRows = 0;
   for (const entry of history) {
-    const session = entry && entry.session;
-    if (!session || session.mode !== 'Outdoor' || !Array.isArray(session.attempts)) continue;
+    const session = own(entry, 'session') && entry.session;
+    if (!session || !own(session, 'mode') || session.mode !== 'Outdoor' || !own(session, 'attempts') || !Array.isArray(session.attempts)) continue;
     const grouped = new Map();
     for (const attempt of session.attempts) {
-      if (!attempt || !Number.isInteger(attempt.routeIndex)) continue;
-      let group = grouped.get(attempt.routeIndex);
-      if (!group) {
-        if (!validFix(attempt.point)) continue;
-        const annotation = entry.routes && entry.routes[attempt.routeIndex];
-        const name = (annotation && annotation.name) || attempt.routeName;
-        if (typeof name !== 'string' || !name.trim()) continue;
-        group = { name: name.trim().slice(0, 24), point: { lat: attempt.point.lat, lon: attempt.point.lon }, pitches: [] };
-        grouped.set(attempt.routeIndex, group);
+      if (!own(attempt, 'routeIndex') || !Number.isInteger(attempt.routeIndex)) continue;
+      const index = attempt.routeIndex;
+      if (!grouped.has(index)) {
+        const routes = own(entry, 'routes') && entry.routes;
+        const annotation = own(routes, index) && routes[index];
+        const name = catalogName(own(annotation, 'name') && annotation.name) || catalogName(own(attempt, 'routeName') && attempt.routeName);
+        const point = own(attempt, 'point') && attempt.point;
+        const located = point && !Array.isArray(point) && own(point, 'lat') && own(point, 'lon') && validFix(point);
+        // Remember unusable first attempts so a later fix never becomes pitch 1.
+        grouped.set(index, name && located ? { name, point: { lat: point.lat, lon: point.lon }, pitches: [] } : null);
       }
-      group.pitches.push({ discipline: attempt.discipline, system: attempt.system, grade: attempt.grade });
+      const group = grouped.get(index);
+      if (!group) continue;
+      const count = own(attempt, 'pitchCount') ? attempt.pitchCount : 1;
+      if (!Number.isInteger(count) || count < 1 || count > maxRoutePitches || group.pitches.length + count > maxRoutePitches) {
+        grouped.set(index, null);
+        continue;
+      }
+      const hasGuide = own(attempt, 'guidePitches');
+      const guide = hasGuide && attempt.guidePitches;
+      const pitches = [];
+      if (count > 1 || hasGuide) {
+        if (!Array.isArray(guide) || guide.length !== count) { grouped.set(index, null); continue; }
+        for (let i = 0; i < count; i++) {
+          const pitch = own(guide, i) && catalogPitch(guide[i], true);
+          if (!pitch) break;
+          pitches.push(pitch);
+        }
+        if (pitches.length !== count) { grouped.set(index, null); continue; }
+      }
+      if (count === 1) {
+        const pitch = catalogPitch(attempt);
+        if (!pitch) { grouped.set(index, null); continue; }
+        group.pitches.push(pitch);
+      } else group.pitches.push(...pitches);
     }
     for (const route of grouped.values()) {
+      if (!route || !route.pitches.length) continue;
       const key = `${route.name}\u0000${route.point.lat}\u0000${route.point.lon}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      catalog.push({ ...route, pitches: route.pitches.slice(0, 24) });
+      if (pitchRows + route.pitches.length > 720) continue;
+      catalog.push(route);
+      pitchRows += route.pitches.length;
       if (catalog.length === 30) return catalog;
     }
   }

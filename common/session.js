@@ -1,5 +1,5 @@
 import { gradeRank } from './grades.js';
-import { rangeTo } from './outdoor.js';
+import { rangeTo, outdoorDisciplines } from './outdoor.js';
 
 const SECTION_PHASES = ['approach', 'prep', 'rest', 'climb', 'descent'];
 function phaseStat(session, phase = session.phase) {
@@ -28,7 +28,7 @@ function descentCut(session, now) {
     session.gps && Array.isArray(session.gps.pins) ? session.gps.pins.length : 0];
 }
 
-export const modes = { Indoor: ['lead', 'top-rope', 'boulder'], Boulder: ['boulder'], Outdoor: ['rock', 'ice', 'mixed', 'alpine', 'aid'], Hangboard: ['hangboard'] };
+export const modes = { Indoor: ['lead', 'top-rope', 'boulder'], Boulder: ['boulder'], Outdoor: outdoorDisciplines, Hangboard: ['hangboard'] };
 export const styles = ['Onsight', 'Flash', 'Redpoint', 'Repeat', 'Attempt'];
 
 export function createSession(mode, now, options = {}) {

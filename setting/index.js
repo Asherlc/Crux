@@ -9,6 +9,7 @@ import { liveView } from './live.js';
 import { validatePinDetails } from '../common/live-map.js';
 import { journalView, savedPinsView } from './journal.js';
 import { courseView } from './course-view.js';
+import { routeEditor } from './route-editor.js';
 import { sessionPerformance, trainingView } from './performance.js';
 import { cropView } from './crop-view.js';
 import { inProgressView } from './in-progress.js';
@@ -117,6 +118,7 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
+      if (view.tab !== 'Areas') routeEditor(storage, null);
       if (view.tab !== 'Workout' || view.workoutSection !== 'Programs') programView(storage, null);
       if (view.tab !== 'Workout' || view.workoutSection !== 'Schedule') scheduleView(storage);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) resetDetailTools(storage);
@@ -177,7 +179,7 @@ AppSettingsPage({
           const selectedSnapshot = storage.getItem(areaKey);
           const results = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
           const resultPage = paginate(results, 'areaResultsPage');
-          const shown = results.find(area => area.name === view.areaName && area.source === view.areaSource) || selected;
+          const shown = selected && !view.areaReviewResult ? selected : results.find(area => area.name === view.areaName && area.source === view.areaSource) || selected;
           const routes = paginate(shown ? shown.routes : [], 'areaRoutePage');
           const pitchRows = routes.items.flatMap(route => route.pitches.map((pitch, index) => ({ route, pitch, index })));
           const pitches = paginate(pitchRows, 'areaPitchPage');
@@ -185,6 +187,8 @@ AppSettingsPage({
             try { action(); } catch (error) { storage.setItem(statusKey, error.message || String(error)); }
           };
           const reviewed = action => areaAction(() => {
+            const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+            if (latest.tab !== 'Areas' || Boolean(latest.areaReviewResult) !== Boolean(view.areaReviewResult) || latest.areaName !== view.areaName || latest.areaSource !== view.areaSource || latest.sectorConfirm !== view.sectorConfirm) throw new Error('Area review changed. Review the current area before saving.');
             if (storage.getItem(resultsKey) !== resultsSnapshot || storage.getItem(areaKey) !== selectedSnapshot) throw new Error('Area results changed. Review the current results before saving.');
             action();
           });
@@ -208,6 +212,7 @@ AppSettingsPage({
             text(storage.getItem(statusKey) || ''),
             text(selected ? `Selected for watch offline copy: ${selected.name} · ${selected.source}` : 'No area selected for the watch.'),
             ...(selected ? [
+              ...(view.areaReviewResult ? [button('Review selected map', () => setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null }))] : []),
               text(`${(selected.contours || []).length} selected contour lines · ${selected.attribution || selected.source}`),
               TextInput({ label: 'Copy selected JSON', multiline: true, value: JSON.stringify(selected), onChange: () => {} }),
               text('Copy this pack into the offline terrain tool. Source attribution is included when supplied.'),
@@ -223,8 +228,12 @@ AppSettingsPage({
             ...resultPage.items.map(area => View({ style: { marginBottom: '12px' } }, [
               text(area.name), text(`Source: ${area.source}`),
               row([
-                button('Details', () => setView({ areaName: area.name, areaSource: area.source, areaRoutePage: 0, areaPitchPage: 0 })),
-                button('Select for watch', () => areaAction(() => { selectArea(storage, area); storage.setItem(statusKey, 'Selected. Load the area on the watch while connected.'); })),
+                button('Details', () => setView({ areaReviewResult: true, areaName: area.name, areaSource: area.source, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null })),
+                button('Select for watch', () => areaAction(() => {
+                  selectArea(storage, area);
+                  setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null });
+                  storage.setItem(statusKey, 'Selected. Load the area on the watch while connected.');
+                })),
               ]),
             ])),
             ...(!results.length ? [text('No results yet. Download or validate a pasted pack.')] : []),
@@ -244,7 +253,7 @@ AppSettingsPage({
               ] : [text('This area has no routes to save as a sector.')]),
               text(`${shown.routes.length} routes · ${shown.approach.length} approach points · ${shown.lines.length} context lines`),
               text('Approximate coordinates and grades require review. OpenBeta may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. No complete route database or navigation guarantee.'),
-              text('Pack limits: 22 KB, 30 routes, 24 pitch entries per route, 160 approach points, 12 context lines and 320 context points.'),
+              text('Pack limits are 22 KiB, 30 routes, 64 pitch entries per route, 160 approach points, 12 context lines and 320 context points.'),
               ...routes.items.map(route => text(`${route.name} · approximately ${route.point.lat.toFixed(5)}, ${route.point.lon.toFixed(5)} · ${route.pitches.length} pitch entries`)),
               routes.controls,
               ...pitches.items.map(({ route, pitch, index }) => text(`${route.name} · pitch ${index + 1} · ${human(pitch.discipline)} · ${pitch.system} ${pitch.grade}`)),
@@ -295,7 +304,19 @@ AppSettingsPage({
             ...clearSectorControls(),
           ]);
         }
-        content = View({}, [content, sectorPanel, card([courseView(storage, { history }, () => refreshJournal({}))])]);
+        const editingAreaSnapshot = storage.getItem(areaKey);
+        const refreshAreas = () => {
+          const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+          if (latest.tab === 'Areas') storage.setItem(viewKey, JSON.stringify({
+            ...latest, areasRedraw: !latest.areasRedraw,
+            ...(storage.getItem(areaKey) !== editingAreaSnapshot ? { areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null } : {}),
+          }));
+        };
+        const routesEditor = routeEditor(storage, refreshAreas);
+        content = View({}, [content, ...(routesEditor ? [card([
+          text('Route edits update the selected map only. Saved sectors and courses keep their existing copies. After editing, use Load area on the connected watch to transfer the selected map.'),
+          routesEditor,
+        ])] : []), sectorPanel, card([courseView(storage, { history }, refreshAreas)])]);
       } else if (view.tab === 'Workout') {
         const hangEditor = view.planKind === 'Hangboard';
         const draftKey = hangEditor ? 'crux.hangboardDraft' : 'crux.planDraft';
@@ -650,6 +671,13 @@ AppSettingsPage({
           ].filter(value => value !== null && value !== undefined);
           const stats = aggregate([selected], 'all', 'all', session.finishedAt);
           const attempts = paginate(session.attempts, 'attemptPage');
+          const routePitches = new Map();
+          const pitchRanges = session.mode === 'Outdoor' ? session.attempts.map(attempt => {
+            const start = (routePitches.get(attempt.routeIndex) || 0) + 1;
+            const end = start + (attempt.pitchCount || 1) - 1;
+            routePitches.set(attempt.routeIndex, end);
+            return { start, label: start === end ? `P${start}` : `P${start}–${end}` };
+          }) : [];
           const excluded = paginate(selected.excluded || [], 'excludedPage');
           const difficulty = difficultyRows(session);
           const elevationMax = Math.max(1, ...difficulty.flatMap(value => value.elevation.flatMap(segment => [segment.gainM, segment.lossM])));
@@ -730,7 +758,7 @@ AppSettingsPage({
             ...(!session.attempts.length ? [text('No included climbs. Restore an excluded climb below if needed.')] : []),
             ...(session.mode === 'Outdoor' ? [text(`Difficulty timeline · 0 to ${duration(wallTime)} elapsed. Height is grade position within each named scale. Blank time includes rests and pauses. Elevation bars below use cyan for gain and coral for loss, scaled 0–${Math.round(elevationMax)} m across this session. Missing samples stay blank.`)] : []),
             ...attempts.items.map((a, index) => View({ style: { borderTop: '1px solid #334455', paddingTop: '10px', marginTop: '10px' } }, [
-              text(`${attempts.offset + index + 1}. ${selected.routes[a.routeIndex]?.name ?? a.routeName ?? `Route ${a.routeIndex}`}`),
+              text(`${attempts.offset + index + 1}. ${selected.routes[a.routeIndex]?.name ?? a.routeName ?? `Route ${a.routeIndex}`}${session.mode === 'Outdoor' ? ` · ${pitchRanges[attempts.offset + index].label}` : ''}`),
               text(`${human(a.discipline)} · ${a.system || ''} ${a.grade || 'Ungraded'} · ${a.style}`),
               ...(session.mode === 'Outdoor' ? [
                 View({ style: { height: '56px', position: 'relative', backgroundColor: '#304253' } }, difficulty[attempts.offset + index].segments.map(segment => View({ style: {
@@ -746,7 +774,18 @@ AppSettingsPage({
                 ...(difficulty[attempts.offset + index].segments.length > 3 ? [text('First three unpaused intervals labelled.')] : []),
               ] : []),
               View({ style: { backgroundColor: '#304253', height: '8px', borderRadius: '4px' } }, [View({ style: { backgroundColor: '#b9f36b', height: '8px', borderRadius: '4px', width: `${Math.max(0, a.duration || 0) / longest * 100}%` } }, [])]),
-              ...(session.mode === 'Outdoor' ? [text(`${a.pitchCount} pitches`)] : []),
+              ...(session.mode === 'Outdoor' ? [
+                text(`${a.pitchCount || 1} ${(a.pitchCount || 1) === 1 ? 'pitch' : 'pitches'}`),
+                ...(() => {
+                  if (a.pitchCount <= 1 || !Array.isArray(a.guidePitches) || a.guidePitches.length !== a.pitchCount) return [];
+                  if (!a.guidePitches.every(pitch => pitch && typeof pitch.system === 'string' && typeof pitch.grade === 'string')) return [];
+                  const start = pitchRanges[attempts.offset + index].start;
+                  const labels = a.guidePitches.map((pitch, i) => `P${start + i} ${pitch.system} ${pitch.grade}`);
+                  const lines = [];
+                  for (let i = 0; i < labels.length; i += 4) lines.push(text(labels.slice(i, i + 4).join(' · ')));
+                  return [text('Guide grades only. This grouped effort has one overall recorded result.'), ...lines];
+                })(),
+              ] : []),
               ...(['Outdoor', 'Boulder'].includes(session.mode) && coordinates(a.point) ? [text(`Route start: ${coordinates(a.point)}`)] : []),
               text(`${duration(a.duration)} · ascent ${measure(a.ascentM, 'm')} · ${a.falls || 0} falls · longest fall ${measure(a.maxFallM, 'm')}`),
               text(`HR average ${measure(a.avgHeartRate, 'bpm')} · max ${measure(a.maxHeartRate, 'bpm')}`),

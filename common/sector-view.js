@@ -126,18 +126,28 @@ export const sectorViews = {
     const page = Math.max(0, Math.min(this.sectorRoutePage || 0, pages - 1));
     this.sectorRoutePage = page;
     this.text(label(this.sectorArea.name), 36, 20);
+    const setup = this.setup, session = this.session, area = this.sectorArea;
+    const revision = this.sectorRoutesRevision = (this.sectorRoutesRevision || 0) + 1;
+    const canPreview = !session && this.sectorsOrigin === 'setup';
     const canChoose = this.sectorsOrigin === 'gps' && this.session && this.session.mode === 'Outdoor' && this.session.phase === 'rest';
-    this.text(canChoose ? 'Choose route · no GPS needed' : 'Browse · choose at Outdoor rest', 72, 16);
+    this.text(canChoose ? 'Choose route · no GPS needed' : canPreview ? 'Tap a route to inspect pitches' : 'Browse · choose at Outdoor rest', 72, 16);
     this.text((this.sectorNotice || `${page + 1}/${pages} · ${count(routes.length, 'route')}`).slice(0, 34), 105, 14);
     if (!routes.length) this.text('No routes in this sector', 190, 22);
     routes.slice(page * 3, page * 3 + 3).forEach((route, i) => {
       this.button(label(route.name), 137 + i * 80, () => {
+        if (canPreview) {
+          if (!this.alive || this.focusLost || this.view !== 'sectors' || !this.sectorRoutes || this.sectorRoutesRevision !== revision || this.session || this.setup !== setup || this.sectorArea !== area || !area.routes.includes(route)) return;
+          this.previewGuide(route, 'sectors'); return;
+        }
         if (this.view !== 'sectors' || !this.sectorRoutes || !this.sectorArea || !this.sectorArea.routes.includes(route) || this.sectorsOrigin !== 'gps' || !this.session || this.session.mode !== 'Outdoor' || this.session.phase !== 'rest') {
           this.sectorNotice = 'Choose at Outdoor rest from GPS'; this.render(); return;
         }
         this.chooseRoute(route, true);
       });
-      this.text(route.pitches.map(p => `${p.system} ${p.grade}`).join(' / ').slice(0, 37), 189 + i * 80, 14);
+      const first = route.pitches[0];
+      const hint = canPreview ? (route.pitches.length > 1 ? `${route.pitches.length} pitches · ${first.system} ${first.grade}…` : `Route grade · ${first.system} ${first.grade}`)
+        : route.pitches.map(p => `${p.system} ${p.grade}`).join(' / ').slice(0, 37);
+      this.text(hint, 189 + i * 80, 14);
     });
     if (pages > 1) this.button('More', 402, () => { this.sectorRoutePage = (page + 1) % pages; this.render(); }, false, 130, 105);
     this.button('Back', 402, () => this.backSectors(), false, pages > 1 ? 245 : 140, pages > 1 ? 105 : 200);

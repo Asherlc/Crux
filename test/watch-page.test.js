@@ -31,6 +31,8 @@ import { createHeart as realHeart } from '../common/heart.js';
 import { strapViews } from '../common/strap-view.js';
 import { scheduleViews as realScheduleViews } from '../common/schedule-view.js';
 import { validateSchedule, shiftDay } from '../common/program.js';
+import { guideState, linkPitches } from '../common/guide.js';
+import { guideViews as realGuideViews } from '../common/guide-view.js';
 
 // Capture the stock Page definition without requiring device-only @zos modules.
 const source = readFileSync(new URL('../common/climb-page.js', import.meta.url), 'utf8');
@@ -63,6 +65,10 @@ function hangPlan(options = {}) {
 function calendarPlan(mode) {
   return mode === 'Hangboard' ? hangPlan({ name: 'Calendar hang', climbSeconds: 7 }) :
     { discipline: mode === 'Boulder' ? 'boulder' : 'lead', system: mode === 'Boulder' ? 'V' : 'YDS', grade: mode === 'Boulder' ? 'V3' : '5.10a', reps: 3, restSeconds: 20 };
+}
+function guidedRoute(count = 5, name = 'Granite wall') {
+  return { name, point: { lat: 37, lon: -122 }, pitches: Array.from({ length: count }, (_, index) =>
+    ({ discipline: 'rock', system: 'YDS', grade: ['5.8', '5.10a', '5.9', '5.11a', '5.10b'][index % 5] })) };
 }
 function calendarCache(mode) {
   const days = Array(14).fill(null);
@@ -195,6 +201,7 @@ function page(audio = {}) {
   const createStrap = audio.createStrap || (() => ({ tick() {}, stop() {} }));
   const createHeart = audio.createHeart || realHeart;
   const scheduleViews = audio.scheduleViews || realScheduleViews;
+  const guideViews = audio.guideViews || realGuideViews;
   let current = audio.current || null;
   const saveHistory = value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); records.set(String(value.startedAt), saved); };
   const saveCurrent = value => {
@@ -259,7 +266,7 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews',
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState',
     source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -294,7 +301,7 @@ function page(audio = {}) {
     displayViews, compassViews,
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
-    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews);
+    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -1786,12 +1793,290 @@ test('Calendar preserves load/library/template controls and fits all pre-start p
   }
 });
 
-test('0.15.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('Outdoor guide entry points and compact progress preserve live controls in both variants without tick scans', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const opened = []; let scans = 0;
+    const { p } = recoveryDevice('Outdoor', extension, {
+      guideState(...args) { scans++; return guideState(...args); },
+      guideViews: { openGuide(origin, attempt = this.session.current) { opened.push([origin, attempt]); }, guideView() {}, closeGuide() {}, backGuide() {} }
+    });
+    p.chooseRoute(guidedRoute(31, 'abcdefghijklm🧗 route'), true);
+    assert.equal(p.dynamic.plan.value, 'abcdefghijklm🧗… · P1/31');
+    assert.equal(p.dynamic.plan.value.includes('\ud83e ·'), false);
+    const before = JSON.stringify(p.session); click(p, 'Guide');
+    assert.deepEqual(opened.at(-1), ['live', null]); assert.equal(JSON.stringify(p.session), before);
+    p.show('pitchControls'); click(p, 'Guide'); assert.deepEqual(opened.at(-1), ['pitchControls', null]);
+    p.show('live'); click(p, 'Start climb');
+    assert.equal(p.session.current.routeIndex, 1);
+    assert.equal(linkPitches(p.session, p.session.current, 2), true); p.persist(true); p.render();
+    assert.match(p.dynamic.plan.value, /P1–2\/31$/);
+    click(p, 'Guide'); assert.deepEqual(opened.at(-1), ['live', p.session.current]);
+    const buttons = p.widgets.filter(w => w.type === 'button' && w.spec.y === 318).map(w => w.spec);
+    assert.deepEqual(buttons.map(b => b.text), ['Switch route', 'Guide', 'Options']);
+    for (const b of buttons) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.text);
+    assert.equal(buttons[0].text_size, 20); assert.equal(buttons[0].w, 125);
+    for (let i = 1; i < buttons.length; i++) assert.ok(buttons[i - 1].x + buttons[i - 1].w <= buttons[i].x);
+    const calls = scans; now++; p.tick(); now++; p.tick(); assert.equal(scans, calls);
+    click(p, 'End climb'); click(p, 'Guide'); assert.deepEqual(opened.at(-1), ['edit', p.attempt()]);
+    p.onDestroy();
+  }
+});
+
+test('live Guide preserves fifteen-character names and truncates longer Unicode names within that limit', t => {
+  t.mock.method(Date, 'now', () => 1000);
+  for (const extension of [false, true]) {
+    const { p } = recoveryDevice('Outdoor', extension);
+    for (const [name, label] of [
+      ['Granite Lantern', 'Granite Lantern'],
+      ['abcdefghijklm🧗x', 'abcdefghijklm🧗x'],
+      ['abcdefghijklm🧗xyz', 'abcdefghijklm🧗…'],
+      ['abcdefghijklmn🧗tail', 'abcdefghijklmn…']
+    ]) {
+      p.chooseRoute(guidedRoute(31, name), true);
+      assert.equal(p.dynamic.plan.value, `${label} · P1/31`);
+      assert.equal(Array.from(label).length, 15);
+    }
+    p.chooseRoute(guidedRoute(31, 'Granite Lantern'), true); p.startPitch(1000, false);
+    assert.equal(linkPitches(p.session, p.session.current, 16), true); p.persist(true); p.render();
+    assert.equal(p.dynamic.plan.value, 'Granite Lantern · P1–16/31');
+    p.onDestroy();
+  }
+});
+
+test('grouped direct and rested next pitches use the right grade and preserve explicit setup overrides and recovery', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const { p } = recoveryDevice('Outdoor', extension); const route = guidedRoute();
+    p.chooseRoute(route, true); click(p, 'Start climb');
+    assert.equal(linkPitches(p.session, p.session.current, 2), true); p.persist(true); p.render();
+    const current = p.session.current; now += 1000; click(p, 'Next pitch');
+    assert.equal(p.session.attempts[0], current); assert.equal(current.pitchCount, 2);
+    assert.equal(p.session.current.startedAt, current.finishedAt); assert.equal(current.unreviewed, true);
+    assert.equal(p.session.current.grade, route.pitches[2].grade); assert.equal(p.session.current.routeIndex, 1);
+    assert.equal(guideState(p.session).first, 3);
+    now++; click(p, 'End climb'); p.show('outdoor');
+    assert.ok(p.widgets.some(w => w.spec.text === 'New route'));
+    assert.equal(p.session.grade, route.pitches[3].grade);
+    p.openEdit(1, 'live');
+    assert.equal(linkPitches(p.session, p.attempt(), 4), true); p.persist(true);
+    assert.equal(p.session.grade, route.pitches[4].grade);
+    p.setup = { mode: 'Outdoor', discipline: 'rock', system: 'YDS', grade: '5.12a' }; p.saveSetup();
+    const recovered = JSON.parse(JSON.stringify(p.storedCurrent())); p.onDestroy();
+    const resumed = page({ current: recovered, workout: extension ? Object.assign(() => {}, { reset() {} }) : null,
+      createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; }
+    });
+    resumed.render = resumed.renderPage; resumed.build(); if (extension) resumed.onResume();
+    assert.equal(resumed.nextPitch, true); now++; click(resumed, 'Start climb');
+    assert.equal(resumed.session.current.grade, '5.12a'); assert.equal(guideState(resumed.session).first, 5);
+    assert.equal(resumed.session.current.routeName, route.name); resumed.onDestroy();
+  }
+});
+
+test('new selected routes never link to the previous route and completed guides keep their name for manual continuation', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) for (const rested of [false, true]) {
+    const { p } = recoveryDevice('Outdoor', extension);
+    p.startPitch(now, false); now++; finishAttempt(p.session, now);
+    const route = guidedRoute(2); p.chooseRoute(route, true);
+    if (rested) { p.show('outdoor'); click(p, 'Next pitch'); click(p, 'Start climb'); }
+    else p.continuePitch();
+    assert.equal(p.session.current.routeIndex, 2); assert.equal(p.session.current.linkedPitch, false);
+    assert.equal(p.session.current.grade, route.pitches[0].grade);
+    assert.equal(linkPitches(p.session, p.session.current, 2), true);
+    now++; p.continuePitch();
+    assert.equal(p.session.current.routeIndex, 2); assert.equal(p.session.current.routeName, route.name);
+    assert.equal(p.session.attempts.at(-1).routeName, route.name);
+    assert.equal(p.session.current.guidePitches, undefined); assert.equal(guideState(p.session).canLink, false);
+    assert.match(p.dynamic.plan.value, /Complete$/);
+    p.requestRouteStart(true); assert.equal(p.session.current.routeIndex, 3); assert.equal(p.session.selectedRoute, null);
+    p.onDestroy();
+  }
+});
+
+test('manual pitch edits clear grouped metadata only on changed count; undo restores it and older results have no Guide', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const { p } = recoveryDevice('Outdoor'); p.chooseRoute(guidedRoute(), true); p.startPitch(now, false);
+  assert.equal(linkPitches(p.session, p.session.current, 2), true); now++; finishAttempt(p.session, now);
+  p.openEdit(0, 'live'); const grouped = JSON.parse(JSON.stringify(p.attempt().guidePitches));
+  p.field = 3; p.show('fields'); click(p, '+'); assert.equal(p.attempt().pitchCount, 3); assert.equal(p.attempt().guidePitches, undefined);
+  p.show('edit'); click(p, 'Undo edits'); assert.equal(p.attempt().pitchCount, 2); assert.deepEqual(p.attempt().guidePitches, grouped);
+  p.attempt().pitchCount = 1; p.field = 3; p.show('fields'); click(p, '−'); assert.deepEqual(p.attempt().guidePitches, grouped);
+  p.attempt().pitchCount = 2; p.continuePitch(); now++; finishAttempt(p.session, now);
+  p.openEdit(0, 'live'); assert.equal(p.widgets.some(w => w.spec.text === 'Guide'), false);
+  p.openEdit(1, 'live'); assert.equal(p.widgets.some(w => w.spec.text === 'Guide'), true);
+  removeAttempt(p.session, 1); p.continuePitch(); assert.equal(p.session.current.routeIndex, 1);
+  p.onDestroy();
+});
+
+test('single grade selections retain their name and controls, and guide invalidation returns safe views after focus loss', t => {
+  t.mock.method(Date, 'now', () => 1000);
+  for (const extension of [false, true]) {
+    let closed = 0, backed = 0, rendered = 0;
+    const { p } = recoveryDevice('Outdoor', extension, { guideViews: {
+      openGuide() {}, closeGuide() { closed++; }, backGuide() { backed++; this.show('live'); }, guideView() { rendered++; }
+    } });
+    const route = guidedRoute(1, 'A single long route name'); p.chooseRoute(route, true);
+    assert.equal(p.dynamic.plan.value, route.name); assert.equal(p.widgets.some(w => w.spec.text === 'Guide'), false);
+    p.startPitch(1000, false); assert.equal(p.widgets.some(w => w.spec.text === 'Guide'), false);
+    p.show('guide'); assert.equal(rendered, 1); p.back(); assert.equal(backed, 1); assert.equal(p.view, 'live');
+    const count = closed; p.show('guide'); p.lockWrist('manual'); assert.ok(closed > count); p.unlock();
+    p.show('guide'); p.onPause(); p.onResume(); assert.equal(p.view, 'live');
+    p.session = null; p.setup = { mode: 'Outdoor', discipline: 'rock', system: 'YDS', grade: '5.8' }; p.show('guide'); p.onPause(); p.onResume(); assert.equal(p.view, 'setup');
+    p.setup = null; p.show('guide'); p.onPause(); p.onResume(); assert.equal(p.view, 'home');
+    p.onDestroy();
+  }
+});
+
+test('real Guide confirms grouping/reset, keeps rest previews read-only and returns safely in both variants', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const { p } = recoveryDevice('Outdoor', extension); p.chooseRoute(guidedRoute(), true);
+    const before = JSON.stringify(p.session);
+    click(p, 'Guide'); assert.equal(p.view, 'guide'); assert.equal(p.guideContext.attempt, null);
+    const endPitch = () => p.widgets.find(w => w.type === 'button' && w.spec.text.startsWith('P2 ·')).spec.click_func;
+    assert.ok(p.widgets.some(w => w.type === 'text' && w.spec.text.startsWith('P2 ·')));
+    assert.equal(p.widgets.some(w => w.type === 'button' && w.spec.text.startsWith('P2 ·')), false);
+    click(p, 'Next'); click(p, 'Previous');
+    assert.equal(p.guideChoice, null); assert.equal(JSON.stringify(p.session), before);
+    if (extension) click(p, 'Back'); else p.handleKey('BACK', 'CLICK');
+    assert.equal(p.view, 'live'); assert.equal(p.guideContext, null);
+    click(p, 'Start climb'); click(p, 'Guide'); endPitch()();
+    assert.equal(p.guideChoice.through, 2); assert.equal(p.session.current.pitchCount, 1);
+    const staleConfirm = p.widgets.find(w => w.spec.text === 'Confirm').spec.click_func;
+    click(p, 'Cancel'); staleConfirm(); assert.equal(p.session.current.pitchCount, 1);
+    endPitch()(); click(p, 'Confirm');
+    assert.equal(p.view, 'live'); assert.equal(p.guideContext, null);
+    assert.equal(p.session.current.pitchCount, 2); assert.equal(p.session.current.grade, '5.10a');
+    assert.deepEqual(p.session.current.guidePitches, guidedRoute().pitches.slice(0, 2));
+    assert.match(p.dynamic.plan.value, /P1–2\/5$/);
+    now += 1000; click(p, 'End climb'); click(p, 'Guide');
+    assert.equal(p.guideContext.attempt, p.attempt());
+    p.widgets.find(w => w.type === 'button' && w.spec.text.startsWith('P1 ·')).spec.click_func();
+    click(p, 'Confirm'); assert.equal(p.view, 'edit'); assert.equal(p.attempt().pitchCount, 1);
+    assert.equal(p.attempt().grade, '5.8'); assert.equal(p.attempt().guidePitches, undefined);
+    click(p, 'Undo edits'); assert.equal(p.attempt().pitchCount, 2); assert.equal(p.attempt().guidePitches.length, 2);
+    click(p, 'Guide'); p.onPause(); assert.equal(p.guideContext, null);
+    p.onResume(); assert.equal(p.view, 'live'); assert.equal(p.session.phase, 'rest');
+    p.onDestroy(); now += 1000;
+  }
+});
+
+test('real Guide rejects stale confirm after route replacement and reset drops all guide ownership', t => {
+  t.mock.method(Date, 'now', () => 1000);
+  const { p } = recoveryDevice('Outdoor'); p.chooseRoute(guidedRoute(), true); p.startPitch(1000, false);
+  click(p, 'Guide'); p.widgets.find(w => w.type === 'button' && w.spec.text.startsWith('P2 ·')).spec.click_func();
+  const confirm = p.widgets.find(w => w.spec.text === 'Confirm').spec.click_func;
+  p.session.selectedRoute = JSON.parse(JSON.stringify(p.session.selectedRoute));
+  confirm(); assert.equal(p.session.current.pitchCount, 1);
+  p.render(); assert.ok(p.widgets.some(w => w.spec.text === 'Guide no longer available'));
+  p.back(); assert.equal(p.view, 'live'); assert.equal(p.guideContext, null);
+  click(p, 'Guide'); p.resetSessionState(); assert.equal(p.guideContext, null); assert.equal(p.guideChoice, null);
+  confirm(); assert.equal(p.session.current.pitchCount, 1); p.onDestroy();
+});
+
+test('End climb Done defaults to the next guided pitch without GPS, including hardware Start and paused recovery', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const { p } = recoveryDevice('Outdoor', extension); const route = guidedRoute(31);
+    p.chooseRoute(route, true); click(p, 'Start climb');
+    assert.equal(linkPitches(p.session, p.session.current, 16), true); p.persist(true);
+    now += 1000; p.show('live'); click(p, 'End climb'); click(p, 'Done');
+    assert.equal(p.view, 'live'); assert.equal(p.nextPitch, true); assert.equal(p.session.nextPitch, true);
+    assert.equal(p.session.grade, route.pitches[16].grade);
+    assert.match(p.dynamic.plan.value, /P17\/31$/);
+    assert.ok(p.dynamic.detail.value.includes(route.pitches[16].grade)); assert.match(p.dynamic.detail.value, /next pitch/);
+    p.show('outdoor'); assert.ok(p.widgets.some(w => w.spec.text === 'New route')); click(p, 'Back');
+    now++; p.pauseTracking(); p.persist();
+    const checkpoint = JSON.parse(JSON.stringify(p.storedCurrent())); p.onDestroy();
+    const resumed = page({ current: checkpoint, workout: extension ? Object.assign(() => {}, { reset() {} }) : null,
+      createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; }
+    });
+    resumed.render = resumed.renderPage; resumed.build(); if (extension) resumed.onResume();
+    assert.equal(resumed.session.phase, 'paused'); click(resumed, 'Resume');
+    assert.match(resumed.dynamic.plan.value, /P17\/31$/); assert.equal(resumed.session.grade, route.pitches[16].grade);
+    now += 1000;
+    if (extension) click(resumed, 'Start climb'); else assert.equal(resumed.handleKey('SELECT', 'CLICK'), true);
+    assert.equal(resumed.session.current.routeIndex, 1); assert.equal(resumed.session.current.linkedPitch, true);
+    assert.equal(resumed.session.current.grade, route.pitches[16].grade); assert.equal(guideState(resumed.session).first, 17);
+    assert.equal(resumed.session.current.routeName, route.name); resumed.onDestroy(); now += 1000;
+  }
+});
+
+test('rest grouping/count changes and Undo refresh the suggested pitch, complete removes it, and New route escapes', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const { p } = recoveryDevice('Outdoor', extension); const route = guidedRoute();
+    p.chooseRoute(route, true); p.startPitch(now, false); now++; click(p, 'End climb');
+    assert.equal(p.session.grade, route.pitches[1].grade);
+    p.field = 3; p.show('fields'); click(p, '+');
+    assert.equal(p.session.grade, route.pitches[2].grade); assert.equal(p.nextPitch, true);
+    p.show('edit'); click(p, 'Undo edits'); assert.equal(p.session.grade, route.pitches[1].grade);
+    assert.equal(linkPitches(p.session, p.attempt(), 5), true); p.persist(true); p.show('live');
+    assert.equal(p.nextPitch, false); assert.equal(p.session.nextPitch, false);
+    assert.match(p.dynamic.plan.value, /Complete$/); assert.equal(p.dynamic.detail.value, 'Guide complete · New route');
+    p.openEdit(0, 'live');
+    assert.equal(linkPitches(p.session, p.attempt(), 1), true); p.persist(true); p.show('live');
+    assert.equal(p.nextPitch, true); assert.equal(p.session.grade, route.pitches[1].grade);
+    p.show('outdoor'); click(p, 'New route');
+    assert.equal(p.nextPitch, false); assert.equal(p.session.selectedRoute, null);
+    now++; click(p, 'Start climb'); assert.equal(p.session.current.routeIndex, 2); assert.equal(p.session.current.linkedPitch, false);
+    assert.equal(p.session.attempts[0].routeName, route.name); p.onDestroy();
+  }
+});
+
+test('next-pitch defaults preserve explicit setup changes made during climbing or rest, while single/unguided end stays manual', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const changeDuring of ['climb', 'rest', 'direct']) {
+    const { p } = recoveryDevice('Outdoor'); p.chooseRoute(guidedRoute(), true); p.startPitch(now, false);
+    if (changeDuring === 'rest') { now++; click(p, 'End climb'); }
+    p.setup = { mode: 'Outdoor', discipline: 'rock', system: 'YDS', grade: '5.12a' }; p.saveSetup();
+    if (changeDuring === 'climb') { now++; click(p, 'End climb'); }
+    if (changeDuring === 'direct') {
+      p.continuePitch(); assert.equal(p.session.current.grade, '5.12a'); assert.equal(p.session.current.routeIndex, 1);
+      p.onDestroy(); continue;
+    }
+    p.show('live'); assert.equal(p.session.grade, '5.12a'); assert.equal(p.nextPitch, true);
+    click(p, 'Start climb'); assert.equal(p.session.current.grade, '5.12a'); assert.equal(p.session.current.routeIndex, 1);
+    p.onDestroy();
+  }
+  for (const single of [false, true]) {
+    const { p } = recoveryDevice('Outdoor'); if (single) p.chooseRoute(guidedRoute(1), true);
+    p.startPitch(now, false); now++; click(p, 'End climb'); click(p, 'Done');
+    assert.equal(p.nextPitch, false); assert.equal(p.widgets.some(w => w.spec.text === 'Guide'), false);
+    assert.equal(p.session.attempts.length, 1); p.onDestroy();
+  }
+});
+
+test('past-guide Outdoor Next pitch explicitly arms manual continuation without inventing a suggested grade', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const { p } = recoveryDevice('Outdoor'); const route = guidedRoute(2);
+  p.chooseRoute(route, true); p.startPitch(now, false);
+  assert.equal(linkPitches(p.session, p.session.current, 2), true); now++; click(p, 'End climb'); click(p, 'Done');
+  const grade = p.session.grade;
+  assert.equal(p.nextPitch, false); p.show('outdoor'); click(p, 'Next pitch');
+  assert.equal(p.nextPitch, true); assert.equal(p.session.grade, grade);
+  assert.equal(p.dynamic.detail.value, `Manual next · ${grade}`);
+  click(p, 'Start climb'); assert.equal(p.session.current.routeIndex, 1);
+  assert.equal(p.session.current.routeName, route.name); assert.equal(p.session.current.grade, grade);
+  assert.equal(guideState(p.session).canLink, false); p.onDestroy();
+});
+
+test('0.16.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.15.0');
+  assert.equal(pkg.version, '0.16.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 15, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 16, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }

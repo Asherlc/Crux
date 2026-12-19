@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validateArea } from '../common/areas.js';
+import { guideViews } from '../common/guide-view.js';
 import { validFix } from '../common/outdoor.js';
 import { navigation, returnPath, returnLimited, drawNavigation, formatDistance } from '../common/navigation.js';
 
@@ -15,7 +16,7 @@ function harness(saved = null, sharedStorage = null) {
   const views = new Function('ui','storage','validateArea','validFix','navigation','returnPath','returnLimited','drawNavigation','bindMapPan','formatDistance',
     source.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
       {widget:{CANVAS:'canvas'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance);
-  const p = Object.assign({}, views, {
+  const p = Object.assign({}, views, guideViews, {
     alive:true, gpsEnabled:true, setup:{mode:'Outdoor',gpsEnabled:true}, session:{startedAt:1,mode:'Outdoor',phase:'rest',trace:[[0,null,10,40,10],[1,null,20,40,10.001],[2,null,30,40,10.002]]},
     dynamic:{}, widgets:[], buttons:[], texts:[], fix:null, renders:0, chosen:[],
     liveFix() { return this.fix; },
@@ -29,6 +30,7 @@ function harness(saved = null, sharedStorage = null) {
       if(this.view === 'maps') this.mapsView();
       if(this.view === 'map') this.mapView();
       if(this.view === 'areaRoutes') this.areaRoutesView();
+      if(this.view === 'guide') this.guideView();
     },
     text(value,y,size,color,key) { this.texts.push(value); if(key) this.dynamic[key]={value, y, size, updates:0,setProperty(prop,v) {if(prop==='visible') this.visible=v; else {this.value=v;this.updates++;}}}; },
     button(label,y,action,primary,x,w) { this.buttons.push({label,y,action,x,w}); },
@@ -339,7 +341,7 @@ const namedArea = () => ({...area, approach:[[10,40,0],[10.001,40,20],[10.002,40
 test('prestart maps use no session, show valid choices, prepare follow flag and return to setup controls', async () => {
   const h=harness(namedArea()),{p}=h;p.session=null;p.setup.gpsEnabled=false;p.openMaps();
   assert.equal(p.view,'maps');assert.equal(p.session,null);assert.ok(p.texts.some(t=>t.includes('GPS off')));
-  assert.equal(p.buttons.some(b=>['Track','Return','Routes','End course'].includes(b.label)),false);
+  assert.equal(p.buttons.some(b=>['Track','Return','End course'].includes(b.label)),false);
   h.click('Follow at start: Off');assert.equal(p.setup.followCourse,true);assert.equal(p.gpsEnabled,true);assert.equal(p.setup.gpsEnabled,false);
   h.click('Approach');assert.equal(p.view,'map');assert.equal(p.session,null);assert.equal(p.mapFollowing,null);
   assert.equal(p.dynamic.mapStatus.value,'Course preview · no live GPS');assert.equal(p.buttons.some(b=>b.label==='Next'),false);
@@ -521,5 +523,67 @@ test('Follow preparation preserves real area loading and failure messages', () =
   for(const notice of ['Loading from phone','Load failed · saved area kept']){
     p.areaNotice=notice;const label=`Follow at start: ${p.setup.followCourse?'On':'Off'}`;
     h.click(label);assert.equal(p.areaNotice,notice);
+  }
+});
+
+
+test('pre-start Maps Routes inspect a real long guide and return to the same page without selection', () => {
+  const saved = JSON.parse(JSON.stringify(area));
+  saved.routes[3].pitches = Array.from({ length: 31 }, () => ({ discipline: 'rock', system: 'YDS', grade: '5.7' }));
+  const h = harness(saved), { p } = h;
+  p.session = null;
+  p.openMaps();
+  const sections = p.buttons.find(button => button.label === 'Sections');
+  const routes = p.buttons.find(button => button.label === 'Routes');
+  assert.deepEqual([sections.y, sections.x, sections.w], [196, 80, 155]);
+  assert.deepEqual([routes.y, routes.x, routes.w], [196, 245, 155]);
+  h.click('Routes'); h.click('More');
+  assert.ok(p.texts.includes('Tap a route to inspect pitches'));
+  assert.ok(p.texts.includes('31 pitches · YDS 5.7…'));
+  const setup = JSON.stringify(p.setup);
+  h.click('Route 3');
+  assert.equal(p.view, 'guide');
+  assert.ok(p.texts.includes('31 guide pitches'));
+  assert.ok(p.texts.includes('Page 1/16 · Read only'));
+  assert.equal(p.texts.includes('Read-only pitch list'), false);
+  h.click('Previous');
+  assert.ok(p.texts.includes('Page 16/16 · Read only'));
+  h.click('Back');
+  assert.equal(p.view, 'areaRoutes');
+  assert.equal(p.areaRoutePage, 1);
+  assert.equal(p.session, null);
+  assert.equal(JSON.stringify(p.setup), setup);
+  assert.deepEqual(p.chosen, []);
+  h.click('Back'); h.click('Back');
+  assert.equal(p.view, 'setupControls');
+});
+
+test('pre-start Routes entry is absent without routes and stale route taps cannot start preview', () => {
+  const empty = harness({ ...area, routes: [] });
+  empty.p.session = null; empty.p.openMaps();
+  assert.equal(empty.p.buttons.some(button => button.label === 'Routes'), false);
+  for (const change of ['setup', 'area', 'session', 'leave', 'page', 'removed']) {
+    const h = harness(area), { p } = h;
+    p.session = null; p.openMaps(); h.click('Routes');
+    const old = p.buttons.find(button => button.label === 'Route 0').action;
+    if (change === 'setup') p.setup = { ...p.setup };
+    if (change === 'area') p.mapArea = { ...p.mapArea };
+    if (change === 'session') p.session = { mode: 'Outdoor', phase: 'rest' };
+    if (change === 'leave') p.show('maps');
+    if (change === 'page') h.click('More');
+    if (change === 'removed') p.mapArea.routes.splice(0, 1);
+    const renders = p.renders;
+    old();
+    assert.equal(p.renders, renders, change);
+    assert.deepEqual(p.chosen, [], change);
+  }
+});
+
+
+test('area route count uses singular for one route and plural for multiple routes', () => {
+  for (const count of [1, 2]) {
+    const h = harness({ ...area, routes: area.routes.slice(0, count) }), { p } = h;
+    p.openMaps(); h.click('Routes');
+    assert.ok(p.texts.includes('1 / 1 · ' + count + (count === 1 ? ' route' : ' routes')));
   }
 });

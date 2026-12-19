@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { guideViews } from '../common/guide-view.js';
 import { validateArea } from '../common/areas.js';
 
 const source = readFileSync(new URL('../common/sector-view.js', import.meta.url), 'utf8');
@@ -17,10 +18,10 @@ function harness(saved=[], origin='setup') {
   const views=new Function('listSectors','saveSector','readSector','deleteSector','clearSectors',
     source.replace(/^import .*;\n/gm,'').replace('export const sectorViews','const sectorViews')+'\nreturn sectorViews;')(
       (...args) => api.listSectors(...args), (...args) => api.saveSector(...args), (...args) => api.readSector(...args), (...args) => api.deleteSector(...args), (...args) => api.clearSectors(...args));
-  const p=Object.assign({},views,{alive:true,view:origin,session:null,setup:{mode:'Outdoor'},buttons:[],texts:[],chosen:[],renders:0,
+  const p=Object.assign({},views,guideViews,{alive:true,view:origin,session:null,setup:{mode:'Outdoor'},buttons:[],texts:[],chosen:[],renders:0,
     text(value,y,size=26) {this.texts.push({value,y,size});},
     button(label,y,action,primary=false,x=78,w=324) {this.buttons.push({label,y,action,x,w});},
-    render() {this.renders++;this.buttons=[];this.texts=[];if(this.view==='sectors')this.sectorsView();},
+    render() {this.renders++;this.buttons=[];this.texts=[];if(this.view==='sectors')this.sectorsView();if(this.view==='guide')this.guideView();},
     show(v) {this.view=v;this.render();},
     chooseRoute(...args) {this.chosen.push(args);},
     request:async (data,options) => {calls.push(data);assert.equal(options.timeout,15000);return data.method==='climbSectors'?{sectors:[{name:'Phone',count:3}]}:{area:area(data.name)};}
@@ -46,7 +47,7 @@ test('offline browsing before a session uses no network, pages all sectors/route
   assert.equal(p.view,'sectors');assert.equal(h.calls.length,0);assert.ok(h.values().includes('24 sectors · 720 routes offline'));
   for(let i=0;i<7;i++) h.click('More');h.click('Sector 21 · 30');h.click('Browse routes');
   for(let i=0;i<10;i++) {assert.ok(p.buttons.some(b => b.label==='Route '+i*3));noOverlap(p);h.click('More');}
-  h.click('Route 0');assert.equal(p.chosen.length,0);assert.match(p.sectorNotice,/Outdoor rest/);
+  h.click('Route 0');assert.equal(p.chosen.length,0);assert.equal(p.view,'guide');p.backGuide();
   p.backSectors();assert.ok(p.buttons.some(b => b.label==='Delete sector'));
   p.backSectors();assert.ok(p.buttons.some(b => b.label==='Sector 21 · 30'));
   p.backSectors();assert.equal(p.view,'setup');assert.equal(h.calls.length,0);
@@ -202,4 +203,48 @@ test('a delayed click from the old phone list cannot re-confirm stale items afte
   const stale=p.buttons.find(b => b.label==='Get all').action;
   p.request=async () => {throw Error('Offline');};await h.click('Refresh');stale();
   assert.equal(p.sectorConfirm,null);assert.match(p.sectorNotice,/changed/);assert.equal(h.writes.length,0);
+});
+
+
+test('setup sector route preview uses 64-pitch counts and returns to original routes page', () => {
+  const pack = area('Long sector', 6);
+  pack.routes[3].pitches = Array.from({ length: 64 }, () => ({ discipline: 'rock', system: 'YDS', grade: '5.7' }));
+  const h = harness([pack]), { p } = h;
+  p.openSectors(); h.click('Long sector · 6'); h.click('Browse routes'); h.click('More');
+  assert.ok(h.values().includes('Tap a route to inspect pitches'));
+  assert.ok(h.values().includes('64 pitches · YDS 5.7…'));
+  const setup = JSON.stringify(p.setup);
+  h.click('Route 3');
+  assert.equal(p.view, 'guide');
+  assert.ok(h.values().includes('64 guide pitches'));
+  h.click('Previous');
+  assert.ok(h.values().includes('Page 32/32 · Read only'));
+  h.click('Back');
+  assert.equal(p.view, 'sectors');
+  assert.equal(p.sectorRoutePage, 1);
+  assert.equal(p.sectorRoutes, true);
+  assert.equal(JSON.stringify(p.setup), setup);
+  assert.equal(p.session, null);
+  assert.deepEqual(p.chosen, []);
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.writes, []);
+});
+
+test('setup sector stale route taps cannot inspect or select after context changes', () => {
+  for (const change of ['setup', 'sector', 'session', 'leave', 'page', 'removed', 'focus']) {
+    const h = harness([area('Crag', 6)]), { p } = h;
+    p.openSectors(); h.click('Crag · 6'); h.click('Browse routes');
+    const old = p.buttons.find(button => button.label === 'Route 0').action;
+    if (change === 'setup') p.setup = { ...p.setup };
+    if (change === 'sector') p.sectorArea = { ...p.sectorArea };
+    if (change === 'session') p.session = { mode: 'Outdoor', phase: 'rest' };
+    if (change === 'leave') p.backSectors();
+    if (change === 'page') h.click('More');
+    if (change === 'removed') p.sectorArea.routes.splice(0, 1);
+    if (change === 'focus') p.focusLost = true;
+    const renders = p.renders;
+    old();
+    assert.equal(p.renders, renders, change);
+    assert.deepEqual(p.chosen, [], change);
+  }
 });

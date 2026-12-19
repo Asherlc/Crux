@@ -85,7 +85,10 @@ test('phone overrides preserve watch source, annotations and effective summary/c
   const totals = getTotals(entry.session, entry.session.finishedAt);
   assert.equal(totals.sends, 1); assert.equal(totals.pitches, 3); assert.equal(totals.falls, 2);
   assert.equal(aggregate([entry]).hardest.YDS, '5.10a');
-  assert.equal(routeCatalog([entry])[0].pitches[0].grade, '5.10a');
+  assert.deepEqual(routeCatalog([entry]), [], 'manual linked counts have no individual guide grades');
+  editAttempt(store, 1000, key, { pitchCount: 1 });
+  assert.equal(routeCatalog(readHistory(store))[0].pitches[0].grade, '5.10a');
+  assert.equal(getTotals(readHistory(store)[0].session, climb.finishedAt).pitches, 1);
   assert.equal(JSON.parse(JSON.stringify(entry.session)).attempts[0].maxFallM, 3.5);
   resetAttempt(store, 1000, key);
   assert.equal(readHistory(store)[0].session.attempts[0].style, 'Attempt');
@@ -847,4 +850,35 @@ test('hasRecorded checks active or trashed finished originals without applying e
   store.setItem(historyKey, JSON.stringify(rows));
   assert.equal(hasRecorded(store, s.startedAt, CLOCK), true);
   assert.equal(hasRecorded(store, s.startedAt, CLOCK + LIFE), false);
+});
+
+
+test('personal catalog keeps exact linked guide grades through summary edits and omits count mismatches only from matching', () => {
+  const store = storage();
+  const climb = session(5000, 'Outdoor', '5.10a');
+  const first = climb.attempts[0];
+  first.point = { lat: 37, lon: -122 };
+  first.routeName = 'Two pitches with different grades';
+  first.pitchCount = 2;
+  first.guidePitches = [
+    { discipline: 'rock', system: 'YDS', grade: '5.8' },
+    { discipline: 'rock', system: 'YDS', grade: '5.10a' }
+  ];
+  saveClimb(store, climb);
+  const key = attemptKey(climb, 0);
+  editAttempt(store, 5000, key, { grade: '5.12b' });
+  assert.deepEqual(routeCatalog(readHistory(store))[0].pitches, first.guidePitches);
+  for (const pitchCount of [3, 1]) {
+    editAttempt(store, 5000, key, { pitchCount });
+    const entry = readHistory(store)[0];
+    assert.deepEqual(routeCatalog([entry]), []);
+    assert.equal(entry.session.attempts.length, 1);
+    assert.equal(entry.session.attempts[0].pitchCount, pitchCount);
+    assert.equal(entry.session.attempts[0].grade, '5.12b');
+    assert.deepEqual(entry.session.attempts[0].guidePitches, first.guidePitches);
+    assert.equal(getTotals(entry.session, climb.finishedAt).pitches, pitchCount);
+    assert.deepEqual(JSON.parse(store.getItem(historyKey))[0].session, climb);
+  }
+  resetAttempt(store, 5000, key);
+  assert.deepEqual(routeCatalog(readHistory(store))[0].pitches, first.guidePitches);
 });
