@@ -29,7 +29,7 @@ function metricValue(label, entry, totals, hang) {
   if (label === 'Active') return measured(totals.totalDuration, 'time', duration(totals.totalDuration));
   if (label === 'Climb / hold') return measured(session.mode === 'Hangboard' ? hang?.hangMs : totals.climb, 'time', duration(session.mode === 'Hangboard' ? hang?.hangMs : totals.climb));
   if (label === 'Rest') {
-    if (session.mode === 'Hangboard' && !hang) return null;
+    if (session.imported || (session.mode === 'Hangboard' && !hang)) return null;
     const value = session.mode === 'Hangboard' ? Math.max(0, hang.elapsedMs - hang.hangMs - 5000) : totals.rest;
     return measured(value, 'time', duration(value));
   }
@@ -117,6 +117,7 @@ export function compareView(storage, entry, history, refresh = () => {}) {
     button('Swap reference', () => act(() => { state.swapped = !state.swapped; })), button('Clear reference', () => act(() => { state.referenceKey = ''; state.swapped = false; state.gradePage = 0; })));
   const labels = ['Active', 'Climb / hold', 'Rest', 'Attempts', 'Sends', 'Routes', 'Pitches', 'Falls', 'Ascent', 'Average HR', 'Max HR', 'Calories', 'Zone load', 'Effort load'];
   labels.forEach(label => {
+    if (label === 'Rest' && (first.session.imported || second.session.imported)) return;
     const left = metricValue(label, first, aTotals, aHang), right = metricValue(label, second, bTotals, bHang);
     if (left === null && right === null) return;
     children.push(text(`${label} · ${left?.shown ?? 'Unavailable'} / ${right?.shown ?? 'Unavailable'} · Δ ${signedDelta(left, right)}`));

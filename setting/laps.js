@@ -73,7 +73,7 @@ function laps(session) {
   let cursor = start;
   const counts = { approach: 0, descent: 0 };
   recorded.forEach(lap => {
-    add(cursor, lap.from, 'Recovery or other time');
+    add(cursor, lap.from, session.imported ? 'Unclassified time' : 'Recovery or other time');
     if (lap.travel) {
       const phase = lap.travel.phase;
       const name = phase === 'approach' ? 'Approach' : 'Descent';
@@ -85,7 +85,7 @@ function laps(session) {
     }
     cursor = lap.to;
   });
-  add(cursor, end, 'Recovery or other time');
+  add(cursor, end, session.imported ? 'Unclassified time' : 'Recovery or other time');
   let gain = 0, rounded = 0;
   for (const row of rows) {
     if (row.gain === null) continue;

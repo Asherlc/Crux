@@ -281,3 +281,12 @@ test('travel page callbacks retain existing revision and selected Logbook guards
   h.values.set('crux.view', JSON.stringify({ tab: 'Logbook', selected: base }));
   h.click('Next laps'); assert.ok(texts(h.tree).includes('Page 2 of 3'));
 });
+
+
+test('imported residual intervals are unclassified while mapped climb labels and native recovery stay unchanged', () => {
+  const s = fixture(); s.imported = { format: 'TCX', sourceSamples: 7 };
+  const h = harness(s); h.click('Lap details');
+  assert.deepEqual(rows(h.tree).map(row => texts(row)[0]),
+    ['Unclassified time', 'Climb 1 · 2 pitches', 'Unclassified time', 'Climb 2', 'Unclassified time']);
+  assert.equal(texts(h.tree).some(value => value.includes('Recovery or other time')), false);
+});

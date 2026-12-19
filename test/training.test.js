@@ -1,3 +1,4 @@
+import { readImports } from '../common/import.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -132,7 +133,9 @@ function page(store, overrides = {}) {
   const native = { View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const transferDependencies = { ...training, ...native };
   const workoutTransferView = new Function(...Object.keys(transferDependencies), source('../setting/workout-transfer.js').replace(/^export /gm, '') + '\nreturn workoutTransferView;')(...Object.values(transferDependencies));
-  const dependencies = { ...shared, workoutTransferView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, pitchProfile: () => null, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput'), ...overrides };
+  const importDependencies = { ...native, ...companion, readImports };
+  const importView = new Function(...Object.keys(importDependencies), source('../setting/import.js').replace(/^export /gm, '') + '\nreturn importView;')(...Object.values(importDependencies));
+  const dependencies = { importView, ...shared, workoutTransferView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, pitchProfile: () => null, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput'), ...overrides };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
     const nodes = [];

@@ -1,3 +1,4 @@
+import { importView } from './import.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline } from '../common/grades.js';
 import { heartBuckets, analyze, localDay, phaseSections, difficultyRows } from '../common/analytics.js';
 import { attemptKeys, editAttempt, resetAttempt } from '../common/companion.js';
@@ -124,6 +125,7 @@ AppSettingsPage({
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
       if (view.tab !== 'Areas') placeRemoval = null;
+      if ((view.tab && view.tab !== 'Logbook') || view.selected != null || view.savedPins) importView(storage, null);
       if (view.tab !== 'Trends' || !view.periods) periodsView(storage, null);
       if (view.tab !== 'Areas') routeEditor(storage, null);
       if (view.tab !== 'Workout' || view.workoutSection !== 'Library') workoutTransferView(storage, null);
@@ -167,6 +169,9 @@ AppSettingsPage({
         heading('CRUX'), chips(tabs, 'Live', tab => setView({ tab, selected: null })), liveView(storage),
       ]);
       const history = readHistory(storage);
+      if ((!view.tab || view.tab === 'Logbook') && view.selected != null && !history.some(entry => entry.session.startedAt === view.selected)) {
+        view.selected = null; setView({ selected: null });
+      }
       const detailEntry = (!view.tab || view.tab === 'Logbook') ? history.find(entry => entry.session.startedAt === view.selected) : null;
       if (detailEntry) {
         logbookView(storage, null);
@@ -749,6 +754,7 @@ AppSettingsPage({
             Object.assign(detail, changes);
             refreshLogbook(session.startedAt)();
           };
+          const imported = session.imported;
           const hangboard = session.mode === 'Hangboard';
           const hang = hangboard ? hangProgress(session, session.finishedAt ?? Date.now()) : null;
           const holds = paginate(hang ? hangIntervals(session.plan).filter(interval => interval.startMs < hang.elapsedMs) : [], 'holdPage');
@@ -778,7 +784,7 @@ AppSettingsPage({
           const reviewIndex = view.reviewAttemptKey == null ? -1 : reviewKeys.indexOf(view.reviewAttemptKey);
           const profileIndex = reviewIndex >= 0 ? attempts.offset + reviewIndex : editedIndex >= 0 ? attempts.offset + editedIndex : attempts.offset;
           const profile = session.mode === 'Outdoor' && session.attempts.length ? pitchProfile(session, difficulty, profileIndex) : null;
-          const phases = session.mode === 'Outdoor' ? trackPhases(session) : [];
+          const phases = session.mode === 'Outdoor' && !imported ? trackPhases(session) : [];
           if (!phases.includes(detail.phase)) detail.phase = null;
           const terrain = trackView(session, detail.phase);
           const breakdown = !hangboard && detail.breakdown ? gradeBreakdown(session.attempts) : [];
@@ -791,19 +797,27 @@ AppSettingsPage({
             ...(selected.title ? [heading(selected.title)] : []),
             heading(human(session.mode)), text(new Date(session.startedAt).toLocaleString()),
             ...tools,
+            ...(imported ? [
+              text(`Imported ${imported.format} activity`),
+              text(`${session.trace.filter(point => point.slice(1).some(value => value !== null)).length} retained of ${imported.sourceSamples} source observations`),
+              text(`Overall distance ${measure(imported.distanceM, 'm')} · overall gain ${measure(imported.gainM, 'm')}`),
+              text(session.attempts.length ? 'Included climbs were explicitly mapped during import. Other active time is unclassified.' : 'No included mapped climbs. Other active time is unclassified.'),
+            ] : []),
             ...(hangboard ? [
               text(hang ? `${hang.done}/${hang.goal} completed timed holds · ${duration(hang.hangMs)} hanging` : 'Hangboard timing unavailable for this plan.'),
               text(`Session ${duration(totals.totalDuration)} · ${hang ? duration(Math.max(0, totals.totalDuration - hang.hangMs)) : 'Unavailable'} ready/rest`),
             ] : [text(session.mode === 'Outdoor' ? `${totals.routes} routes · ${totals.pitches} pitches · ${totals.sends} sends` : `${session.attempts.length} attempts · ${totals.sends} sends`),
             text(`Hardest sent: ${Object.keys(totals.hardest).map(system => `${system} ${totals.hardest[system]}`).join(' / ') || 'No graded sends'}`),
-            text(`Total ${duration(totals.totalDuration)} · climbing ${duration(totals.climb)} · rest ${duration(totals.rest)}`),
-            text(`Approach ${duration(totals.approach)} · preparation ${duration(totals.prep)} · descent ${duration(totals.descent)}`),
-            text(`Ascent ${ascent(totals.ascentM, totals.ascentCount, session.attempts.length)} · ${totals.falls} falls · longest fall ${measure(totals.maxFallM, 'm')}`),
+            text(imported ? `Active ${duration(totals.totalDuration)} · climbing ${duration(totals.climb)} · unclassified ${duration(Math.max(0, totals.totalDuration - totals.climb))}` : `Total ${duration(totals.totalDuration)} · climbing ${duration(totals.climb)} · rest ${duration(totals.rest)}`),
+            ...(imported ? [text(`Mapped climb ascent ${ascent(totals.ascentM, totals.ascentCount, session.attempts.length)}`)] : [
+              text(`Approach ${duration(totals.approach)} · preparation ${duration(totals.prep)} · descent ${duration(totals.descent)}`),
+              text(`Ascent ${ascent(totals.ascentM, totals.ascentCount, session.attempts.length)} · ${totals.falls} falls · longest fall ${measure(totals.maxFallM, 'm')}`),
+            ]),
             ]),
             text(`HR average ${measure(totals.heartRateAvg, 'bpm')} · max ${measure(totals.heartRateMax, 'bpm')}`),
             recordedMetrics(session),
             ...(performance ? [performance] : []),
-            ...(session.mode === 'Outdoor' ? [heading('Session sections'),
+            ...(session.mode === 'Outdoor' && !imported ? [heading('Session sections'),
             text('Gain/loss and distance cover measured samples only. Unavailable means no recorded readings.'),
             ...phaseSections(session).map(section => View({ style: { marginBottom: '10px' } }, [
               text(`${human(section.name)} · ${duration(section.duration)}`),
@@ -874,7 +888,7 @@ AppSettingsPage({
             ...(profile ? [text('Difficulty and measured altitude share elapsed time. Highlight follows the reviewed climb, edited pitch or first pitch on this page.'), profile] : []),
             heading(session.mode === 'Outdoor' ? 'Pitch entries · in order' : 'Attempts · in order'),
             text('Bar length shows climbing duration relative to the longest entry.'),
-            ...(!session.attempts.length ? [text('No included climbs. Restore an excluded climb below if needed.')] : []),
+            ...(!session.attempts.length ? [text(imported ? 'No climbs mapped during import.' : 'No included climbs. Restore an excluded climb below if needed.')] : []),
             ...attempts.items.map((a, index) => View({ style: { borderTop: '1px solid #334455', paddingTop: '10px', marginTop: '10px' } }, [
               text(`${attempts.offset + index + 1}. ${selected.routes[a.routeIndex]?.name ?? a.routeName ?? `Route ${a.routeIndex}`}${session.mode === 'Outdoor' ? ` · ${pitchRanges[attempts.offset + index].label}` : ''}`),
               text(`${human(a.discipline)} · ${a.system || ''} ${a.grade || 'Ungraded'} · ${a.style}`),
@@ -897,7 +911,7 @@ AppSettingsPage({
                 })(),
               ] : []),
               ...(['Outdoor', 'Boulder'].includes(session.mode) && coordinates(a.point) ? [text(`Route start: ${coordinates(a.point)}`)] : []),
-              text(`${duration(a.duration)} · ascent ${measure(a.ascentM, 'm')} · ${a.falls || 0} falls · longest fall ${measure(a.maxFallM, 'm')}`),
+              text(imported ? `${duration(a.duration)} · ascent ${measure(a.ascentM, 'm')}${Number.isInteger(a.falls) ? ` · ${a.falls} falls` : ''}${Number.isFinite(a.maxFallM) ? ` · longest fall ${measure(a.maxFallM, 'm')}` : ''}` : `${duration(a.duration)} · ascent ${measure(a.ascentM, 'm')} · ${a.falls || 0} falls · longest fall ${measure(a.maxFallM, 'm')}`),
               text(`HR average ${measure(a.avgHeartRate, 'bpm')} · max ${measure(a.maxHeartRate, 'bpm')}`),
               ...(() => {
                 const absoluteIndex = attempts.offset + index;
@@ -929,7 +943,7 @@ AppSettingsPage({
                     });
                   } }),
                   ...(['lead', 'rock'].includes(a.discipline) ? [
-                    TextInput({ label: 'Lead falls', value: String(a.falls || 0), onChange: value => edit({ falls: Number(value) }) }),
+                    TextInput({ label: 'Lead falls', value: imported && !Number.isInteger(a.falls) ? '' : String(a.falls || 0), onChange: value => { if (imported && !value.trim()) return; edit({ falls: Number(value) }); } }),
                     TextInput({ label: 'Longest fall (m, blank if unknown)', value: Number.isFinite(a.maxFallM) ? String(a.maxFallM) : '', onChange: value => edit({ maxFallM: value.trim() === '' ? null : Number(value) }) }),
                   ] : []),
                   ...(session.mode === 'Outdoor' ? [TextInput({ label: 'Linked outdoor pitches', value: String(a.pitchCount || 1), onChange: value => edit({ pitchCount: Number(value) }) })] : []),
@@ -986,6 +1000,7 @@ AppSettingsPage({
           try { memo = readMemo(storage); } catch (error) { memoError = error.message; }
           content = card([
             heading('Logbook'),
+            importView(storage, refreshLogbook(null)),
             ...(paused ? [paused] : []),
             button('Saved pins', () => setView({ savedPins: true, selected: null })),
             heading('Voice memo'),

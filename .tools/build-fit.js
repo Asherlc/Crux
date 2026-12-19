@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 const result = await build({
-  stdin: { contents: `import { encodeSession, encodeGPX, decodeVoiceMemo } from "./.tools/fit.js"; import { encodeTCX, mountBulk } from "./.tools/bulk.js";
+  stdin: { contents: `import { encodeSession, encodeGPX, decodeVoiceMemo } from "./.tools/fit.js"; import { encodeTCX, mountBulk } from "./.tools/bulk.js"; import { mountImport } from "./.tools/import-view.js";
 const input = document.querySelector("textarea");
 const status = document.querySelector("#status");
 const links = { fit: document.querySelector("#download"), gpx: document.querySelector("#download-gpx"), opus: document.querySelector("#download-opus") };
@@ -47,6 +47,7 @@ document.querySelector("#create-opus").addEventListener("click", () => convert("
 const tcxButton = document.querySelector("#create-tcx");
 if (tcxButton) tcxButton.addEventListener("click", () => convert("tcx", encodeTCX, "application/vnd.garmin.tcx+xml"));
 if (typeof mountBulk === "function") cancelBulk = mountBulk({ document, input, status, clearDownloads: () => Object.keys(links).forEach(clear), URL, Blob });
+if (typeof mountImport === "function") mountImport(document);
 audio.addEventListener("error", () => {
   if (!audio.hidden && urls.opus) status.textContent = "This browser cannot play this firmware codec. The original .opus file is still downloadable.";
 });

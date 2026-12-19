@@ -354,10 +354,17 @@ export function getTotals(session, now) {
   const completedClimbTime = session.attempts.reduce((sum, attempt) => sum + attempt.duration, 0);
   const currentClimbTime = session.current ? now - session.current.startedAt - session.current.pausedMs : 0;
   const climbs = completedClimbTime + currentClimbTime;
+  const imported = session.imported || {};
+  let heartRateAvg = Number.isFinite(imported.avgHeartRate) ? imported.avgHeartRate : session.hrCount ? session.hrSum / session.hrCount : null;
+  let heartRateMax = Number.isFinite(imported.maxHeartRate) ? imported.maxHeartRate : session.hrMax;
+  if (heartRateAvg != null && heartRateMax != null && heartRateAvg > heartRateMax) {
+    if (Number.isFinite(imported.avgHeartRate) && !Number.isFinite(imported.maxHeartRate)) heartRateMax = null;
+    if (Number.isFinite(imported.maxHeartRate) && !Number.isFinite(imported.avgHeartRate)) heartRateAvg = null;
+  }
   const totals = { totalDuration, climb: climbs, approach: session.durations.approach, prep: session.durations.prep, descent: session.durations.descent,
     rest: Math.max(0, totalDuration - climbs - session.durations.approach - session.durations.prep - session.durations.descent), routes: new Set(session.attempts.map(a => a.routeIndex)).size,
     pitches: session.attempts.reduce((count, attempt) => count + attempt.pitchCount, 0), sends: 0, styles: {}, grades: {}, hardest: {}, ascentM: 0, ascentCount: 0, falls: 0, maxFallM: null,
-    heartRateAvg: session.hrCount ? session.hrSum / session.hrCount : null, heartRateMax: session.hrMax };
+    heartRateAvg, heartRateMax };
   const phase = session.phase === 'paused' ? session.pausedPhase : session.phase;
   if (['approach', 'prep', 'descent'].includes(phase)) {
     const elapsed = now - session.phaseStartedAt;

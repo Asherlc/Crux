@@ -170,3 +170,18 @@ test('duration rounding, partial ascent, missing grades and full grade distribut
   assert.ok(texts(tree).includes('Grade page 2 of 2'));
   assert.ok(texts(tree).some(value => value.startsWith('YDS 5.10 sends')));
 });
+
+
+test('Rest comparison is omitted whenever either side is imported, including swapped reference', () => {
+  const day = Date.now() - 300000, store = storage();
+  const first = activity(store, 'Outdoor', day), second = activity(store, 'Outdoor', day + 100000);
+  second.session.imported = { format: 'TCX', sourceSamples: 0 };
+  companion.saveClimb(store, second.session);
+  const history = companion.readHistory(store), ui = harness(store, first, history);
+  let tree = ui.render(); ui.click(tree, 'Compare activities'); tree = ui.render();
+  ui.click(tree, pickLabel(second)); tree = ui.render();
+  assert.equal(texts(tree).some(value => value.startsWith('Rest ·')), false);
+  assert.ok(texts(tree).some(value => value.startsWith('Active ·')));
+  ui.click(tree, 'Swap reference'); tree = ui.render();
+  assert.equal(texts(tree).some(value => value.startsWith('Rest ·')), false);
+});

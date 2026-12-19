@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { encodeSession, encodeGPX } from "./fit.js";
+import { encodeSession, encodeGPX, importedSummary } from "./fit.js";
 import { validFix } from "../common/outdoor.js";
 
 const MAX_JSON = 16 * 1024 * 1024;
@@ -24,7 +24,10 @@ export function bulkSessions(payload) {
 export function encodeTCX(session) {
   encodeSession(session);
   const pauses = session.pauses || [];
-  const gap = Math.max(30, Number.isFinite(session.traceInterval) && session.traceInterval >= 1 && session.traceInterval <= 86400 ? session.traceInterval * 3 : 30) * 1000;
+  const isImported = importedSummary(session, false);
+  const unlocated = isImported && session.pausedMs > 0 && session.pauses === undefined;
+  const gap = isImported ? (Number.isFinite(session.traceInterval) && session.traceInterval > 0 ? session.traceInterval : 5) * 1500 :
+    Math.max(30, Number.isFinite(session.traceInterval) && session.traceInterval >= 1 && session.traceInterval <= 86400 ? session.traceInterval * 3 : 30) * 1000;
   const tracks = [];
   const hr = [];
   let points = [], previous = null, previousFix = null, pauseIndex = 0;
@@ -38,7 +41,7 @@ export function encodeTCX(session) {
     const hasSample = fix || row[1] !== null || row[2] !== null;
     const crossedPause = pauseIndex > 0 && previous !== null && pauses[pauseIndex - 1][0] >= previous;
     if (!hasSample) { flush(); previous = null; previousFix = null; continue; }
-    if (previous !== null && (at - previous > gap || crossedPause || fix !== previousFix)) flush();
+    if (previous !== null && (unlocated || at - previous > gap || crossedPause || fix !== previousFix)) flush();
     let point = "<Trackpoint><Time>" + date(at) + "</Time>";
     if (fix) point += "<Position><LatitudeDegrees>" + row[3] + "</LatitudeDegrees><LongitudeDegrees>" + (row[4] === 180 ? -180 : row[4]) + "</LongitudeDegrees></Position>";
     if (row[2] !== null) point += "<AltitudeMeters>" + row[2] + "</AltitudeMeters>";
@@ -53,14 +56,15 @@ export function encodeTCX(session) {
   flush();
   const distances = ['approach', 'prep', 'rest', 'climb', 'descent'].map(phase => session.phaseStats?.[phase])
     .filter(stats => stats && stats.gpsCount > 0 && measured(stats.distanceM)).map(stats => stats.distanceM);
-  const distance = distances.length ? distances.reduce((a, b) => a + b, 0) : null;
-  const calories = measured(session.calorieDelta) && Math.round(session.calorieDelta) <= 65535 ? Math.round(session.calorieDelta) : null;
   const average = session.hrCount > 0 ? session.hrSum / session.hrCount : hr.length ? hr.reduce((a, b) => a + b, 0) / hr.length : null;
   const maximum = session.hrMax ?? (hr.length ? hr.reduce((a, b) => Math.max(a, b), 0) : null);
+  const imported = importedSummary(session, false, average, maximum);
+  const distance = imported?.distanceM ?? (distances.length ? distances.reduce((a, b) => a + b, 0) : null);
+  const calories = measured(session.calorieDelta) && Math.round(session.calorieDelta) <= 65535 ? Math.round(session.calorieDelta) : null;
   const heart = (tag, value) => value === null ? "" : "<" + tag + "><Value>" + Math.round(value) + "</Value></" + tag + ">";
   const notes = ["Crux recorded activity. Sport Other."];
   if (distance === null) notes.push("Distance is unmeasured. TCX requires DistanceMeters 0.");
-  else notes.push("Distance is the available recorded phase sum.");
+  else notes.push(imported?.distanceM !== undefined ? "Distance is the original recorded activity total." : "Distance is the available recorded phase sum.");
   if (calories === null) notes.push("Calories are unmeasured. TCX requires Calories 0.");
   const addText = value => { if (typeof value === "string" && value.trim()) notes.push(value.slice(0, 10000)); };
   addText(session.name);
@@ -72,7 +76,7 @@ export function encodeTCX(session) {
     for (const value of [route?.name, route?.notes, attempt.routeName, attempt.grade, attempt.style, attempt.beta]) addText(value);
   });
   return '<?xml version="1.0" encoding="UTF-8"?>\n<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities><Activity Sport="Other"><Id>' + date(session.startedAt) + '</Id><Lap StartTime="' + date(session.startedAt) + '"><TotalTimeSeconds>' +
-    ((session.finishedAt - session.startedAt - (session.pausedMs || 0)) / 1000) + '</TotalTimeSeconds><DistanceMeters>' + (distance ?? 0) + '</DistanceMeters><Calories>' + (calories ?? 0) + '</Calories>' + heart('AverageHeartRateBpm', average) + heart('MaximumHeartRateBpm', maximum) + '<Intensity>Active</Intensity><TriggerMethod>Manual</TriggerMethod>' + tracks.join("") + '<Notes>' + xml(notes.join("\n")) + '</Notes></Lap></Activity></Activities></TrainingCenterDatabase>';
+    ((session.finishedAt - session.startedAt - (session.pausedMs || 0)) / 1000) + '</TotalTimeSeconds><DistanceMeters>' + (distance ?? 0) + '</DistanceMeters><Calories>' + (calories ?? 0) + '</Calories>' + heart('AverageHeartRateBpm', imported ? imported.avg : average) + heart('MaximumHeartRateBpm', imported ? imported.max : maximum) + '<Intensity>Active</Intensity><TriggerMethod>Manual</TriggerMethod>' + tracks.join("") + '<Notes>' + xml(notes.join("\n")) + '</Notes></Lap></Activity></Activities></TrainingCenterDatabase>';
 }
 
 export async function exportZip(payload, format, indices, isCurrent = () => true) {

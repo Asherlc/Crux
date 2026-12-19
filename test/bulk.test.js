@@ -315,3 +315,39 @@ test("single-session wording and selection changes clear obsolete ZIP status", a
   ui.input.emit('input');
   assert.equal(ui.status.textContent, 'Ready to convert.');
 });
+
+
+test("imported TCX retains original totals, zeroes and independent HR while keeping format-specific ranges", () => {
+  const s = session(); s.imported = { format: "FIT", sourceSamples: 500, distanceM: 50000000.25, gainM: 120,
+    avgHeartRate: 100, maxHeartRate: 180 }; s.calorieDelta = 65535;
+  s.hrCount = 1; s.hrSum = 140; s.hrMax = 140;
+  let tcx = encodeTCX(s);
+  assert.match(tcx, /<DistanceMeters>50000000.25<\/DistanceMeters><Calories>65535<\/Calories>/);
+  assert.match(tcx, /<AverageHeartRateBpm><Value>100/); assert.match(tcx, /<MaximumHeartRateBpm><Value>180/);
+  assert.match(tcx, /Distance is the original recorded activity total/);
+  const fitSummary = fit(encodeSession(s)).sessionMesgs[0];
+  assert.equal(fitSummary.totalDistance, undefined); assert.equal(fitSummary.totalCalories, undefined);
+  s.imported.distanceM = 0; s.calorieDelta = 0;
+  tcx = encodeTCX(s); assert.match(tcx, /<DistanceMeters>0<\/DistanceMeters><Calories>0<\/Calories>/);
+  assert.ok(!tcx.includes('unmeasured'));
+  delete s.imported.distanceM; delete s.calorieDelta;
+  tcx = encodeTCX(s); assert.match(tcx, /Distance is unmeasured/); assert.match(tcx, /Calories are unmeasured/);
+  s.imported.avgHeartRate = 200; delete s.imported.maxHeartRate;
+  tcx = encodeTCX(s); assert.match(tcx, /<AverageHeartRateBpm><Value>200/); assert.ok(!tcx.includes('<MaximumHeartRateBpm>'));
+});
+
+test("imported TCX avoids all unlocated pause bridges and follows trackModel gap cadence only for imports", async () => {
+  const s = session(); s.traceInterval = 5; s.pausedMs = 0; s.pauses = [];
+  s.trace = [[0, 100, 0, 40, -120], [5, 110, 1, 40.001, -120], [13, 120, 2, 40.002, -120]];
+  const native = encodeTCX(s);
+  assert.equal((native.match(/<Track>/g) || []).length, 1);
+  s.imported = { format: "TCX", sourceSamples: 3 };
+  assert.equal((encodeTCX(s).match(/<Track>/g) || []).length, 2);
+  s.pausedMs = 10000; delete s.pauses;
+  assert.equal((encodeTCX(s).match(/<Track>/g) || []).length, 3);
+  const result = await exportZip({ sessions: [s] }, 'tcx');
+  const zip = await JSZip.loadAsync(result.bytes);
+  const exported = await zip.file(Object.keys(zip.files)[0]).async('string');
+  assert.equal(exported, encodeTCX(s));
+  delete s.imported; assert.equal((encodeTCX(s).match(/<Track>/g) || []).length, 1);
+});

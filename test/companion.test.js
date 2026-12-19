@@ -1006,3 +1006,139 @@ test('stored favorites normalize only valid raw pins in supported modes', () => 
     assert.deepEqual(readHistory(store)[0].favoritePins, expected);
   }
 });
+
+
+import { importActivities } from '../common/companion.js';
+const importedRow = (startedAt = CLOCK) => ({ format: 'FIT', mode: 'Outdoor', startedAt,
+  finishedAt: startedAt + 60000, pausedMs: 0, trace: [], traceInterval: 5, sourceSamples: 0, attempts: [] });
+const batch = (...activities) => ({ activities });
+
+test('activity imports count rows and skip whole-second active and within-batch conflicts without overwrites', () => {
+  const store = storage(), original = session(CLOCK + 123);
+  saveClimb(store, original, CLOCK + 100000);
+  assert.deepEqual(importActivities(store, batch(importedRow(CLOCK + 999), importedRow(CLOCK + 1000),
+    importedRow(CLOCK + 1500), importedRow(CLOCK + 2000)), CLOCK + 100000), { added: 2, skipped: 2 });
+  const history = readHistory(store, CLOCK + 100000);
+  assert.deepEqual(history.map(entry => entry.session.startedAt), [CLOCK + 2000, CLOCK + 1000, CLOCK + 123]);
+  assert.deepEqual(history[2].session, original);
+  const before = store.getItem(historyKey);
+  assert.deepEqual(importActivities(store, JSON.stringify(batch(importedRow(CLOCK + 1999))), CLOCK + 100000), { added: 0, skipped: 1 });
+  assert.equal(store.getItem(historyKey), before);
+  for (const startedAt of [CLOCK + 1000, CLOCK + 1999]) {
+    assert.throws(() => saveClimb(store, session(startedAt), CLOCK + 100000), /imported activity/);
+    assert.equal(store.getItem(historyKey), before);
+  }
+  saveClimb(store, session(CLOCK + 5000), CLOCK + 100000);
+  assert.equal(readHistory(store, CLOCK + 100000).length, 4);
+});
+
+test('imported edits survive duplicate import trash restore and blocked watch resync', () => {
+  const store = storage(), row = importedRow(CLOCK);
+  row.attempts = [{ startedAt: CLOCK + 1000, finishedAt: CLOCK + 2000, discipline: 'rock', system: 'YDS', grade: '5.9', style: 'Attempt' }];
+  importActivities(store, batch(row), CLOCK + 100000);
+  let entry = readHistory(store, CLOCK + 100000)[0], key = attemptKey(entry.session, 0);
+  assert.equal('falls' in entry.session.attempts[0], false);
+  editAttempt(store, CLOCK, key, { grade: '5.10b/c', falls: 0, beta: 'Measured later' }, CLOCK + 100000);
+  setActivity(store, CLOCK, { title: 'Imported title' }, CLOCK + 100000);
+  setSessionNotes(store, CLOCK, 'Keep notes', CLOCK + 100000);
+  nameRoute(store, CLOCK, 1, { name: 'Personal route' }, CLOCK + 100000);
+  const edited = store.getItem(historyKey);
+  assert.deepEqual(importActivities(store, batch({ ...row, gainM: 999 }), CLOCK + 100000), { added: 0, skipped: 1 });
+  assert.equal(store.getItem(historyKey), edited);
+  deleteActivity(store, CLOCK, row.finishedAt, CLOCK + 100001);
+  const trashed = store.getItem(historyKey);
+  assert.deepEqual(importActivities(store, batch(importedRow(CLOCK + 999)), CLOCK + 100002), { added: 0, skipped: 1 });
+  assert.throws(() => saveClimb(store, session(CLOCK + 500), CLOCK + 100002), /imported activity/);
+  assert.equal(store.getItem(historyKey), trashed);
+  restoreActivity(store, CLOCK, CLOCK + 100001, CLOCK + 100003);
+  entry = readHistory(store, CLOCK + 100003)[0];
+  assert.equal(entry.title, 'Imported title'); assert.equal(entry.notes, 'Keep notes');
+  assert.equal(entry.session.attempts[0].grade, '5.10b/c'); assert.equal(entry.session.attempts[0].falls, 0);
+  assert.equal(entry.routes[1].name, 'Personal route'); assert.equal(entry.session.imported.format, 'FIT');
+});
+
+test('retained trash blocks imports until exact expiry and skipped or invalid batches never prune storage', () => {
+  const store = storage(), s = session(CLOCK - 10000);
+  saveClimb(store, s, CLOCK); deleteActivity(store, s.startedAt, s.finishedAt, CLOCK);
+  let writes = 0;
+  const checked = { ...store, setItem(key, value) { writes++; store.setItem(key, value); } };
+  const before = store.getItem(historyKey);
+  assert.deepEqual(importActivities(checked, batch(importedRow(s.startedAt + 999)), CLOCK + LIFE - 1), { added: 0, skipped: 1 });
+  assert.equal(writes, 0); assert.equal(store.getItem(historyKey), before);
+  assert.throws(() => importActivities(checked, batch({ ...importedRow(), sourceSamples: -1 }), CLOCK + LIFE));
+  assert.equal(writes, 0); assert.equal(store.getItem(historyKey), before);
+  assert.deepEqual(importActivities(checked, batch(importedRow(s.startedAt)), CLOCK + LIFE), { added: 1, skipped: 0 });
+  assert.equal(writes, 1); assert.equal(JSON.parse(store.getItem(historyKey)).length, 1);
+  const legacy = session(CLOCK + 10000); saveClimb(store, legacy, CLOCK + LIFE);
+  const expired = JSON.parse(store.getItem(historyKey));
+  expired.push({ session: session(CLOCK - 20000), deletedAt: CLOCK, routes: {}, edits: {} });
+  store.setItem(historyKey, JSON.stringify(expired)); writes = 0;
+  const raw = store.getItem(historyKey);
+  assert.deepEqual(importActivities(checked, batch(importedRow(legacy.startedAt)), CLOCK + LIFE), { added: 0, skipped: 1 });
+  assert.equal(writes, 0); assert.equal(store.getItem(historyKey), raw);
+});
+
+test('imports never evict or partially apply invalid and over-capacity batches including legacy history', () => {
+  const store = storage();
+  const rows = Array.from({ length: 99 }, (_, i) => ({ session: { ...session(CLOCK + i), mode: i ? 'Indoor' : 'Legacy' },
+    routes: {}, edits: {}, notes: i ? '' : 'Keep legacy' }));
+  store.setItem(historyKey, JSON.stringify(rows));
+  const before = store.getItem(historyKey); let writes = 0;
+  const checked = { ...store, setItem(key, value) { writes++; store.setItem(key, value); } };
+  assert.throws(() => importActivities(checked, batch(importedRow(CLOCK + 100000), importedRow(CLOCK + 200000)), CLOCK + 1000000), /capacity/);
+  assert.throws(() => importActivities(checked, batch(importedRow(CLOCK + 100000), { ...importedRow(CLOCK + 200000), format: 'BAD' }), CLOCK + 1000000));
+  assert.equal(writes, 0); assert.equal(store.getItem(historyKey), before);
+  assert.deepEqual(importActivities(checked, batch(importedRow(CLOCK + 999)), CLOCK + 1000000), { added: 0, skipped: 1 });
+  assert.equal(writes, 0);
+  assert.deepEqual(importActivities(checked, batch(importedRow(CLOCK + 100000)), CLOCK + 1000000), { added: 1, skipped: 0 });
+  assert.equal(writes, 1);
+  const history = readHistory(store, CLOCK + 1000000);
+  assert.equal(history.length, 100); assert.equal(history.find(entry => entry.session.mode === 'Legacy').notes, 'Keep legacy');
+  const full = store.getItem(historyKey);
+  assert.throws(() => importActivities(checked, batch(importedRow(CLOCK + 200000)), CLOCK + 1000000), /capacity/);
+  assert.equal(store.getItem(historyKey), full);
+  assert.deepEqual(importActivities(storage(), batch(importedRow(CLOCK)), CLOCK + 100000), { added: 1, skipped: 0 });
+});
+
+test('silent and truncated import writes fail verification and preserve previous raw history', () => {
+  for (const failure of ['silent', 'truncated', 'throw']) {
+    const store = storage(); saveClimb(store, session(CLOCK), CLOCK + 100000);
+    const before = store.getItem(historyKey); let writes = 0;
+    const checked = { ...store, setItem(key, value) {
+      writes++;
+      if (writes === 1) {
+        if (failure === 'throw') throw Error('Full');
+        if (failure === 'silent') return;
+        store.setItem(key, value.slice(0, -8)); return;
+      }
+      store.setItem(key, value);
+    } };
+    assert.throws(() => importActivities(checked, batch(importedRow(CLOCK + 100000)), CLOCK + 200000), /verification/);
+    assert.equal(store.getItem(historyKey), before);
+    assert.equal(writes, failure === 'truncated' ? 2 : 1);
+  }
+});
+
+test('a readback exception retains the accepted import without retries or extra evictions', () => {
+  const store = storage(); saveClimb(store, session(CLOCK), CLOCK + 100000);
+  let writes = 0;
+  const checked = { getItem(key) { if (writes) throw Error('Read unavailable'); return store.getItem(key); },
+    setItem(key, value) { writes++; store.setItem(key, value); } };
+  assert.throws(() => importActivities(checked, batch(importedRow(CLOCK + 100000)), CLOCK + 200000), /could not be verified/);
+  assert.equal(writes, 1); assert.equal(JSON.parse(store.getItem(historyKey)).length, 2);
+});
+
+test('concurrent valid history updates survive import pre-write and readback conflicts', () => {
+  for (const when of ['before', 'after']) {
+    const store = storage(); saveClimb(store, session(CLOCK), CLOCK + 100000);
+    const update = JSON.parse(store.getItem(historyKey)); update[0].notes = 'Independent update';
+    const independent = JSON.stringify(update); let reads = 0, writes = 0;
+    const checked = { ...store, getItem(key) {
+      reads++; if (when === 'before' && reads === 2) store.setItem(key, independent);
+      return store.getItem(key);
+    }, setItem(key, value) { writes++; store.setItem(key, when === 'after' ? independent : value); } };
+    assert.throws(() => importActivities(checked, batch(importedRow(CLOCK + 100000)), CLOCK + 200000), /History changed/);
+    assert.equal(store.getItem(historyKey), independent);
+    assert.equal(writes, when === 'before' ? 0 : 1);
+  }
+});

@@ -1,4 +1,5 @@
 import { gradeRank, gradeIndex } from './grades.js';
+import { readImports } from './import.js';
 import { validatePlan, validDate, localDate } from './workouts.js';
 export { validatePlan } from './workouts.js';
 import { getTotals, styles } from './session.js';
@@ -106,12 +107,12 @@ function activeEntry(history, startedAt) {
   if (entry.deletedAt !== undefined) throw new Error('Session is in trash. Restore it before editing');
   return entry;
 }
-function readStoredHistory(storage, now = Date.now()) {
+function readStoredHistory(storage, now = Date.now(), prune = true, raw) {
   historyTime(now);
-  const entries = JSON.parse(storage.getItem(historyKey) || '[]');
+  const entries = JSON.parse((raw === undefined ? storage.getItem(historyKey) : raw) || '[]');
   if (!Array.isArray(entries)) throw new Error('Invalid phone history');
   const kept = entries.filter(entry => retained(entry, now));
-  if (kept.length !== entries.length) writeHistory(storage, kept, now);
+  if (prune && kept.length !== entries.length) writeHistory(storage, kept, now);
   kept.forEach(normalizeFavorites);
   return kept.map(entry => ({ ...entry, edits: entry.edits || {} }));
 }
@@ -130,7 +131,7 @@ function applyCrop(entry) {
 
 function writeHistory(storage, entries, now = Date.now()) {
   historyTime(now);
-  storage.setItem(historyKey, JSON.stringify(entries.filter(entry => retained(entry, now)).map(entry => {
+  const raw = JSON.stringify(entries.filter(entry => retained(entry, now)).map(entry => {
     const next = { ...entry, edits: matchingEdits(entry) };
     const cropped = applyCrop(entry);
     if (cropped.crop) next.crop = cropped.crop;
@@ -140,7 +141,9 @@ function writeHistory(storage, entries, now = Date.now()) {
     else delete next.pinEdits;
     normalizeFavorites(next);
     return next;
-  })));
+  }));
+  storage.setItem(historyKey, raw);
+  return raw;
 }
 
 function applyEdits(entry) {
@@ -322,11 +325,56 @@ export function cropEntry(storage, startedAt, expectedEnd, until, now = Date.now
   writeHistory(storage, history, now);
 }
 
+export function importActivities(storage, value, now = Date.now()) {
+  const sessions = readImports(value);
+  const before = storage.getItem(historyKey);
+  const history = readStoredHistory(storage, now, false, before == null ? null : before);
+  const seconds = new Set(history.map(entry => Math.floor(entry.session.startedAt / 1000)));
+  const added = [];
+  for (const session of sessions) {
+    const second = Math.floor(session.startedAt / 1000);
+    if (seconds.has(second)) continue;
+    seconds.add(second);
+    added.push({ session, routes: {}, edits: {} });
+  }
+  if (!added.length) return { added: 0, skipped: sessions.length };
+  const active = history.filter(entry => entry.deletedAt === undefined);
+  if (active.length + added.length > historyLimit) throw new Error('Activity import exceeds available history capacity');
+  const next = active.concat(added).sort((a, b) => b.session.startedAt - a.session.startedAt)
+    .concat(history.filter(entry => entry.deletedAt !== undefined));
+  if (storage.getItem(historyKey) !== before) throw new Error('History changed before activity import. Review again');
+  let expected, writeError;
+  try { expected = writeHistory(storage, next, now); } catch (error) { writeError = error; }
+  let actual;
+  try { actual = storage.getItem(historyKey); }
+  catch (_) { throw new Error('Activity import storage could not be verified. Reopen history before retrying'); }
+  if (writeError || actual !== expected) {
+    let damaged = false;
+    if (actual !== before && typeof actual === 'string') {
+      try { damaged = !Array.isArray(JSON.parse(actual)); } catch (_) { damaged = true; }
+    }
+    if (damaged) {
+      if (storage.getItem(historyKey) !== actual) throw new Error('History changed during activity import. Reopen history');
+      try {
+        if (before == null && typeof storage.removeItem === 'function') storage.removeItem(historyKey);
+        else storage.setItem(historyKey, before == null ? '[]' : before);
+        if (storage.getItem(historyKey) !== (before == null && typeof storage.removeItem !== 'function' ? '[]' : before)) throw new Error('Restore failed');
+      } catch (_) { throw new Error('Activity import verification failed and previous history could not be restored'); }
+    }
+    if (actual !== before && !damaged) throw new Error('History changed during activity import. Reopen history before retrying');
+    throw new Error('Activity import storage verification failed. Previous history kept');
+  }
+  return { added: added.length, skipped: sessions.length - added.length };
+}
+
 export function saveClimb(storage, session, now = Date.now()) {
   if (!session || !Number.isFinite(session.startedAt) || !Number.isFinite(session.finishedAt) || session.finishedAt < session.startedAt || session.phase !== 'finished' || !Array.isArray(session.attempts)) {
     throw new Error('Expected a finished session');
   }
   const history = readStoredHistory(storage, now);
+  if (history.some(entry => entry.session.imported && Math.floor(entry.session.startedAt / 1000) === Math.floor(session.startedAt / 1000))) {
+    throw new Error('Watch sync conflicts with an imported activity in the same second');
+  }
   const previous = history.find(entry => entry.session.startedAt === session.startedAt);
   if (previous && previous.deletedAt !== undefined) throw new Error('Session is in trash. Restore or erase it before syncing');
   const entry = { ...previous, session, routes: previous ? previous.routes : {}, edits: previous ? previous.edits : {} };

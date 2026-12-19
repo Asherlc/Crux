@@ -2,8 +2,11 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
-import { Decoder, Stream } from "@garmin/fitsdk";
+import { Decoder, Stream, Encoder, Profile } from "@garmin/fitsdk";
 import { encodeSession, encodeGPX, decodeVoiceMemo } from "../.tools/fit.js";
+
+import { readFit } from "../.tools/read-fit.js";
+import { readImports } from "../common/import.js";
 
 const start = Date.UTC(2026, 11, 18, 12);
 const session = () => ({ startedAt: start, finishedAt: start + 60000, phase: "finished", current: null, pausedAt: null, pausedMs: 10000,
@@ -663,4 +666,155 @@ test("FIT travel triggers distinguish intermediate automatic boundaries, marks a
   assert.deepEqual(decode(s).messages.lapMesgs.map(l => l.lapTrigger), [undefined, "manual", "sessionEnd"]);
   s.travelLaps[2].manual = true;
   assert.equal(decode(s).messages.lapMesgs.at(-1).lapTrigger, "manual");
+});
+
+
+function importedSession(patch = {}, attempts = []) {
+  return { ...session(), mode: "Outdoor", pausedMs: 0, pauses: [], attempts,
+    trace: [[0, 80, 100, 40, -120], [60, 90, 110, 40.001, -120]], hrCount: 2, hrSum: 170, hrMax: 90,
+    imported: { format: "FIT", sourceSamples: 50, ...patch } };
+}
+
+test("imported totals prefer recorded overall summaries and never assign original gain to mapped climbs or gaps", () => {
+  const s = importedSession({ distanceM: 1234.56, gainM: 123.4, avgHeartRate: 130.4, maxHeartRate: 180.4 }, [
+    { startedAt: start + 10000, finishedAt: start + 20000, ascentM: 0.4 },
+    { startedAt: start + 30000, finishedAt: start + 40000, ascentM: 0.4 }
+  ]);
+  const before = JSON.stringify(s), m = decode(s).messages;
+  assert.equal(JSON.stringify(s), before);
+  assert.equal(m.sessionMesgs[0].totalDistance, 1234.56);
+  assert.equal(m.sessionMesgs[0].totalAscent, 123);
+  assert.equal(m.sessionMesgs[0].avgHeartRate, 130);
+  assert.equal(m.sessionMesgs[0].maxHeartRate, 180);
+  assert.deepEqual(m.lapMesgs.map(l => l.totalAscent), [undefined, 0, undefined, 1, undefined]);
+  assert.deepEqual(m.lapMesgs.map(l => l.intensity), [undefined, "active", undefined, "active", undefined]);
+  assert.deepEqual(m.lapMesgs.map(l => l.lapTrigger), [undefined, "manual", undefined, "manual", "sessionEnd"]);
+});
+
+test("imported zeroes stay measured and absent gain is omitted unless a confirmed climb measured it", () => {
+  const s = importedSession({ distanceM: 0, gainM: 0 }); s.calorieDelta = 0;
+  const m = decode(s).messages;
+  assert.equal(m.sessionMesgs[0].totalDistance, 0); assert.equal(m.sessionMesgs[0].totalAscent, 0);
+  assert.equal(m.sessionMesgs[0].totalCalories, 0);
+  assert.equal(m.lapMesgs.length, 1); assert.equal(m.lapMesgs[0].totalAscent, undefined);
+  assert.equal(m.lapMesgs[0].intensity, undefined);
+  delete s.imported.gainM;
+  assert.equal(decode(s).messages.sessionMesgs[0].totalAscent, undefined);
+  s.attempts = [{ startedAt: start, finishedAt: s.finishedAt, ascentM: null }];
+  assert.equal(decode(s).messages.sessionMesgs[0].totalAscent, undefined);
+  s.attempts[0].ascentM = 0;
+  assert.equal(decode(s).messages.sessionMesgs[0].totalAscent, 0);
+  s.attempts[0].ascentM = 12.6;
+  assert.equal(decode(s).messages.sessionMesgs[0].totalAscent, 13);
+});
+
+test("invalid optional imported totals cannot wrap FIT fields or activate import behavior through permissive markers", () => {
+  for (const patch of [{ distanceM: 42949672.95 }, { distanceM: "12" }, { distanceM: Infinity },
+    { gainM: 65535 }, { gainM: -1 }, { avgHeartRate: 255, maxHeartRate: 0 }]) {
+    const m = decode(importedSession(patch)).messages.sessionMesgs[0];
+    assert.equal(m.totalDistance, undefined); assert.equal(m.totalAscent, undefined);
+  }
+  const s = importedSession({ distanceM: 42949672.94, gainM: 65534 }); s.calorieDelta = 65534;
+  const m = decode(s).messages.sessionMesgs[0];
+  assert.equal(m.totalDistance, 42949672.94); assert.equal(m.totalAscent, 65534); assert.equal(m.totalCalories, 65534);
+  s.calorieDelta = 65535; assert.equal(decode(s).messages.sessionMesgs[0].totalCalories, undefined);
+  const native = session(), expected = encodeSession(native);
+  for (const marker of [true, {}, [], { format: "bad", sourceSamples: 0 }, { format: "FIT", sourceSamples: -1 }, { format: "FIT", sourceSamples: "10" }]) {
+    assert.deepEqual(encodeSession({ ...native, imported: marker }), expected);
+  }
+  const avgOnly = importedSession({ avgHeartRate: 130 });
+  assert.equal(decode(avgOnly).messages.sessionMesgs[0].maxHeartRate, undefined);
+  const maxOnly = importedSession({ maxHeartRate: 70 });
+  assert.equal(decode(maxOnly).messages.sessionMesgs[0].avgHeartRate, undefined);
+});
+
+test("real external SDK FIT parses, restores through import transport, and re-exports recorded summaries", () => {
+  for (const zero of [false, true]) {
+    const encoder = new Encoder();
+    const write = (type, values) => encoder.writeMesg({ mesgNum: Profile.MesgNum[type], ...values });
+    write("FILE_ID", { type: "activity", manufacturer: "development", product: 1, timeCreated: new Date(start) });
+    write("EVENT", { timestamp: new Date(start), event: "timer", eventType: "start" });
+    write("RECORD", { timestamp: new Date(start), heartRate: 80, altitude: -10 });
+    write("EVENT", { timestamp: new Date(start + 20000), event: "timer", eventType: "stopAll" });
+    write("EVENT", { timestamp: new Date(start + 30000), event: "timer", eventType: "start" });
+    write("RECORD", { timestamp: new Date(start + 60000), heartRate: 90, altitude: 0 });
+    write("EVENT", { timestamp: new Date(start + 60000), event: "timer", eventType: "stopAll" });
+    write("SESSION", { startTime: new Date(start), timestamp: new Date(start + 60000), sport: "hiking",
+      totalElapsedTime: 60, totalTimerTime: 50, totalDistance: zero ? 0 : 1500.25, totalAscent: zero ? 0 : 100,
+      totalCalories: zero ? 0 : 120, avgHeartRate: 130, maxHeartRate: 180 });
+    write("ACTIVITY", { timestamp: new Date(start + 60000), event: "activity", eventType: "stop", numSessions: 1 });
+    const [raw] = readFit(encoder.close());
+    assert.equal(raw.sport, "hiking");
+    const { sport, laps, warnings, ...activity } = raw;
+    const [restored] = readImports({ activities: [{ ...activity, mode: "Outdoor", traceInterval: 5, sourceSamples: raw.trace.length, attempts: [] }] });
+    const saved = JSON.parse(JSON.stringify(restored));
+    const m = decode(saved).messages;
+    assert.equal(m.sessionMesgs[0].totalDistance, raw.distanceM);
+    assert.equal(m.sessionMesgs[0].totalAscent, raw.gainM);
+    assert.equal(m.sessionMesgs[0].totalCalories, raw.calories);
+    assert.equal(m.sessionMesgs[0].avgHeartRate, raw.avgHeartRate);
+    assert.equal(m.sessionMesgs[0].maxHeartRate, raw.maxHeartRate);
+    const [again] = readFit(encodeSession(saved));
+    assert.equal(again.pausedMs, 10000); assert.equal(again.distanceM, raw.distanceM);
+    assert.equal(again.gainM, raw.gainM); assert.equal(again.calories, raw.calories);
+  }
+});
+
+test("imported GPX isolates unlocated pauses and uses recorded track gap cadence without changing native segments", () => {
+  const s = importedSession(); s.traceInterval = 5;
+  s.trace = [[0, 100, 0, 40, -120], [5, 110, 1, 40.001, -120], [13, 120, 2, 40.002, -120]];
+  assert.equal((encodeGPX(s).match(/<trkseg>/g) || []).length, 2);
+  delete s.imported; assert.equal((encodeGPX(s).match(/<trkseg>/g) || []).length, 1);
+  s.imported = { format: "TCX", sourceSamples: 3 }; s.pausedMs = 10000; delete s.pauses;
+  assert.equal((encodeGPX(s).match(/<trkseg>/g) || []).length, 3);
+  delete s.imported; assert.equal((encodeGPX(s).match(/<trkseg>/g) || []).length, 1);
+});
+
+
+function restoreHeartImport(attempt, trace, pauses = []) {
+  return readImports({ activities: [{ format: "FIT", mode: "Outdoor", startedAt: start, finishedAt: start + 60000,
+    pausedMs: pauses.reduce((sum, p) => sum + p[1] - p[0], 0), pauses, trace, traceInterval: 5, sourceSamples: trace.length,
+    attempts: attempt ? [{ startedAt: start, finishedAt: start + 60000, discipline: "rock", system: "YDS", grade: null,
+      style: "Attempt", ...attempt }] : [] }] })[0];
+}
+
+test("real import mapped lap preserves supplied average with explicit unknown maximum despite lower trace HR", () => {
+  const s = restoreHeartImport({ avgHeartRate: 142 }, [[0, 90, null, null, null]]);
+  assert.equal(s.attempts[0].avgHeartRate, 142);
+  assert.equal(s.attempts[0].maxHeartRate, null);
+  assert.equal(s.attempts[0].hrMax, 90);
+  const before = JSON.stringify(s);
+  const m = decode(JSON.parse(before)).messages;
+  assert.equal(m.lapMesgs.length, 1);
+  assert.equal(m.lapMesgs[0].avgHeartRate, 142);
+  assert.equal(m.lapMesgs[0].maxHeartRate, undefined);
+  assert.equal(JSON.stringify(s), before);
+});
+
+test("real import mapped lap preserves supplied maximum with explicit unknown average despite higher trace HR", () => {
+  const s = restoreHeartImport({ maxHeartRate: 90 }, [[0, 142, null, null, null]]);
+  assert.equal(s.attempts[0].avgHeartRate, null);
+  assert.equal(s.attempts[0].maxHeartRate, 90);
+  assert.equal(s.attempts[0].hrSum, 142);
+  const m = decode(JSON.parse(JSON.stringify(s))).messages;
+  assert.equal(m.lapMesgs[0].avgHeartRate, undefined);
+  assert.equal(m.lapMesgs[0].maxHeartRate, 90);
+});
+
+test("imported summaries never promote paused-only trace HR into activity or summary lap measurements", () => {
+  const s = restoreHeartImport(null, [[25, 180, null, null, null]], [[start + 20000, start + 30000]]);
+  assert.equal(s.hrCount, 0); assert.equal(s.hrMax, null);
+  let m = decode(s).messages;
+  assert.equal(m.sessionMesgs[0].avgHeartRate, undefined);
+  assert.equal(m.sessionMesgs[0].maxHeartRate, undefined);
+  assert.equal(m.lapMesgs[0].avgHeartRate, undefined);
+  assert.equal(m.lapMesgs[0].maxHeartRate, undefined);
+  assert.equal(m.recordMesgs[0].heartRate, 180);
+  s.imported.avgHeartRate = 120; s.imported.maxHeartRate = 150;
+  m = decode(s).messages;
+  assert.equal(m.sessionMesgs[0].avgHeartRate, 120);
+  assert.equal(m.sessionMesgs[0].maxHeartRate, 150);
+  delete s.imported; m = decode(s).messages;
+  assert.equal(m.sessionMesgs[0].avgHeartRate, 180);
+  assert.equal(m.sessionMesgs[0].maxHeartRate, 180);
 });

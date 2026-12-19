@@ -12,6 +12,27 @@ const MAX_DURATION = 4294967;
 function check(ok, message) { if (!ok) throw new Error(message); }
 function number(value, min, max) { return Number.isFinite(value) && value >= min && value <= max; }
 
+// Original recording totals are separate from reduced trace and mapped climbs.
+export function importedSummary(session, fit = true, avg = null, max = null) {
+  const source = session.imported;
+  if (!source || Array.isArray(source) || !Object.hasOwn(source, "format") || !["FIT", "TCX"].includes(source.format) ||
+      !Object.hasOwn(source, "sourceSamples") || !Number.isInteger(source.sourceSamples) || !number(source.sourceSamples, 0, 100000)) return null;
+  const result = {};
+  for (const [key, min, max] of [["distanceM", 0, fit ? 42949672.94 : Number.MAX_VALUE], ["gainM", 0, fit ? 65534 : Number.MAX_VALUE], ["avgHeartRate", 1, 254], ["maxHeartRate", 1, 254]]) {
+    if (Object.hasOwn(source, key) && number(source[key], min, max)) result[key] = source[key];
+  }
+  if (result.avgHeartRate > result.maxHeartRate) { delete result.avgHeartRate; delete result.maxHeartRate; }
+  const average = result.avgHeartRate ?? avg;
+  const maximum = result.maxHeartRate ?? max;
+  result.avg = average;
+  result.max = maximum;
+  if (average !== null && maximum !== null && average > maximum) {
+    if (result.avgHeartRate !== undefined && result.maxHeartRate === undefined) result.max = null;
+    else if (result.maxHeartRate !== undefined && result.avgHeartRate === undefined) result.avg = null;
+  }
+  return result;
+}
+
 // Browser/Node tool only: the watch never imports the SDK.
 function validateSession(session) {
   check(session && typeof session === "object", "Paste a completed session object");
@@ -48,14 +69,24 @@ function validateSession(session) {
     check((t[3] === null && t[4] === null) || (number(t[3], -90, 90) && number(t[4], -180, 180)), "Invalid trace position");
     previousTime = t[0];
   });
-  const hrs = trace.filter(t => t[1] !== null).map(t => t[1]);
+  let imported = importedSummary(session);
+  const hrs = trace.filter(t => t[1] !== null && (!imported || !pauses.some(p => {
+    const at = startedAt + t[0] * 1000;
+    return at >= p[0] && at < p[1];
+  }))).map(t => t[1]);
   check(session.hrCount === undefined || number(session.hrCount, 0, Number.MAX_SAFE_INTEGER), "Invalid heart rate count");
-  const avg = session.hrCount > 0 ? session.hrSum / session.hrCount : (hrs.length ? hrs.reduce((a,b) => a+b,0) / hrs.length : null);
-  const max = session.hrMax == null ? (hrs.length ? hrs.reduce((a,b) => Math.max(a,b),0) : null) : session.hrMax;
+  let avg = session.hrCount > 0 ? session.hrSum / session.hrCount : (hrs.length ? hrs.reduce((a,b) => a+b,0) / hrs.length : null);
+  let max = session.hrMax == null ? (hrs.length ? hrs.reduce((a,b) => Math.max(a,b),0) : null) : session.hrMax;
+  imported = imported && importedSummary(session, true, avg, max);
+  if (imported) {
+    avg = imported.avg;
+    max = imported.max;
+    if (!session.attempts.length) hasAscent = false;
+  }
   check(avg === null || number(avg, 1, 254), "Invalid average heart rate");
   check(max === null || number(max, 1, 254), "Invalid maximum heart rate");
   check(avg === null || max === null || avg <= max, "Average heart rate exceeds maximum");
-  return { startedAt, finishedAt, elapsed, pausedMs, ascent: session.mode !== "Hangboard" && hasAscent ? ascent : null, pauses, trace, avg, max };
+  return { startedAt, finishedAt, elapsed, pausedMs, ascent: imported?.gainM ?? (session.mode !== "Hangboard" && hasAscent ? ascent : null), pauses, trace, avg, max, imported };
 }
 
 function heartFields(avg, max) {
@@ -96,7 +127,7 @@ function sessionLaps(session, data) {
   // Missing legacy boundaries or unlocated pauses cannot be split accurately.
   const untimed = attempts.some(a => a.startedAt == null || a.finishedAt == null);
   const fallback = () => [{ from: startedAt, to: finishedAt, timer: data.elapsed - pausedMs / 1000,
-    ...(hangboard ? { intensity: "recovery" } : {}), ascent: data.ascent === null ? null : Math.round(data.ascent), heart: heartFields(data.avg, data.max) }];
+    ...(hangboard ? { intensity: "recovery" } : {}), ascent: data.imported || data.ascent === null ? null : Math.round(data.ascent), heart: heartFields(data.avg, data.max) }];
   const travel = session.mode === "Outdoor" && session.travelLaps !== undefined ? session.travelLaps : [];
   if (Array.isArray(travel) && !travel.length && (!attempts.length || untimed)) return fallback();
   const recorded = hangboard ? attempts.map(attempt => ({ from: attempt.startedAt, to: attempt.finishedAt, attempt })) : recordedLaps(session);
@@ -118,13 +149,15 @@ function sessionLaps(session, data) {
       return at >= from && (at < to || (to === finishedAt && at === to)) && t[1] !== null &&
         !pauses.some(p => at >= p[0] && at < p[1]);
     }).map(t => t[1]);
-    const avg = travel ? travel.avgHeartRate : attempt && attempt.avgHeartRate != null ? attempt.avgHeartRate :
+    const avg = travel ? travel.avgHeartRate : attempt && (data.imported ? Object.hasOwn(attempt, "avgHeartRate") : attempt.avgHeartRate != null) ? attempt.avgHeartRate :
       (attempt && attempt.hrCount > 0 ? attempt.hrSum / attempt.hrCount : (hr.length ? hr.reduce((a,b) => a+b, 0) / hr.length : null));
-    const max = travel ? travel.maxHeartRate : attempt && attempt.maxHeartRate != null ? attempt.maxHeartRate :
+    const max = travel ? travel.maxHeartRate : attempt && (data.imported ? Object.hasOwn(attempt, "maxHeartRate") : attempt.maxHeartRate != null) ? attempt.maxHeartRate :
       (attempt && attempt.hrMax != null ? attempt.hrMax : (hr.length ? hr.reduce((a,b) => Math.max(a,b), 0) : null));
-    laps.push({ from, to, timer: (to - from - overlap) / 1000, intensity: attempt || travel ? "active" : "recovery",
+    const unclassified = data.imported && !attempt && !travel;
+    laps.push({ from, to, timer: (to - from - overlap) / 1000,
+      ...(unclassified ? { trigger: to === finishedAt ? "sessionEnd" : null } : { intensity: attempt || travel ? "active" : "recovery" }),
       ...(travel ? { distance: travel.distanceM, trigger: travel.manual ? "manual" : to === finishedAt ? "sessionEnd" : null } : {}),
-      ascent: hangboard || travel ? null : attempt ? (Number.isFinite(attempt.ascentM) ? attempt.ascentM : null) : 0, heart: heartFields(avg, max) });
+      ascent: hangboard || travel || unclassified ? null : attempt ? (Number.isFinite(attempt.ascentM) ? attempt.ascentM : null) : 0, heart: heartFields(avg, max) });
   };
   recorded.forEach(lap => {
     check(number(lap.from, cursor, finishedAt) && number(lap.to, lap.from + 1, finishedAt), "Invalid or overlapping attempt/travel timestamps");
@@ -209,7 +242,8 @@ export function encodeSession(session) {
     ...(lap.trigger === null ? {} : { lapTrigger: lap.trigger || (index === laps.length - 1 ? "sessionEnd" : "manual") })
   } }));
   timeline.sort((a,b) => a.ms-b.ms).forEach(m => write(m.type, m.data));
-  const totals = { timestamp: date(finishedAt), startTime: date(startedAt), ...sport, totalElapsedTime: elapsed, totalTimerTime: elapsed - pausedMs / 1000, ...(ascent === null ? {} : { totalAscent: Math.round(ascent) }) };
+  const totals = { timestamp: date(finishedAt), startTime: date(startedAt), ...sport, totalElapsedTime: elapsed, totalTimerTime: elapsed - pausedMs / 1000, ...(ascent === null ? {} : { totalAscent: Math.round(ascent) }),
+    ...(data.imported?.distanceM === undefined ? {} : { totalDistance: data.imported.distanceM }) };
   if (avg !== null) totals.avgHeartRate = Math.round(avg);
   if (max !== null) totals.maxHeartRate = Math.round(max);
   const calories = Number.isFinite(session.calorieDelta) ? Math.round(session.calorieDelta) : null;
@@ -261,17 +295,19 @@ function gpxWaypoints(gps) {
 
 // GPX contains only observed positions. No interpolation across loss or pauses.
 export function encodeGPX(session) {
-  const { startedAt, trace, pauses } = validateSession(session);
+  const { startedAt, trace, pauses, imported, pausedMs } = validateSession(session);
   const segments = [];
   let points = [];
   let previous = null;
   // Trace compaction raises the sample interval on long sessions.
-  const gap = Math.max(30, number(session.traceInterval, 1, 86400) ? session.traceInterval * 3 : 30) * 1000;
+  const gap = imported ? (Number.isFinite(session.traceInterval) && session.traceInterval > 0 ? session.traceInterval : 5) * 1500 :
+    Math.max(30, number(session.traceInterval, 1, 86400) ? session.traceInterval * 3 : 30) * 1000;
+  const unlocated = imported && pausedMs > 0 && session.pauses === undefined;
   const flush = () => { if (points.length) segments.push("<trkseg>" + points.join("") + "</trkseg>"); points = []; };
   trace.forEach(t => {
     const at = startedAt + t[0] * 1000;
     if (t[3] === null || pauses.some(p => at >= p[0] && at < p[1])) { flush(); previous = null; return; }
-    if (previous !== null && (at - previous > gap || pauses.some(p => p[0] >= previous && p[0] < at))) flush();
+    if (previous !== null && (unlocated || at - previous > gap || pauses.some(p => p[0] >= previous && p[0] < at))) flush();
     let point = '<trkpt lat="' + gpxCoordinate(t[3]) + '" lon="' + gpxCoordinate(t[4] === 180 ? -180 : t[4]) + '">';
     if (t[2] !== null) point += "<ele>" + t[2] + "</ele>";
     point += "<time>" + new Date(at).toISOString() + "</time>";

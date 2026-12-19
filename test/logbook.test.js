@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as companion from '../common/companion.js';
+import { readImports } from '../common/import.js';
 import * as analytics from '../common/analytics.js';
 import * as workouts from '../common/workouts.js';
 import * as grades from '../common/grades.js';
@@ -62,7 +63,8 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const programView = load('../setting/programs.js', { ...native, ...programData, ...programStorage, ...training }, 'programView');
   const workoutTransferView = load('../setting/workout-transfer.js', { ...native, ...training }, 'workoutTransferView');
   const scheduleView = load('../setting/schedule.js', { ...native, ...programData, ...programStorage, ...companion, ...watchData, ...hangboard, ...workouts }, 'scheduleView');
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, inspectorView, compareView, programView, scheduleView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
+  const importView = load('../setting/import.js', { ...native, readImports, ...companion }, 'importView');
+  const dependencies = { importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, inspectorView, compareView, programView, scheduleView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -2056,4 +2058,78 @@ test('real comparison, laps and inspector stay collapsed until selected and rese
   companion.deleteActivity(store, first.startedAt, 12500); const nodes = ui.render();
   assert.ok(!nodes.some(node => node.props.label === 'Compare activities'));
   for (const node of nodes.filter(node => ['View', 'Section'].includes(node.type))) assert.ok(node.children.every(value => value !== null && value !== undefined));
+});
+
+
+function importedActivity(startedAt = Date.now() - 120000, mapped = true) {
+  return { format: 'TCX', mode: 'Outdoor', startedAt, finishedAt: startedAt + 60000, pausedMs: 0,
+    traceInterval: 10, sourceSamples: 20, distanceM: 0, gainM: 80, avgHeartRate: 135, maxHeartRate: 160,
+    trace: [[0, 100, null, 45, -120], [10, null, null, null, null], [20, 120, -5, null, null]],
+    attempts: mapped ? [{ startedAt: startedAt + 10000, finishedAt: startedAt + 30000,
+      discipline: 'rock', system: 'YDS', grade: null, style: 'Attempt', ascentM: 5 }] : [] };
+}
+
+test('real top-level import commits and refreshes into selectable imported details with honest measured totals', () => {
+  const store = storage(), row = importedActivity(), ui = page(store);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
+  ui.click('Import activities'); ui.input('Activity JSON', JSON.stringify({ activities: [row] }));
+  ui.click('Review activities'); ui.click('Import reviewed activities'); ui.click('Confirm import');
+  assert.ok(texts(ui).includes('Added 1 · skipped 0'));
+  const entry = companion.readHistory(store)[0];
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: entry.session.startedAt }));
+  const output = texts(ui);
+  assert.ok(output.includes('Imported TCX activity'));
+  assert.ok(output.includes('2 retained of 20 source observations'));
+  assert.ok(output.includes('Overall distance 0 m · overall gain 80 m'));
+  assert.ok(output.some(value => /unclassified 0m 40s/.test(value)));
+  assert.ok(output.includes('Mapped climb ascent 5 m'));
+  assert.ok(output.includes('HR average 135 bpm · max 160 bpm'));
+  assert.equal(output.includes('Session sections'), false);
+  assert.equal(output.some(value => /0 falls|Approach 0m| · rest /.test(value)), false);
+  assert.ok(output.includes('rock · YDS Ungraded · Attempt'));
+  ui.click('Edit');
+  assert.equal(ui.render().find(node => node.type === 'TextInput' && node.props.label === 'Lead falls').props.value, '');
+  ui.input('Lead falls', '');
+  assert.equal(Object.hasOwn(companion.readHistory(store)[0].session.attempts[0], 'falls'), false);
+  ui.input('Lead falls', '0');
+  assert.ok(texts(ui).some(value => value.includes(' · 0 falls')));
+  ui.input('Lead falls', '2');
+  assert.ok(texts(ui).some(value => value.includes(' · 2 falls')));
+  ui.click('Grade +'); ui.click('Flash');
+  const edited = companion.readHistory(store)[0].session.attempts[0];
+  assert.equal(edited.grade, grades.outdoorGrades.YDS[0]); assert.equal(edited.style, 'Flash');
+});
+
+test('import resets across Saved pins and detail exits, missing selected record returns a usable top-level import', () => {
+  const store = storage(), row = importedActivity(), ui = page(store);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
+  ui.click('Import activities'); ui.input('Activity JSON', JSON.stringify({ activities: [row] }));
+  ui.click('Review activities'); ui.click('Import reviewed activities');
+  const stale = ui.render().find(node => node.type === 'Button' && node.props.label === 'Confirm import').props.onClick;
+  ui.click('Saved pins'); stale();
+  assert.equal(companion.readHistory(store).length, 0);
+  ui.click('Back to logbook');
+  assert.ok(ui.render().some(node => node.type === 'Button' && node.props.label === 'Import activities'));
+  assert.equal(ui.render().some(node => node.type === 'TextInput' && node.props.label === 'Activity JSON'), false);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: row.startedAt }));
+  const nodes = ui.render();
+  assert.equal(JSON.parse(store.getItem('crux.view')).selected, null);
+  assert.ok(nodes.some(node => node.type === 'Button' && node.props.label === 'Import activities'));
+  assert.ok(nodes.every(node => (node.children || []).every(child => child !== null && child !== undefined)));
+});
+
+test('imported zero or excluded mapped climbs do not claim included climbs or measured falls', () => {
+  for (const mapped of [false, true]) {
+    const store = storage(), row = importedActivity(Date.now() - 120000, mapped);
+    companion.importActivities(store, JSON.stringify({ activities: [row] }));
+    if (mapped) {
+      const s = companion.readHistory(store)[0].session;
+      companion.editAttempt(store, s.startedAt, companion.attemptKeys(s)[0], { excluded: true });
+    }
+    store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: row.startedAt }));
+    const output = texts(page(store));
+    assert.ok(output.includes('No included mapped climbs. Other active time is unclassified.'));
+    assert.equal(output.some(value => value.includes('Included climbs were explicitly mapped')), false);
+    assert.equal(output.some(value => value.includes('0 falls')), false);
+  }
 });
