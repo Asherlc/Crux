@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as companion from '../common/companion.js';
+import * as pitchGrades from '../common/pitch-grades.js';
 import { readImports } from '../common/import.js';
 import * as analytics from '../common/analytics.js';
 import * as workouts from '../common/workouts.js';
@@ -53,14 +54,14 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   if (!trackView) trackView = track.trackView;
   const { liveTrackView } = track;
   const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
-  const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...liveMap, ...outdoor, ...areaSettings, ...areas, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
+  const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...pitchGrades, ...liveMap, ...outdoor, ...areaSettings, ...areas, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
   const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers, courseHills }, 'courseView');
   const routeEditor = load('../setting/route-editor.js', { ...native, ...areaSettings, ...areas, ...grades, ...session, ...outdoor }, 'routeEditor');
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...loadComparison, ...recoveryData }, '({sessionPerformance, trainingView})');
   const periodsView = load('../setting/periods.js', { ...native, ...periodData, ...workouts, ...programData, ...analytics, ...breakdownData, ...session, ...grades }, 'periodsView');
   const cropView = load('../setting/crop-view.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...cropData, ...track, formatDistance }, 'cropView');
   const inProgressView = load('../setting/in-progress.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...pauseData, ...outdoor, ...track, attemptView, locatedPauses }, 'inProgressView');
-  const logbook = load('../setting/logbook.js', { ...native, ...companion, ...analytics, ...outdoor, ...hangboard, bytes: areas.bytes }, '({logbookView, activityDetails})');
+  const logbook = load('../setting/logbook.js', { ...native, ...companion, ...pitchGrades, ...analytics, ...outdoor, ...hangboard, bytes: areas.bytes }, '({logbookView, activityDetails})');
   const { lapsView, motionSummary } = load('../setting/laps.js', { ...native, ...hangboard, ...session, ...mountainData, locatedPauses }, '({lapsView, motionSummary})');
   const inspectorView = load('../setting/inspector.js', { ...native, ...outdoor, locatedPauses }, 'inspectorView');
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
@@ -72,7 +73,8 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const calendarActions = load('../setting/calendar-actions.js', calendarDeps, 'calendarActions');
   const calendarView = load('../setting/calendar.js', { ...calendarDeps, ...notes, calendarActions }, 'calendarView');
   const importView = load('../setting/import.js', { ...native, readImports, ...companion }, 'importView');
-  const dependencies = { importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, programView, scheduleView, calendarView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
+  const pitchGradesView = load('../setting/pitch-grades.js', { ...native, ...companion, ...pitchGrades, ...outdoor }, 'pitchGradesView');
+  const dependencies = { pitchGradesView, ...pitchGrades, importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, programView, scheduleView, calendarView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -84,7 +86,8 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   };
   const click = label => {
     const button = render().find(value => value.type === 'Button' && value.props.label === label);
-    assert.ok(button, `Missing ${label}`); button.props.onClick();
+    if (!button) assert.fail(`Missing ${label}\n${render().filter(value => value.type === 'Text').flatMap(value => value.children).join('\n')}`);
+    button.props.onClick();
   };
   const input = (label, value) => {
     const field = render().find(node => node.type === 'TextInput' && node.props.label === label);
@@ -550,7 +553,7 @@ test('Outdoor pitch ranges accumulate per route through 31 pitches, reset on a n
   assert.ok(guideRows.every(label => label.split(' · ').length <= 4));
   assert.ok(guideRows[4].startsWith('P17 YDS 5.9'));
   assert.ok(guideRows[7].endsWith('P31 YDS 5.9'));
-  assert.equal(labels.filter(label => label === 'Guide grades only. This grouped effort has one overall recorded result.').length, 2);
+  assert.equal(labels.filter(label => label === 'Watch pitch grades. This grouped effort has one overall recorded result.').length, 2);
   ui.click('Next');
   assert.equal(JSON.parse(store.getItem('crux.view')).attemptPage, 1);
   assert.ok(texts(ui).includes('6. Route 4 · P1–2'));
@@ -598,7 +601,7 @@ test('phone pitch-count edits hide unmatched guides, keep overall grade and rest
   ui.click('Edit'); ui.input('Linked outdoor pitches', '8');
   assert.ok(texts(ui).includes('1. Route 1 · P1–8'));
   assert.ok(texts(ui).includes('2. Route 1 · P9–23'));
-  assert.equal(texts(ui).filter(label => label === 'Guide grades only. This grouped effort has one overall recorded result.').length, 1);
+  assert.equal(texts(ui).filter(label => label === 'Watch pitch grades. This grouped effort has one overall recorded result.').length, 1);
   assert.ok(!texts(ui).some(label => label.startsWith('P1 YDS')));
   assert.ok(texts(ui).includes('Hardest recorded: YDS 5.11b/c'));
   ui.click('Reset to watch version');
@@ -616,7 +619,7 @@ test('legacy grouped and single efforts do not invent guide grades and Indoor la
     session.finishAttempt(climb, 3000); session.finishSession(climb, 4000);
     companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
     const ui = page(store), labels = texts(ui);
-    assert.ok(!labels.some(label => label.startsWith('Guide grades only') || /^P\d+ YDS/.test(label)));
+    assert.ok(!labels.some(label => label.startsWith('Watch pitch grades') || /^P\d+ YDS/.test(label)));
     assert.ok(labels.includes(mode === 'Outdoor' ? '1. Route 1 · P1–31' : '1. Route 1'));
   }
 });
@@ -2305,5 +2308,91 @@ test('selected Logbook records disclose overlap omission using the exact retaine
     assert.equal(store.getItem(companion.historyKey), raw);
     store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: accepted.startedAt }));
     assert.equal(texts(ui).includes(notice), false);
+  }
+});
+
+
+test('native grouped pitch editor locks summary controls, exports ordered labels and clears only its override', () => {
+  const store = storage(), climb = smallActivity(1000, 'Outdoor');
+  climb.attempts[0].pitchCount = 3;
+  companion.saveClimb(store, climb);
+  const key = companion.attemptKey(climb, 0);
+  companion.editAttempt(store, 1000, key, { grade: '5.10b', pitchCount: 2, beta: 'Keep the beta' });
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store);
+  ui.click('Edit'); ui.click('Edit pitch grades');
+  assert.equal(ui.render().find(node => node.props.label === 'Pitch grades (one per line)').props.value, '');
+  ui.input('Pitch grades (one per line)', '5.9+\n5.11a');
+  ui.click('Review pitch grades');
+  assert.ok(texts(ui).includes('P1 · YDS 5.9+'));
+  assert.ok(texts(ui).includes('P2 · YDS 5.11a'));
+  ui.click('Confirm pitch grades');
+  let nodes = ui.render();
+  assert.ok(!texts(ui).some(value => value.includes('Pitch group changed')));
+  assert.ok(texts(ui).includes('Edited pitch grades. This grouped effort has one overall recorded result.'));
+  assert.ok(!nodes.some(node => ['Grade −', 'Grade +', 'Linked outdoor pitches'].includes(node.props.label)));
+  assert.ok(nodes.some(node => node.props.label === 'Ascent (m, blank if unknown)'));
+  ui.click('Export FIT');
+  const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
+  assert.equal(exported.attempts[0].grade, '5.11a');
+  assert.deepEqual(pitchGrades.pitchLabels(exported.attempts[0]), ['5.9+', '5.11a']);
+  assert.equal(exported.attempts[0].duration, climb.attempts[0].duration);
+  ui.click('Edit pitch grades'); ui.click('Clear pitch grades'); ui.click('Confirm clear pitch grades');
+  const restored = companion.readHistory(store)[0];
+  assert.equal(restored.session.attempts[0].grade, '5.10b');
+  assert.equal(restored.session.attempts[0].pitchCount, 2);
+  assert.equal(restored.session.attempts[0].beta, 'Keep the beta');
+  nodes = ui.render();
+  assert.ok(nodes.some(node => node.props.label === 'Grade +'));
+  assert.ok(nodes.some(node => node.props.label === 'Linked outdoor pitches'));
+  assert.ok(!texts(ui).some(value => value.includes('Pitch group changed')));
+  ui.click('Reset to watch version');
+  assert.equal(companion.readHistory(store)[0].session.attempts[0].pitchCount, 3);
+});
+
+test('native search finds an edited inner YDS 5.9+ below the hardest and Journal keeps its actual pitch order', () => {
+  const store = storage(), climb = smallActivity(1000, 'Outdoor');
+  climb.attempts[0].pitchCount = 3;
+  companion.saveClimb(store, climb);
+  companion.saveClimb(store, smallActivity(10000, 'Outdoor'));
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store);
+  ui.click('Edit'); ui.click('Edit pitch grades');
+  ui.input('Pitch grades (one per line)', '5.8\n5.9+\n5.11a');
+  ui.click('Review pitch grades'); ui.click('Confirm pitch grades');
+  assert.equal(companion.readHistory(store).find(entry => entry.session.startedAt === 1000).session.attempts[0].grade, '5.11a');
+  ui.click('Done'); ui.click('Open Journal');
+  assert.ok(texts(ui).some(value => value.includes('P1 YDS 5.8 · P2 YDS 5.9+ · P3 YDS 5.11a')));
+  ui.click('Copy Journal JSON');
+  const journal = JSON.parse(ui.render().find(node => node.props.label === 'Journal JSON').props.value);
+  assert.deepEqual(pitchGrades.pitchLabels(journal.attempts[0]), ['5.8', '5.9+', '5.11a']);
+  ui.click('Back to logbook'); ui.click('Filters');
+  ui.input('Search activities', 'YDS 5.9+');
+  assert.ok(texts(ui).includes('1 of 2 activities'));
+  assert.equal(activityButtons(ui).length, 1);
+  activityButtons(ui)[0].props.onClick();
+  assert.equal(JSON.parse(store.getItem('crux.view')).selected, 1000);
+  assert.ok(texts(ui).some(value => value.includes('P1 YDS 5.8 · P2 YDS 5.9+ · P3 YDS 5.11a')));
+});
+
+
+test('pitch confirmation cannot write after its native entry page is hidden or selected activity disappears', () => {
+  for (const leave of ['page', 'deleted']) {
+    const store = storage(), climb = groupedOutdoor();
+    companion.saveClimb(store, climb);
+    store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+    const ui = page(store);
+    ui.click('Edit'); ui.click('Edit pitch grades');
+    ui.input('Pitch grades (one per line)', Array(16).fill('5.9+').join('\n'));
+    ui.click('Review pitch grades');
+    const nodes = ui.render();
+    const confirm = nodes.find(node => node.props.label === 'Confirm pitch grades').props.onClick;
+    if (leave === 'page') nodes.find(node => node.props.label === 'Next').props.onClick();
+    else companion.deleteActivity(store, 1000, climb.finishedAt);
+    ui.render();
+    const before = store.getItem(companion.historyKey);
+    confirm();
+    assert.equal(store.getItem(companion.historyKey), before);
+    assert.ok(!ui.render().some(node => node.props.label === 'Confirm pitch grades'));
   }
 });

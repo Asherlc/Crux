@@ -2,6 +2,7 @@ import { validFix } from '../common/outdoor.js';
 import { pinKinds, validatePinDetails } from '../common/live-map.js';
 import { memoPayload } from '../common/companion.js';
 import { trackModel } from '../setting/track.js';
+import { pitchLabels, pitchRanges } from '../common/pitch-grades.js';
 
 function check(ok, message) { if (!ok) throw new Error(message); }
 const stamp = value => Number.isSafeInteger(value) && value >= 0 && value <= 8640000000000000;
@@ -51,14 +52,17 @@ export function anchorsFor(session) {
     anchors.push({ key: 'pin:' + (index + 1), label: 'Pin ' + (index + 1) + name,
       at: time(session, pin.at), point: location, detail: [kind, details && details.note].filter(Boolean).join('\n') });
   });
+  const ranges = session.mode === 'Outdoor' ? pitchRanges(session.attempts.map(attempt => attempt || {})) : [];
   session.attempts.forEach((attempt, index) => {
     if (!attempt || typeof attempt !== 'object' || Array.isArray(attempt)) return;
     const routes = journal.routes;
     const route = routes && Number.isInteger(attempt.routeIndex) && Object.prototype.hasOwnProperty.call(routes, attempt.routeIndex) ? routes[attempt.routeIndex] : null;
     const name = text(route && route.name, 160) || text(attempt.routeName, 160);
-    anchors.push({ key: 'climb:' + (index + 1), label: 'Climb ' + (index + 1) + (name ? ' · ' + name : ''),
+    const labels = session.mode === 'Outdoor' ? pitchLabels(attempt) : null;
+    const linked = labels ? labels.map((grade, i) => `P${ranges[index].start + i} ${attempt.system} ${grade}`).join(' · ') : '';
+    anchors.push({ key: 'climb:' + (index + 1), label: 'Climb ' + (index + 1) + (name ? ' · ' + name : '') + (labels ? ' · ' + ranges[index].label : ''),
       at: climbWindow(session, attempt) ? time(session, attempt.startedAt) : null, point: point(attempt.point),
-      detail: [text(attempt.grade, 40), text(attempt.style, 40), text(route && route.notes), text(attempt.beta)].filter(Boolean).join('\n') });
+      detail: [text(attempt.grade, 40), linked, text(attempt.style, 40), text(route && route.notes), text(attempt.beta)].filter(Boolean).join('\n') });
   });
   const model = trackModel(session);
   if (model) model.rows.forEach((row, index) => {

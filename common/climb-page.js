@@ -7,6 +7,7 @@ import { scheduleViews } from './schedule-view.js';
 import { guideViews } from './guide-view.js';
 import { placesViews } from './places-view.js';
 import { bookViews } from './book-view.js';
+import { pitchGradesViews } from './pitch-grades-view.js';
 import { nearbyBook } from './route-book.js';
 import { placeKinds } from './areas.js';
 import { guideState } from './guide.js';
@@ -23,7 +24,7 @@ import { onKey, offKey, onDigitalCrown, offDigitalCrown, KEY_BACK, KEY_SELECT, K
 import { detect } from './detection.js';
 import { autoSample, autoEnabled, validPlan, planProgress, applyPlan, movePlan } from './watch.js';
 import { targets, validatePlan } from './workouts.js';
-import { validFix, nearbyRoutes, rangeTo } from './outdoor.js';
+import { validFix, nearbyRoutes, rangeTo, maxRoutePitches } from './outdoor.js';
 import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeKey, routeSignature, mergedRouteMatches, preferCrag, wallFix } from './watch-gps.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase,
   pauseSession, resumeSession, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt,
@@ -95,7 +96,9 @@ return BasePage({
   ...guideViews,
   ...placesViews,
   ...bookViews,
+  ...pitchGradesViews,
   build() {
+    this.closePitchGrades();
     this.closeBook();
     this.routePrompt = null;
     this.preparedRoute = null;
@@ -297,6 +300,7 @@ return BasePage({
     }
   },
   onPause() {
+    if (this.pitchDraft) { this.closePitchGrades(); this.view = this.session ? 'live' : 'summary'; }
     this.closeHistoryLoad();
     this.closeBook();
     this.routePrompt = null;
@@ -831,6 +835,7 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState(keepRecovery = false) {
+    this.closePitchGrades();
     this.clearMountain();
     this.mountainTechnical = false;
     this.closeHistoryLoad();
@@ -993,6 +998,7 @@ return BasePage({
     if (this.buttonFocus) this.buttonFocus.add(button, spec, view);
   },
   show(view) {
+    if (this.pitchDraft && !['pitchGrades', 'pitchReview'].includes(view)) this.closePitchGrades();
     if (this.view === 'historyLoad' && view !== 'historyLoad') this.closeHistoryLoad();
     if (this.view === 'book' && view !== 'book') {
       this.closeBook();
@@ -1018,7 +1024,7 @@ return BasePage({
     if (view === 'straps' && this.session) return;
     if (this.view === 'straps' && view !== 'straps') this.closeStraps();
     if (this.view === 'breaks' && view !== 'breaks') this.pauseConsent = null;
-    const savedFlow = ['summary', 'recovery', 'historyStats', 'historyDelete', 'routes', 'edit', 'style', 'fields', 'discard', 'note', 'noteDelete', 'noteSend'];
+    const savedFlow = ['summary', 'recovery', 'historyStats', 'historyDelete', 'routes', 'edit', 'style', 'fields', 'pitchGrades', 'pitchReview', 'discard', 'note', 'noteDelete', 'noteSend'];
     if (!this.session && savedFlow.includes(this.view) && !savedFlow.includes(view)) {
       this.closeRecovery();
     }
@@ -1044,6 +1050,7 @@ return BasePage({
     this.render();
   },
   back() {
+    if (['pitchGrades', 'pitchReview'].includes(this.view)) { this.closePitchGrades(); this.show('fields'); return; }
     if (this.view === 'setup' && !this.session && this.setup.mountain && this.mountainTechnical) {
       this.mountainTechnical = false; this.render(); return;
     }
@@ -1179,6 +1186,7 @@ return BasePage({
     else if (this.view === 'edit') this.editView();
     else if (this.view === 'style') this.styleView();
     else if (this.view === 'fields') this.fieldsView();
+    else if (['pitchGrades', 'pitchReview'].includes(this.view)) this.pitchGradesView();
     else if (this.view === 'history') this.historyView();
     else if (this.view === 'summary') this.summary();
     else if (this.view === 'routes') this.routes();
@@ -2286,6 +2294,7 @@ return BasePage({
     this.button('Keep tracking', 300, () => this.show('live'));
   },
   editingSession() { return this.saved || this.session; },
+  readPitchGradesSession() { return this.saved ? loadSaved(String(this.saved.startedAt)) : loadCurrent(); },
   openNote(session, returnView, pin = 0) {
     this.noteId = session.startedAt;
     this.noteSession = session;
@@ -2434,7 +2443,9 @@ return BasePage({
       a[key] = value;
       this.persist(true); this.render();
     }, false, 96 + i * 160, 128));
-    this.button('Back', 335, () => this.show('edit'));
+    const pitchGrades = key === 'pitchCount' && this.editingSession().mode === 'Outdoor' && Number.isInteger(a.pitchCount) && a.pitchCount >= 2 && a.pitchCount <= maxRoutePitches;
+    if (pitchGrades) this.button('Pitch grades', 335, () => this.openPitchGrades(), false, 80, 155, 20);
+    this.button('Back', 335, () => this.show('edit'), false, pitchGrades ? 245 : 78, pitchGrades ? 155 : 324);
   },
   discardView() {
     this.text('DISCARD CLIMB?', 110, 28, C.coral);
@@ -2530,6 +2541,7 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.closePitchGrades();
     if (this.mapPanCleanup) this.closeMapPan();
     this.closeHistoryLoad();
     this.closeBook();

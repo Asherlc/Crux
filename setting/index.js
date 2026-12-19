@@ -1,3 +1,5 @@
+import { pitchLabels, pitchRanges } from '../common/pitch-grades.js';
+import { pitchGradesView } from './pitch-grades.js';
 import { importView } from './import.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline } from '../common/grades.js';
 import { heartBuckets, analyze, localDay, phaseSections, difficultyRows, travelDistanceSummary } from '../common/analytics.js';
@@ -138,6 +140,7 @@ AppSettingsPage({
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) resetDetailTools(storage);
       if (view.savedPins || (view.tab && view.tab !== 'Logbook')) logbookView(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) cropView(storage, null);
+      if (view.selected == null || view.editAttemptKey == null || view.savedPins || (view.tab && view.tab !== 'Logbook')) pitchGradesView(storage, null);
       if (view.tab !== 'Areas' && (view.selected == null || (view.tab && view.tab !== 'Logbook'))) courseView(storage, null);
       if (!view.savedPins || view.selected != null || (view.tab && view.tab !== 'Logbook')) savedPinsView(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) journalView(storage, null);
@@ -181,6 +184,7 @@ AppSettingsPage({
         view.selected = null; setView({ selected: null });
       }
       const detailEntry = (!view.tab || view.tab === 'Logbook') ? history.find(entry => entry.session.startedAt === view.selected) : null;
+      if (!detailEntry) pitchGradesView(storage, null);
       if (detailEntry) {
         logbookView(storage, null);
         if (!detailTools || detailTools.storage !== storage || detailTools.id !== detailEntry.session.startedAt || detailTools.end !== detailEntry.session.finishedAt) {
@@ -785,16 +789,11 @@ AppSettingsPage({
           const attempts = paginate(session.attempts, 'attemptPage');
           const pageKeys = attemptKeys(session).slice(attempts.offset, attempts.offset + attempts.items.length);
           const reviewKeys = attempts.items.map((a, index) => JSON.stringify([session.startedAt, attempts.offset + index, a.startedAt, a.finishedAt]));
-          const routePitches = new Map();
-          const pitchRanges = session.mode === 'Outdoor' ? session.attempts.map(attempt => {
-            const start = (routePitches.get(attempt.routeIndex) || 0) + 1;
-            const end = start + (attempt.pitchCount || 1) - 1;
-            routePitches.set(attempt.routeIndex, end);
-            return { start, label: start === end ? `P${start}` : `P${start}–${end}` };
-          }) : [];
-          const excluded = paginate(selected.excluded || [], 'excludedPage');
+          const ranges = session.mode === 'Outdoor' ? pitchRanges(session.attempts) : [];
           const difficulty = session.mode === 'Outdoor' ? difficultyRows(session) : [];
+          const excluded = paginate(selected.excluded || [], 'excludedPage');
           const editedIndex = view.editAttemptKey == null ? -1 : pageKeys.indexOf(view.editAttemptKey);
+          if (editedIndex < 0 || session.mode !== 'Outdoor') pitchGradesView(storage, null);
           const reviewIndex = view.reviewAttemptKey == null ? -1 : reviewKeys.indexOf(view.reviewAttemptKey);
           const profileIndex = reviewIndex >= 0 ? attempts.offset + reviewIndex : editedIndex >= 0 ? attempts.offset + editedIndex : attempts.offset;
           const profile = session.mode === 'Outdoor' && session.attempts.length ? pitchProfile(session, difficulty, profileIndex) : null;
@@ -917,7 +916,7 @@ AppSettingsPage({
             text('Bar length shows climbing duration relative to the longest entry.'),
             ...(!session.attempts.length ? [text(imported ? 'No climbs mapped during import.' : 'No included climbs. Restore an excluded climb below if needed.')] : []),
             ...attempts.items.map((a, index) => View({ style: { borderTop: '1px solid #334455', paddingTop: '10px', marginTop: '10px' } }, [
-              text(`${attempts.offset + index + 1}. ${selected.routes[a.routeIndex]?.name ?? a.routeName ?? `Route ${a.routeIndex}`}${session.mode === 'Outdoor' ? ` · ${pitchRanges[attempts.offset + index].label}` : ''}`),
+              text(`${attempts.offset + index + 1}. ${selected.routes[a.routeIndex]?.name ?? a.routeName ?? `Route ${a.routeIndex}`}${session.mode === 'Outdoor' ? ` · ${ranges[attempts.offset + index].label}` : ''}`),
               text(`${human(a.discipline)} · ${a.system || ''} ${a.grade || 'Ungraded'} · ${a.style}`),
               ...(session.mode === 'Outdoor' ? [
                 text(`Entry gain ${measure(a.ascentM, 'm')} · loss ${measure(a.lossM, 'm')}`),
@@ -928,13 +927,13 @@ AppSettingsPage({
               ...(session.mode === 'Outdoor' ? [
                 text(`${a.pitchCount || 1} ${(a.pitchCount || 1) === 1 ? 'pitch' : 'pitches'}`),
                 ...(() => {
-                  if (a.pitchCount <= 1 || !Array.isArray(a.guidePitches) || a.guidePitches.length !== a.pitchCount) return [];
-                  if (!a.guidePitches.every(pitch => pitch && typeof pitch.system === 'string' && typeof pitch.grade === 'string')) return [];
-                  const start = pitchRanges[attempts.offset + index].start;
-                  const labels = a.guidePitches.map((pitch, i) => `P${start + i} ${pitch.system} ${pitch.grade}`);
+                  const pitches = pitchLabels(a);
+                  if (!pitches) return [];
+                  const start = ranges[attempts.offset + index].start;
+                  const labels = pitches.map((grade, i) => `P${start + i} ${a.system} ${grade}`);
                   const lines = [];
                   for (let i = 0; i < labels.length; i += 4) lines.push(text(labels.slice(i, i + 4).join(' · ')));
-                  return [text('Guide grades only. This grouped effort has one overall recorded result.'), ...lines];
+                  return [text(`${Array.isArray(selected.edits[pageKeys[index]]?.pitchGrades) ? 'Edited pitch grades.' : 'Watch pitch grades.'} This grouped effort has one overall recorded result.`), ...lines];
                 })(),
               ] : []),
               ...(['Outdoor', 'Boulder'].includes(session.mode) && coordinates(a.point) ? [text(`Route start: ${coordinates(a.point)}`)] : []),
@@ -953,13 +952,16 @@ AppSettingsPage({
                 if (view.editAttemptKey !== key) return [button('Edit', () => setView({ editAttemptKey: key, editRoute: null }))];
                 const ladder = (a.discipline === 'boulder' ? boulderGrades[a.system] : session.mode === 'Outdoor' && a.discipline === 'rock' ? outdoorGrades[a.system] : grades[a.system]) || [];
                 const rank = ladder.indexOf(a.grade);
+                const pitchOverride = session.mode === 'Outdoor' && Array.isArray(selected.edits[key]?.pitchGrades);
+                const pitchEditor = session.mode === 'Outdoor' ? pitchGradesView(storage, selected, attempts.offset + index, refreshLogbook(session.startedAt)) : null;
                 const edit = changes => act(() => { editAttempt(storage, session.startedAt, key, changes); setView({}); });
                 return [
                   button('Done', () => setView({ editAttemptKey: null })),
-                  row([
+                  ...(pitchOverride ? [text('Pitch grades set the group grade and count. Clear pitch grades to edit them.')] : [row([
                     ...(rank > 0 ? [button('Grade −', () => edit({ grade: ladder[rank - 1] }))] : []),
                     ...(rank < ladder.length - 1 ? [button('Grade +', () => edit({ grade: ladder[rank + 1] }))] : []),
-                  ]),
+                  ])]),
+                  ...(pitchEditor ? [pitchEditor] : []),
                   chips(styles, a.style, style => edit({ style })),
                   TextInput({ label: 'Ascent (m, blank if unknown)', value: Number.isFinite(a.ascentM) ? String(a.ascentM) : '', onChange: value => {
                     act(() => {
@@ -973,7 +975,7 @@ AppSettingsPage({
                     TextInput({ label: 'Lead falls', value: imported && !Number.isInteger(a.falls) ? '' : String(a.falls || 0), onChange: value => { if (imported && !value.trim()) return; edit({ falls: Number(value) }); } }),
                     TextInput({ label: 'Longest fall (m, blank if unknown)', value: Number.isFinite(a.maxFallM) ? String(a.maxFallM) : '', onChange: value => edit({ maxFallM: value.trim() === '' ? null : Number(value) }) }),
                   ] : []),
-                  ...(session.mode === 'Outdoor' ? [TextInput({ label: 'Linked outdoor pitches', value: String(a.pitchCount || 1), onChange: value => edit({ pitchCount: Number(value) }) })] : []),
+                  ...(session.mode === 'Outdoor' && !pitchOverride ? [TextInput({ label: 'Linked outdoor pitches', value: String(a.pitchCount || 1), onChange: value => edit({ pitchCount: Number(value) }) })] : []),
                   text(selected.edits[key] ? 'Phone overrides active.' : 'Watch version.'),
                   button('Reset to watch version', () => act(() => { resetAttempt(storage, session.startedAt, key); setView({}); })),
                   ...(view.confirmExcludeKey === key ? [

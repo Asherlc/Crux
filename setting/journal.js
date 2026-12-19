@@ -3,6 +3,7 @@ import { readArea, selectArea, areaKey } from './areas.js';
 import { validateArea, placeKinds } from '../common/areas.js';
 import { pinKinds, validatePinDetails } from '../common/live-map.js';
 import { validFix } from '../common/outdoor.js';
+import { pitchLabels, pitchRanges } from '../common/pitch-grades.js';
 import { toByteArray, fromByteArray } from 'base64-js';
 
 const coverKey = 'crux.cover';
@@ -182,11 +183,14 @@ export function journalView(storage, entry, refresh = () => {}, editingElsewhere
     if (state[field]) children.push(button('Journal previous ' + label, () => act(() => { state[field]--; state.editor = null; })));
     if ((state[field] + 1) * 5 < items.length) children.push(button('Journal next ' + label, () => act(() => { state[field]++; state.editor = null; })));
   };
+  const ranges = session.mode === 'Outdoor' ? pitchRanges(session.attempts) : [];
   page(session.attempts, 'climbPage', 'climbs', (attempt, index) => {
+    const labels = session.mode === 'Outdoor' ? pitchLabels(attempt) : null;
     const key = attemptKey(session, index);
     const editor = state.editor;
     const open = editor?.type === 'beta' && editor.key === key;
-    return View({}, [text(`Climb ${index + 1} · ${attempt.system || ''} ${attempt.grade || ''} · ${attempt.style}`),
+    return View({}, [text(`Climb ${index + 1} · ${attempt.system || ''} ${attempt.grade || ''} · ${attempt.style}${labels ? ' · ' + ranges[index].label : ''}`),
+      ...(labels ? [text(labels.map((grade, i) => `P${ranges[index].start + i} ${attempt.system} ${grade}`).join(' · '))] : []),
       ...(attempt.beta ? [text(attempt.beta)] : []),
       ...(!key ? [text('Beta editing unavailable for ambiguous climb timestamps.')] : open ? [
         TextInput({ label: 'Climb beta (phone only, up to 500 characters)', multiline: true, value: attempt.beta || '', onChange: value => act(() => {

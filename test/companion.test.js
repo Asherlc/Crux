@@ -1296,3 +1296,222 @@ test('reschedule operations preserve readPlan and 14-day sync parity across loca
   assert.deepEqual(schedule.days[3], { name: 'Scheduled workout', plan: scheduledWorkout('V2') });
   assert.equal(schedule.days[7].week, 2); assert.equal(schedule.days[7].goal, 'Recover');
 });
+
+
+function linkedSession() {
+  const s = session(5000, 'Outdoor', '5.10a');
+  Object.assign(s.attempts[0], { pitchCount: 2, routeName: 'Different pitches', point: { lat: 37, lon: -122 },
+    guidePitches: [{ discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.10a' }] });
+  return s;
+}
+
+test('phone pitch grades project canonical ordered guides and hardest grade without changing the watch original', () => {
+  const store = storage(), s = linkedSession(), key = attemptKey(s, 0);
+  const original = JSON.stringify(s);
+  saveClimb(store, s);
+  editAttempt(store, s.startedAt, key, { grade: '5.12b', beta: 'High feet' });
+  const labels = ['5.9', '5.11a'];
+  editAttempt(store, s.startedAt, key, { pitchGrades: labels });
+  labels[0] = '5.15a';
+  let entry = readHistory(store)[0], a = entry.session.attempts[0];
+  assert.equal(a.grade, '5.11a');
+  assert.deepEqual(a.guidePitches, [{ discipline: 'rock', system: 'YDS', grade: '5.9' }, { discipline: 'rock', system: 'YDS', grade: '5.11a' }]);
+  assert.equal(a.pitchGrades, undefined);
+  assert.equal(a.beta, 'High feet');
+  assert.deepEqual(routeCatalog([entry])[0].pitches, a.guidePitches);
+  assert.equal(getTotals(entry.session, s.finishedAt).pitches, 2);
+  assert.equal(aggregate([entry]).hardest.YDS, '5.11a');
+  const saved = JSON.parse(store.getItem(historyKey))[0];
+  assert.deepEqual(saved.session, s);
+  assert.deepEqual(saved.edits[key].pitchGrades, ['5.9', '5.11a']);
+  assert.equal(saved.edits[key].grade, '5.12b');
+  assert.equal(saved.edits[key].guidePitches, undefined);
+  assert.equal(JSON.stringify(s), original);
+  editAttempt(store, s.startedAt, key, { pitchGrades: null });
+  entry = readHistory(store)[0];
+  assert.equal(entry.session.attempts[0].grade, '5.12b');
+  assert.deepEqual(entry.session.attempts[0].guidePitches, s.attempts[0].guidePitches);
+  assert.equal(entry.edits[key].pitchGrades, undefined);
+  assert.equal(entry.edits[key].beta, 'High feet');
+  assert.deepEqual(routeCatalog([entry])[0].pitches, s.attempts[0].guidePitches, 'raw guide behavior remains independent of summary grade');
+});
+
+test('pitch grades respect effective linked count, lock only grade/count and survive exclusion restore and reset', () => {
+  const store = storage(), s = linkedSession(), key = attemptKey(s, 0);
+  saveClimb(store, s);
+  editAttempt(store, s.startedAt, key, { pitchCount: 3 });
+  editAttempt(store, s.startedAt, key, { pitchGrades: ['5.7', '5.10a', '5.9'] });
+  for (const changes of [{ grade: '5.12a' }, { pitchCount: 2 }]) {
+    const before = store.getItem(historyKey);
+    assert.throws(() => editAttempt(store, s.startedAt, key, changes), /Clear pitch grades/);
+    assert.equal(store.getItem(historyKey), before);
+  }
+  editAttempt(store, s.startedAt, key, { style: 'Repeat', beta: 'Keep beta', falls: 2, ascentM: 12, excluded: true });
+  assert.equal(readHistory(store)[0].session.attempts.length, 0);
+  saveClimb(store, s);
+  editAttempt(store, s.startedAt, key, { excluded: false });
+  let entry = readHistory(store)[0];
+  assert.equal(getTotals(entry.session, s.finishedAt).pitches, 3);
+  assert.deepEqual(routeCatalog([entry])[0].pitches.map(p => p.grade), ['5.7', '5.10a', '5.9']);
+  assert.equal(entry.session.attempts[0].falls, 2);
+  editAttempt(store, s.startedAt, key, { pitchGrades: null });
+  assert.equal(readHistory(store)[0].session.attempts[0].pitchCount, 3);
+  resetAttempt(store, s.startedAt, key);
+  entry = readHistory(store)[0];
+  assert.deepEqual(entry.edits, {});
+  assert.deepEqual(entry.session, s);
+});
+
+test('invalid pitch edits never write and require a unique active non-excluded Outdoor group', () => {
+  const store = storage(), s = linkedSession(), key = attemptKey(s, 0);
+  saveClimb(store, s);
+  let writes = 0;
+  const checked = { ...store, setItem(k, v) { writes++; store.setItem(k, v); } };
+  for (const pitchGrades of [undefined, [], ['5.8'], ['5.8', '5.9', '5.10a'], ['V2', 'V3'], ['5.8', null],
+    { 0: '5.8', 1: '5.9', length: 2 }, ['5.8', '5.16a'], Array(2)]) {
+    assert.throws(() => editAttempt(checked, s.startedAt, key, { pitchGrades }));
+  }
+  assert.throws(() => editAttempt(checked, s.startedAt, key, { pitchGrades: ['5.8', '5.9'], beta: 'No combined edit' }));
+  assert.throws(() => editAttempt(checked, s.startedAt, 'missing', { pitchGrades: ['5.8', '5.9'] }));
+  assert.equal(writes, 0);
+  for (const mode of ['Indoor', 'Boulder', 'Hangboard']) {
+    const other = { ...s, mode };
+    saveClimb(store, other);
+    assert.throws(() => editAttempt(checked, s.startedAt, key, { pitchGrades: ['5.8', '5.9'] }));
+  }
+  saveClimb(store, s);
+  editAttempt(store, s.startedAt, key, { excluded: true });
+  assert.throws(() => editAttempt(checked, s.startedAt, key, { pitchGrades: ['5.8', '5.9'] }));
+  assert.throws(() => editAttempt(checked, s.startedAt, key, { pitchGrades: null }));
+  resetAttempt(store, s.startedAt, key);
+  editAttempt(store, s.startedAt, key, { pitchCount: 1 });
+  assert.throws(() => editAttempt(checked, s.startedAt, key, { pitchGrades: ['5.8'] }));
+  editAttempt(store, s.startedAt, key, { pitchCount: 65 });
+  assert.throws(() => editAttempt(checked, s.startedAt, key, { pitchGrades: Array(65).fill('5.8') }));
+  assert.equal(writes, 0);
+  editAttempt(store, s.startedAt, key, { pitchCount: 64 });
+  editAttempt(store, s.startedAt, key, { pitchGrades: Array(64).fill('5.8') });
+  assert.equal(readHistory(store)[0].session.attempts[0].guidePitches.length, 64);
+  const duplicate = { ...s, attempts: [s.attempts[0], { ...s.attempts[0] }] };
+  saveClimb(store, duplicate);
+  assert.throws(() => editAttempt(checked, s.startedAt, key, { pitchGrades: ['5.8', '5.9'] }), /ambiguous/);
+  saveClimb(store, s);
+  deleteActivity(store, s.startedAt, s.finishedAt, 10000);
+  assert.throws(() => editAttempt(checked, s.startedAt, key, { pitchGrades: ['5.8', '5.9'] }, 10000), /trash/);
+});
+
+test('malformed and mismatched stored pitch lists disappear on projection and writes while other edits survive', () => {
+  for (const pitchGrades of [null, '5.8', ['5.8'], ['5.8', 'V2'], ['5.8', '5.9', '5.10a']]) {
+    const store = storage(), s = linkedSession(), key = attemptKey(s, 0);
+    saveClimb(store, s);
+    const raw = JSON.parse(store.getItem(historyKey));
+    raw[0].edits[key] = { system: 'YDS', discipline: 'rock', grade: '5.12a', beta: 'Kept', pitchGrades };
+    store.setItem(historyKey, JSON.stringify(raw));
+    const before = store.getItem(historyKey), entry = readHistory(store)[0];
+    assert.equal(entry.edits[key].pitchGrades, undefined);
+    assert.equal(entry.session.attempts[0].grade, '5.12a');
+    assert.equal(entry.session.attempts[0].beta, 'Kept');
+    assert.equal(store.getItem(historyKey), before, 'projection does not rewrite original history');
+    editAttempt(store, s.startedAt, key, { falls: 3 });
+    assert.equal(JSON.parse(store.getItem(historyKey))[0].edits[key].pitchGrades, undefined);
+    assert.equal(readHistory(store)[0].session.attempts[0].falls, 3);
+  }
+});
+
+test('compatible raw resync retains pitch overrides but raw route/count/mode/ordered-guide changes drop only the list', () => {
+  const changes = [s => { s.mode = 'Indoor'; }, s => { s.attempts[0].routeIndex++; },
+    s => { s.attempts[0].pitchCount = 3; }, s => { s.attempts[0].guidePitches.reverse(); },
+    s => { s.attempts[0].guidePitches[0].grade = '5.7'; }, s => { delete s.attempts[0].guidePitches; }];
+  for (const change of changes) {
+    const store = storage(), s = linkedSession(), key = attemptKey(s, 0);
+    saveClimb(store, s);
+    editAttempt(store, s.startedAt, key, { grade: '5.12a', beta: 'Retained', pitchCount: 2 });
+    editAttempt(store, s.startedAt, key, { pitchGrades: ['5.9', '5.11a'] });
+    const same = structuredClone(s);
+    same.attempts[0].grade = '5.10b';
+    same.attempts[0].falls = 1;
+    saveClimb(store, same);
+    assert.deepEqual(readHistory(store)[0].edits[key].pitchGrades, ['5.9', '5.11a']);
+    change(same);
+    saveClimb(store, same);
+    const entry = readHistory(store)[0];
+    assert.equal(entry.edits[key].pitchGrades, undefined);
+    assert.equal(entry.edits[key].grade, '5.12a');
+    assert.equal(entry.edits[key].beta, 'Retained');
+    assert.equal(entry.edits[key].pitchCount, 2);
+  }
+});
+
+test('manual groups can receive a phone list without fabricating one in the watch original', () => {
+  const store = storage(), s = linkedSession(), key = attemptKey(s, 0);
+  delete s.attempts[0].guidePitches;
+  saveClimb(store, s);
+  assert.deepEqual(routeCatalog(readHistory(store)), []);
+  editAttempt(store, s.startedAt, key, { pitchGrades: ['5.9', '5.8'] });
+  saveClimb(store, s);
+  assert.deepEqual(routeCatalog(readHistory(store))[0].pitches.map(p => p.grade), ['5.9', '5.8']);
+  assert.equal(JSON.parse(store.getItem(historyKey))[0].session.attempts[0].guidePitches, undefined);
+  editAttempt(store, s.startedAt, key, { pitchGrades: null });
+  assert.deepEqual(routeCatalog(readHistory(store)), []);
+});
+
+test('pitch edit storage must read back exactly without claiming rollback after failed verification', () => {
+  for (const failure of ['silent', 'truncate', 'throw', 'read', 'changed']) {
+    const store = storage(), s = linkedSession(), key = attemptKey(s, 0);
+    saveClimb(store, s);
+    const before = store.getItem(historyKey);
+    let writes = 0;
+    const checked = { ...store, getItem(k) {
+      if (writes && failure === 'read') throw Error('Read unavailable');
+      return store.getItem(k);
+    }, setItem(k, value) {
+      writes++;
+      if (failure === 'silent') return;
+      if (failure === 'throw') throw Error('Full');
+      store.setItem(k, failure === 'truncate' ? value.slice(0, -4) : value);
+      if (failure === 'changed') {
+        const update = JSON.parse(store.getItem(k));
+        update[0].notes = 'Concurrent note';
+        store.setItem(k, JSON.stringify(update));
+      }
+    } };
+    assert.throws(() => editAttempt(checked, s.startedAt, key, { pitchGrades: ['5.8', '5.9'] }), failure === 'throw' ? /Full/ : /could not be verified/);
+    assert.equal(writes, 1, 'no retry or dishonest rollback');
+    if (failure === 'silent' || failure === 'throw') assert.equal(store.getItem(historyKey), before);
+    else assert.notEqual(store.getItem(historyKey), before);
+    if (failure === 'read' || failure === 'changed') assert.deepEqual(readHistory(store)[0].edits[key].pitchGrades, ['5.8', '5.9']);
+  }
+  const store = storage(), s = linkedSession(), key = attemptKey(s, 0);
+  saveClimb(store, s);
+  editAttempt(store, s.startedAt, key, { pitchGrades: ['5.8', '5.9'] });
+  assert.throws(() => editAttempt({ ...store, setItem() {} }, s.startedAt, key, { pitchGrades: null }), /could not be verified/);
+  assert.deepEqual(readHistory(store)[0].edits[key].pitchGrades, ['5.8', '5.9']);
+});
+
+
+test('invalid pitch edit never prunes expired trash or revives an expired activity', () => {
+  const store = storage(), s = linkedSession(), key = attemptKey(s, 0), now = 10000 + 30 * 24 * 60 * 60 * 1000;
+  saveClimb(store, s, 10000);
+  deleteActivity(store, s.startedAt, s.finishedAt, 10000);
+  const before = store.getItem(historyKey);
+  assert.throws(() => editAttempt(store, s.startedAt, key, { pitchGrades: ['5.8', '5.9'] }, now), /no longer retained/);
+  assert.equal(store.getItem(historyKey), before);
+});
+
+
+test('phone pitch labels use the attempt Outdoor discipline and scale for canonical guides', () => {
+  for (const [discipline, system, labels] of [['rock', 'UIAA', ['IV', 'V']], ['ice', 'Ice', ['WI2', 'WI4']],
+    ['mixed', 'Mixed', ['M2', 'M5']], ['alpine', 'Alpine', ['PD', 'D']], ['aid', 'Aid', ['A1', 'A3']]]) {
+    const store = storage(), s = linkedSession(), key = attemptKey(s, 0);
+    Object.assign(s.attempts[0], { discipline, system, grade: labels[1] });
+    delete s.attempts[0].guidePitches;
+    saveClimb(store, s);
+    editAttempt(store, s.startedAt, key, { pitchGrades: labels });
+    const a = readHistory(store)[0].session.attempts[0];
+    assert.equal(a.grade, labels[1]);
+    assert.deepEqual(a.guidePitches, labels.map(grade => ({ discipline, system, grade })));
+    const before = store.getItem(historyKey);
+    assert.throws(() => editAttempt(store, s.startedAt, key, { pitchGrades: ['V2', 'V3'] }));
+    assert.equal(store.getItem(historyKey), before);
+  }
+});

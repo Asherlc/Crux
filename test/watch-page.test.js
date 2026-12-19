@@ -6,7 +6,7 @@ import { createSession, startAttempt, finishAttempt, finishSession, pauseSession
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline, gradeIndex, gradeRank } from '../common/grades.js';
 import * as watchBackend from '../common/watch.js';
 import { freshFix, rememberFix, addPin, usableRoute, countLabel, nextRoutePitch } from '../common/watch-gps.js';
-import { validFix, nearbyRoutes, rangeTo } from '../common/outdoor.js';
+import { validFix, nearbyRoutes, rangeTo, maxRoutePitches } from '../common/outdoor.js';
 import { autoSample, autoEnabled } from '../common/watch.js';
 import { routeMatches, routeKey, routeSignature, mergedRouteMatches, preferCrag } from '../common/watch-gps.js';
 import { applyPlan } from '../common/watch.js';
@@ -32,6 +32,7 @@ import { liveViews } from '../common/live.js';
 import { pinKinds, validatePinDetails } from '../common/live-map.js';
 import { courseTracking } from '../common/course-tracking.js';
 import { courseHills } from '../common/hills.js';
+import { pitchGradesViews } from '../common/pitch-grades-view.js';
 import { startRecovery, appendRecovery, recoverySummary } from '../common/recovery.js';
 import { zoneLoad, validZoneStats, loadDays, loadTrends, trainingSources } from '../common/load.js';
 import { pauseViews } from '../common/pause-view.js';
@@ -88,6 +89,179 @@ function bookRow(name = 'Book route', grade = '5.10b/c', point = { lat: 37.7, lo
 function bookRoute(row = bookRow()) {
   return { name: row.name, point: { ...row.point }, pitches: [{ discipline: 'rock', system: 'YDS', grade: row.grade }] };
 }
+
+function pitchEditor(extension, saved, known = false, count = 15, mode = 'Outdoor', audio = {}) {
+  const { p } = inputDevice({ ...audio, extension });
+  if (extension) p.onResume();
+  const now = Date.now();
+  const s = createSession(mode, now - 4000, { discipline: mode === 'Outdoor' ? 'rock' : mode === 'Boulder' ? 'boulder' : 'lead', system: mode === 'Boulder' ? 'V' : 'YDS', grade: mode === 'Boulder' ? 'V2' : '5.9' });
+  startAttempt(s, now - 4000, { pitchCount: 16, grade: s.grade }); finishAttempt(s, now - 3000);
+  startAttempt(s, now - 2000, { pitchCount: count, nextPitch: true, grade: s.grade }); finishAttempt(s, now - 1000);
+  const a = s.attempts[1];
+  if (known) a.guidePitches = Array.from({ length: count }, () => ({ discipline: a.discipline, system: a.system, grade: a.grade }));
+  if (saved) {
+    finishSession(s, now); p.saved = s; p.session = null;
+    p.records.set(String(s.startedAt), JSON.parse(JSON.stringify(s)));
+  } else p.session = s;
+  p.openEdit(1, 'routes'); p.field = 3; p.show('fields');
+  return { p, s, a };
+}
+
+test('manual grouped pitch grades require explicit values and Confirm for P17–31 in both apps and saved edits', () => {
+  for (const extension of [false, true]) for (const saved of [false, true]) {
+    const { p, s, a } = pitchEditor(extension, saved);
+    const original = JSON.stringify(a), first = JSON.stringify(s.attempts[0]);
+    click(p, 'Pitch grades');
+    assert.equal(p.pitchDraft.range, 'P17–31'); assert.equal(p.pitchDraft.start, 17);
+    assert.ok(p.widgets.some(w => w.spec.text === 'P17 · YDS'));
+    click(p, 'Review'); assert.equal(p.pitchDraft.notice, 'Missing P17');
+    click(p, 'Use 5.9'); click(p, '+'); click(p, 'Next');
+    click(p, 'Review'); assert.equal(p.pitchDraft.notice, 'Missing P18');
+    for (let i = 1; i < 15; i++) { click(p, 'Use 5.9'); if (i < 14) click(p, 'Next'); }
+    assert.equal(JSON.stringify(a), original);
+    click(p, 'Review'); assert.equal(p.view, 'pitchReview');
+    let saves = 0; const persist = p.persist;
+    p.persist = function (edit) { assert.equal(edit, true); saves++; return persist.call(this, edit); };
+    click(p, 'Confirm'); assert.equal(saves, 1); assert.equal(p.view, 'fields');
+    assert.equal(a.grade, '5.9+'); assert.equal(a.guidePitches.length, 15);
+    assert.equal(a.guidePitches[0].grade, '5.9+');
+    assert.equal(JSON.stringify(s.attempts[0]), first);
+    assert.equal(a.pitchCount, 15); assert.equal(p.pitchDraft, null);
+    p.persist = persist; p.show('edit'); click(p, 'Undo edits');
+    assert.equal(JSON.stringify(s.attempts[1]), original);
+    p.onDestroy();
+  }
+});
+
+test('known pitch drafts cancel without writes and preserve circle geometry and old controls', () => {
+  for (const extension of [false, true]) for (const saved of [false, true]) {
+    const { p, a } = pitchEditor(extension, saved, true, 2);
+    const original = JSON.stringify(a);
+    click(p, 'Pitch grades'); click(p, '+');
+    const buttons = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
+    buttons.forEach((b, i) => {
+      for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
+      buttons.slice(i + 1).forEach(c => assert.ok(b.x + b.w <= c.x || c.x + c.w <= b.x || b.y + b.h <= c.y || c.y + c.h <= b.y));
+    });
+    click(p, 'Review'); click(p, 'Cancel'); assert.equal(JSON.stringify(a), original);
+    click(p, 'Pitch grades'); click(p, '+'); p.back();
+    assert.equal(p.view, 'fields'); assert.equal(JSON.stringify(a), original);
+    p.onDestroy();
+  }
+});
+
+test('pitch grade Confirm rolls back on storage failure and rejects stale state and callbacks', () => {
+  for (const change of ['failure', 'phase', 'owner', 'attempt', 'signature', 'focus', 'close']) {
+    const { p, a, s } = pitchEditor(false, false, true, 2);
+    click(p, 'Pitch grades'); click(p, '+'); click(p, 'Review');
+    const confirm = p.widgets.find(w => w.spec.text === 'Confirm').spec.click_func;
+    const original = JSON.stringify(a);
+    let saves = 0;
+    p.persist = () => { saves++; throw Error('Storage full'); };
+    if (change === 'phase') setPhase(s, 'prep', Date.now());
+    if (change === 'owner') p.session = { ...s };
+    if (change === 'attempt') s.attempts[1] = { ...a };
+    if (change === 'signature') a.pitchCount = 3;
+    if (change === 'focus') p.onPause();
+    if (change === 'close') p.back();
+    const before = JSON.stringify(a); confirm();
+    assert.equal(JSON.stringify(a), before, change);
+    assert.equal(saves, change === 'failure' ? 1 : 0);
+    if (change === 'failure') { assert.equal(JSON.stringify(a), original); assert.match(p.pitchDraft.notice, /Check saved log/); }
+    p.onDestroy(); confirm(); assert.equal(p.pitchDraft, null);
+  }
+});
+
+test('pitch grade entry is restricted to Outdoor counts 2 through 64', () => {
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor']) for (const count of [1, 2, maxRoutePitches, maxRoutePitches + 1]) {
+    const { p } = pitchEditor(false, false, false, count, mode);
+    assert.equal(p.widgets.some(w => w.spec.text === 'Pitch grades'), mode === 'Outdoor' && count >= 2 && count <= maxRoutePitches);
+    p.onDestroy();
+  }
+});
+
+test('pitch grades preserve a running Mountain attempt and standalone keys use guarded draft actions', () => {
+  for (const extension of [false, true]) {
+    const { p, s } = pitchEditor(extension, false, true, 2);
+    s.mountain = true;
+    startAttempt(s, Date.now(), { grade: '5.11a', nextPitch: true });
+    const live = JSON.stringify(s.current), prefill = p.pitchPrefill;
+    const h = { p, key: key => p.handleKey(key, 'CLICK') };
+    if (extension) click(p, 'Pitch grades');
+    else { focusLabel(h, 'Pitch grades'); h.key('SELECT'); }
+    click(p, '+');
+    const old = p.widgets.find(w => w.spec.text === '+').spec.click_func;
+    if (extension) click(p, 'Review'); else { focusLabel(h, 'Review'); h.key('SELECT'); }
+    old(); assert.equal(p.view, 'pitchReview');
+    if (extension) click(p, 'Confirm'); else { focusLabel(h, 'Confirm'); h.key('SELECT'); }
+    assert.equal(JSON.stringify(s.current), live);
+    assert.equal(p.pitchPrefill, prefill);
+    assert.equal(s.attempts[1].guidePitches[0].grade, '5.9+');
+    p.onDestroy();
+  }
+});
+
+test('pitch grade saves verify actual stored labels, roll back silent failure and allow retry', () => {
+  for (const extension of [false, true]) for (const saved of [false, true]) {
+    let silent = true;
+    const { p, s, a } = pitchEditor(extension, saved, true, 2, 'Outdoor', { silentSave: () => silent });
+    if (saved) { s.syncedAt = Date.now(); p.records.set(String(s.startedAt), JSON.parse(JSON.stringify(s))); }
+    const original = JSON.stringify(a);
+    click(p, 'Pitch grades'); click(p, '+'); click(p, 'Review');
+    assert.ok(p.widgets.some(w => w.spec.text === 'One time and result'));
+    click(p, 'Confirm');
+    assert.equal(p.view, 'pitchReview'); assert.match(p.pitchDraft.notice, /Check saved log/);
+    assert.equal(JSON.stringify(a), original);
+    silent = false; click(p, 'Confirm');
+    assert.equal(p.view, 'fields'); assert.equal(a.grade, '5.9+');
+    const stored = p.readPitchGradesSession();
+    assert.equal(stored.attempts[1].grade, '5.9+');
+    assert.deepEqual(stored.attempts[1].guidePitches.map(pitch => pitch.grade), ['5.9+', '5.9']);
+    assert.notEqual(stored.attempts[1].guidePitches, a.guidePitches);
+    p.onDestroy();
+  }
+});
+
+test('saved pitch Confirm never recreates a deleted record or replaces a changed stored session', () => {
+  for (const extension of [false, true]) for (const change of ['deleted', 'replaced', 'edited']) {
+    const { p, s, a } = pitchEditor(extension, true, true, 2);
+    click(p, 'Pitch grades'); click(p, '+'); click(p, 'Review');
+    const id = String(s.startedAt), original = JSON.stringify(a);
+    if (change === 'deleted') p.records.delete(id);
+    else {
+      const replacement = JSON.parse(JSON.stringify(s));
+      if (change === 'replaced') replacement.finishedAt++;
+      else replacement.attempts[0].style = 'Flash';
+      p.records.set(id, replacement);
+    }
+    const stored = JSON.stringify(p.records.get(id)), writes = p.writes.length;
+    click(p, 'Confirm');
+    assert.match(p.pitchDraft.notice, /Saved log changed/);
+    assert.equal(p.writes.length, writes); assert.equal(JSON.stringify(p.records.get(id)), stored);
+    assert.equal(JSON.stringify(a), original);
+    click(p, 'Cancel'); assert.equal(p.view, 'fields'); assert.equal(p.pitchDraft, null);
+    p.onDestroy();
+  }
+});
+
+test('pitch Review identifies unchanged, single, multiple and newly assigned grades without extra state', () => {
+  for (const extension of [false, true]) for (const kind of ['same', 'single', 'multiple', 'new']) {
+    const { p } = pitchEditor(extension, false, kind !== 'new', 2);
+    click(p, 'Pitch grades');
+    if (kind === 'new') { click(p, 'Use 5.9'); click(p, 'Next'); click(p, 'Use 5.9'); }
+    if (kind === 'single' || kind === 'multiple') click(p, '+');
+    if (kind === 'multiple') { click(p, 'Next'); click(p, '+'); }
+    click(p, 'Review');
+    const expected = { same: 'No grade changes', single: 'P17 · 5.9 → 5.9+', multiple: '2 grades changed', new: '2 pitch grades set' }[kind];
+    const line = p.widgets.find(w => w.spec.text === expected);
+    assert.ok(line); assert.equal(line.spec.y, 228); assert.equal(line.spec.text_size, 21);
+    assert.ok(line.spec.y + line.spec.h <= 284);
+    assert.ok(p.widgets.some(w => /^Hardest · YDS /.test(w.spec.text || '')));
+    assert.ok(p.widgets.some(w => w.spec.text === 'P17–18'));
+    assert.ok(p.widgets.some(w => w.spec.text === 'One time and result'));
+    click(p, 'Cancel'); p.onDestroy();
+  }
+});
 
 test('standalone crown delegates flat-map zoom with throttle while focused and profile controls retain navigation', t => {
   let now = 1700000000000;
@@ -1222,9 +1396,10 @@ function page(audio = {}) {
     sectorSource.replace(/^import .*;\n/gm, '').replace('export const sectorViews', 'const sectorViews') + '\nreturn sectorViews;')(
       audio.listSectors || (() => []), audio.saveSector || (() => {}), audio.readSector || (() => null), audio.deleteSector || (() => {}), audio.clearSectors || (() => {}));
   let current = audio.current || null;
-  const saveHistory = value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); records.set(String(value.startedAt), saved); };
+  const saveHistory = value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); if (!audio.silentSave || !audio.silentSave()) records.set(String(value.startedAt), saved); };
   const saveCurrent = value => {
     if (audio.failSave === true || (typeof audio.failSave === 'function' && audio.failSave())) throw Error('Save failed');
+    if (audio.silentSave && audio.silentSave()) return;
     current = JSON.parse(JSON.stringify(value)); checkpoints.push(current);
   };
   const historyReads = { index: 0, saved: 0 };
@@ -1301,7 +1476,7 @@ function page(audio = {}) {
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
     'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'preferCrag', 'boulderGrades', 'Step', 'sampleMountain', 'mountainAlert', 'markDistanceLap', 'phaseSections',
-    'formatDistance', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
+    'formatDistance', 'pitchGradesViews', 'maxRoutePitches', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
     freshFix, validFix, rememberFix, nearbyRoutes, usableRoute, countLabel,
@@ -1337,7 +1512,7 @@ function page(audio = {}) {
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
     audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState,
     audio.offKey || (() => {}), audio.onDigitalCrown || (() => {}), audio.offDigitalCrown || (() => {}), 'HOME', createButtonFocus, backActions, styles, updateAttempt, placesViews, placeKinds, bookViews, nearbyBook, markTravelLap, preferCrag, boulderGrades,
-    audio.Step || class { constructor() { throw Error('Unavailable'); } }, audio.sampleMountain || sampleMountain, audio.mountainAlert || mountainAlert, audio.markDistanceLap || markDistanceLap, phaseSections, formatDistance);
+    audio.Step || class { constructor() { throw Error('Unavailable'); } }, audio.sampleMountain || sampleMountain, audio.mountainAlert || mountainAlert, audio.markDistanceLap || markDistanceLap, phaseSections, formatDistance, pitchGradesViews, maxRoutePitches);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, historyReads, widgets: [], dynamic: {},
@@ -3451,12 +3626,12 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   }
 });
 
-test('0.29.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.30.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.29.0');
+  assert.equal(pkg.version, '0.30.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 29, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 30, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }

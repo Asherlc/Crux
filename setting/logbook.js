@@ -3,6 +3,7 @@ import { localDay } from '../common/analytics.js';
 import { validFix } from '../common/outdoor.js';
 import { hangProgress } from '../common/hangboard.js';
 import { bytes } from '../common/areas.js';
+import { pitchLabels } from '../common/pitch-grades.js';
 
 const names = { all: 'All modes', Indoor: 'Indoor climbing', Outdoor: 'Outdoor climbing', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
 const tags = ['All tags', 'Notes', 'Effort', 'GPS or pins', 'Workout plan'];
@@ -16,7 +17,9 @@ const pins = entry => Array.isArray(entry.session.gps?.pins) ? entry.session.gps
 function searchText(entry) {
   return [entry.title, entry.notes,
     ...Object.values(entry.routes || {}).flatMap(route => [route?.name, route?.notes]),
-    ...entry.session.attempts.flatMap(attempt => [attempt.routeName, `${attempt.system || ''} ${attempt.grade || ''}`, attempt.beta]),
+    ...entry.session.attempts.flatMap(attempt => [attempt.routeName, `${attempt.system || ''} ${attempt.grade || ''}`, attempt.beta,
+      ...(entry.session.mode === 'Outdoor' ? (pitchLabels(attempt) || []).map(grade => `${attempt.system} ${grade}`) : []),
+    ]),
     ...pins(entry).flatMap(pin => [pin?.name, pin?.note]),
   ].filter(value => typeof value === 'string').join('\n').toLowerCase();
 }

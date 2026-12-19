@@ -3,9 +3,10 @@ import { readImports } from './import.js';
 import { validatePlan, validDate, localDate } from './workouts.js';
 export { validatePlan } from './workouts.js';
 import { getTotals, styles } from './session.js';
-import { validFix } from './outdoor.js';
+import { validFix, maxRoutePitches } from './outdoor.js';
 import { validatePinDetails } from './live-map.js';
 import { cropSession } from './crop.js';
+import { pitchResult } from './pitch-grades.js';
 import { readActive, scheduledDay, startProgram } from './programs.js';
 import { shiftDay, dayIndex, validateSchedule } from './program.js';
 
@@ -62,7 +63,12 @@ function matchingEdits(entry) {
   attemptKeys(entry.session).forEach((key, index) => {
     const a = entry.session.attempts[index];
     const edit = key && entry.edits[key];
-    if (edit && edit.system === a.system && edit.discipline === a.discipline) edits[key] = edit;
+    if (edit && edit.system === a.system && edit.discipline === a.discipline) {
+      const next = { ...edit };
+      if (Object.prototype.hasOwnProperty.call(next, 'pitchGrades') &&
+          (entry.session.mode !== 'Outdoor' || !pitchResult({ ...a, ...next }, next.pitchGrades))) delete next.pitchGrades;
+      edits[key] = next;
+    }
   });
   return edits;
 }
@@ -167,8 +173,10 @@ function applyEdits(entry) {
     const edit = edits[key];
     let attempt = a;
     if (edit) {
-      const { system, discipline, excluded: omit, ...changes } = edit;
+      const { system, discipline, excluded: omit, pitchGrades, ...changes } = edit;
       attempt = { ...a, ...changes, send: (changes.style || a.style) !== 'Attempt' };
+      const pitches = pitchGrades && pitchResult(attempt, pitchGrades);
+      if (pitches) attempt = { ...attempt, ...pitches };
       if (omit === true) { excluded.push({ key, attempt }); return; }
     }
     attempts.push(attempt);
@@ -177,12 +185,25 @@ function applyEdits(entry) {
 }
 
 export function editAttempt(storage, startedAt, key, changes, now = Date.now()) {
-  const history = readStoredHistory(storage, now);
+  const pitchEdit = Object.prototype.hasOwnProperty.call(changes, 'pitchGrades');
+  const history = readStoredHistory(storage, now, !pitchEdit);
   const entry = activeEntry(history, startedAt);
   const index = attemptKeys(entry.session).indexOf(key);
   if (!key || index < 0) throw new Error('Attempt identity is missing or ambiguous');
   const attempt = entry.session.attempts[index];
-  const allowed = ['grade', 'style', 'falls', 'maxFallM', 'pitchCount', 'ascentM', 'excluded', 'beta'];
+  entry.edits = matchingEdits(entry);
+  const current = entry.edits[key] || {};
+  const fields = Object.keys(changes);
+  if (current.pitchGrades && fields.some(field => field === 'grade' || field === 'pitchCount')) {
+    throw new Error('Clear pitch grades before changing grade or pitch count');
+  }
+  if (pitchEdit) {
+    const effective = { ...attempt, ...current };
+    if (fields.length !== 1 || entry.session.mode !== 'Outdoor' || current.excluded === true ||
+        !Number.isInteger(effective.pitchCount) || effective.pitchCount < 2 || effective.pitchCount > maxRoutePitches ||
+        (changes.pitchGrades !== null && !pitchResult(effective, changes.pitchGrades))) throw new Error('Invalid pitch grades for this Outdoor group');
+  }
+  const allowed = ['grade', 'style', 'falls', 'maxFallM', 'pitchCount', 'ascentM', 'excluded', 'beta', 'pitchGrades'];
   const rankGrade = entry.session.mode === 'Outdoor' && attempt.discipline === 'rock' ? gradeRank : gradeIndex;
   Object.keys(changes).forEach(field => {
     const value = changes[field];
@@ -201,10 +222,20 @@ export function editAttempt(storage, startedAt, key, changes, now = Date.now()) 
     if (changes.beta.trim()) edit.beta = changes.beta.trim();
     else delete edit.beta;
   }
+  if (pitchEdit) {
+    if (changes.pitchGrades === null) delete edit.pitchGrades;
+    else edit.pitchGrades = changes.pitchGrades.slice();
+  }
   if (edit.excluded === false) delete edit.excluded;
   if (Object.keys(edit).some(field => field !== 'system' && field !== 'discipline')) entry.edits[key] = edit;
   else delete entry.edits[key];
-  writeHistory(storage, history, now);
+  const raw = writeHistory(storage, history, now);
+  if (pitchEdit) {
+    let actual;
+    try { actual = storage.getItem(historyKey); }
+    catch (_) { throw new Error('Pitch grades could not be verified. Reopen history before retrying'); }
+    if (actual !== raw) throw new Error('Pitch grades could not be verified. Reopen history before retrying');
+  }
 }
 
 export function editPin(storage, startedAt, slot, point, details, now = Date.now()) {
@@ -378,6 +409,22 @@ export function saveClimb(storage, session, now = Date.now()) {
   const previous = history.find(entry => entry.session.startedAt === session.startedAt);
   if (previous && previous.deletedAt !== undefined) throw new Error('Session is in trash. Restore or erase it before syncing');
   const entry = { ...previous, session, routes: previous ? previous.routes : {}, edits: previous ? previous.edits : {} };
+  if (previous && Object.values(entry.edits).some(edit => edit && Object.prototype.hasOwnProperty.call(edit, 'pitchGrades'))) {
+    entry.edits = { ...entry.edits };
+    const oldKeys = attemptKeys(previous.session);
+    const oldAttempts = new Map(oldKeys.map((key, index) => [key, previous.session.attempts[index]]));
+    const grades = attempt => Array.isArray(attempt.guidePitches) ? attempt.guidePitches.map(pitch => pitch && pitch.grade) : null;
+    attemptKeys(session).forEach((key, index) => {
+      const edit = key && entry.edits[key];
+      if (!edit || !Object.prototype.hasOwnProperty.call(edit, 'pitchGrades')) return;
+      const old = oldAttempts.get(key), next = session.attempts[index];
+      if (!old || previous.session.mode !== session.mode || old.routeIndex !== next.routeIndex || old.pitchCount !== next.pitchCount ||
+          JSON.stringify(grades(old)) !== JSON.stringify(grades(next))) {
+        entry.edits[key] = { ...edit };
+        delete entry.edits[key].pitchGrades;
+      }
+    });
+  }
   if (entry.favoritePins) {
     const oldPins = previous.session.gps.pins;
     const newPins = session.gps && session.gps.pins;
