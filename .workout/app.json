@@ -5,8 +5,8 @@
     "appName": "Crux Workout",
     "appType": "app",
     "version": {
-      "code": 31,
-      "name": "0.31.0"
+      "code": 32,
+      "name": "0.32.0"
     },
     "icon": "icon.png",
     "vender": "Crux",

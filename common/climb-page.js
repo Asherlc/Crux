@@ -126,6 +126,7 @@ return BasePage({
     this.endCourse();
     this.livePhone = false;
     this.liveMap = false;
+    this.liveCourse = false;
     if (!this.session || this.session.mode !== 'Hangboard') this.loadActivityProfile(this.session ? this.session.mode : 'Indoor');
     else this.activityProfile = null;
     this.dataTextProperty = ui.prop.TEXT;
@@ -234,15 +235,21 @@ return BasePage({
   phoneView() {
     const preHang = !this.session && this.setup && this.setup.mode === 'Hangboard';
     const map = this.canLiveMap();
+    const course = map && this.liveMap === true;
+    const owner = this.session;
     this.phoneMapShown = map;
+    this.phoneCourseShown = course;
     this.text('LIVE PHONE', map ? 42 : 72, 27, C.cyan);
     this.button(`Live phone: ${(preHang ? this.hangPhone : this.livePhone) ? 'On' : 'Off'}`, map ? 91 : 149, () => {
       if (preHang) { this.hangPhone = !this.hangPhone; this.render(); }
       else this.togglePhone();
     }, true);
     if (map) {
-      this.button(`Live map: ${this.liveMap ? 'On' : 'Off'}`, 153, () => { if (this.canLiveMap()) this.toggleLiveMap(); });
-      this.text('Share current GPS, trailhead & pins', 216, 17, C.muted);
+      this.button(`Live map: ${this.liveMap ? 'On' : 'Off'}`, 153, () => { if (this.canLiveMap()) this.toggleLiveMap(); }, false, course ? 80 : 78, course ? 155 : 324, course ? 18 : 24);
+      if (course) this.button(`Live course: ${this.liveCourse ? 'On' : 'Off'}`, 153, () => {
+        if (this.session === owner && this.canLiveMap() && this.liveMap === true) this.toggleLiveCourse();
+      }, false, 245, 155, 18);
+      this.text(course ? 'Also share route + waypoint names' : 'Share current GPS, trailhead & pins', 216, 17, C.muted);
       this.text('Phone can save pins', 249, 18, C.muted);
     }
     this.text('Open Zepp settings · Live tab', map ? 284 : 220, map ? 17 : 19, C.muted);
@@ -257,7 +264,7 @@ return BasePage({
   },
   updatePhoneView() {
     if (!this.foreground() || this.view !== 'phone' || !this.dynamic.phoneStatus) return;
-    if (this.phoneMapShown !== this.canLiveMap()) { this.render(); return; }
+    if (this.phoneMapShown !== this.canLiveMap() || this.phoneCourseShown !== (this.canLiveMap() && this.liveMap === true)) { this.render(); return; }
     const message = this.session ? this.phoneStatus || '' : this.hangPhone ? 'Connects after Begin session' : 'Optional · no session sent';
     this.dynamic.phoneStatus.setProperty(ui.prop.TEXT, message.slice(0, 28));
   },
@@ -2062,6 +2069,7 @@ return BasePage({
     if (this.gpsRunning || this.mountainFixValid) this.clearMountain();
     this.interruptCourseReading();
     this.liveMap = false;
+    this.liveCourse = false;
     this.wallState = {};
     this.gpsToken = null;
     this.position = null;

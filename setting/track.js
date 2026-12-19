@@ -108,12 +108,12 @@ const text = (value, color = '#dce5ef', style = {}) => Text({ style: { color, fo
 const panel = (height, children, square = false) => View({ style: { position: 'relative', height: `${height}px`, ...(square ? { width: `${height}px`, margin: '12px auto' } : { width: '100%', margin: '12px 0' }), backgroundColor: '#101a25', borderRadius: '12px', overflow: 'hidden' } }, children);
 const dot = (p, color, size = '1.6%') => View({ style: { position: 'absolute', left: `${p.x}%`, top: `${p.y}%`, width: size, height: size, backgroundColor: color, borderRadius: '50%' } }, []);
 const marker = (p, label, color) => text(label, color, { position: 'absolute', left: `${p.x}%`, top: `${p.y}%`, fontWeight: 'bold', fontSize: '12px', transform: 'translate(-50%, -50%)' });
-function segment(a, b, color) {
+function segment(a, b, color, weight = 1) {
   const dx = b.x - a.x, dy = b.y - a.y;
-  const style = { position: 'absolute', left: `${Math.min(a.x, b.x)}%`, top: `${Math.min(a.y, b.y)}%`, width: `${Math.max(0.6, Math.abs(dx))}%`, height: `${Math.max(0.6, Math.abs(dy))}%` };
+  const style = { position: 'absolute', left: `${Math.min(a.x, b.x)}%`, top: `${Math.min(a.y, b.y)}%`, width: `${Math.max(0.6 * weight, Math.abs(dx))}%`, height: `${Math.max(0.6 * weight, Math.abs(dy))}%` };
   // A diagonal band joins opposite corners of the percentage-sized box at any panel width.
   if (Math.abs(dx) < 0.6 || Math.abs(dy) < 0.6) style.backgroundColor = color;
-  else style.backgroundImage = `linear-gradient(to ${dx * dy > 0 ? 'top' : 'bottom'} right, transparent calc(50% - 1px), ${color} calc(50% - 1px), ${color} calc(50% + 1px), transparent calc(50% + 1px))`;
+  else style.backgroundImage = `linear-gradient(to ${dx * dy > 0 ? 'top' : 'bottom'} right, transparent calc(50% - ${weight}px), ${color} calc(50% - ${weight}px), ${color} calc(50% + ${weight}px), transparent calc(50% + ${weight}px))`;
   return View({ style }, []);
 }
 const fixDot = point => View({ style: { position: 'absolute', left: `${point.x}%`, top: `${point.y}%`, width: '2.4%', height: '2.4%', transform: 'translate(-50%, -50%)', backgroundColor: '#b9f36b', border: '1px solid #ffffff', borderRadius: '50%' } }, []);
@@ -187,13 +187,16 @@ function downsample(points, limit) {
   return result;
 }
 
-export function liveTrackView(frame, path, area) {
+export function liveTrackView(frame, path, area, focus = false) {
   const map = frame && frame.map;
   if (!map) return null;
 
   const frameAt = frame.at;
   const current = validFix(map.fix) && Number.isFinite(frameAt) && Number.isFinite(map.fixAt) &&
     frameAt >= map.fixAt && frameAt - map.fixAt <= LIVE_FIX_AGE ? map.fix : null;
+  const course = current && frameAt - map.fixAt <= 5000 ? map.course : null;
+  const coursePoints = course ? course.path.map(livePoint) : [];
+  const focused = Boolean(course && focus);
   const points = [];
   const pathSegments = [];
   const rawPath = Array.isArray(path) ? path.slice(-LIVE_PATH_LIMIT) : [];
@@ -215,9 +218,9 @@ export function liveTrackView(frame, path, area) {
   const pins = Array.isArray(map.pins) ? map.pins.filter(validFix).slice(0, 12) : [];
   const references = points.map(point => ({ lat: point.lat, lon: point.lon }));
   if (current) references.push(current);
-  const routeRows = area && Array.isArray(area.routes) ? area.routes.slice(0, 30) : [];
+  const routeRows = !course && area && Array.isArray(area.routes) ? area.routes.slice(0, 30) : [];
   const nearbyRoutes = routeRows.filter(route => route && validFix(route.point) && localToAny(route.point, references));
-  const approachRows = area && Array.isArray(area.approach) ? downsample(area.approach, LIVE_APPROACH_LIMIT) : [];
+  const approachRows = !course && area && Array.isArray(area.approach) ? downsample(area.approach, LIVE_APPROACH_LIMIT) : [];
   const approachPoints = approachRows.map((row, index) => ({ index, point: livePoint(row) }))
     .filter(row => validFix(row.point) && localToAny(row.point, references));
   const approachSegments = [];
@@ -234,14 +237,25 @@ export function liveTrackView(frame, path, area) {
   nearbyRoutes.forEach(route => locations.push(route.point));
   approachPoints.forEach(row => locations.push(row.point));
 
-  const origin = locations[0] || null;
-  const project = localProjector(locations);
+  const project = localProjector(focused ? [current, ...coursePoints] : locations.concat(coursePoints));
+  const inside = point => {
+    if (!focused) return true;
+    const p = project(point);
+    return p.x >= 4 && p.x <= 96 && p.y >= 4 && p.y <= 96;
+  };
+  const shownPoints = points.filter(inside), shownPins = pins.filter(inside);
+  const shownStart = start && inside(start) ? start : null;
+  const shownSegments = pathSegments.filter(item => inside(item.a) && inside(item.b));
+  const omitted = points.length - shownPoints.length + pins.length - shownPins.length + (start && !shownStart ? 1 : 0);
 
   const mapNodes = [];
-  pathSegments.forEach(item => mapNodes.push(segment(project(item.a), project(item.b), '#72dce8')));
+  for (let i = 1; i < coursePoints.length; i++) {
+    mapNodes.push(segment(project(coursePoints[i - 1]), project(coursePoints[i]), '#ffb86b', 3));
+  }
+  shownSegments.forEach(item => mapNodes.push(segment(project(item.a), project(item.b), '#72dce8')));
   const connected = [];
-  pathSegments.forEach(item => connected.push(item.a, item.b));
-  points.filter(point => !connected.includes(point)).forEach(point => mapNodes.push(dot(project(point), '#72dce8')));
+  shownSegments.forEach(item => connected.push(item.a, item.b));
+  shownPoints.filter(point => !connected.includes(point)).forEach(point => mapNodes.push(dot(project(point), '#72dce8')));
   approachSegments.forEach(item => mapNodes.push(segment(project(item.a), project(item.b), '#f4c95d')));
   const fixPosition = current ? project(current) : null;
   const labelPosition = (point, dx, dy) => {
@@ -249,13 +263,19 @@ export function liveTrackView(frame, path, area) {
     if (!fixPosition || Math.hypot(position.x - fixPosition.x, position.y - fixPosition.y) > 2.5) return position;
     return { x: Math.max(3.5, Math.min(96.5, position.x + dx)), y: Math.max(4, Math.min(96, position.y + dy)) };
   };
-  if (current) mapNodes.push(fixDot(fixPosition));
   nearbyRoutes.forEach((route, index) => mapNodes.push(marker(labelPosition(route.point, -5, 5), `R${index + 1}`, '#ff887a')));
-  pins.forEach((point, index) => {
+  shownPins.forEach(point => {
+    const index = pins.indexOf(point);
     const angle = index * Math.PI * 2 / Math.max(1, pins.length);
     mapNodes.push(marker(labelPosition(point, Math.cos(angle) * 5, Math.sin(angle) * 5), String(index + 1), '#c7a5ff'));
   });
-  if (start) mapNodes.push(marker(labelPosition(start, -5, -5), 'T', '#72dce8'));
+  if (shownStart) mapNodes.push(marker(labelPosition(shownStart, -5, -5), 'T', '#72dce8'));
+  if (course) {
+    const target = coursePoints[course.target], label = labelPosition(target, 5, -5);
+    mapNodes.push(marker(project(target), '◆', '#ffb86b'));
+    mapNodes.push(marker({ x: Math.max(12, Math.min(88, label.x)), y: label.y }, 'NEXT', '#ffb86b'));
+  }
+  if (current) mapNodes.push(fixDot(fixPosition));
   mapNodes.push(text('N ↑', '#9aaaba', { position: 'absolute', left: '4%', top: '1%' }));
 
   const nextRoute = current ? nearbyRoutes.map((route, index) => ({ route, index, range: rangeTo(current, route.point) }))
@@ -266,19 +286,46 @@ export function liveTrackView(frame, path, area) {
     text(current ? `${current.lat.toFixed(5)}, ${current.lon.toFixed(5)}` : 'Waiting for a fresh fix', current ? '#dce5ef' : '#9aaaba'),
     text('Live trail · offline · north-up', '#b9f36b', { fontSize: '18px', fontWeight: 'bold', marginTop: '10px' }),
   ];
+  if (course) {
+    const number = value => String(Math.round(value * 10) / 10);
+    const signed = value => {
+      const magnitude = Math.abs(value);
+      return (value > 0 ? '+' : value < 0 ? '−' : '') +
+        (magnitude > 0 && magnitude < 0.1 ? magnitude.toPrecision(1) : number(magnitude));
+    };
+    const offCourse = course.offTrackMetres > 20;
+    children.push(text('Watch course · ' + ({ forward: 'Forward', reverse: 'Reverse', return: 'Return' })[course.direction], '#ffb86b', { fontSize: '16px', fontWeight: 'bold' }));
+    if (offCourse) children.push(text(`Off course · ${number(course.offTrackMetres)} m deviation`, '#ff887a'));
+    else {
+      children.push(text(`${number(course.remaining)} m remaining · ${Math.round(course.progress * 100)}% progress${course.arrived ? ' · Arrived' : ''}`));
+      const waypoint = course.waypoint;
+      if (waypoint) children.push(text(`${waypoint.at ? 'At' : 'Next'} ${waypoint.name} · ${number(waypoint.metres)} m · ${waypoint.ascent === null ? 'ascent unavailable' : number(waypoint.ascent) + ' m planned ascent'}`));
+      const hill = course.hill;
+      if (hill) children.push(
+        text(`Hill ${hill.number} · ${number(hill.remaining)} m planned remaining · ${signed(hill.change)} m change`),
+        text(`${number(hill.percent)}% hill progress · ${signed(hill.grade)}% current grade · ${signed(hill.average)}% average grade`));
+    }
+    if (course.limited) children.push(text('Limited return course', '#ffb86b'));
+    if (course.more) children.push(text('Course window · more points ahead', '#9aaaba'));
+  }
   children.push(panel(240, mapNodes, true));
   children.push(View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap' } }, [
     text('━ Track', '#72dce8', { marginRight: '12px' }),
     text('● Fix', '#b9f36b', { marginRight: '12px' }),
     text('T Start', '#72dce8', { marginRight: '12px' }),
     text('1–12 Pins', '#c7a5ff', { marginRight: '12px' }),
-    text('R1–R30 Routes', '#ff887a', { marginRight: '12px' }),
-    text('━ Phone ref', '#f4c95d'),
+    ...(course ? [text('━ Watch course · NEXT target', '#ffb86b')] : [
+      text('R1–R30 Routes', '#ff887a', { marginRight: '12px' }),
+      text('━ Phone ref', '#f4c95d'),
+    ]),
   ]));
-  children.push(text(`${points.length} last sampled positions · gaps left open`));
-  if (start) children.push(text('T Trailhead from session GPS.'));
-  if (pins.length) children.push(text(`${pins.length} saved pin${pins.length === 1 ? '' : 's'} numbered by display order.`));
-  if (area) {
+  children.push(text(`${focused ? shownPoints.length + ' of ' : ''}${points.length} last sampled positions · gaps left open`));
+  if (focused) children.push(text(omitted ? `Course focus · ${omitted} ${omitted === 1 ? 'point' : 'points'} outside view` : 'Course focus · watch course and current fix', '#9aaaba'));
+  if (shownStart) children.push(text('T Trailhead from session GPS.'));
+  if (shownPins.length) children.push(text(focused ?
+    `${shownPins.length} saved pin${shownPins.length === 1 ? '' : 's'} · original pin numbers` :
+    `${shownPins.length} saved pin${shownPins.length === 1 ? '' : 's'} numbered by display order.`));
+  if (area && !course) {
     children.push(text(`Phone reference · ${typeof area.name === 'string' ? area.name : 'selected area'} · not turn guidance.`));
     if (!nearbyRoutes.length && !approachSegments.length) children.push(text('Area references outside approximately 2 km of track/current fix are omitted.'));
     if (nearbyRoutes.length) {

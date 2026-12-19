@@ -49,7 +49,9 @@ export function validateLiveFrame(frame) {
   if (frame.mode === 'Hangboard' && (frame.grade !== null || (frame.goal !== null && frame.goal > 500))) throw Error('Invalid hangboard frame');
   if (hasMap) {
     if (!['Outdoor', 'Boulder'].includes(frame.mode) || ['paused', 'finished'].includes(frame.phase)) throw Error('Inactive live map');
-    return { ...frame, map: validateLiveMap(frame.map, frame.startedAt, frame.at) };
+    const map = validateLiveMap(frame.map, frame.startedAt, frame.at);
+    if (map.course && map.course.hill !== null && frame.mode !== 'Outdoor') throw Error('Hill guidance requires Outdoor');
+    return { ...frame, map };
   }
   return { ...frame };
 }
@@ -178,6 +180,7 @@ export function receiveLive(service, input, now = Date.now()) {
     const value = { receivedAt: now, frame };
     if (frame.map) value.path = nextPath(same ? saved : null, frame, service.liveMapGap);
     const raw = JSON.stringify(value);
+    if (raw.length > 32768) return { watching: false };
     storage.setItem(liveKey, raw);
     service.liveStartedAt = frame.startedAt; service.liveAt = frame.at;
     service.liveSnapshot = { ...value, raw }; service.liveMapGap = false;
@@ -218,6 +221,7 @@ function choices(storage) {
   let value;
   try { value = JSON.parse(storage.getItem(fieldsKey) || 'null'); } catch (_) {}
   const result = { mode: record(value) && modes.includes(value.mode) ? value.mode : 'Indoor', editing: !!(value && value.editing === true), modes: {} };
+  if (record(value) && value.focusCourse === true) result.focusCourse = true;
   modes.forEach(mode => { result.modes[mode] = fieldChoice(mode, value && value.modes ? value.modes[mode] : value && Array.isArray(value.metrics) && mode !== 'Hangboard' ? value : null); });
   return result;
 }
@@ -254,9 +258,24 @@ export function liveView(storage) {
     if (frame.stage === 'Awaiting') children.push(text('Awaiting next step', C.muted));
     if (frame.partial) children.push(text('Partial measurements', C.muted));
     if (frame.map) {
+      const course = frame.map.course, focused = config.focusCourse === true;
       let area = null;
-      try { area = readArea(storage); } catch (_) { /* Cached terrain is optional. */ }
-      children.push(liveTrackView(frame, saved.path || [], area), livePinView(storage, frame, saved.receivedAt));
+      if (!course) {
+        try { area = readArea(storage); } catch (_) { /* Cached terrain is optional. */ }
+      }
+      children.push(course ? liveTrackView(frame, saved.path || [], null, focused) : liveTrackView(frame, saved.path || [], area));
+      if (course) children.push(button(focused ? 'Show all' : 'Focus course', () => {
+        try {
+          const age = Date.now() - saved.receivedAt;
+          if (!isLiveTab(storage) || age < 0 || age >= freshMs || storage.getItem(liveKey) !== saved.raw) return;
+          const next = choices(storage);
+          if ((next.focusCourse === true) !== focused) return;
+          if (focused) delete next.focusCourse;
+          else next.focusCourse = true;
+          save(next);
+        } catch (_) { /* Keep the current preference on storage failure. */ }
+      }));
+      children.push(livePinView(storage, frame, saved.receivedAt));
     }
     config.modes[frame.mode].metrics.forEach(id => {
       const m = metrics.find(m => m[0] === id);

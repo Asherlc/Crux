@@ -14,13 +14,13 @@ import { routeCatalog } from '../common/outdoor.js';
 // Spy only on renderer boundaries for call ordering. All validation and Live
 // receiver/snapshot logic is real, with an additional full-import UI test below.
 const mapCalls=[],pinCalls=[];
-let failArea=false,pathChecks=0;
+let failArea=false,pathChecks=0,areaReads=0;
 const liveSource=readFileSync(new URL('../setting/live.js',import.meta.url),'utf8').replace(/^import .*;\n/gm,'').replace(/export /g,'');
 const live=new Function('validateLiveMap','validatePinRequest','validFix','liveTrackView','readArea','livePinView',
   liveSource+'\nreturn {liveKey,validateLiveFrame,isLiveTab,clearLive,receiveLive,liveView};')(
   validateLiveMap,validatePinRequest,point=>{pathChecks++;return validFix(point);},
-  (frame,path,area)=>{mapCalls.push({frame,path,area});return Text({},['Live map']);},
-  storage=>{if(failArea)throw Error('Bad area');return areaActions.readArea(storage);},
+  (frame,path,area,focus)=>{mapCalls.push({frame,path,area,focus});return Text({},['Live map']);},
+  storage=>{areaReads++;if(failArea)throw Error('Bad area');return areaActions.readArea(storage);},
   (storage,frame,receivedAt)=>{pinCalls.push({storage,frame,receivedAt});return Text({},['Pin editor']);});
 
 const frame = changes => ({startedAt:100000,at:120000,mode:'Indoor',phase:'climb',elapsedMs:20000,phaseMs:5000,
@@ -44,7 +44,7 @@ function send(service, f) {
   assert.equal(replies.length,1);assert.equal(replies[0].error,null);return replies[0].data;
 }
 function environment(t) {
-  mapCalls.length=0;pinCalls.length=0;failArea=false;pathChecks=0;
+  mapCalls.length=0;pinCalls.length=0;failArea=false;pathChecks=0;areaReads=0;
   const clock={now:200000},active=new Map(),all=new Map();let next=0;
   t.mock.method(Date,'now',() => clock.now);
   t.mock.method(globalThis,'setTimeout',(fn,delay) => {const id=++next;active.set(id,{fn,delay});all.set(id,{fn,delay});return id;});
@@ -396,4 +396,263 @@ test('real imported Live map and pin UI preserve typing through transport and hi
   env.clock.now=122000;assert.deepEqual(send(service,mapped(122000)),{watching:true,pin:{startedAt:100000,id:121000,kind:'Pin',name:'Water stop',note:'Behind the tree'}});
   env.clock.now=128000;labels=texts(render());assert.equal(labels.includes('CURRENT GPS FIX'),false);assert.equal(labels.includes('Watch pins'),false);
   env.fire(service.liveExpiry.id);assert.equal(store.getItem('crux.livePin'),undefined);assert.equal(store.getItem(live.liveKey),undefined);
+});
+
+
+const course = changes => ({
+  direction: 'forward', limited: false, path: [[10, 40], [10.001, 40.001]], target: 1, more: false,
+  offTrackMetres: 0, remaining: 100, progress: 0.5, arrived: false,
+  waypoint: { name: 'Ridge', metres: 50, ascent: 20, at: false },
+  hill: { number: 1, grade: -3, average: -4, remaining: 80, change: -10, percent: 20 },
+  ...changes,
+});
+const coursed = (at = 120000, details = course(), changes = {}) => mapped(at, {
+  map: { ...mapped(at).map, course: details }, ...changes,
+});
+const focusButton = (store, api = live) => walk(api.liveView(store)).find(node =>
+  node.type === 'Button' && ['Focus course', 'Show all'].includes(node.props.label));
+
+test('shared course transport validates real directions and copies only the normal Live snapshot', t => {
+  const env = environment(t), store = storage(), service = side(store);
+  for (const [index, direction] of ['forward', 'reverse', 'return'].entries()) {
+    const at = 120000 + index * 1000;
+    const details = course({ direction, limited: direction === 'return', waypoint: direction === 'return' ? null : course().waypoint });
+    const input = coursed(at, details);
+    assert.deepEqual(send(service, input), { watching: true });
+    const saved = snapshot(store);
+    assert.deepEqual(Object.keys(saved).sort(), ['frame', 'path', 'receivedAt']);
+    assert.deepEqual(saved.frame.map.course, details);
+    details.path[0][0] = 99;
+    assert.equal(snapshot(store).frame.map.course.path[0][0], 10);
+    assert.equal(env.active.size, 1);
+  }
+  assert.deepEqual([...new Set(store.writes)], [live.liveKey]);
+  assert.equal(store.reads.includes('crux.history'), false);
+  assert.equal(store.getItem('crux.liveFields'), undefined);
+});
+
+test('invalid courses cannot replace valid scalar data or weaken frame and map validation', t => {
+  environment(t);
+  const store = storage(), service = side(store);
+  send(service, frame());
+  const good = store.getItem(live.liveKey);
+  const bad = [null, {}, course({ direction: 'other' }), course({ limited: true }), course({ path: [] }),
+    course({ path: Array(41).fill([10, 40]) }), course({ path: [[10, 40, 100]] }), course({ path: [[10, 91]] }),
+    course({ path: [[10, 40]], target: 1 }), course({ target: 2 }), course({ more: 1 }), course({ arrived: true }),
+    course({ remaining: -1 }), course({ progress: 1.1 }), course({ offTrackMetres: -1 }),
+    course({ waypoint: { ...course().waypoint, name: 'Secret\nname' } }),
+    course({ waypoint: { ...course().waypoint, metres: 1, at: true } }),
+    course({ waypoint: { ...course().waypoint, ascent: -1 } }),
+    course({ hill: { ...course().hill, number: 0 } }), course({ hill: { ...course().hill, average: 0 } }),
+    course({ hill: { ...course().hill, grade: '3' } }), course({ hill: { ...course().hill, percent: Infinity } }),
+    course({ hill: { ...course().hill, change: 1 } }), course({ offTrackMetres: 21 }),
+    course({ routeName: 'Private course' }), course({ path: [[10, 40], [10.001, 40.001]], notes: 'Private' })];
+  for (const details of bad) {
+    const input = coursed(121000, details);
+    assert.throws(() => realLive.validateLiveFrame(input));
+    assert.deepEqual(send(service, input), { watching: false });
+    assert.equal(store.getItem(live.liveKey), good);
+  }
+  for (const input of [
+    coursed(121000, course(), { mode: 'Boulder' }),
+    coursed(121000, course(), { phase: 'paused', heartRate: null, altitude: null }),
+    coursed(121000, course(), { map: { ...coursed(121000).map, fix: null, fixAt: null } }),
+    coursed(121000, course(), { map: { ...coursed(121000).map, fixAt: 115999 } }),
+    coursed(121000, course(), { coordinates: [10, 40] }),
+  ]) {
+    assert.throws(() => realLive.validateLiveFrame(input));
+    assert.deepEqual(send(service, input), { watching: false });
+    assert.equal(store.getItem(live.liveKey), good);
+  }
+  const boulder = coursed(121000, course({ hill: null }), { mode: 'Boulder' });
+  assert.deepEqual(send(service, boulder), { watching: true });
+  assert.equal(snapshot(store).frame.map.course.hill, null);
+});
+
+test('course arrival off-course and boundary fix age remain measured and strict', t => {
+  environment(t);
+  const store = storage(), service = side(store);
+  const off = course({ offTrackMetres: 21, remaining: null, progress: null, waypoint: null, hill: null });
+  assert.deepEqual(send(service, coursed(120000, off)), { watching: true });
+  assert.deepEqual(snapshot(store).frame.map.course, off);
+  const arrived = course({ remaining: 0, progress: 1, arrived: true,
+    waypoint: { name: 'Ridge', metres: 0, ascent: null, at: true },
+    hill: { ...course().hill, remaining: 0, change: 0, percent: 100 } });
+  const input = coursed(121000, arrived);
+  input.map.fixAt = 116000;
+  assert.deepEqual(send(service, input), { watching: true });
+  assert.deepEqual(snapshot(store).frame.map.course, arrived);
+});
+
+test('course focus is explicit, persisted as only an opt-in flag, and never reads cached areas', t => {
+  environment(t);
+  const store = storage(), service = side(store);
+  send(service, coursed()); failArea = true;
+  const before = store.getItem(live.liveKey);
+  assert.equal(focusButton(store).props.label, 'Focus course');
+  assert.equal(mapCalls[mapCalls.length - 1].focus, false);
+  assert.equal(mapCalls[mapCalls.length - 1].area, null);
+  assert.equal(areaReads, 0);
+  assert.equal(store.getItem('crux.liveFields'), undefined);
+  click(store, 'Focus course');
+  let prefs = JSON.parse(store.getItem('crux.liveFields'));
+  assert.equal(prefs.focusCourse, true);
+  assert.deepEqual(Object.keys(prefs).sort(), ['editing', 'focusCourse', 'mode', 'modes']);
+  assert.ok(!JSON.stringify(prefs).includes('Ridge'));
+  assert.equal(focusButton(store).props.label, 'Show all');
+  assert.equal(mapCalls[mapCalls.length - 1].focus, true);
+  click(store, 'Customize fields'); click(store, 'Add Elapsed'); click(store, 'Done');
+  prefs = JSON.parse(store.getItem('crux.liveFields'));
+  assert.equal(prefs.focusCourse, true);
+  assert.ok(prefs.modes.Outdoor.metrics.includes('elapsedMs'));
+  click(store, 'Show all');
+  prefs = JSON.parse(store.getItem('crux.liveFields'));
+  assert.equal(Object.hasOwn(prefs, 'focusCourse'), false);
+  assert.ok(prefs.modes.Outdoor.metrics.includes('elapsedMs'));
+  assert.equal(areaReads, 0);
+  assert.equal(store.getItem(live.liveKey), before);
+  assert.equal(store.reads.includes('crux.history'), false);
+});
+
+test('legacy maps retain three-argument behavior and course transitions retain only the focus preference', t => {
+  environment(t);
+  const store = storage(), service = side(store);
+  send(service, mapped()); live.liveView(store);
+  assert.equal(mapCalls[mapCalls.length - 1].focus, undefined);
+  assert.equal(areaReads, 1); assert.equal(focusButton(store), undefined);
+  send(service, coursed(121000)); click(store, 'Focus course');
+  assert.equal(focusButton(store).props.label, 'Show all');
+  const reads = areaReads;
+  send(service, mapped(122000));
+  assert.equal(focusButton(store), undefined);
+  assert.equal(mapCalls[mapCalls.length - 1].focus, undefined);
+  assert.equal(areaReads, reads + 1);
+  assert.equal('course' in snapshot(store).frame.map, false);
+  send(service, frame({ at: 123000, mode: 'Outdoor' }));
+  assert.equal(focusButton(store), undefined);
+  assert.deepEqual(Object.keys(snapshot(store)).sort(), ['frame', 'receivedAt']);
+  send(service, coursed(124000));
+  assert.equal(focusButton(store).props.label, 'Show all');
+  assert.equal(mapCalls[mapCalls.length - 1].focus, true);
+});
+
+test('stale focus buttons cannot write after stream tab course or lifetime changes', t => {
+  const env = environment(t);
+  for (const leave of ['session', 'tab', 'course', 'scalar', 'paused', 'finished', 'close', 'expiry', 'future', 'new frame']) {
+    env.clock.now = 200000;
+    const store = storage(), service = side(store);
+    send(service, coursed());
+    const old = focusButton(store).props.onClick;
+    if (leave === 'session') send(service, coursed(122000, course(), { startedAt: 121000 }));
+    if (leave === 'tab') store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
+    if (leave === 'course') send(service, mapped(121000));
+    if (leave === 'scalar') send(service, frame({ at: 121000 }));
+    if (leave === 'paused' || leave === 'finished') send(service, frame({ at: 121000, phase: leave, heartRate: null, altitude: null }));
+    if (leave === 'close') send(service, { startedAt: 100000, at: 121000, closed: true });
+    if (leave === 'expiry') env.clock.now = 206000;
+    if (leave === 'future') env.clock.now = 199999;
+    if (leave === 'new frame') send(service, coursed(121000));
+    const writes = store.writes.length;
+    old();
+    assert.equal(store.writes.length, writes, leave);
+    assert.equal(store.getItem('crux.liveFields'), undefined, leave);
+    live.clearLive(service);
+  }
+});
+
+test('repeated focus taps and malformed focus preferences cannot toggle or retain private fields', t => {
+  environment(t);
+  const store = storage(), service = side(store);
+  send(service, coursed());
+  for (const value of ['true', 1, {}, null, false]) {
+    store.setItem('crux.liveFields', JSON.stringify({ focusCourse: value, course: course() }));
+    const button = focusButton(store);
+    assert.equal(button.props.label, 'Focus course');
+    button.props.onClick(); button.props.onClick();
+    const prefs = JSON.parse(store.getItem('crux.liveFields'));
+    assert.equal(prefs.focusCourse, true);
+    assert.equal(Object.hasOwn(prefs, 'course'), false);
+  }
+});
+
+test('course receipt preserves pin drafts retries and acknowledgement without widening requests', t => {
+  const env = environment(t), store = storage(), service = side(store);
+  send(service, coursed()); savePin(store, draft({ name: 'Typing' }));
+  send(service, coursed(121000));
+  assert.equal(JSON.parse(store.getItem('crux.livePin')).name, 'Typing');
+  savePin(store, request({ id: 121000 }));
+  assert.deepEqual(send(service, coursed(122000)), { watching: true, pin: { ...request({ id: 121000 }), note: 'By the tree' } });
+  const input = coursed(123000);
+  input.map.pins.push({ lat: 40, lon: 10, id: 121000, kind: 'Water', name: 'Water stop', note: 'By the tree' });
+  assert.deepEqual(send(service, input), { watching: true });
+  assert.equal(store.getItem('crux.livePin'), undefined);
+  env.clock.now = 206000;
+  env.fire(service.liveExpiry.id);
+  assert.equal(store.getItem(live.liveKey), undefined);
+  assert.equal(focusButton(store), undefined);
+});
+
+test('course snapshots stay below 32768 with 40 course vertices 120 trail samples and 12 full pins', t => {
+  const env = environment(t), store = storage(), service = side(store);
+  const path = Array.from({ length: 40 }, (_, i) => [10.12345678901234 + i / 100000, 40.12345678901234]);
+  for (let i = 0; i < 140; i++) {
+    const at = 120000 + i * 5000;
+    env.clock.now += 5000;
+    const input = coursed(at, course({ path, more: true, waypoint: { name: '🧗'.repeat(20), metres: 100, ascent: null, at: false } }));
+    input.map.pins = Array.from({ length: 12 }, (_, index) => ({ lat: 40.12345678901234, lon: 10.12345678901234,
+      at: at - index, kind: 'Pin', name: '🧗'.repeat(12), note: '🧗'.repeat(50) }));
+    assert.deepEqual(send(service, input), { watching: true });
+  }
+  const raw = store.getItem(live.liveKey), saved = JSON.parse(raw);
+  assert.equal(saved.path.length, 120);
+  assert.equal(saved.frame.map.course.path.length, 40);
+  assert.ok(Buffer.byteLength(raw, 'utf8') < 32768);
+  assert.equal(env.active.size, 1);
+  const recovered = side(store);
+  assert.deepEqual(send(recovered, coursed(820000)), { watching: true });
+  assert.equal(snapshot(store).path.length, 120);
+  assert.equal(store.reads.includes('crux.history'), false);
+  live.clearLive(service); live.clearLive(recovered);
+});
+
+test('recovered invalid or oversized course snapshots never expose controls map or pin data', t => {
+  environment(t);
+  const store = storage();
+  const values = [coursed(120000, course({ remaining: '100' })), coursed(120000, course(), { mode: 'Boulder' })];
+  for (const value of values) {
+    store.setItem(live.liveKey, JSON.stringify({ receivedAt: 200000, frame: value, path: [] }));
+    assert.equal(focusButton(store), undefined);
+    assert.ok(texts(live.liveView(store)).includes('Waiting for watch'));
+  }
+  store.setItem(live.liveKey, ' '.repeat(32768) + JSON.stringify({ receivedAt: 200000, frame: coursed(), path: [] }));
+  assert.equal(focusButton(store), undefined);
+  assert.equal(mapCalls.length, 0); assert.equal(pinCalls.length, 0);
+});
+
+test('real native course renderer focus and pin editor expire together without history or saved-area reads', t => {
+  const env = environment(t), store = storage(), service = side(store, undefined, realLive);
+  env.clock.now = 120000;
+  send(service, coursed());
+  let tree = realLive.liveView(store), labels = texts(tree);
+  assert.ok(labels.includes('Watch course · Forward'));
+  assert.ok(labels.some(value => value.includes('Ridge')));
+  assert.ok(labels.includes('Watch pins'));
+  assert.ok(!store.reads.some(key => /crux\.area|crux\.history/.test(key)));
+  const button = focusButton(store, realLive);
+  assert.equal(button.props.label, 'Focus course'); button.props.onClick();
+  tree = realLive.liveView(store);
+  assert.ok(texts(tree).some(value => value.startsWith('Course focus ·')));
+  const add = walk(tree).find(node => node.props.label === 'Add pin'); add.props.onClick();
+  const inputs = walk(realLive.liveView(store)).filter(node => node.type === 'TextInput');
+  inputs[0].props.onChange('Water'); inputs[1].props.onChange('Under the wall');
+  env.clock.now = 121000; send(service, coursed(121000));
+  assert.deepEqual(walk(realLive.liveView(store)).filter(node => node.type === 'TextInput').map(node => node.props.value), ['Water', 'Under the wall']);
+  env.clock.now = 127000;
+  labels = texts(realLive.liveView(store));
+  assert.ok(!labels.includes('Watch course · Forward'));
+  assert.ok(!labels.includes('Watch pins'));
+  assert.equal(focusButton(store, realLive), undefined);
+  env.fire(service.liveExpiry.id);
+  assert.equal(store.getItem('crux.livePin'), undefined);
+  assert.equal(store.getItem(live.liveKey), undefined);
 });

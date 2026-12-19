@@ -68,6 +68,34 @@ function mapEligible(page) {
     ['Outdoor', 'Boulder'].includes(s.mode) && !['paused', 'finished'].includes(s.phase) &&
     s.finishedAt == null && !Number.isFinite(s.backgroundAt);
 }
+function courseFor(page, map, now) {
+  const s = page.session, model = page.mapCourseCache && page.mapCourseCache.model, state = page.courseState;
+  const mode = page.mapFollowing;
+  const owner = mode === 'return' ? page.mapReturnPath || s.returnPath : page.mapArea && page.mapArea.approach;
+  const reverse = mode === 'approach' && Boolean(page.mapReverse);
+  if (!['approach', 'return'].includes(mode) || page.mapManualFix ||
+      page.backgroundRequest || page.backgroundLeaving || !Number.isFinite(page.courseReadingAt) ||
+      now < page.courseReadingAt || now - page.courseReadingAt > 2500 ||
+      !map.fix || now - map.fixAt > 5000 || !model || model.mode !== mode || !validFix(model.fix) ||
+      model.fix.lat !== map.fix.lat || model.fix.lon !== map.fix.lon || !Array.isArray(owner) || !owner.length ||
+      !state || state.sessionId !== s.startedAt || state.direction !== mode || state.hillOwner !== owner || state.hillReverse !== reverse ||
+      !Array.isArray(model.path) || !Number.isInteger(model.cursor) || model.cursor < 0 || model.cursor >= model.path.length) return null;
+  const start = Math.max(0, model.cursor - 1), end = Math.min(model.path.length, start + 40);
+  const off = model.offTrackMetres > 20;
+  const waypoint = mode === 'approach' && !off && model.nextWaypoint;
+  const hill = s.mode === 'Outdoor' && !off && page.mapHill;
+  return { direction: mode === 'return' ? 'return' : reverse ? 'reverse' : 'forward',
+    limited: mode === 'return' && model.returnLimited === true,
+    path: model.path.slice(start, end).map(point => [point[0], point[1]]), target: model.cursor - start,
+    more: end < model.path.length, offTrackMetres: model.offTrackMetres,
+    remaining: off ? null : model.remaining, progress: off ? null : model.arrived ? 1 : model.climbProgress,
+    arrived: !off && model.arrived === true,
+    waypoint: waypoint ? { name: waypoint.name,
+      metres: waypoint.metres, ascent: waypoint.ascent, at: Boolean(model.atWaypoint && model.atWaypoint.index === waypoint.index) } : null,
+    hill: hill ? { number: hill.index + 1, grade: hill.grade, average: hill.hill.grade,
+      remaining: hill.remaining, change: hill.change, percent: hill.percent } : null };
+}
+
 function mapFor(page, now) {
   const s = page.session;
   let point = null;
@@ -82,8 +110,15 @@ function mapFor(page, now) {
     }
     return copy;
   });
-  return validateLiveMap({ fix, fixAt: fix ? page.fixAt : null,
-    start: validFix(gps.start) ? { lat: gps.start.lat, lon: gps.start.lon } : null, pins }, s.startedAt, now);
+  const map = { fix, fixAt: fix ? page.fixAt : null,
+    start: validFix(gps.start) ? { lat: gps.start.lat, lon: gps.start.lon } : null, pins };
+  if (page.liveCourse === true) {
+    try {
+      const course = courseFor(page, map, now);
+      if (course) return validateLiveMap({ ...map, course }, s.startedAt, now);
+    } catch (_) {}
+  }
+  return validateLiveMap(map, s.startedAt, now);
 }
 function acceptPin(page, token, frame, request) {
   const now = Date.now();
@@ -154,7 +189,14 @@ async function send(page, state, frame, closing = false) {
 }
 
 export const liveViews = {
+  toggleLiveCourse() {
+    this.liveCourse = this.liveCourse !== true && this.liveMap === true && Boolean(mapEligible(this));
+    const state = stateFor(this);
+    state.nextAt = Number.isFinite(state.lastAt) ? state.lastAt + 1000 : 0;
+    this.render();
+  },
   toggleLiveMap() {
+    this.liveCourse = false;
     if (this.liveMap === true) {
       const keepPhone = this.livePhone === true;
       this.closePhone();
@@ -181,6 +223,7 @@ export const liveViews = {
     this.render();
   },
   closePhone() {
+    this.liveCourse = false;
     this.liveMap = false;
     this.livePhone = false;
     this.phoneStatus = 'Phone live off';
@@ -195,6 +238,7 @@ export const liveViews = {
     return drainClose(this, state);
   },
   updatePhone(now) {
+    if (this.liveMap !== true) this.liveCourse = false;
     if (this.livePhone !== true) {
       if (this.liveMap) return this.closePhone();
       return;

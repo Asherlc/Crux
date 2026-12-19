@@ -90,6 +90,136 @@ function bookRoute(row = bookRow()) {
   return { name: row.name, point: { ...row.point }, pitches: [{ discipline: 'rock', system: 'YDS', grade: row.grade }] };
 }
 
+test('Live course is a separate guarded map-only panel control with round-safe disclosure in both apps', () => {
+  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Mountain', 'Bouldering']) {
+    const { p } = inputDevice({ extension, Geolocation: class {
+      start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
+    } });
+    click(p, mode); click(p, 'Begin session');
+    p.gpsEnabled = true; p.livePhone = true; p.show('phone');
+    assert.equal(p.widgets.some(w => /^Live course:/.test(w.spec.text || '')), false);
+    assert.ok(p.widgets.some(w => w.spec.text === 'Share current GPS, trailhead & pins'));
+    click(p, 'Live map: Off');
+    const course = p.widgets.find(w => w.spec.text === 'Live course: Off').spec;
+    assert.deepEqual([course.x, course.y, course.w, course.text_size], [245, 153, 155, 18]);
+    assert.ok(p.widgets.some(w => w.spec.text === 'Also share route + waypoint names'));
+    const buttons = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
+    buttons.forEach((a, i) => {
+      for (const x of [a.x, a.x + a.w]) for (const y of [a.y, a.y + a.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
+      buttons.slice(i + 1).forEach(b => assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y));
+    });
+    let toggles = 0; p.toggleLiveCourse = () => { toggles++; };
+    p.session = { ...p.session }; course.click_func(); assert.equal(toggles, 0);
+    p.render();
+    const stale = p.widgets.find(w => w.spec.text === 'Live course: Off').spec.click_func;
+    click(p, 'Live map: On'); stale(); assert.equal(toggles, 0);
+    assert.equal(p.widgets.some(w => /^Live course:/.test(w.spec.text || '')), false);
+    p.onDestroy(); stale(); assert.equal(toggles, 0);
+  }
+});
+
+test('standalone keys activate Live course through native focus and Back keeps navigation unchanged', () => {
+  const h = inputDevice({ Geolocation: class {
+    start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
+  } }), { p } = h;
+  click(p, 'Outdoor'); click(p, 'Begin session');
+  p.gpsEnabled = true; p.togglePhone(); p.show('phone'); click(p, 'Live map: Off');
+  const session = JSON.stringify(p.session), gps = p.gpsEnabled;
+  focusLabel(h, 'Live course: Off'); h.key('SELECT');
+  assert.equal(p.liveCourse, true);
+  assert.ok(p.widgets.some(w => w.spec.text === 'Live course: On'));
+  focusLabel(h, 'Back'); h.key('SELECT');
+  assert.equal(p.view, 'controls'); assert.equal(p.liveCourse, true);
+  assert.equal(JSON.stringify(p.session), session); assert.equal(p.gpsEnabled, gps);
+  p.onDestroy(); assert.equal(p.liveCourse, false);
+});
+
+test('real Live course opt-in sends cached navigation only and removes it for stale GPS, pause and end', async t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Mountain', 'Bouldering']) for (const reverse of [false, true]) {
+    const { p } = inputDevice({ extension, realMaps: true, Geolocation: class {
+      start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
+    } });
+    const area = validateArea(JSON.parse(readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8')));
+    p.records.set('climb-area', JSON.stringify(area));
+    click(p, mode); click(p, 'Controls'); click(p, 'Maps');
+    if (reverse) { click(p, 'Settings'); click(p, 'Approach: Forward'); click(p, 'Back'); }
+    click(p, 'Follow at start: Off'); click(p, 'Back'); click(p, 'Back'); click(p, 'Begin session');
+    p.gpsEnabled = true;
+    const path = reverse ? area.approach.slice().reverse() : area.approach;
+    let point = { lon: path[1][0], lat: path[1][1] };
+    p.liveFix = () => point; p.fixAt = now;
+    const frames = [];
+    p.request = async data => { if (data.method === 'climbLive') frames.push(data.frame); return { watching: true }; };
+    p.togglePhone(); p.toggleLiveMap(); p.tick(); await flushPromises();
+    assert.equal(frames.at(-1).map.course, undefined, 'Live map alone never sends guidance');
+    p.show('phone'); click(p, 'Live course: Off');
+    now += 1000; p.fixAt = now; p.tick(); await flushPromises();
+    const course = frames.at(-1).map.course;
+    assert.ok(course); assert.equal(course.direction, reverse ? 'reverse' : 'forward');
+    assert.deepEqual(course.path[0], path[Math.max(0, p.mapCourseCache.model.cursor - 1)].slice(0, 2));
+    assert.ok(course.path.every(row => row.length === 2));
+    assert.equal(course.limited, false); assert.ok(course.remaining >= 0); assert.ok(course.progress >= 0 && course.progress <= 1);
+    assert.equal(Object.hasOwn(course, 'name'), false);
+    assert.equal(mode === 'Bouldering' ? course.hill === null : course.hill !== null, true);
+    assert.equal(p.session.liveCourse, undefined);
+    now += 1000; point = { lon: point.lon + 0.002, lat: point.lat }; p.fixAt = now;
+    p.tick(); await flushPromises();
+    const off = frames.at(-1).map.course;
+    assert.ok(off.offTrackMetres > 20); assert.equal(off.remaining, null); assert.equal(off.progress, null);
+    assert.equal(off.waypoint, null); assert.equal(off.hill, null); assert.equal(off.arrived, false);
+    now += 6000; p.tick(); await flushPromises();
+    assert.equal(frames.at(-1).map.course, undefined);
+    p.pauseTracking(); p.persist();
+    now += 1000; p.tick(); await flushPromises();
+    assert.equal(p.liveCourse, false); assert.equal(frames.at(-1).map, undefined);
+    p.onDestroy(); assert.equal(p.liveCourse, false);
+  }
+});
+
+test('real Live limited return uses the cached travel window and closes sharing on finish in both apps', async t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const { p } = inputDevice({ extension, realMaps: true, Geolocation: class {
+      start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
+    } });
+    click(p, 'Mountain'); click(p, 'Begin session');
+    p.session.trace = [[0, null, 100, 37, -122], [5, null, null, null, null],
+      [10, null, 104, 37.0002, -122], [15, null, 108, 37.0004, -122], [20, null, 112, 37.0006, -122]];
+    now += 20000; setPhase(p.session, 'descent', now);
+    p.gpsEnabled = true;
+    p.liveFix = () => ({ lat: 37.0006, lon: -122 }); p.fixAt = now;
+    p.openMaps(); click(p, 'Return');
+    const frames = [];
+    p.request = async data => { if (data.method === 'climbLive') frames.push(data.frame); return { watching: true, ok: true }; };
+    p.togglePhone(); p.toggleLiveMap(); p.show('phone'); click(p, 'Live course: Off');
+    now += 1000; p.fixAt = now; p.tick(); await flushPromises();
+    const model = p.mapCourseCache.model;
+    const course = frames.at(-1).map.course;
+    assert.ok(course); assert.equal(course.direction, 'return'); assert.equal(course.limited, true);
+    assert.equal(course.waypoint, null); assert.equal(course.path.length, 3);
+    assert.deepEqual(course.path[0], [-122, 37.0006]);
+    assert.ok(course.path.every(row => row.length === 2));
+    assert.equal(p.liveCourse, true);
+    const read = p.readCourseModel;
+    p.readCourseModel = () => { assert.fail('sender must not recompute navigation'); };
+    now += 1000; await p.updatePhone(now); await flushPromises();
+    assert.equal(p.mapCourseCache.model, model); assert.deepEqual(frames.at(-1).map.course, course);
+    p.readCourseModel = read;
+    click(p, 'Live course: On'); assert.equal(p.liveCourse, false);
+    now += 1000; p.fixAt = now; p.tick(); await flushPromises();
+    assert.equal(frames.at(-1).map.course, undefined); assert.equal(p.mapFollowing, 'return');
+    click(p, 'Live course: Off');
+    p.show('finish'); click(p, 'Save & finish'); await flushPromises();
+    assert.equal(p.liveCourse, false); assert.equal(p.liveMap, false);
+    assert.equal(p.session, null); assert.equal(frames.at(-1).closed, true);
+    assert.equal(Object.hasOwn(frames.at(-1), 'map'), false);
+    p.onDestroy();
+  }
+});
+
 test('local book guide lookup prioritizes map then personal and limits sector reads to small candidate sets', () => {
   const row = bookRow();
   const guide = { ...bookRoute(row), pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.11a' }] };
@@ -3730,12 +3860,12 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   }
 });
 
-test('0.31.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.32.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.31.0');
+  assert.equal(pkg.version, '0.32.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 31, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 32, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }

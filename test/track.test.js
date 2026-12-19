@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { validateLiveMap } from '../common/live-map.js';
 import { trackModel, trackView, trackPhases, liveTrackView } from '../setting/track.js';
 
 for (const type of ['View', 'Text']) globalThis[type] = (props, children = []) => ({ type, props, children });
@@ -288,4 +289,180 @@ test('phase discovery only extracts validated rows without reading projection co
 test('one recorded location uses singular wording in Overall and selected phase', () => {
   const s = { mode: 'Outdoor', trace: [[0, null, null, 40, 10]], tracePhases: ['approach'] };
   for (const phase of [null, 'approach']) assert.ok(texts(trackView(s, phase)).includes('1 recorded location · 0 m connected track'));
+});
+
+
+function courseFrame(changes = {}, mapChanges = {}) {
+  const frame = { mode: 'Outdoor', startedAt: 0, at: 100000 };
+  frame.map = validateLiveMap({
+    fix: { lat: 40, lon: 10 }, fixAt: 99000, start: null, pins: [],
+    course: { direction: 'forward', limited: false, path: [[9.9998, 40], [10.0002, 40], [10.0004, 40.0002]],
+      target: 1, more: false, offTrackMetres: 0, remaining: 120, progress: 0.4, arrived: false,
+      waypoint: { name: '<Creek>', metres: 20, ascent: 0, at: false },
+      hill: { number: 2, grade: -3, average: -6, remaining: 50, change: -2, percent: 35 }, ...changes },
+    ...mapChanges,
+  }, frame.startedAt, frame.at);
+  return frame;
+}
+const layer = (map, color) => map.children.filter(node => node.props.style.backgroundColor === color || node.props.style.backgroundImage?.includes(color));
+const fixMarker = map => map.children.find(node => node.props.style.border === '1px solid #ffffff');
+const targetMarker = map => map.children.find(node => node.type === 'Text' && node.children[0] === 'NEXT');
+
+function boundedLiveMap(tree) {
+  const map = panels(tree)[0];
+  for (const node of map.children) {
+    const style = node.props.style;
+    for (const value of [style.left, style.top]) {
+      assert.match(value, /%$/);
+      assert.ok(Number.isFinite(parseFloat(value)) && parseFloat(value) >= 0 && parseFloat(value) <= 100, value);
+    }
+  }
+  assert.ok(nodes(tree).every(node => node.type === 'View' || node.type === 'Text'));
+  return map;
+}
+
+test('validated watch course overlays only supplied adjacent points with a real target and planned guidance', () => {
+  const frame = courseFrame(), path = [[90000, 40, 9.9998], [95000, 40, 10.0002]];
+  const before = JSON.stringify({ frame, path });
+  const area = { get routes() { assert.fail('Watch course must suppress phone reference geometry'); } };
+  const tree = liveTrackView(frame, path, area), labels = texts(tree), map = boundedLiveMap(tree);
+  assert.ok(labels.includes('Watch course · Forward'));
+  assert.ok(labels.includes('120 m remaining · 40% progress'));
+  assert.ok(labels.includes('Next <Creek> · 20 m · 0 m planned ascent'));
+  assert.ok(labels.includes('Hill 2 · 50 m planned remaining · −2 m change'));
+  assert.ok(labels.includes('35% hill progress · −3% current grade · −6% average grade'));
+  assert.equal(layer(map, '#ffb86b').length, 2);
+  assert.equal(layer(map, '#72dce8').length, 1);
+  assert.ok(map.children.indexOf(layer(map, '#ffb86b')[0]) < map.children.indexOf(layer(map, '#72dce8')[0]));
+  assert.ok(parseFloat(layer(map, '#ffb86b')[0].props.style.height) > parseFloat(layer(map, '#72dce8')[0].props.style.height), 'broader course remains visible beneath overlapping trail');
+  assert.ok(targetMarker(map));
+  assert.ok(map.children.indexOf(fixMarker(map)) > map.children.indexOf(targetMarker(map)));
+  assert.ok(!labels.some(label => label.includes('Phone reference') || label.includes('Nearest area route')));
+  assert.equal(JSON.stringify({ frame, path }), before);
+});
+
+test('course focus fits course and fix, omits outside context and never reconnects filtered trail rows', () => {
+  const frame = courseFrame({}, {
+    start: { lat: 41, lon: 11 }, pins: [{ lat: 41, lon: 11 }, { lat: 40, lon: 10.0001 }],
+  });
+  const path = [[60000, 40, 10], [65000, 41, 11], [70000, 40, 10.0002], null,
+    [80000, 40.0001, 10.0002], [100000, 40, 10.0001]];
+  const overview = liveTrackView(frame, path, null), focused = liveTrackView(frame, path, null, true);
+  const map = boundedLiveMap(focused), labels = texts(focused);
+  assert.equal(layer(map, '#ffb86b').length, 2);
+  assert.equal(layer(map, '#72dce8').length, 4, 'only isolated inside trail observations remain');
+  assert.ok(layer(map, '#72dce8').every(node => node.props.style.borderRadius === '50%'), 'no filtered shortcut edge');
+  assert.ok(labels.includes('4 of 5 last sampled positions · gaps left open'));
+  assert.ok(labels.includes('Course focus · 3 points outside view'));
+  assert.ok(!labels.includes('T')); assert.ok(!labels.includes('1')); assert.ok(labels.includes('2'));
+  assert.ok(labels.includes('1 saved pin · original pin numbers'));
+  assert.ok(!labels.some(label => label.includes('numbered by display order')));
+  assert.ok(texts(overview).includes('T')); assert.ok(texts(overview).includes('1'));
+  assert.notEqual(targetMarker(map).props.style.left, targetMarker(panels(overview)[0]).props.style.left);
+  assert.ok(Math.abs(parseFloat(targetMarker(map).props.style.left) - parseFloat(fixMarker(map).props.style.left)) > 10);
+});
+
+test('forward reverse and return targets follow watch order with more and limited disclosures', () => {
+  for (const direction of ['forward', 'reverse', 'return']) {
+    const path = direction === 'forward' ? [[10, 40], [10.001, 40]] : [[10.001, 40], [10, 40]];
+    const frame = courseFrame({ direction, limited: direction === 'return', path, target: 1, more: true,
+      waypoint: direction === 'return' ? null : { name: 'Stop', metres: 5, ascent: null, at: false }, hill: null },
+    { fix: { lat: 40, lon: 10.0005 } });
+    const tree = liveTrackView(frame, [], null, true), map = boundedLiveMap(tree), labels = texts(tree);
+    assert.ok(labels.includes('Watch course · ' + direction[0].toUpperCase() + direction.slice(1)));
+    assert.ok(labels.includes('Course window · more points ahead'));
+    assert.equal(labels.includes('Limited return course'), direction === 'return');
+    assert.equal(parseFloat(targetMarker(map).props.style.left) > parseFloat(fixMarker(map).props.style.left), direction === 'forward');
+    if (direction !== 'return') assert.ok(labels.includes('Next Stop · 5 m · ascent unavailable'));
+  }
+});
+
+test('off-course threshold suppresses guidance, while arrival and at-waypoint preserve meaningful zeros', () => {
+  const off = liveTrackView(courseFrame({ offTrackMetres: 20.1, remaining: null, progress: null,
+    arrived: false, waypoint: null, hill: null }), [], null);
+  const labels = texts(off);
+  assert.ok(labels.includes('Off course · 20.1 m deviation'));
+  assert.ok(!labels.some(label => label.includes('remaining') || label.includes('progress') || label.includes('Hill ') || label.includes('<Creek>')));
+  const edge = liveTrackView(courseFrame({ offTrackMetres: 20 }), [], null);
+  assert.ok(texts(edge).includes('120 m remaining · 40% progress'));
+  const arrived = liveTrackView(courseFrame({ remaining: 0, progress: 1, arrived: true,
+    waypoint: { name: 'Summit', metres: 0, ascent: 0, at: true },
+    hill: { number: 1, grade: 0, average: 6, remaining: 0, change: 0, percent: 100 } }), [], null);
+  assert.ok(texts(arrived).includes('0 m remaining · 100% progress · Arrived'));
+  assert.ok(texts(arrived).includes('At Summit · 0 m · 0 m planned ascent'));
+  assert.ok(texts(arrived).includes('Hill 1 · 0 m planned remaining · 0 m change'));
+  assert.ok(texts(arrived).includes('100% hill progress · 0% current grade · +6% average grade'));
+});
+
+test('single-point course has only its actual target and coincident fix stays above all markers', () => {
+  const point = { lat: 40, lon: 10 };
+  const frame = courseFrame({ path: [[10, 40]], target: 0, hill: null, waypoint: null }, { start: point, pins: [point] });
+  const tree = liveTrackView(frame, [null, [90000, 40, 10]], null, true), map = boundedLiveMap(tree);
+  assert.equal(layer(map, '#ffb86b').length, 0, 'one course vertex cannot form an edge');
+  const target = targetMarker(map), fix = fixMarker(map);
+  assert.ok(target); assert.ok(fix);
+  assert.notEqual(target.props.style.left, fix.props.style.left);
+  assert.ok(map.children.indexOf(fix) > map.children.indexOf(target));
+  assert.ok(map.children.indexOf(fix) > map.children.findIndex(node => node.children[0] === '1'));
+  assert.ok(map.children.indexOf(target) > map.children.findIndex(node => node.children[0] === 'T'));
+});
+
+test('course focus preserves antimeridian scale and never expands into a world-spanning line', () => {
+  const frame = courseFrame({ path: [[179.999, 0], [-179.999, 0], [-179.999, 0.002]],
+    target: 1, hill: null, waypoint: null }, { fix: { lat: 0, lon: 179.999 } });
+  const map = boundedLiveMap(liveTrackView(frame, [], null, true));
+  const edges = layer(map, '#ffb86b');
+  assert.equal(edges.length, 2);
+  assert.ok(Math.abs(parseFloat(edges[0].props.style.width) - parseFloat(edges[1].props.style.height)) < 0.01);
+  assert.ok(parseFloat(targetMarker(map).props.style.left) > parseFloat(fixMarker(map).props.style.left));
+});
+
+test('course guidance uses only a five-second fix, retains native legacy fallback and bounds maximum course windows', () => {
+  const frame = courseFrame({}, { fixAt: 95000 });
+  assert.ok(texts(liveTrackView(frame, [], null)).includes('Watch course · Forward'));
+  const expired = { ...frame, at: frame.at + 1 };
+  const stale = liveTrackView(expired, [], null, true);
+  assert.ok(texts(stale).includes('CURRENT GPS FIX'));
+  assert.ok(!texts(stale).some(label => label.includes('Watch course') || label.includes('Hill ') || label === 'NEXT'));
+  const legacy = { at: 100000, map: validateLiveMap({ fix: { lat: 40, lon: 10 }, fixAt: 99000, start: null, pins: [] }, 0, 100000) };
+  const area = { name: 'Reference', routes: [], approach: [[10, 40], [10.001, 40]] };
+  assert.deepEqual(liveTrackView(legacy, [], area, true), liveTrackView(legacy, [], area));
+  const maximum = courseFrame({ path: Array.from({ length: 40 }, (_, i) => [10 + i / 10000, 40]), target: 1, hill: null, waypoint: null, more: true },
+    { pins: Array.from({ length: 12 }, (_, i) => ({ lat: 40, lon: 10 + i / 10000 })) });
+  const path = Array.from({ length: 120 }, (_, i) => [i * 5000, 40, 10 + i / 10000]);
+  const tree = liveTrackView(maximum, path, area);
+  assert.equal(layer(panels(tree)[0], '#ffb86b').length, 39);
+  assert.equal(layer(panels(tree)[0], '#72dce8').length, 119);
+  assert.ok(nodes(tree).length < 240, nodes(tree).length);
+});
+
+
+test('NEXT labels stay inset at either edge while the actual target remains at the supplied point', () => {
+  for (const target of [0, 1]) {
+    const frame = courseFrame({ path: [[10, 40], [10.001, 40]], target, hill: null, waypoint: null },
+      { fix: { lat: 40, lon: 10.0005 } });
+    const map = boundedLiveMap(liveTrackView(frame, [], null, true));
+    const label = targetMarker(map);
+    const diamond = map.children.find(node => node.type === 'Text' && node.children[0] === '◆');
+    assert.equal(Number.parseFloat(label.props.style.left), target ? 88 : 12);
+    assert.equal(Number.parseFloat(diamond.props.style.left), target ? 92 : 8);
+    assert.equal(label.props.style.transform, 'translate(-50%, -50%)');
+    assert.ok(map.children.indexOf(fixMarker(map)) > map.children.indexOf(label));
+  }
+});
+
+test('focus omission copy uses singular and hill signs retain tiny nonzero measurements and true zero', () => {
+  const frame = courseFrame({ hill: { number: 1, grade: -0.001, average: -0.02, remaining: 1, change: -0.004, percent: 0 } },
+    { pins: [{ lat: 41, lon: 11 }] });
+  const labels = texts(liveTrackView(frame, [], null, true));
+  assert.ok(labels.includes('Course focus · 1 point outside view'));
+  assert.ok(labels.includes('Hill 1 · 1 m planned remaining · −0.004 m change'));
+  assert.ok(labels.includes('0% hill progress · −0.001% current grade · −0.02% average grade'));
+  const positive = courseFrame({ hill: { number: 1, grade: 0.001, average: 0.02, remaining: 0, change: 0.004, percent: 100 } });
+  assert.ok(texts(liveTrackView(positive, [], null)).includes('100% hill progress · +0.001% current grade · +0.02% average grade'));
+  const zero = courseFrame({ hill: { number: 1, grade: 0, average: -1, remaining: 0, change: 0, percent: 0 } });
+  const zeroLabels = texts(liveTrackView(zero, [], null));
+  assert.ok(zeroLabels.includes('Hill 1 · 0 m planned remaining · 0 m change'));
+  assert.ok(zeroLabels.includes('0% hill progress · 0% current grade · −1% average grade'));
+  assert.ok(!zeroLabels.some(label => /[+−]0(?:%| m)/.test(label)));
 });
