@@ -5,6 +5,8 @@ import { timelineHTML } from './journal-share.js';
 import { mountPoster } from './poster-view.js';
 import { mountFlight } from './flight-view.js';
 import { mountEffort } from './effort.js';
+import { transcribeMemo } from './transcript.js';
+import { hangProgress } from '../common/hangboard.js';
 
 const JSON_LIMIT = 48 * 1024 * 1024;
 const MEDIA_LIMIT = 32 * 1024 * 1024;
@@ -41,6 +43,20 @@ export function mount(root = document) {
     element.type = 'button'; element.addEventListener('click', callback); return element;
   };
   let project = null, anchors = [], selected = -1, selectedKey = 'session', dirty = false, operation = 0, shown = 20;
+  let transcription = null;
+  function cancelTranscription(message = 'Local transcription cancelled.') {
+    const pending = transcription; transcription = null;
+    if (!pending) return;
+    pending.controller.abort();
+    $('transcribe-local').disabled = false; $('transcribe-cancel').hidden = true;
+    $('transcript-status').textContent = message;
+  }
+  const forSharing = () => {
+    const { effort, ...journal } = project.session.journal || {};
+    const { rpe, effort: privateEffort, ...session } = project.session;
+    return { ...project, session: { ...session, journal },
+      items: project.items.map(({ transcript, ...item }) => item) };
+  };
   let effortVersion = 0, effortSlot = null, syncEffort = null;
   function highlightEffort() {
     const map = $('journal-map');
@@ -78,14 +94,14 @@ export function mount(root = document) {
   }
   function openShare(mode) {
     if (!project) return;
-    closeShare();
+    cancelTranscription(); closeShare();
     const opener = $(shareActions[mode]);
     shareOpener = opener;
     const container = $('share-content');
     container.dataset.mode = mode;
     $('share-editor-title').textContent = { photo: 'Custom photo', summary: 'Data summary', flight: '3D flyover' }[mode];
     $('share-editor').hidden = false; shareOpener.setAttribute('aria-expanded', 'true');
-    try { shareCleanup = (mode === 'flight' ? mountFlight : mountPoster)(container, project, anchors); }
+    try { shareCleanup = (mode === 'flight' ? mountFlight : mountPoster)(container, forSharing(), anchors); }
     catch (_) {
       closeShare(); shareOpener = opener; container.dataset.mode = mode;
       $('share-editor').hidden = false; opener.setAttribute('aria-expanded', 'true');
@@ -97,7 +113,7 @@ export function mount(root = document) {
   const asyncIds = ['import-json', 'project-file', 'media-files', 'capture-photo', 'capture-video', 'capture-audio', 'add-memo', 'save-project', 'export-cover', 'share-timeline'];
   const status = (message, error = false) => { $('status').textContent = message; $('status').dataset.error = String(error); };
   const savedState = () => { $('save-state').textContent = dirty ? 'Unsaved changes · save a project' : 'Unchanged since open / export · no autosave'; };
-  const changed = () => { closeShare(); dirty = true; savedState(); hideCoverPayload(); };
+  const changed = () => { cancelTranscription('Local transcription cancelled because the journal changed.'); closeShare(); dirty = true; savedState(); hideCoverPayload(); };
   const hideCoverPayload = () => { $('cover-output').hidden = true; $('cover-json').value = ''; };
   const pausePreview = () => {
     $('media-preview').querySelectorAll('audio,video').forEach(media => { media.pause(); media.removeAttribute('src'); media.load(); });
@@ -108,6 +124,7 @@ export function mount(root = document) {
     win.setTimeout(() => { URL.revokeObjectURL(url); urls.delete(url); }, 30000);
   };
   async function work(label, run) {
+    cancelTranscription();
     const token = ++operation;
     asyncIds.forEach(id => { $(id).disabled = true; }); status(label);
     try { await run(() => token === operation); }
@@ -152,9 +169,15 @@ export function mount(root = document) {
     const attempts = s.attempts;
     const gain = attempts.filter(a => a && finite(a.ascentM) && a.ascentM >= 0);
     const hr = finite(s.hrCount) && s.hrCount > 0 && finite(s.hrSum) ? s.hrSum / s.hrCount : null;
+    const progress = s.mode === 'Hangboard' ? hangProgress(s, s.finishedAt) : null;
     const metrics = [[String(attempts.length), 'Recorded climbs', 'Attempts in this session'],
       [gain.length ? `${Math.round(gain.reduce((sum, a) => sum + a.ascentM, 0))} m` : '—', 'Recorded gain', gain.length ? `${gain.length} of ${attempts.length} climbs measured` : 'No recorded climb heights'],
       [finite(hr) && hr > 0 ? `${Math.round(hr)} bpm` : '—', 'Average heart rate', finite(hr) && hr > 0 ? 'From recorded session readings' : 'No recorded session HR']];
+    if (progress) metrics.splice(0, 2, [String(progress.done), 'Completed holds', `${progress.goal} planned holds`],
+      [duration(progress.hangMs), 'Hang time', 'Timed holds including partial holds']);
+    const effort = s.journal?.effort;
+    $('session-perceived-effort').hidden = !Number.isFinite(effort) || effort < 0 || effort > 10;
+    $('session-perceived-effort').textContent = $('session-perceived-effort').hidden ? '' : `Perceived effort ${effort}/10 · private session rating`;
     $('highlights').replaceChildren(...metrics.map(([value, label, detail]) => {
       const block = node('div', 'stat'); block.append(node('strong', '', value), node('span', '', label), node('span', '', detail)); return block;
     })); savedState();
@@ -203,6 +226,8 @@ export function mount(root = document) {
     }));
   }
   function renderInspector() {
+    cancelTranscription();
+    $('memo-transcript').hidden = true; $('memo-transcript-text').value = ''; $('transcript-status').textContent = '';
     pausePreview(); $('media-preview').replaceChildren(); $('playback-note').hidden = true;
     const item = project.items[selected]; $('media-inspector').hidden = !item;
     if (!item) return;
@@ -220,6 +245,8 @@ export function mount(root = document) {
     const anchor = anchors.find(a => a.key === item.key);
     $('placement-detail').textContent = `${anchor?.point ? 'Recorded location' : 'No GPS location at this anchor'} · ${anchor?.label || 'Session'}`;
     $('media-caption').value = item.note;
+    $('memo-transcript').hidden = item.source !== 'watch memo';
+    $('memo-transcript-text').value = item.source === 'watch memo' ? item.transcript || '' : '';
     $('rematch-media').disabled = item.at === null || item.source === 'watch memo';
     $('choose-cover').hidden = !photo(item); $('choose-cover').textContent = project.cover === selected ? 'Selected cover' : 'Use as cover';
     $('choose-cover').disabled = project.cover === selected;
@@ -228,7 +255,7 @@ export function mount(root = document) {
   function renderTimeline() {
     const rows = anchors.filter(a => !a.key.startsWith('track:') || project.items.some(item => item.key === a.key))
       .sort((a, b) => a.key === 'session' ? -1 : b.key === 'session' ? 1 : (a.at ?? Infinity) - (b.at ?? Infinity));
-    $('timeline-count').textContent = `${project.session.attempts.length} climbs · ${project.items.length} media`;
+    $('timeline-count').textContent = project.session.mode === 'Hangboard' ? `${project.items.length} media · session journal` : `${project.session.attempts.length} climbs · ${project.items.length} media`;
     const entries = rows.slice(0, shown).map(anchor => {
       const entry = node('article', `entry${anchor.key === selectedKey ? ' selected' : ''}`); entry.dataset.key = anchor.key;
       entry.append(node('p', 'entry-time', localTime(anchor.at)));
@@ -299,6 +326,40 @@ export function mount(root = document) {
     project.session.journal = { ...project.session.journal, notes: event.target.value }; changed();
   });
   $('journal-notes').addEventListener('change', () => { if (project) { closeShare(); anchors = anchorsFor(project.session); renderTimeline(); } });
+  $('memo-transcript-text').addEventListener('input', event => {
+    const item = project?.items[selected]; if (item?.source !== 'watch memo') return;
+    cancelTranscription('Local transcription cancelled. Your edited text is kept.');
+    const value = event.target.value;
+    if (value.length > 2000) { $('transcript-status').textContent = 'Use up to 2,000 characters. Your previous text is kept.'; return; }
+    const text = value.trim();
+    if ((item.transcript || '') === text) return;
+    if (text) item.transcript = text; else delete item.transcript;
+    changed();
+  });
+  $('transcribe-cancel').addEventListener('click', () => cancelTranscription());
+  $('transcribe-local').addEventListener('click', async () => {
+    const item = project?.items[selected];
+    if (item?.source !== 'watch memo' || transcription) return;
+    if ($('memo-transcript-text').value.trim() && !win.confirm('Replace this private transcript with a new local transcription? Your caption stays unchanged.')) return;
+    const controller = new (win.AbortController || globalThis.AbortController)();
+    const pending = { item, project, controller }; transcription = pending;
+    const current = () => transcription === pending && project === pending.project && project?.items[selected] === item && !controller.signal.aborted;
+    $('transcribe-local').disabled = true; $('transcribe-cancel').hidden = false;
+    $('transcript-status').textContent = 'Transcribing on this device…';
+    try {
+      const result = await transcribeMemo(item, controller.signal);
+      if (!current()) return;
+      if (typeof result !== 'string' || result.length > 2000) throw Error('Local transcription must be text up to 2,000 characters. Your previous text is kept.');
+      const text = result.trim();
+      if (!text) { $('transcript-status').textContent = 'No words were transcribed. Your previous text is kept.'; return; }
+      transcription = null; item.transcript = text; $('memo-transcript-text').value = text; changed();
+      $('transcript-status').textContent = 'Transcript added privately. Review it and save a project to keep it.';
+    } catch (error) { if (current()) $('transcript-status').textContent = error?.message || 'Local transcription is unavailable in this browser.'; }
+    finally { if (transcription === pending || transcription === null) {
+      if (transcription === pending) transcription = null;
+      $('transcribe-local').disabled = false; $('transcribe-cancel').hidden = true;
+    } }
+  });
   $('media-caption').addEventListener('input', event => {
     if (!project || selected < 0) return;
     project.items[selected].note = event.target.value.slice(0, 500); changed(); renderTimeline();
@@ -349,23 +410,24 @@ export function mount(root = document) {
     if (!project) return;
     if (!win.confirm('Share attached originals? Pictures, video and audio may retain embedded GPS locations, dates, names and other metadata. The timeline includes media captions and anchor / climb labels. Private session notes and measurements are excluded. Including a route drawing reveals recognizable route shapes and pins, without raw GPS records. Only continue after checking every original you intend to share.')) return;
     work('Preparing a read-only share timeline…', async current => {
-      const safe = validate(project), html = timelineHTML(safe, anchorsFor(safe.session), $('share-track').checked); if (!current()) return;
+      const safe = validate(forSharing()), html = timelineHTML(safe, anchorsFor(safe.session), $('share-track').checked); if (!current()) return;
       downloadable(html, `Crux-Timeline-${safe.session.startedAt}.html`, 'text/html');
       status('Share timeline download requested. Original media may retain private embedded metadata. Your editable project is unchanged.');
     });
   });
   $('new-journal').addEventListener('click', () => {
     if (project && !win.confirm('Close this journal? Save a portable project first. This page has no autosave.')) return;
-    ++operation; clearEffort(); closeShare(); pausePreview(); project = null; anchors = []; selected = -1; dirty = false;
+    cancelTranscription(); ++operation; clearEffort(); closeShare(); pausePreview(); project = null; anchors = []; selected = -1; dirty = false;
     $('share-track').checked = false;
     asyncIds.forEach(id => { $(id).disabled = false; });
     $('journal-json').value = ''; $('memo-json').value = ''; $('journal-notes').value = ''; $('media-caption').value = '';
+    $('memo-transcript').hidden = true; $('memo-transcript-text').value = ''; $('transcript-status').textContent = '';
     $('cover-image').removeAttribute('src'); $('download-original').removeAttribute('href');
     for (const id of ['media-preview', 'media-strip', 'timeline', 'journal-map', 'anchor-select']) $(id).replaceChildren();
     hideCoverPayload(); $('editor').hidden = true; $('start').hidden = false; $('new-journal').hidden = true;
     $('journal-json').focus(); status('Journal closed. Open a saved project or import another session.');
   });
   win.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
-  win.addEventListener('pagehide', event => { if (!event.persisted) clearEffort(); closeShare(); pausePreview(); urls.forEach(url => URL.revokeObjectURL(url)); urls.clear(); });
+  win.addEventListener('pagehide', event => { cancelTranscription(); if (!event.persisted) clearEffort(); closeShare(); pausePreview(); urls.forEach(url => URL.revokeObjectURL(url)); urls.clear(); });
   return { openJSON };
 }

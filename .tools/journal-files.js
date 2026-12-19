@@ -49,7 +49,7 @@ function media(data, limit = MAX_BYTES, watchMemo = false) {
   if (comma < 0 || comma > 80) throw new Error('Expected a local base64 media data URL');
   const header = /^data:([^;,]+);base64$/i.exec(data.slice(0, comma));
   if (!header) throw new Error('Expected a local base64 media data URL');
-  const type = mime(header[1]);
+  let type = mime(header[1]);
   const payload = data.slice(comma + 1);
   const bytes = payload.length / 4 * 3 - (payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0);
   if (!payload.length || payload.length % 4 || bytes > limit || bytes <= 0) throw new Error('Media exceeds remaining 32 MiB limit or is empty');
@@ -59,8 +59,9 @@ function media(data, limit = MAX_BYTES, watchMemo = false) {
   const last = payload.slice(-4);
   if (btoa(atob(last)) !== last) throw new Error('Invalid media base64');
   const rawMemo = watchMemo && type === 'audio/opus';
-  if (rawMemo && bytes > 128 * 1024) throw new Error('Watch memo exceeds 128 KiB');
+  if (watchMemo && (!['audio/opus', 'audio/ogg'].includes(type) || bytes > 128 * 1024)) throw new Error('Watch memo must be Opus or Ogg audio up to 128 KiB');
   const prefix = atob(payload.slice(0, Math.min(128, payload.length)));
+  if (watchMemo && type === 'audio/opus' && signature(prefix, 'audio/ogg')) type = 'audio/ogg';
   if (!rawMemo && (!signature(prefix, type) || (type === 'image/jpeg' && !jpegEnd(payload)))) throw new Error('Damaged or mismatched media');
   return { data: `data:${type};base64,${payload}`, type, bytes };
 }
@@ -79,14 +80,17 @@ export function readProject(value) {
   if (!Array.isArray(values) || values.length > 40) throw new Error('Journal allows up to 40 media items');
   let remaining = MAX_BYTES;
   const items = values.map(item => {
-    if (!object(item) || Object.keys(item).length !== 6 ||
-        Object.keys(item).some(key => !['data', 'name', 'at', 'source', 'key', 'note'].includes(key)) ||
+    const hasTranscript = object(item) && Object.prototype.hasOwnProperty.call(item, 'transcript');
+    if (!object(item) || Object.keys(item).length !== (hasTranscript ? 7 : 6) ||
+        Object.keys(item).some(key => !['data', 'name', 'at', 'source', 'key', 'note', 'transcript'].includes(key)) ||
         !keys.has(item.key) || (item.at !== null && !timestamp(item.at)) ||
         !['photo time', 'file time', 'manual', 'watch memo'].includes(item.source) ||
         typeof item.note !== 'string' || item.note.length > 500) throw new Error('Invalid journal item or anchor');
+    if (hasTranscript && (item.source !== 'watch memo' || typeof item.transcript !== 'string' || item.transcript.length > 2000)) throw new Error('Private transcript must be watch memo text up to 2,000 characters');
     const decoded = media(item.data, remaining, item.source === 'watch memo');
     remaining -= decoded.bytes;
-    return { data: decoded.data, name: name(item.name), at: item.at, source: item.source, key: item.key, note: item.note };
+    return { data: decoded.data, name: name(item.name), at: item.at, source: item.source, key: item.key, note: item.note,
+      ...(hasTranscript && item.transcript.trim() ? { transcript: item.transcript.trim() } : {}) };
   });
   const cover = wrapped && value.cover !== undefined ? value.cover : null;
   if (cover !== null && (!Number.isInteger(cover) || cover < 0 || cover >= items.length || !items[cover].data.startsWith('data:image/'))) throw new Error('Cover must reference a photo');

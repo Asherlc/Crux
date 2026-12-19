@@ -1327,6 +1327,7 @@ footer pre {
           <h1 id="session-title" tabindex="-1">
             Field journal
           </h1>
+          <p id="session-perceived-effort" hidden></p>
           <p id="session-date">
           </p>
         </div>
@@ -1485,6 +1486,16 @@ footer pre {
               Caption
             </label>
             <textarea id="media-caption" maxlength="500" placeholder="What do you want to remember?"></textarea>
+            <section id="memo-transcript" hidden aria-label="Private watch memo transcript">
+              <label class="field-label" for="memo-transcript-text">Transcript · private</label>
+              <textarea id="memo-transcript-text" maxlength="2000" rows="5"></textarea>
+              <p class="hint">Edit this private text manually or transcribe with an already installed browser language. No microphone, network, cloud or language downloads. Captions stay separate. The original audio may be included when you share attached media, even though this transcript stays private.</p>
+              <div class="actions">
+                <button id="transcribe-local" type="button">Transcribe locally</button>
+                <button id="transcribe-cancel" class="quiet" type="button" hidden>Cancel transcription</button>
+              </div>
+              <p id="transcript-status" role="status" aria-live="polite"></p>
+            </section>
             <div id="media-actions" class="actions">
               <button id="choose-cover" type="button">
                 Use as cover

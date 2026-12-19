@@ -198,14 +198,12 @@ export const hangViews = {
   hangSummary() {
     const s = this.saved;
     const p = hangProgress(s, s.finishedAt);
-    this.text('HANGBOARD', 53, 26);
-    this.savedDuration(p ? clock(p.elapsedMs) : '—', 106, 48);
-    this.text(p ? `${p.done}/${p.goal} holds` : 'Saved workout', 184, 27);
-    this.text(p ? `Hang time ${clock(p.hangMs)}` : '', 230, 23);
-    this.text(s.syncedAt ? 'Synced' : 'Saved on watch', 268, 16, undefined, 'sync');
-    this.text(this.recoveryLabel(s), 299, 15, undefined, 'recoveryStatus');
-    this.button('Sync', 337, () => this.syncSaved(s), true, 80, 150);
-    this.button('Recovery', 337, () => this.openRecovery(s, 'summary'), false, 245, 155);
-    this.button('Back', 393, () => this.back(), false, 140, 200);
+    this.text('HANGBOARD', 24, 24);
+    this.savedDuration(p ? clock(p.elapsedMs) : '—', 64, 40);
+    this.text(p ? `${p.done}/${p.goal} holds` : 'Saved workout', 120, 22);
+    this.text(p ? `Hang time ${clock(p.hangMs)}` : '', 156, 22);
+    this.text(s.syncedAt ? 'Synced' : 'Saved on watch', 222, 15, undefined, 'sync');
+    this.text(this.recoveryLabel(s), 251, 15, undefined, 'recoveryStatus');
+    this.savedActions();
   }
 };

@@ -2,6 +2,7 @@ import { validFix } from '../common/outdoor.js';
 import { pinKinds, validatePinDetails } from '../common/live-map.js';
 import { memoPayload } from '../common/companion.js';
 import { trackModel } from '../setting/track.js';
+import { hangProgress } from '../common/hangboard.js';
 import { pitchLabels, pitchRanges } from '../common/pitch-grades.js';
 
 function check(ok, message) { if (!ok) throw new Error(message); }
@@ -13,10 +14,13 @@ const text = (value, max = Infinity) => typeof value === 'string' ? value.replac
 
 function validateSession(session) {
   check(session && typeof session === 'object' && !Array.isArray(session), 'Expected a finished Crux session object');
-  check(['Outdoor', 'Boulder', 'Indoor'].includes(session.mode), 'Unsupported journal session mode');
+  check(['Outdoor', 'Boulder', 'Indoor', 'Hangboard'].includes(session.mode), 'Unsupported journal session mode');
   check(session.phase === 'finished' && !session.current && session.pausedAt == null, 'Journal requires a finished session');
   check(stamp(session.startedAt) && stamp(session.finishedAt) && session.finishedAt >= session.startedAt, 'Invalid session timestamp window');
   check(Array.isArray(session.attempts) && session.attempts.length <= 1000, 'Expected at most 1000 attempts');
+  if (session.mode === 'Hangboard') check(session.attempts.length === 0 &&
+    (session.gps?.pins === undefined || (Array.isArray(session.gps.pins) && session.gps.pins.length === 0)) &&
+    hangProgress(session, session.finishedAt) !== null, 'Invalid Hangboard journal session');
   check(session.trace === undefined || (Array.isArray(session.trace) && session.trace.length <= 100000), 'Invalid or oversized session trace');
   check(session.pausedMs === undefined || (Number.isSafeInteger(session.pausedMs) && session.pausedMs >= 0 && session.pausedMs <= session.finishedAt - session.startedAt), 'Invalid session paused time');
   check(session.pauses === undefined || (Array.isArray(session.pauses) && session.pauses.length <= 10000), 'Invalid or oversized session pauses');
@@ -39,6 +43,7 @@ export function anchorsFor(session) {
   validateSession(session);
   const journal = session.journal || {};
   const anchors = [{ key: 'session', label: session.mode + ' session', at: session.startedAt, point: null, detail: text(journal.notes) }];
+  if (session.mode === 'Hangboard') return anchors;
   const gps = session.gps || {};
   const start = point(gps.start);
   if (start) anchors.push({ key: 'start', label: 'Trailhead', at: time(session, gps.start.at), point: start, detail: '' });

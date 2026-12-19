@@ -98,6 +98,7 @@ return BasePage({
   ...bookViews,
   ...pitchGradesViews,
   build() {
+    this.ratingDraft = null;
     this.closePitchGrades();
     this.closeBook();
     this.routePrompt = null;
@@ -307,6 +308,7 @@ return BasePage({
     }
   },
   onPause() {
+    if (this.view === 'rating') { this.ratingDraft = null; this.view = 'summary'; }
     if (this.pitchDraft) { this.closePitchGrades(); this.view = this.session ? 'live' : 'summary'; }
     this.closeHistoryLoad();
     this.closeBook();
@@ -842,6 +844,7 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState(keepRecovery = false) {
+    this.ratingDraft = null;
     this.closePitchGrades();
     this.clearMountain();
     this.mountainTechnical = false;
@@ -1005,6 +1008,7 @@ return BasePage({
     if (this.buttonFocus) this.buttonFocus.add(button, spec, view);
   },
   show(view) {
+    if (view !== 'rating') this.ratingDraft = null;
     if (this.pitchDraft && !['pitchGrades', 'pitchReview'].includes(view)) this.closePitchGrades();
     if (this.view === 'historyLoad' && view !== 'historyLoad') this.closeHistoryLoad();
     if (this.view === 'book' && view !== 'book') {
@@ -1031,7 +1035,7 @@ return BasePage({
     if (view === 'straps' && this.session) return;
     if (this.view === 'straps' && view !== 'straps') this.closeStraps();
     if (this.view === 'breaks' && view !== 'breaks') this.pauseConsent = null;
-    const savedFlow = ['summary', 'recovery', 'historyStats', 'historyDelete', 'routes', 'edit', 'style', 'fields', 'pitchGrades', 'pitchReview', 'discard', 'note', 'noteDelete', 'noteSend'];
+    const savedFlow = ['summary', 'rating', 'recovery', 'historyStats', 'historyDelete', 'routes', 'edit', 'style', 'fields', 'pitchGrades', 'pitchReview', 'discard', 'note', 'noteDelete', 'noteSend'];
     if (!this.session && savedFlow.includes(this.view) && !savedFlow.includes(view)) {
       this.closeRecovery();
     }
@@ -1057,6 +1061,7 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'rating') { this.show('summary'); return; }
     if (['pitchGrades', 'pitchReview'].includes(this.view)) { this.closePitchGrades(); this.show('fields'); return; }
     if (this.view === 'setup' && !this.session && this.setup.mountain && this.mountainTechnical) {
       this.mountainTechnical = false; this.render(); return;
@@ -1196,6 +1201,7 @@ return BasePage({
     else if (['pitchGrades', 'pitchReview'].includes(this.view)) this.pitchGradesView();
     else if (this.view === 'history') this.historyView();
     else if (this.view === 'summary') this.summary();
+    else if (this.view === 'rating') this.ratingView();
     else if (this.view === 'routes') this.routes();
     else if (this.view === 'discard') this.discardView();
     else if (this.view === 'controls') this.controls();
@@ -2357,7 +2363,7 @@ return BasePage({
     } catch (_) { done('Audio unavailable on this watch'); }
   },
   noteView() {
-    const pins = Math.min(12, this.noteSession && this.noteSession.gps && this.noteSession.gps.pins && this.noteSession.gps.pins.length || 0);
+    const pins = ['Outdoor', 'Boulder'].includes(this.noteSession && this.noteSession.mode) ? Math.min(12, this.noteSession.gps && this.noteSession.gps.pins && this.noteSession.gps.pins.length || 0) : 0;
     if ((this.notePin || 0) > pins) { this.endNote(); this.notePin = 0; }
     const exists = hasNote(this.noteId, this.notePin || 0);
     this.text('VOICE NOTE', 55, 26, C.cyan);
@@ -2493,29 +2499,96 @@ return BasePage({
   summary() {
     if (this.saved.mode === 'Hangboard') { this.hangSummary(); return; }
     const totals = getTotals(this.saved, this.saved.finishedAt);
-    this.text(this.saved.mountain ? 'MOUNTAIN' : this.saved.mode.toUpperCase(), 40, 24, C.cyan);
-    this.savedDuration(clock(totals.totalDuration), 80, 44);
+    this.text(this.saved.mountain ? 'MOUNTAIN' : this.saved.mode.toUpperCase(), 24, 22, C.cyan);
+    this.savedDuration(clock(totals.totalDuration), 64, 40);
     if (this.saved.mode === 'Outdoor' && this.saved.mountain && !this.saved.attempts.length) {
       const trip = phaseSections(this.saved)[0];
       const metres = value => Number.isFinite(value) ? `${Math.round(value)} m` : '—';
-      this.text(`${this.saved.distance3D === true ? 'Trip distance' : 'GPS'} ${metres(trip.distanceM)}`, 140, 22);
-      this.text(`Gain ${metres(trip.gainM)} · Loss ${metres(trip.lossM)}`, 178, 22);
-      this.text(this.saved.distance3D === true ? '3D travel in Stats' : 'Measured trip', 216, 17, C.muted);
+      this.text(`${this.saved.distance3D === true ? 'Trip distance' : 'GPS'} ${metres(trip.distanceM)}`, 120, 22);
+      this.text(`Gain ${metres(trip.gainM)} · Loss ${metres(trip.lossM)}`, 156, 22);
+      this.text(this.saved.distance3D === true ? '3D travel in Stats' : 'Measured trip', 192, 16, C.muted);
     } else {
-      this.text(this.saved.mode !== 'Outdoor' ? countLabel(this.saved.attempts.length, 'climb') : `${countLabel(totals.routes, 'route')} · ${countLabel(totals.pitches, 'pitch', 'pitches')}`, 140, 22);
-      this.text(`${countLabel(totals.sends, 'send')} · ${ascentText(totals, this.saved.attempts.length)} m`, 178, 22);
+      this.text(this.saved.mode !== 'Outdoor' ? countLabel(this.saved.attempts.length, 'climb') : `${countLabel(totals.routes, 'route')} · ${countLabel(totals.pitches, 'pitch', 'pitches')}`, 120, 22);
+      this.text(`${countLabel(totals.sends, 'send')} · ${ascentText(totals, this.saved.attempts.length)} m`, 156, 22);
       const hardest = Object.keys(totals.hardest).map(system => `${totals.hardest[system]} ${system}`).join(' · ');
-      this.text(hardest ? `Best ${hardest}` : 'No sent grade yet', 216, 17, C.muted);
+      this.text(hardest ? `Best ${hardest}` : 'No sent grade yet', 192, 16, C.muted);
     }
-    this.text(this.saved.syncedAt ? 'Synced' : 'Saved on watch', 249, 15, C.cyan, 'sync');
-    this.text(this.recoveryLabel(this.saved), 280, 15, C.muted, 'recoveryStatus');
-    if (['Outdoor', 'Boulder'].includes(this.saved.mode)) {
-      this.button('Climbs', 315, () => { this.routePage = 0; this.show('routes'); }, true, 80, 150);
-      this.button('Voice note', 315, () => this.openNote(this.saved, 'summary'), false, 245, 155);
-    } else this.button('Climbs & edits', 315, () => { this.routePage = 0; this.show('routes'); }, true);
-    this.button('Sync', 377, () => this.syncSaved(this.saved), false, 100, 80);
-    this.button('Recovery', 377, () => this.openRecovery(this.saved, 'summary'), false, 190, 120);
-    this.button('Back', 377, () => this.back(), false, 320, 65);
+    this.text(this.saved.syncedAt ? 'Synced' : 'Saved on watch', 222, 15, C.cyan, 'sync');
+    this.text(this.recoveryLabel(this.saved), 251, 15, C.muted, 'recoveryStatus');
+    this.savedActions();
+  },
+  savedActions() {
+    const s = this.saved;
+    const rated = Number.isInteger(s.rpe) && s.rpe >= 0 && s.rpe <= 10;
+    this.button(rated ? `RPE ${s.rpe}` : 'Rate', 280, () => { if (this.saved === s) this.openRating(); }, false, 80, 155, 22);
+    this.button('Voice note', 280, () => { if (this.saved === s) this.openNote(s, 'summary', 0); }, false, 245, 155, 20);
+    if (s.mode === 'Hangboard') this.button('Sync', 342, () => this.syncSaved(s), true, 80, 155);
+    else this.button(s.mode === 'Indoor' ? 'Climbs & edits' : 'Climbs', 342, () => { this.routePage = 0; this.show('routes'); }, true, 80, 155, 18);
+    this.button('Recovery', 342, () => this.openRecovery(s, 'summary'), false, 245, 155, 22);
+    if (s.mode !== 'Hangboard') this.button('Sync', 404, () => this.syncSaved(s), false, 140, 90, 20);
+    this.button('Back', 404, () => this.back(), false, s.mode === 'Hangboard' ? 180 : 250, s.mode === 'Hangboard' ? 120 : 90, 20);
+  },
+  openRating() {
+    const s = this.saved;
+    if (!s || !this.alive || !this.foreground() || this.view !== 'summary') return;
+    const valid = Number.isInteger(s.rpe) && s.rpe >= 0 && s.rpe <= 10;
+    this.ratingDraft = { owner: s, value: valid ? s.rpe : null, original: s.rpe,
+      startedAt: s.startedAt, finishedAt: s.finishedAt, mode: s.mode,
+      had: Object.prototype.hasOwnProperty.call(s, 'rpe'), clear: false, notice: '' };
+    this.show('rating');
+  },
+  ratingView() {
+    const d = this.ratingDraft;
+    if (!d || this.saved !== d.owner) { this.show(this.saved ? 'summary' : 'history'); return; }
+    this.text(d.clear ? 'CLEAR RATING?' : 'PERCEIVED EFFORT', 38, 24, C.cyan);
+    this.text(d.notice || (d.clear ? `Remove RPE ${d.original} from this log` : '0 = no effort · 10 = maximal'), 86, 16, d.notice ? C.coral : C.muted);
+    if (d.clear) {
+      this.button('Clear rating', 215, () => this.saveRating(null), false);
+      this.button('Keep rating', 286, () => { d.clear = false; d.notice = ''; this.render(); }, true);
+    } else {
+      this.text(d.value === null ? '—' : String(d.value), 125, 46);
+      const labels = ['No effort', 'Very easy', 'Easy', 'Moderate', 'Somewhat hard', 'Hard', 'Hard', 'Very hard', 'Very hard', 'Near maximal', 'Maximal'];
+      this.text(d.value === null ? 'Choose a rating' : labels[d.value], 190, 20, C.muted);
+      [-1, 1].forEach((delta, i) => this.button(delta < 0 ? '−' : '+', 230, () => {
+        d.value = d.value === null ? Math.max(0, delta) : Math.max(0, Math.min(10, d.value + delta)); d.notice = ''; this.render();
+      }, false, i ? 260 : 90, 130));
+      this.button('Save rating', 294, () => {
+        if (d.value === null) { d.notice = 'Choose 0–10 first'; this.render(); }
+        else this.saveRating(d.value);
+      }, true);
+      if (d.had) this.button('Clear', 356, () => { d.clear = true; d.notice = ''; this.render(); }, false, 80, 155);
+    }
+    this.button('Back', 356, () => this.back(), false, !d.clear && d.had ? 245 : 140, !d.clear && d.had ? 155 : 200);
+  },
+  saveRating(value) {
+    const d = this.ratingDraft;
+    if (!d || !this.alive || !this.foreground() || this.view !== 'rating' || this.saved !== d.owner ||
+        d.owner.startedAt !== d.startedAt || d.owner.finishedAt !== d.finishedAt || d.owner.mode !== d.mode ||
+        (value !== null && (!Number.isInteger(value) || value < 0 || value > 10))) return;
+    const same = s => s && s.phase === 'finished' && s.startedAt === d.startedAt && s.finishedAt === d.finishedAt && s.mode === d.mode;
+    const matches = s => value === null ? !Object.prototype.hasOwnProperty.call(s, 'rpe') : s.rpe === value;
+    let stored;
+    try {
+      stored = loadSaved(String(d.startedAt));
+      if (!same(stored)) { d.notice = 'Saved log unavailable · Back'; this.render(); return; }
+      const had = Object.prototype.hasOwnProperty.call(stored, 'rpe');
+      if ((had !== d.had || stored.rpe !== d.original) && !matches(stored)) { d.notice = 'Rating changed · reopen page'; this.render(); return; }
+      if (!matches(stored)) {
+        if (value === null) delete stored.rpe; else stored.rpe = value;
+        delete stored.syncedAt;
+        saveHistory(stored);
+        const verified = loadSaved(String(stored.startedAt));
+        if (!same(verified) || !matches(verified)) throw Error('Check saved log · retry or Back');
+        stored = verified;
+      }
+    } catch (_) { d.notice = 'Check saved log · retry or Back'; this.render(); return; }
+    const changed = d.had !== (value !== null) || d.original !== (value === null ? undefined : value);
+    this.saved = stored; this.show('summary');
+    if (!changed) return;
+    if (this.syncing) {
+      if (!this.recoverySyncId || this.recoverySyncId === String(stored.startedAt)) this.syncRecovery(stored);
+      else this.syncStatus(stored, 'Saved · tap Sync to share');
+    } else this.syncSaved(stored);
   },
   syncSaved(session) {
     if (!session || this.syncing) return;
@@ -2536,8 +2609,10 @@ return BasePage({
       session.syncedAt = Date.now();
       stored.syncedAt = session.syncedAt;
       saveHistory(stored);
-      if (this.saved && JSON.stringify(this.saved) === snapshot) this.saved.syncedAt = session.syncedAt;
-      this.syncStatus(session, 'Synced');
+      if (this.saved && JSON.stringify(this.saved) === snapshot) {
+        this.saved.syncedAt = session.syncedAt;
+        this.syncStatus(this.saved, 'Synced');
+      } else this.syncStatus(session, 'Synced');
     }).catch(() => this.syncStatus(session, 'Offline · tap Sync to retry')).finally(() => { this.syncing = false; this.flushRecoverySync(); });
   },
   syncStatus(session, message) {
@@ -2560,6 +2635,7 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.ratingDraft = null;
     this.closePitchGrades();
     if (this.mapPanCleanup) this.closeMapPan();
     this.closeHistoryLoad();

@@ -152,6 +152,19 @@ function writeHistory(storage, entries, now = Date.now()) {
   return raw;
 }
 
+const validEffort = value => Number.isFinite(value) && value >= 0 && value <= 10;
+const validWatchEffort = value => Number.isInteger(value) && validEffort(value);
+function projectEffort(entry) {
+  const phone = entry.effort, watch = entry.watchEffort;
+  delete entry.effort;
+  delete entry.effortSource;
+  if (entry.session.imported || !validWatchEffort(watch)) delete entry.watchEffort;
+  if (entry.session.imported || entry.effortCleared !== true) delete entry.effortCleared;
+  if (validEffort(phone)) { entry.effort = phone; entry.effortSource = 'phone'; }
+  else if (entry.effortCleared === true) entry.effortSource = 'cleared';
+  else if (!entry.session.imported && validWatchEffort(watch)) { entry.effort = watch; entry.effortSource = 'watch'; }
+}
+
 function applyEdits(entry) {
   entry = applyCrop(entry);
   const edits = matchingEdits(entry);
@@ -163,6 +176,7 @@ function applyEdits(entry) {
     session = { ...session, gps: { ...session.gps, pins } };
   }
   const effective = { ...entry, edits, session };
+  projectEffort(effective);
   if (Object.keys(pinEdits).length) effective.pinEdits = pinEdits;
   else delete effective.pinEdits;
   if (!Object.keys(edits).length) return effective;
@@ -402,6 +416,10 @@ export function saveClimb(storage, session, now = Date.now()) {
   if (!session || !Number.isFinite(session.startedAt) || !Number.isFinite(session.finishedAt) || session.finishedAt < session.startedAt || session.phase !== 'finished' || !Array.isArray(session.attempts)) {
     throw new Error('Expected a finished session');
   }
+  const rated = Object.prototype.hasOwnProperty.call(session, 'rpe');
+  if ((rated && !validWatchEffort(session.rpe)) || (!rated && 'rpe' in session)) throw new Error('Watch effort must be an own integer from 0 to 10 or absent');
+  const watchEffort = rated ? session.rpe : undefined;
+  if (rated) { const { rpe, ...original } = session; session = original; }
   const history = readStoredHistory(storage, now);
   if (history.some(entry => entry.session.imported && Math.floor(entry.session.startedAt / 1000) === Math.floor(session.startedAt / 1000))) {
     throw new Error('Watch sync conflicts with an imported activity in the same second');
@@ -409,6 +427,8 @@ export function saveClimb(storage, session, now = Date.now()) {
   const previous = history.find(entry => entry.session.startedAt === session.startedAt);
   if (previous && previous.deletedAt !== undefined) throw new Error('Session is in trash. Restore or erase it before syncing');
   const entry = { ...previous, session, routes: previous ? previous.routes : {}, edits: previous ? previous.edits : {} };
+  if (rated && !session.imported) entry.watchEffort = watchEffort;
+  else delete entry.watchEffort;
   if (previous && Object.values(entry.edits).some(edit => edit && Object.prototype.hasOwnProperty.call(edit, 'pitchGrades'))) {
     entry.edits = { ...entry.edits };
     const oldKeys = attemptKeys(previous.session);
@@ -449,11 +469,26 @@ export function nameRoute(storage, startedAt, routeIndex, changes, now = Date.no
 export function setEffort(storage, startedAt, value, now = Date.now()) {
   const clear = value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
   const effort = clear ? null : Number(value);
-  if (!clear && (!Number.isFinite(effort) || effort < 0 || effort > 10)) throw new Error('Effort must be between 0 and 10, or blank to clear.');
+  if (!clear && !validEffort(effort)) throw new Error('Effort must be between 0 and 10, or blank to clear.');
   const history = readStoredHistory(storage, now);
   const entry = activeEntry(history, startedAt);
-  if (clear) delete entry.effort;
-  else entry.effort = effort;
+  if (clear) {
+    delete entry.effort;
+    if (!entry.session.imported) entry.effortCleared = true;
+    else delete entry.effortCleared;
+  } else {
+    entry.effort = effort;
+    delete entry.effortCleared;
+  }
+  writeHistory(storage, history, now);
+}
+
+export function useWatchEffort(storage, startedAt, now = Date.now()) {
+  const history = readStoredHistory(storage, now, false);
+  const entry = activeEntry(history, startedAt);
+  if (entry.session.imported) throw new Error('Imported activities have no watch effort');
+  delete entry.effort;
+  delete entry.effortCleared;
   writeHistory(storage, history, now);
 }
 
@@ -467,7 +502,7 @@ export function setSessionNotes(storage, startedAt, notes, now = Date.now()) {
 }
 
 export function sessionLoad(entry) {
-  if (!Number.isFinite(entry.effort) || entry.effort < 0 || entry.effort > 10) return null;
+  if (!validEffort(entry.effort)) return null;
   const session = entry.session;
   const minutes = Math.max(0, session.finishedAt - session.startedAt - (session.pausedMs || 0)) / 60000;
   return entry.effort * minutes;

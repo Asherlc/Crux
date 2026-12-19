@@ -2619,3 +2619,246 @@ test('effort parent reuses the retained overall profile and existing history rea
   ui.render(); assert.deepEqual(profiles, [null, 'descent']); assert.equal(reads, 1);
   assert.ok(!/samples|bpm|effortPosition/.test(store.getItem('crux.view')));
 });
+
+
+test('watch effort provenance uses existing controls in all modes and explicit phone clearing survives resync', () => {
+  for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
+    const store = storage(), climb = smallActivity(1000, mode);
+    climb.rpe = 0;
+    companion.saveClimb(store, climb);
+    store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+    const ui = page(store);
+    const value = () => ui.render().find(node => node.props.label === 'Effort (0–10)').props.value;
+    assert.equal(value(), '0'); assert.ok(texts(ui).includes('Effort source · Watch'));
+    assert.equal(ui.render().filter(node => node.props.label === 'Effort (0–10)').length, 1);
+    assert.equal(ui.render().filter(node => node.props.label === 'Clear effort').length, 1);
+    ui.input('Effort (0–10)', '6.5');
+    assert.equal(value(), '6.5'); assert.ok(texts(ui).includes('Effort source · Phone'));
+    assert.ok(texts(ui).includes('Watch effort · 0/10'));
+    climb.rpe = 9; companion.saveClimb(store, climb);
+    assert.equal(value(), '6.5'); assert.ok(texts(ui).includes('Watch effort · 9/10'));
+    climb.rpe = 0; companion.saveClimb(store, climb);
+    ui.click('Clear effort');
+    assert.equal(value(), ''); assert.ok(texts(ui).includes('Effort cleared on phone'));
+    assert.ok(texts(ui).includes('Watch effort · 0/10'));
+    climb.rpe = 8; companion.saveClimb(store, climb);
+    assert.equal(value(), ''); assert.equal(companion.readHistory(store)[0].effortSource, 'cleared');
+    ui.click('Use watch effort');
+    assert.equal(value(), '8'); assert.ok(texts(ui).includes('Effort source · Watch'));
+    climb.rpe = 0; companion.saveClimb(store, climb);
+    assert.equal(value(), '0');
+    assert.equal(Object.hasOwn(JSON.parse(store.getItem(companion.historyKey))[0].session, 'rpe'), false);
+  }
+});
+
+test('Use watch effort resets an override even when current watch effort is unavailable', () => {
+  const store = storage(), climb = smallActivity(1000);
+  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store);
+  ui.input('Effort (0–10)', '2.25');
+  assert.ok(texts(ui).includes('Watch effort unavailable'));
+  ui.click('Use watch effort');
+  let entry = companion.readHistory(store)[0];
+  assert.equal(entry.effort, undefined); assert.equal(entry.effortSource, undefined);
+  assert.ok(!ui.render().some(node => node.props.label === 'Use watch effort'));
+  climb.rpe = 3; companion.saveClimb(store, climb);
+  assert.equal(companion.readHistory(store)[0].effort, 3);
+  ui.input('Effort (0–10)', '');
+  delete climb.rpe; companion.saveClimb(store, climb);
+  assert.ok(texts(ui).includes('Effort cleared on phone'));
+  assert.ok(texts(ui).includes('Watch effort unavailable'));
+  ui.click('Use watch effort');
+  climb.rpe = 4; companion.saveClimb(store, climb);
+  entry = companion.readHistory(store)[0];
+  assert.equal(entry.effort, 4); assert.equal(entry.effortSource, 'watch');
+});
+
+test('rating mutations reject stale session tab revision and changed effective override or watch original', () => {
+  for (const change of ['session', 'tab', 'render', 'override', 'watch', 'reset']) {
+    const store = storage(), climb = smallActivity(1000), second = smallActivity(10000);
+    climb.rpe = 3; companion.saveClimb(store, climb); companion.saveClimb(store, second);
+    companion.setEffort(store, 1000, 5.5);
+    store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+    const ui = page(store), nodes = ui.render();
+    const edit = nodes.find(node => node.props.label === 'Effort (0–10)').props.onChange;
+    const clear = nodes.find(node => node.props.label === 'Clear effort').props.onClick;
+    const reset = nodes.find(node => node.props.label === 'Use watch effort').props.onClick;
+    if (change === 'session') store.setItem('crux.view', JSON.stringify({ selected: 10000 }));
+    if (change === 'tab') store.setItem('crux.view', JSON.stringify({ selected: 1000, tab: 'Live' }));
+    if (change === 'render') ui.render();
+    if (change === 'override') companion.setEffort(store, 1000, 7.25);
+    if (change === 'watch') { climb.rpe = 4; companion.saveClimb(store, climb); }
+    if (change === 'reset') companion.useWatchEffort(store, 1000);
+    const before = store.getItem(companion.historyKey);
+    edit('9'); clear(); reset();
+    assert.equal(store.getItem(companion.historyKey), before, change);
+    if (['override', 'watch', 'reset'].includes(change)) assert.equal(store.getItem('crux.message'), 'Effort changed. Review the current rating.');
+  }
+});
+
+test('imported activities retain phone ratings without any watch reset choice', () => {
+  const store = storage(), row = importedActivity(undefined, false);
+  companion.importActivities(store, { activities: [row] });
+  store.setItem('crux.view', JSON.stringify({ selected: row.startedAt }));
+  const ui = page(store);
+  ui.input('Effort (0–10)', '0');
+  assert.ok(texts(ui).includes('Effort source · Phone'));
+  assert.ok(!ui.render().some(node => node.props.label === 'Use watch effort'));
+  assert.ok(!texts(ui).some(value => value.startsWith('Watch effort')));
+  ui.click('Clear effort');
+  assert.equal(companion.readHistory(store)[0].effort, undefined);
+  assert.ok(!ui.render().some(node => node.props.label === 'Use watch effort'));
+});
+
+test('explicit Journal JSON exports only valid effective effort, while FIT and bulk session shapes stay clean', () => {
+  for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
+    const store = storage(), climb = smallActivity(1000, mode);
+    climb.rpe = 0; companion.saveClimb(store, climb);
+    store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+    const ui = page(store);
+    assert.ok(!ui.render().some(node => node.props.label === 'Journal JSON'));
+    ui.click('Open Journal');
+    assert.ok(!ui.render().some(node => node.props.label === 'Journal JSON'));
+    ui.click('Copy Journal JSON');
+    const copied = () => JSON.parse(ui.render().find(node => node.props.label === 'Journal JSON').props.value);
+    assert.equal(copied().journal.effort, 0);
+    assert.ok(texts(ui).some(value => value.includes('optional effort rating') && value.includes('GPS and HR') && value.includes('private')));
+    ui.input('Effort (0–10)', '7.25'); assert.equal(copied().journal.effort, 7.25);
+    ui.click('Clear effort'); assert.equal(Object.hasOwn(copied().journal, 'effort'), false);
+    ui.click('Use watch effort'); assert.equal(copied().journal.effort, 0);
+    ui.click('Export FIT');
+    const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
+    for (const key of ['rpe', 'effort', 'watchEffort', 'effortSource', 'journal']) assert.equal(Object.hasOwn(exported, key), false);
+    if (mode === 'Hangboard') {
+      const labels = ui.render().filter(node => node.type === 'Button').map(node => node.props.label);
+      for (const label of ['Edit beta 1', 'Edit pin 1', 'Import cover JSON']) assert.ok(!labels.includes(label));
+      assert.ok(!texts(ui).some(value => value.startsWith('Journal climbs page') || value.startsWith('Journal pins page')));
+    }
+    ui.click('Back to logbook'); ui.click('Bulk export'); ui.click('Select all activities'); ui.click('Generate bulk JSON');
+    const bulk = JSON.parse(ui.render().find(node => node.props.label === 'Bulk session JSON').props.value);
+    assert.equal(bulk.sessions.length, 1);
+    for (const key of ['rpe', 'effort', 'watchEffort', 'effortSource', 'journal']) assert.equal(Object.hasOwn(bulk.sessions[0], key), false);
+  }
+});
+
+test('matching explicitly transferred session memo is private and directly accessible in every selected mode', () => {
+  for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
+    const store = storage(), climb = smallActivity(1000, mode);
+    companion.saveClimb(store, climb); companion.saveMemo(store, { startedAt: 1000, pin: 0, opus: 'TQ==' });
+    store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+    const ui = page(store), raw = store.getItem(companion.memoKey);
+    assert.ok(texts(ui).includes('Voice memo'));
+    assert.equal(ui.render().filter(node => node.props.label === 'Voice memo').length, 1);
+    assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
+    ui.click('Voice memo');
+    const copies = ui.render().filter(node => node.props.label === 'Voice memo JSON');
+    assert.equal(copies.length, 1);
+    assert.deepEqual(JSON.parse(copies[0].props.value), { startedAt: 1000, pin: 0, opus: 'TQ==' });
+    assert.ok(texts(ui).some(value => value.includes('private') && value.includes('codec')));
+    ui.click('Open Journal'); ui.click('Copy Journal JSON');
+    const payload = ui.render().find(node => node.props.label === 'Journal JSON').props.value;
+    assert.ok(!payload.includes('opus')); assert.ok(!payload.includes('TQ=='));
+    assert.equal(store.getItem(companion.memoKey), raw);
+    ui.click('Clear memo'); assert.equal(store.getItem(companion.memoKey), undefined);
+    assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
+  }
+});
+
+test('different-session and pin memos are never revealed as the selected session memo and old controls cannot clear replacements', () => {
+  const store = storage(); companion.saveClimb(store, smallActivity(1000)); companion.saveClimb(store, smallActivity(10000));
+  store.setItem('crux.view', JSON.stringify({ selected: 1000, showMemo: true }));
+  const ui = page(store);
+  for (const memo of [{ startedAt: 10000, pin: 0, opus: 'TQ==' }, { startedAt: 1000, pin: 1, opus: 'TQ==' }]) {
+    companion.saveMemo(store, memo);
+    assert.ok(!ui.render().some(node => node.props.label === 'Voice memo' || node.props.label === 'Voice memo JSON'));
+  }
+  companion.saveMemo(store, { startedAt: 1000, pin: 0, opus: 'TQ==' });
+  ui.click('Voice memo');
+  const nodes = ui.render();
+  const clear = nodes.find(node => node.props.label === 'Clear memo').props.onClick;
+  const show = nodes.find(node => node.props.label === 'Voice memo').props.onClick;
+  companion.saveMemo(store, { startedAt: 10000, pin: 0, opus: 'TWFu' });
+  const replacement = store.getItem(companion.memoKey);
+  clear(); show(); assert.equal(store.getItem(companion.memoKey), replacement);
+  assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
+  store.setItem('crux.view', JSON.stringify({ selected: 10000 }));
+  assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
+  ui.click('Voice memo'); assert.equal(JSON.parse(ui.render().find(node => node.props.label === 'Voice memo JSON').props.value).opus, 'TWFu');
+});
+
+
+test('session memo controls reject another selected entry tab and rendered revision', () => {
+  for (const leave of ['entry', 'tab', 'render']) {
+    const store = storage(); companion.saveClimb(store, smallActivity(1000));
+    companion.saveMemo(store, { startedAt: 1000, pin: 0, opus: 'TQ==' });
+    store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+    const ui = page(store), nodes = ui.render();
+    const show = nodes.find(node => node.props.label === 'Voice memo').props.onClick;
+    const clear = nodes.find(node => node.props.label === 'Clear memo').props.onClick;
+    if (leave === 'entry') store.setItem('crux.view', JSON.stringify({ selected: 2000 }));
+    if (leave === 'tab') store.setItem('crux.view', JSON.stringify({ selected: 1000, tab: 'Workout' }));
+    if (leave === 'render') ui.render();
+    const memo = store.getItem(companion.memoKey), view = store.getItem('crux.view');
+    show(); clear();
+    assert.equal(store.getItem(companion.memoKey), memo);
+    assert.equal(store.getItem('crux.view'), view);
+  }
+});
+
+
+test('same-tree rating input accepts complete decimal typing and still rejects external override changes', () => {
+  for (const imported of [false, true]) {
+    const store = storage();
+    let startedAt;
+    if (imported) {
+      const row = importedActivity(undefined, false); startedAt = row.startedAt;
+      companion.importActivities(store, { activities: [row] });
+    } else {
+      const climb = smallActivity(1000); climb.rpe = 4; startedAt = climb.startedAt;
+      companion.saveClimb(store, climb);
+    }
+    store.setItem('crux.view', JSON.stringify({ selected: startedAt }));
+    const ui = page(store);
+    const input = ui.render().find(node => node.props.label === 'Effort (0–10)').props.onChange;
+    input('1'); input('10');
+    assert.equal(companion.readHistory(store)[0].effort, 10);
+    input('7'); input('7.'); input('7.5');
+    assert.equal(companion.readHistory(store)[0].effort, 7.5);
+    input(''); input('0');
+    assert.equal(companion.readHistory(store)[0].effort, 0);
+    companion.setEffort(store, startedAt, 8.25);
+    input('9');
+    assert.equal(companion.readHistory(store)[0].effort, 8.25);
+    assert.equal(store.getItem('crux.message'), 'Effort changed. Review the current rating.');
+    ui.render(); input('6');
+    assert.equal(companion.readHistory(store)[0].effort, 8.25);
+  }
+});
+
+test('opened memo payload is tied to its exact slot contents for selected detail and Logbook home', () => {
+  for (const selected of [false, true]) for (const change of ['audio', 'session', 'pin']) {
+    const store = storage(); companion.saveClimb(store, smallActivity(1000));
+    const original = { startedAt: 1000, pin: 0, opus: 'TQ==' };
+    companion.saveMemo(store, original);
+    store.setItem('crux.view', JSON.stringify(selected ? { selected: 1000 } : {}));
+    const ui = page(store); ui.click('Voice memo');
+    assert.equal(JSON.parse(ui.render().find(node => node.props.label === 'Voice memo JSON').props.value).opus, 'TQ==');
+    const before = ui.render();
+    const oldShow = before.find(node => node.props.label === 'Voice memo').props.onClick;
+    const oldClear = before.find(node => node.props.label === 'Clear memo').props.onClick;
+    const replacement = { ...original, ...(change === 'audio' ? { opus: 'TWFu' } : change === 'session' ? { startedAt: 2000 } : { pin: 1 }) };
+    companion.saveMemo(store, replacement);
+    assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
+    oldShow(); oldClear();
+    assert.deepEqual(companion.readMemo(store), replacement);
+    assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
+    assert.ok(!/opus|TQ==|TWFu/.test(store.getItem('crux.view')));
+    if (selected && change !== 'audio') {
+      companion.saveMemo(store, original);
+      assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
+    }
+    ui.click('Voice memo');
+    const expected = selected && change !== 'audio' ? original : replacement;
+    assert.deepEqual(JSON.parse(ui.render().find(node => node.props.label === 'Voice memo JSON').props.value), expected);
+  }
+});

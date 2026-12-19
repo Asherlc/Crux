@@ -32,6 +32,7 @@ function convert(kind, encode, type) {
     if (inputSize > 16 * 1024 * 1024) throw new Error("JSON exceeds 16 MiB");
     const session = JSON.parse(input.value);
     const bytes = encode(session);
+    if (kind === "opus" && bytes.length >= 27 && bytes[0] === 79 && bytes[1] === 103 && bytes[2] === 103 && bytes[3] === 83 && bytes[4] === 0) type = "audio/ogg";
     urls[kind] = URL.createObjectURL(new Blob([bytes], { type }));
     links[kind].href = urls[kind];
     links[kind].download = kind === "opus" ? "Crux-memo-" + session.startedAt + "-pin-" + session.pin + ".opus" :

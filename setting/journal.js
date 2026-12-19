@@ -145,7 +145,7 @@ export function parseCover(raw, startedAt) {
 
 // Only small view state and the unsaved paste live in memory. Leaving the session discards them.
 export function journalView(storage, entry, refresh = () => {}, editingElsewhere = false) {
-  if (!entry || !['Indoor', 'Outdoor', 'Boulder'].includes(entry.session.mode)) { current = null; return null; }
+  if (!entry || !['Indoor', 'Outdoor', 'Boulder', 'Hangboard'].includes(entry.session.mode)) { current = null; return null; }
   const session = entry.session;
   if (!current || current.storage !== storage || current.startedAt !== session.startedAt) current = journalState(storage, session.startedAt);
   const state = current;
@@ -172,10 +172,12 @@ export function journalView(storage, entry, refresh = () => {}, editingElsewhere
     state.open = !state.open; state.editor = null; state.copy = false;
   }))];
   if (!state.open) return View({}, children);
-  children.push(text('Beta and pin details are phone-only. Watch originals stay unchanged.'),
+  children.push(text(session.mode === 'Hangboard' ? 'Private session journal. Audio transfers separately from the watch.' : 'Beta and pin details are phone-only. Watch originals stay unchanged.'),
     button('Copy Journal JSON', () => act(() => { state.copy = !state.copy; })),
-    ...(state.copy ? [text('Copy into offline Crux-Journal.html. This includes session notes, route names and notes, beta, GPS and HR when recorded. No upload. Keep the copied file private.'),
-      TextInput({ label: 'Journal JSON', multiline: true, value: JSON.stringify({ ...session, journal: { notes: entry.notes || '', routes: entry.routes || {} } }), onChange: () => {} })] : []));
+    ...(state.copy ? [text('Copy into offline Crux-Journal.html. This includes the optional effort rating, session notes, route names and notes, beta, GPS and HR when recorded. Audio is separate. No upload. Keep the copied file private.'),
+      TextInput({ label: 'Journal JSON', multiline: true, value: JSON.stringify({ ...session, journal: { notes: entry.notes || '', routes: entry.routes || {},
+        ...(Number.isFinite(entry.effort) && entry.effort >= 0 && entry.effort <= 10 ? { effort: entry.effort } : {}) } }), onChange: () => {} })] : []));
+  if (session.mode === 'Hangboard') return View({}, children);
   const page = (items, field, label, render) => {
     state[field] = Math.max(0, Math.min(state[field], Math.ceil(items.length / 5) - 1));
     children.push(...items.slice(state[field] * 5, state[field] * 5 + 5).map((item, index) => render(item, state[field] * 5 + index)),

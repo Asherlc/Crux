@@ -37,12 +37,13 @@ import { targets, localDate, validDate } from '../common/workouts.js';
 import { readDefaultPlan, readCalendar, schedulePlan, clearScheduledPlan } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
 import { readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors } from './areas.js';
-import { readHistory, nameRoute, setEffort, sessionLoad, routeHardest, aggregate, getTotals, validatePlan, planKey } from '../common/companion.js';
+import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, getTotals, validatePlan, planKey } from '../common/companion.js';
 
 const viewKey = 'crux.view';
 const draftKey = 'crux.planDraft';
 const messageKey = 'crux.message';
 let detailTools = null;
+let shownMemo = null;
 let calendarReturn = null;
 let placeRemoval = null;
 function resetDetailTools(storage) {
@@ -130,6 +131,7 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
+      if (shownMemo && (shownMemo.storage !== storage || shownMemo.selectedAt !== (view.selected ?? null) || (view.tab && view.tab !== 'Logbook'))) shownMemo = null;
       if (calendarReturn && (calendarReturn.storage !== storage || (view.tab && view.tab !== 'Logbook') || view.selected !== calendarReturn.startedAt)) calendarReturn = null;
       if (view.tab !== 'Workout' || view.workoutSection !== 'Calendar') calendarView(storage, null);
       if (view.tab !== 'Areas') placeRemoval = null;
@@ -176,6 +178,40 @@ AppSettingsPage({
           text(`Page ${page + 1} of ${Math.max(1, Math.ceil(items.length / 5))}`),
           ...((page + 1) * 5 < items.length ? [button('Next', () => setView({ [key]: page + 1 }))] : []),
         ]) };
+      };
+      const memoSection = (selectedAt = null, detail = null) => {
+        let memo, memoError = '';
+        try { memo = readMemo(storage); } catch (error) { memoError = error.message; }
+        const sameMemo = (a, b) => !!a && !!b && a.startedAt === b.startedAt && a.pin === b.pin && a.opus === b.opus;
+        if (shownMemo && shownMemo.storage === storage && !sameMemo(shownMemo.memo, memo)) shownMemo = null;
+        if (selectedAt !== null && (!memo || memo.startedAt !== selectedAt || memo.pin !== 0)) return null;
+        const revision = detail && detail.revision;
+        const guarded = action => () => {
+          try {
+            const latestView = JSON.parse(storage.getItem(viewKey) || '{}');
+            if ((latestView.tab && latestView.tab !== 'Logbook') || (latestView.selected ?? null) !== selectedAt
+                || (detail && (detailTools !== detail || detail.revision !== revision))) return;
+            let latest;
+            try { latest = readMemo(storage); } catch (_) { if (!memoError) return; }
+            if (memo ? !sameMemo(latest, memo) : latest) return;
+            action();
+          } catch (_) { /* Ignore stale memo controls. */ }
+        };
+        const open = shownMemo && shownMemo.storage === storage && shownMemo.selectedAt === selectedAt && sameMemo(shownMemo.memo, memo);
+        const change = value => {
+          shownMemo = value ? { storage, selectedAt, memo } : null;
+          if (detail) detail.revision++;
+          refreshLogbook(selectedAt)();
+        };
+        return View({}, [heading('Voice memo'),
+          text('One explicit audio transfer slot, independent of history. It survives session eviction until you clear or replace it.'),
+          ...(memo ? [text(`${new Date(memo.startedAt).toLocaleString()} · ${memo.pin === 0 ? 'Session' : 'Pin ' + memo.pin}`),
+            button('Voice memo', guarded(() => change(!open))),
+            ...(open ? [TextInput({ label: 'Voice memo JSON', multiline: true, value: JSON.stringify(memo), onChange: () => {} }),
+              text('Copy this separate audio JSON into offline Crux-FIT.html or Crux-Journal.html. Playback depends on codec support. Audio stays local. Keep this copy private.') ] : []),
+          ] : [text(memoError ? 'Stored memo could not be read: ' + memoError : 'No voice memo transferred yet.')]),
+          ...(memo || memoError ? [button('Clear memo', guarded(() => act(() => { clearMemo(storage); change(false); })))] : []),
+        ]);
       };
       const tabs = ['Logbook', 'Trends', 'Workout', 'Areas', 'Watch', 'Live'];
       if (view.tab === 'Live') return Section({ style: { backgroundColor: '#0b1420', padding: '16px' } }, [
@@ -781,6 +817,24 @@ AppSettingsPage({
             detail.revision++;
             refreshLogbook(session.startedAt)();
           };
+          const effortVersion = entry => JSON.stringify([entry.session.finishedAt, !!entry.session.imported, entry.effort, entry.effortSource, entry.watchEffort]);
+          const ratingVersion = effortVersion(selected);
+          let fieldVersion = ratingVersion;
+          const changeEffort = (value, watch = false, typing = false) => {
+            if (!currentDetail()) return;
+            act(() => {
+              const latest = readHistory(storage).find(entry => entry.session.startedAt === session.startedAt);
+              if (!latest || effortVersion(latest) !== (typing ? fieldVersion : ratingVersion)) throw Error('Effort changed. Review the current rating.');
+              if (watch) useWatchEffort(storage, session.startedAt);
+              else setEffort(storage, session.startedAt, value);
+              if (typing) {
+                const cleared = value == null || (typeof value === 'string' && value.trim() === '');
+                fieldVersion = effortVersion({ session: latest.session, watchEffort: latest.watchEffort,
+                  effort: cleared ? undefined : Number(value), effortSource: cleared ? (latest.session.imported ? undefined : 'cleared') : 'phone' });
+              } else detail.revision++;
+              refreshLogbook(session.startedAt)();
+            });
+          };
           const imported = session.imported;
           const hangboard = session.mode === 'Hangboard';
           const hang = hangboard ? hangProgress(session, session.finishedAt ?? Date.now()) : null;
@@ -835,6 +889,7 @@ AppSettingsPage({
           const routePage = paginate(Object.keys(selected.routes).concat(session.attempts.map(a => String(a.routeIndex))).filter((key, index, keys) => keys.indexOf(key) === index), 'routePage');
           const waypointVisits = paginate((Array.isArray(session.waypointVisits) ? session.waypointVisits : []).filter(visit => visit && typeof visit.course === 'string' && typeof visit.name === 'string' && Number.isSafeInteger(visit.at) && visit.at >= 0 && Number.isFinite(visit.durationMs) && visit.durationMs >= 0), 'waypointVisitPage');
           const backCalendar = calendarReturn;
+          const sessionMemo = memoSection(session.startedAt, detail);
           content = card([
             button(view.savedPins ? 'Back to saved pins' : 'Back to logbook', () => setView({ selected: null, editAttemptKey: null, editRoute: null })),
             ...(calendarReturn ? [button('Back to calendar', () => {
@@ -897,11 +952,17 @@ AppSettingsPage({
               text('Copy this session JSON into the offline Crux FIT HTML tool to create FIT. No upload. This includes heart-rate and location data when recorded.'),
               TextInput({ label: 'Session JSON', multiline: true, value: JSON.stringify(session), onChange: () => {} }),
             ] : []),
-            TextInput({ label: 'Effort (0–10)', value: selected.effort === undefined ? '' : String(selected.effort), onChange: value => act(() => { setEffort(storage, session.startedAt, value); setView({}); }) }),
+            TextInput({ label: 'Effort (0–10)', value: selected.effort === undefined ? '' : String(selected.effort), onChange: value => changeEffort(value, false, true) }),
+            text(selected.effortSource === 'watch' ? 'Effort source · Watch' : selected.effortSource === 'cleared' ? 'Effort cleared on phone' : selected.effort !== undefined ? 'Effort source · Phone' : 'Effort not rated'),
+            ...(!imported && ['phone', 'cleared'].includes(selected.effortSource) ? [
+              text(Number.isInteger(selected.watchEffort) ? `Watch effort · ${selected.watchEffort}/10` : 'Watch effort unavailable'),
+              button('Use watch effort', () => changeEffort(null, true)),
+            ] : []),
             TextInput({ label: 'Session notes (phone only)', multiline: true, value: selected.notes || '', onChange: value => act(() => { setSessionNotes(storage, session.startedAt, value); setView({}); }) }),
-            ...(!hangboard ? [journalView(storage, selected, () => refreshJournal({ editAttemptKey: null, editRoute: null }), view.editAttemptKey != null || view.editRoute != null)] : []),
+            journalView(storage, selected, () => refreshJournal({ editAttemptKey: null, editRoute: null }), view.editAttemptKey != null || view.editRoute != null),
+            ...(sessionMemo ? [sessionMemo] : []),
             text('Your perceived exertion for the whole session: 0 = no effort, 10 = maximal. Optional; leave blank to clear.'),
-            button('Clear effort', () => act(() => { setEffort(storage, session.startedAt, null); setView({}); })),
+            button('Clear effort', () => changeEffort(null)),
             text(`Session load: ${loadText(sessionLoad(selected))}`), text(loadExplanation),
             ...(hangboard ? [
               heading('Timed holds'),
@@ -1055,25 +1116,12 @@ AppSettingsPage({
           ]);
         } else {
           const paused = inProgressView(storage, refreshLogbook(null));
-          let memo;
-          let memoError = '';
-          try { memo = readMemo(storage); } catch (error) { memoError = error.message; }
           content = card([
             heading('Logbook'),
             importView(storage, refreshLogbook(null)),
             ...(paused ? [paused] : []),
             button('Saved pins', () => setView({ savedPins: true, selected: null })),
-            heading('Voice memo'),
-            text('One explicit audio transfer slot, independent of history. It survives session eviction until you clear or replace it.'),
-            ...(memo ? [
-              text(`${new Date(memo.startedAt).toLocaleString()} · ${memo.pin === 0 ? 'Session' : 'Pin ' + memo.pin}`),
-              button('Voice memo', () => setView({ showMemo: !view.showMemo })),
-              ...(view.showMemo ? [
-                TextInput({ label: 'Voice memo JSON', multiline: true, value: JSON.stringify(memo), onChange: () => {} }),
-                text('Select/copy this JSON into the offline Crux-FIT.html tool for audio download or playback where supported. Audio stays local. No upload.'),
-              ] : []),
-            ] : [text(memoError ? 'Stored memo could not be read: ' + memoError : 'No voice memo transferred yet.')]),
-            ...(memo || memoError ? [button('Clear memo', () => act(() => { clearMemo(storage); setView({ showMemo: false }); }))] : []),
+            memoSection(),
             logbookView(storage, history, refreshLogbook(view.selected ?? null), startedAt => setView({ selected: startedAt, attemptPage: 0, holdPage: 0, excludedPage: 0, routePage: 0, editAttemptKey: null, editRoute: null })),
           ]);
         }

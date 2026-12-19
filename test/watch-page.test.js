@@ -54,6 +54,7 @@ const savedCoursesSource = readFileSync(new URL('../common/saved-courses.js', im
 const recoverySource = readFileSync(new URL('../common/recovery-view.js', import.meta.url), 'utf8');
 const recoveryWatchSource = readFileSync(new URL('../common/recovery-watch.js', import.meta.url), 'utf8');
 const historySource = readFileSync(new URL('../common/history-view.js', import.meta.url), 'utf8');
+const storeSource = readFileSync(new URL('../common/store.js', import.meta.url), 'utf8');
 const mapSource = readFileSync(new URL('../common/map-view.js', import.meta.url), 'utf8');
 const placesSource = readFileSync(new URL('../common/places-view.js', import.meta.url), 'utf8');
 const bookSource = readFileSync(new URL('../common/book-view.js', import.meta.url), 'utf8');
@@ -89,6 +90,142 @@ function bookRow(name = 'Book route', grade = '5.10b/c', point = { lat: 37.7, lo
 function bookRoute(row = bookRow()) {
   return { name: row.name, point: { ...row.point }, pitches: [{ discipline: 'rock', system: 'YDS', grade: row.grade }] };
 }
+
+async function ratingDevice(mode = 'Indoor', extension = false) {
+  const disk = new Map(), control = { fail: null }, listeners = new Set(), requests = [];
+  let bpm = 150;
+  const h = inputDevice({ extension, historyStorage: {
+    getItem(key) { if (control.fail === 'read' && key.startsWith('session-')) throw Error('PRIVATE STORAGE ERROR'); return disk.get(key); },
+    setItem(key, value) { if (control.fail === 'write') throw Error('PRIVATE STORAGE ERROR'); if (control.fail !== 'silent') disk.set(key, value); },
+    removeItem(key) { disk.delete(key); }
+  }, HeartRate: class {
+    onCurrentChange(callback) { listeners.add(callback); }
+    offCurrentChange(callback) { listeners.delete(callback); }
+    getCurrent() { return bpm; }
+  } });
+  const { p } = h;
+  p.syncStatus = p.renderSyncStatus;
+  p.request = async data => { requests.push(data); return { ok: true }; };
+  click(p, mode === 'Boulder' ? 'Bouldering' : mode); click(p, 'Begin session');
+  for (const callback of [...listeners]) callback();
+  p.show('finish'); click(p, 'Save & finish'); await flushPromises();
+  return { ...h, disk, control, requests, id: String(p.saved.startedAt),
+    emit(value) { bpm = value; for (const callback of [...listeners]) callback(); } };
+}
+
+test('saved rating and session voice actions work immediately and reopened with real storage in all modes and both apps', async () => {
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder', 'Outdoor', 'Hangboard']) {
+    const h = await ratingDevice(mode, extension), { p, id } = h;
+    const store = p.historyStore;
+    for (const label of ['Rate', 'Voice note', 'Sync', 'Recovery', 'Back']) assert.ok(p.widgets.some(w => w.spec.text === label), mode + label);
+    assert.equal(p.widgets.find(w => w.spec.text === 'Rate').spec.y, 280);
+    for (const key of ['sync', 'recoveryStatus']) assert.equal(p.dynamic[key].spec.text_size, 15);
+    click(p, 'Rate'); click(p, 'Save rating');
+    assert.equal(p.view, 'rating'); assert.equal(Object.hasOwn(store.loadSaved(id), 'rpe'), false);
+    click(p, '−'); assert.equal(p.ratingDraft.value, 0);
+    click(p, '−'); assert.equal(p.ratingDraft.value, 0);
+    click(p, 'Save rating'); await flushPromises();
+    assert.equal(store.loadSaved(id).rpe, 0); assert.ok(p.widgets.some(w => w.spec.text === 'RPE 0'));
+    p.saved = store.loadSaved(id); p.show('summary'); click(p, 'RPE 0');
+    for (let i = 0; i < 12; i++) click(p, '+');
+    assert.equal(p.ratingDraft.value, 10);
+    click(p, 'Back'); assert.equal(store.loadSaved(id).rpe, 0);
+    click(p, 'RPE 0'); click(p, 'Clear');
+    assert.ok(p.widgets.some(w => w.spec.text === 'Remove RPE 0 from this log'));
+    click(p, 'Keep rating'); assert.equal(p.view, 'rating');
+    click(p, 'Clear'); click(p, 'Clear rating'); await flushPromises();
+    assert.equal(Object.hasOwn(store.loadSaved(id), 'rpe'), false);
+    assert.ok(p.widgets.some(w => w.spec.text === 'Rate'));
+    const count = h.requests.length;
+    click(p, 'Voice note'); assert.equal(p.notePin, 0); assert.equal(p.noteBusy, false);
+    assert.equal(p.noteReturn, 'summary'); assert.ok(p.widgets.some(w => w.spec.text === 'Record'));
+    assert.equal(h.requests.length, count, 'opening the memo never uploads or records');
+    click(p, 'Back');
+    p.onDestroy();
+  }
+});
+
+test('rating merges fresh unrelated fields and retries friendly storage failures without reviving stale records', async () => {
+  for (const failure of ['read', 'write', 'silent', 'deleted', 'replaced', 'rating']) {
+    const h = await ratingDevice(), { p, id } = h;
+    click(p, 'Rate'); click(p, '+'); assert.equal(p.ratingDraft.value, 1);
+    const latest = p.historyStore.loadSaved(id); latest.journal = { notes: 'Keep me' };
+    latest.calorieDelta = 42; p.historyStore.saveHistory(latest);
+    if (['read', 'write', 'silent'].includes(failure)) h.control.fail = failure;
+    if (failure === 'deleted') h.disk.delete('session-' + id);
+    if (failure === 'replaced') { latest.finishedAt++; p.historyStore.saveHistory(latest); }
+    if (failure === 'rating') { latest.rpe = 8; p.historyStore.saveHistory(latest); }
+    click(p, 'Save rating');
+    assert.equal(p.view, 'rating'); assert.ok(p.ratingDraft.notice); assert.doesNotMatch(p.ratingDraft.notice, /PRIVATE/);
+    if (['read', 'write', 'silent'].includes(failure)) {
+      h.control.fail = null; click(p, 'Save rating'); await flushPromises();
+      const stored = p.historyStore.loadSaved(id);
+      assert.equal(stored.rpe, 1); assert.equal(stored.calorieDelta, 42); assert.equal(stored.journal.notes, 'Keep me');
+    } else {
+      assert.equal(failure === 'deleted' ? p.historyStore.loadSaved(id) : p.historyStore.loadSaved(id).rpe, failure === 'rating' ? 8 : failure === 'deleted' ? null : undefined);
+      click(p, 'Back');
+    }
+    p.onDestroy();
+  }
+});
+
+test('rating resync shares the existing deferred recovery path and retains its samples and acknowledgment', async t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const h = await ratingDevice('Outdoor', extension), { p, id } = h;
+    const pending = [], payloads = [];
+    p.request = data => { payloads.push(data.session); return new Promise(resolve => pending.push(resolve)); };
+    click(p, 'Rate'); click(p, '+'); click(p, 'Save rating');
+    assert.equal(p.syncing, true); assert.equal(payloads[0].rpe, 1);
+    click(p, 'RPE 1'); click(p, '+'); click(p, 'Save rating');
+    assert.equal(p.recoverySyncId, id); assert.equal(payloads.length, 1);
+    now += 1000; h.emit(130); p.stopRecovery(now);
+    const recovery = p.historyStore.loadSaved(id).recovery;
+    assert.ok(recovery.samples.some(row => row[1] === 130));
+    assert.equal(p.historyStore.loadSaved(id).rpe, 2);
+    pending.shift()({ ok: true }); await flushPromises();
+    assert.equal(payloads.length, 2); assert.equal(payloads[1].rpe, 2);
+    assert.deepEqual(payloads[1].recovery, recovery);
+    pending.shift()({ ok: true }); await flushPromises();
+    assert.equal(p.saved.rpe, 2); assert.ok(p.saved.syncedAt);
+    assert.equal(p.dynamic.sync.value, 'Synced');
+    assert.ok(p.historyStore.loadSaved(id).syncedAt);
+    p.onDestroy(); now += 10000;
+  }
+});
+
+test('rating does not steal a different queued recovery sync and native Back cancels stale draft taps', async () => {
+  const h = await ratingDevice(), { p, id } = h;
+  p.syncing = true; p.recoverySyncId = String(Number(id) - 10);
+  click(p, 'Rate'); click(p, '+');
+  const stale = p.widgets.find(w => w.spec.text === 'Save rating').spec.click_func;
+  h.key('BACK'); stale(); assert.equal(Object.hasOwn(p.historyStore.loadSaved(id), 'rpe'), false);
+  click(p, 'Rate'); click(p, '+'); click(p, 'Save rating');
+  assert.equal(p.historyStore.loadSaved(id).rpe, 1);
+  assert.equal(p.recoverySyncId, String(Number(id) - 10));
+  assert.equal(p.dynamic.sync.value, 'Saved · tap Sync to share');
+  click(p, 'RPE 1'); p.onPause(); stale(); assert.equal(p.ratingDraft, null);
+  p.onDestroy();
+});
+
+test('summary and rating controls stay inside the round screen with readable status rows in both apps', async () => {
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
+    const { p } = await ratingDevice(mode, extension);
+    const check = () => {
+      const boxes = p.widgets.filter(w => w.type === 'text' || w.type === 'button').map(w => w.spec);
+      for (let i = 0; i < boxes.length; i++) {
+        const a = boxes[i];
+        if (a.click_func) for (const x of [a.x, a.x + a.w]) for (const y of [a.y, a.y + a.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, a.text);
+        boxes.slice(i + 1).forEach(b => assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, a.text + '/' + b.text));
+      }
+    };
+    check(); click(p, 'Rate'); check(); click(p, '+'); check();
+    click(p, 'Save rating'); await flushPromises(); check();
+    click(p, 'RPE 1'); click(p, 'Clear'); check(); click(p, 'Back');
+    assert.equal(p.view, 'summary'); p.onDestroy();
+  }
+});
 
 test('Live course is a separate guarded map-only panel control with round-safe disclosure in both apps', () => {
   for (const extension of [false, true]) for (const mode of ['Outdoor', 'Mountain', 'Bouldering']) {
@@ -1630,18 +1767,24 @@ function page(audio = {}) {
     sectorSource.replace(/^import .*;\n/gm, '').replace('export const sectorViews', 'const sectorViews') + '\nreturn sectorViews;')(
       audio.listSectors || (() => []), audio.saveSector || (() => {}), audio.readSector || (() => null), audio.deleteSector || (() => {}), audio.clearSectors || (() => {}));
   let current = audio.current || null;
-  const saveHistory = value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); if (!audio.silentSave || !audio.silentSave()) records.set(String(value.startedAt), saved); };
+  const nativeStore = audio.historyStorage ? new Function('LocalStorage', 'deleteNote',
+    storeSource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {storage,saveHistory,loadSaved,loadIndex,saveCurrent,loadCurrent,deleteSaved};')(
+      class { constructor() { return audio.historyStorage; } }, () => true) : null;
+  const saveHistory = value => { if (nativeStore) return nativeStore.saveHistory(value); const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); if (!audio.silentSave || !audio.silentSave()) records.set(String(value.startedAt), saved); };
   const saveCurrent = value => {
     if (audio.failSave === true || (typeof audio.failSave === 'function' && audio.failSave())) throw Error('Save failed');
     if (audio.silentSave && audio.silentSave()) return;
     current = JSON.parse(JSON.stringify(value)); checkpoints.push(current);
+    if (nativeStore) nativeStore.saveCurrent(value);
   };
   const historyReads = { index: 0, saved: 0 };
   const loadSaved = id => {
+    if (nativeStore) return nativeStore.loadSaved(id);
     historyReads.saved++;
     return !deleted.has(String(id)) && records.has(id) ? JSON.parse(JSON.stringify(records.get(id))) : null;
   };
   const loadIndex = (onError = []) => {
+    if (nativeStore) return nativeStore.loadIndex(onError);
     historyReads.index++;
     const index = audio.loadIndex ? audio.loadIndex(onError) : audio.index || Array.from(records.values())
       .filter(s => s && typeof s === 'object' && s.phase === 'finished')
@@ -1649,6 +1792,7 @@ function page(audio = {}) {
     return Array.isArray(index) ? index.filter(s => !s || !deleted.has(String(s.id))) : index;
   };
   const deleteSaved = (id, expected) => {
+    if (nativeStore) return nativeStore.deleteSaved(id, expected);
     if (audio.deleteSaved) return audio.deleteSaved(id, expected);
     const s = records.get(id);
     if (current && String(current.startedAt) === id) throw Error('Current session');
@@ -1671,7 +1815,7 @@ function page(audio = {}) {
       ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary);
   const compassViews = new Function('Compass', 'ui', 'validFix', 'rangeTo', 'formatDistance', compassSource.replace(/^import .*;\n/gm, '').replace('export const compassViews', 'const compassViews') + '\nreturn compassViews;')(
     audio.Compass || class { start() {} stop() {} getStatus() { return true; } getDirectionAngle() { return 45; } }, ui, validFix, rangeTo, formatDistance);
-  const storage = { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
+  const storage = nativeStore ? nativeStore.storage : { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
   const placesViews = new Function('listSectors', 'readSector', 'placeKinds', 'validFix', 'rangeTo', 'formatDistance',
     placesSource.replace(/^import .*;\n/gm, '').replace('export const placesViews', 'const placesViews') + '\nreturn placesViews;')(
       audio.listSectors || (() => []), audio.readSector || (() => null), placeKinds, validFix, rangeTo, formatDistance);
@@ -1731,7 +1875,7 @@ function page(audio = {}) {
     },
     nextRoutePitch, () => null, autoEnabled, routeMatches, modes, systemsByDiscipline, grades, createSession, setPhase,
     audio.workout || null, recordPressure, audio.setInterval || (() => 1), audio.clearInterval || (() => {}),
-    () => audio.loadCurrent ? audio.loadCurrent(current) : current, audio.HeartRate || class {}, audio.Barometer || class {}, audio.Vibrator || class {},
+    () => audio.loadCurrent ? audio.loadCurrent(current) : nativeStore ? nativeStore.loadCurrent() : current, audio.HeartRate || class {}, audio.Barometer || class {}, audio.Vibrator || class {},
     audio.onKey || (() => {}), audio.display || {}, libraryViews, dataViews,
     audio.Battery || class {}, audio.BodyTemperature || class {}, audio.Calorie || class {}, audio.Workout || class {},
     'LONG', (id, pin) => audio.read ? audio.read(id, pin) : 'T1BVUw==', storage, removeAttempt,
@@ -1749,7 +1893,7 @@ function page(audio = {}) {
     audio.Step || class { constructor() { throw Error('Unavailable'); } }, audio.sampleMountain || sampleMountain, audio.mountainAlert || mountainAlert, audio.markDistanceLap || markDistanceLap, phaseSections, formatDistance, pitchGradesViews, maxRoutePitches, bookGuide);
   const messages = [];
   return Object.assign(definition, {
-    alive: true, view: 'summary', writes, messages, records, checkpoints, historyReads, widgets: [], dynamic: {},
+    alive: true, view: 'summary', writes, messages, records, checkpoints, historyReads, historyStore: nativeStore, widgets: [], dynamic: {},
     request: audio.request,
     syncStatus: (_, message) => messages.push(message),
     renderSyncStatus: definition.syncStatus,
@@ -2070,7 +2214,7 @@ test('live rest and summary show unknown, zero and partial ascent while live cli
     assert.ok(stats.includes(`·   ${expected} m   ·`), stats);
     p.saved = s; s.finishedAt = heights.length * 1000;
     const labels = [];
-    p.text = (text, y) => { if (y === 178) labels.push(text); };
+    p.text = (text, y) => { if (y === 156) labels.push(text); };
     p.button = () => {};
     p.summary();
     assert.equal(labels[0], `0 sends · ${expected} m`);
@@ -3860,12 +4004,12 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   }
 });
 
-test('0.33.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.34.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.33.0');
+  assert.equal(pkg.version, '0.34.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 33, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 34, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -3896,7 +4040,7 @@ test('memo targets cycle actual pins, stop old audio and delete only the confirm
   let stopped = 0;
   const p = page({ has: (id, pin = 0) => notes.has(`${id}/${pin}`), delete: (id, pin) => notes.delete(`${id}/${pin}`),
     start(id, action, done, pin) { started.push([id, action, pin]); return () => stopped++; } });
-  p.openNote({ startedAt: 1, gps: { pins: [{}, {}] } }, 'summary');
+  p.openNote({ mode: 'Outdoor', startedAt: 1, gps: { pins: [{}, {}] } }, 'summary');
   const actions = new Map();
   p.text = () => {};
   p.button = (label, _, action) => actions.set(label, action);
@@ -5355,7 +5499,7 @@ test('Pin tools manages existing memos and Boulder saved summary exposes voice n
   p.show('summary'); click(p, 'Voice note');
   assert.equal(p.noteReturn, 'summary'); click(p, 'Back'); assert.equal(p.view, 'summary');
   p.saved = createSession('Indoor', 0); p.saved.finishedAt = 1000; p.render();
-  assert.equal(p.widgets.some(w => w.spec.text === 'Voice note'), false);
+  assert.equal(p.widgets.some(w => w.spec.text === 'Voice note'), true);
   assert.ok(p.widgets.some(w => w.spec.text === 'Climbs & edits'));
 });
 
@@ -5715,7 +5859,7 @@ test('saved Stats and delete confirmation preserve recovery and fit the circle i
     h.emit(150); now += 1000;
     p.show('finish'); click(p, 'Save & finish');
     const stats = p.widgets.find(w => w.spec.text === 'Stats').spec;
-    assert.equal(stats.y, mode === 'Hangboard' ? 109 : 83);
+    assert.equal(stats.y, 67);
     assert.equal(stats.x, 300);
     click(p, 'Stats'); assert.equal(p.view, 'historyStats');
     assert.equal(h.listeners.size, 1);

@@ -11,7 +11,7 @@ import { routeCatalog } from '../common/outdoor.js';
 import { gradeBreakdown } from '../common/breakdown.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase, recordSample, recordTrace } from '../common/session.js';
 import { cropSession, cropBounds } from '../common/crop.js';
-import { saveClimb, readHistory, nameRoute, setEffort, sessionLoad, routeHardest, aggregate, validatePlan, readPlan, planKey, historyLimit } from '../common/companion.js';
+import { saveClimb, readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, validatePlan, readPlan, planKey, historyLimit } from '../common/companion.js';
 
 function storage() {
   const data = new Map();
@@ -1514,4 +1514,170 @@ test('phone pitch labels use the attempt Outdoor discipline and scale for canoni
     assert.throws(() => editAttempt(store, s.startedAt, key, { pitchGrades: ['V2', 'V3'] }));
     assert.equal(store.getItem(historyKey), before);
   }
+});
+
+
+test('watch effort sync strips ratings into metadata in all modes without mutating payloads or read writes', () => {
+  for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
+    const store = storage(), writes = [];
+    const checked = { ...store, setItem(key, value) { writes.push(key); return store.setItem(key, value); } };
+    const s = finishSession(createSession(mode, 1000), 61000);
+    for (const rpe of [0, 10, 4]) {
+      const payload = Object.freeze({ ...s, rpe }), before = JSON.stringify(payload);
+      writes.length = 0; saveClimb(checked, payload, CLOCK);
+      assert.deepEqual(writes, [historyKey]); assert.equal(JSON.stringify(payload), before);
+      const raw = JSON.parse(store.getItem(historyKey))[0];
+      assert.equal(raw.watchEffort, rpe); assert.equal(Object.hasOwn(raw, 'effort'), false);
+      assert.equal(Object.hasOwn(raw, 'effortSource'), false); assert.deepEqual(raw.session, s);
+      writes.length = 0;
+      const entry = readHistory(checked, CLOCK)[0];
+      assert.equal(entry.effort, rpe); assert.equal(entry.watchEffort, rpe); assert.equal(entry.effortSource, 'watch');
+      assert.equal(sessionLoad(entry), rpe); assert.deepEqual(writes, []);
+      assert.doesNotMatch(JSON.stringify(entry.session), /"(?:rpe|effort|effortSource|watchEffort)":/);
+    }
+    saveClimb(checked, s, CLOCK);
+    const entry = readHistory(checked, CLOCK)[0];
+    assert.equal(Object.hasOwn(entry, 'effort'), false); assert.equal(Object.hasOwn(entry, 'watchEffort'), false);
+    assert.equal(Object.hasOwn(entry, 'effortSource'), false);
+    setEffort(store, s.startedAt, 2.5, CLOCK);
+    assert.equal(readHistory(store, CLOCK)[0].effortSource, 'phone');
+    setEffort(store, s.startedAt, '', CLOCK);
+    assert.equal(readHistory(store, CLOCK)[0].effortSource, 'cleared');
+    useWatchEffort(store, s.startedAt, CLOCK);
+    assert.equal(readHistory(store, CLOCK)[0].effortSource, undefined);
+  }
+});
+
+test('malformed or inherited watch rpe rejects before reads or expired-trash pruning', () => {
+  const store = storage(), s = session(1000);
+  const before = JSON.stringify([{ session: session(2000), deletedAt: CLOCK - LIFE }]);
+  store.setItem(historyKey, before);
+  let reads = 0, writes = 0;
+  const checked = { getItem(key) { reads++; return store.getItem(key); }, setItem(key, raw) { writes++; store.setItem(key, raw); } };
+  for (const rpe of [undefined, null, '', '0', false, true, -1, 11, 4.5, NaN, Infinity, [], {}, new Number(4)]) {
+    assert.throws(() => saveClimb(checked, { ...s, rpe }, CLOCK), /Watch effort/);
+  }
+  assert.throws(() => saveClimb(checked, Object.assign(Object.create({ rpe: 4 }), s), CLOCK), /Watch effort/);
+  assert.equal(reads, 0); assert.equal(writes, 0); assert.equal(store.getItem(historyKey), before);
+});
+
+test('phone fractional override and explicit clear survive repeated sync until use watch resets them', () => {
+  const store = storage(), s = session(1000);
+  saveClimb(store, { ...s, rpe: 5 }, CLOCK);
+  setEffort(store, 1000, '7.5', CLOCK);
+  saveClimb(store, { ...s, rpe: 2 }, CLOCK);
+  let entry = readHistory(store, CLOCK)[0];
+  assert.equal(entry.effort, 7.5); assert.equal(entry.effortSource, 'phone'); assert.equal(entry.watchEffort, 2);
+  saveClimb(store, s, CLOCK); assert.equal(readHistory(store, CLOCK)[0].effort, 7.5);
+  useWatchEffort(store, 1000, CLOCK);
+  entry = readHistory(store, CLOCK)[0]; assert.equal(entry.effort, undefined); assert.equal(entry.effortSource, undefined);
+  saveClimb(store, { ...s, rpe: 0 }, CLOCK);
+  assert.equal(readHistory(store, CLOCK)[0].effort, 0);
+  for (const blank of ['', '  ', null, undefined]) {
+    setEffort(store, 1000, blank, CLOCK); saveClimb(store, { ...s, rpe: 9 }, CLOCK);
+    entry = readHistory(store, CLOCK)[0];
+    assert.equal(entry.effort, undefined); assert.equal(entry.effortSource, 'cleared'); assert.equal(entry.watchEffort, 9);
+    assert.equal(sessionLoad(entry), null);
+    const raw = JSON.parse(store.getItem(historyKey))[0];
+    assert.equal(raw.effortCleared, true); assert.equal(Object.hasOwn(raw, 'effort'), false);
+    useWatchEffort(store, 1000, CLOCK); assert.equal(readHistory(store, CLOCK)[0].effort, 9);
+  }
+  setEffort(store, 1000, 0, CLOCK); entry = readHistory(store, CLOCK)[0];
+  assert.equal(entry.effort, 0); assert.equal(entry.effortSource, 'phone'); assert.equal(entry.effortCleared, undefined);
+  useWatchEffort(store, 1000, CLOCK); saveClimb(store, { ...s, rpe: 3 }, CLOCK);
+  assert.equal(readHistory(store, CLOCK)[0].effort, 3);
+});
+
+test('clearing before a watch rating arrives suppresses future values and reset works without one', () => {
+  const store = storage(), s = session(1000);
+  saveClimb(store, s, CLOCK); setEffort(store, 1000, '', CLOCK);
+  assert.equal(readHistory(store, CLOCK)[0].effortSource, 'cleared');
+  saveClimb(store, { ...s, rpe: 4 }, CLOCK); assert.equal(readHistory(store, CLOCK)[0].effort, undefined);
+  saveClimb(store, s, CLOCK); useWatchEffort(store, 1000, CLOCK);
+  const raw = JSON.parse(store.getItem(historyKey))[0];
+  assert.equal(Object.hasOwn(raw, 'effortCleared'), false); assert.equal(Object.hasOwn(raw, 'effort'), false);
+  saveClimb(store, { ...s, rpe: 4 }, CLOCK); assert.equal(readHistory(store, CLOCK)[0].effortSource, 'watch');
+  assert.throws(() => useWatchEffort(store, 999, CLOCK), /retained/);
+});
+
+test('corrupted effort metadata is ignored in projection without rewriting raw history', () => {
+  const store = storage(), s = session(1000);
+  for (const effort of [null, '8', false, -1, 11, {}, []]) {
+    const raw = JSON.stringify([{ session: s, effort, watchEffort: 4 }]); store.setItem(historyKey, raw);
+    const entry = readHistory(store, CLOCK)[0];
+    assert.equal(entry.effort, 4); assert.equal(entry.effortSource, 'watch'); assert.equal(store.getItem(historyKey), raw);
+  }
+  for (const watchEffort of [null, '8', false, -1, 11, 4.5, {}, []]) {
+    const raw = JSON.stringify([{ session: s, watchEffort, effortSource: 'watch' }]); store.setItem(historyKey, raw);
+    const entry = readHistory(store, CLOCK)[0];
+    assert.equal(Object.hasOwn(entry, 'effort'), false); assert.equal(Object.hasOwn(entry, 'watchEffort'), false);
+    assert.equal(Object.hasOwn(entry, 'effortSource'), false); assert.equal(store.getItem(historyKey), raw);
+  }
+  store.setItem(historyKey, JSON.stringify([{ session: s, effort: 0, watchEffort: 'bad' }]));
+  assert.equal(readHistory(store, CLOCK)[0].effortSource, 'phone');
+  store.setItem(historyKey, JSON.stringify([{ session: s, effortCleared: 'true', watchEffort: 6 }]));
+  assert.equal(readHistory(store, CLOCK)[0].effort, 6);
+});
+
+test('imported activities keep phone-only effort and cannot enable watch fallback', () => {
+  const store = storage(); importActivities(store, batch(importedRow(CLOCK)), CLOCK + 100000);
+  setEffort(store, CLOCK, 2.5, CLOCK + 100000);
+  assert.equal(readHistory(store, CLOCK + 100000)[0].effortSource, 'phone');
+  setEffort(store, CLOCK, '', CLOCK + 100000);
+  let raw = JSON.parse(store.getItem(historyKey));
+  assert.equal(Object.hasOwn(raw[0], 'effortCleared'), false);
+  raw[0].watchEffort = 8; raw[0].effortCleared = true;
+  store.setItem(historyKey, JSON.stringify(raw));
+  const before = store.getItem(historyKey), entry = readHistory(store, CLOCK + 100000)[0];
+  assert.equal(entry.effort, undefined); assert.equal(entry.effortSource, undefined); assert.equal(entry.watchEffort, undefined);
+  assert.equal(entry.effortCleared, undefined);
+  assert.throws(() => useWatchEffort(store, CLOCK, CLOCK + 100000), /Imported/);
+  assert.equal(store.getItem(historyKey), before);
+});
+
+test('rating metadata composes with crop edits exclusions and trash restoration without raw session duplication', () => {
+  const store = storage(), s = finalDescent(), key = attemptKey(s, 0);
+  saveClimb(store, { ...s, rpe: 6 }, CLOCK); setEffort(store, s.startedAt, 7.5, CLOCK);
+  setSessionNotes(store, s.startedAt, 'Kept note', CLOCK);
+  setActivity(store, s.startedAt, { title: 'Kept title', trainingExcluded: true }, CLOCK);
+  editAttempt(store, s.startedAt, key, { excluded: true, beta: 'Keep beta' }, CLOCK);
+  cropEntry(store, s.startedAt, s.finishedAt, 14500, CLOCK);
+  deleteActivity(store, s.startedAt, 14500, CLOCK);
+  assert.equal(readHistory(store, CLOCK).length, 0);
+  const deleted = readDeleted(store, CLOCK)[0];
+  assert.equal(deleted.effort, 7.5); assert.equal(deleted.effortSource, 'phone');
+  const before = store.getItem(historyKey);
+  assert.throws(() => useWatchEffort(store, s.startedAt, CLOCK), /trash/);
+  assert.equal(store.getItem(historyKey), before);
+  restoreActivity(store, s.startedAt, deleted.deletedAt, CLOCK + 1);
+  useWatchEffort(store, s.startedAt, CLOCK + 1);
+  saveClimb(store, { ...s, rpe: 8 }, CLOCK + 1);
+  const entry = readHistory(store, CLOCK + 1)[0];
+  assert.equal(entry.effort, 8); assert.equal(entry.effortSource, 'watch'); assert.equal(entry.notes, 'Kept note');
+  assert.equal(entry.title, 'Kept title'); assert.equal(entry.trainingExcluded, true);
+  assert.equal(entry.session.finishedAt, 14500); assert.equal(entry.excluded[0].attempt.beta, 'Keep beta');
+  assert.equal(entry.session.attempts.length, 1);
+  const raw = store.getItem(historyKey);
+  assert.equal((raw.match(/"trace":/g) || []).length, 1); assert.doesNotMatch(raw, /"rpe":/);
+  assert.equal(sessionLoad(entry), 8 * (entry.session.finishedAt - entry.session.startedAt) / 60000);
+  setEffort(store, s.startedAt, '', CLOCK + 2);
+  deleteActivity(store, s.startedAt, 14500, CLOCK + 2);
+  assert.equal(readDeleted(store, CLOCK + 2)[0].effortSource, 'cleared');
+  restoreActivity(store, s.startedAt, CLOCK + 2, CLOCK + 3);
+  assert.equal(readHistory(store, CLOCK + 3)[0].effortSource, 'cleared');
+});
+
+test('rating projection does not add writes and reset prunes expiry with its one existing writer', () => {
+  const store = storage(), s = session(1000); let writes = 0;
+  const checked = { ...store, setItem(key, value) { writes++; store.setItem(key, value); } };
+  saveClimb(checked, { ...s, rpe: 3 }, CLOCK); assert.equal(writes, 1);
+  readHistory(checked, CLOCK); readHistory(checked, CLOCK); assert.equal(writes, 1);
+  setEffort(checked, 1000, '', CLOCK); assert.equal(writes, 2);
+  const rows = JSON.parse(store.getItem(historyKey)); rows.push({ session: session(2000), deletedAt: CLOCK - LIFE });
+  store.setItem(historyKey, JSON.stringify(rows));
+  useWatchEffort(checked, 1000, CLOCK); assert.equal(writes, 3);
+  assert.equal(JSON.parse(store.getItem(historyKey)).length, 1);
+  assert.equal(readHistory(checked, CLOCK)[0].effort, 3); assert.equal(writes, 3);
+  const fail = { ...store, setItem() { throw Error('Storage unavailable'); } };
+  assert.throws(() => useWatchEffort(fail, 1000, CLOCK), /Storage unavailable/);
 });
