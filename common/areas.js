@@ -2,6 +2,7 @@ import { validFix, maxRoutePitches } from './outdoor.js';
 import { usableRoute, countLabel } from './watch-gps.js';
 
 const MAX_BYTES = 22 * 1024;
+export const placeKinds = ['Crag', 'Trailhead', 'Parking', 'Water', 'Toilets', 'Camp', 'Hut', 'View', 'Peak', 'Other'];
 const OPENBETA = 'https://api.openbeta.io';
 const QUERY = 'query Areas($name: String!, $limit: Int!) { areas(filter:{area_name:{match:$name}},limit:$limit) { area_name pathTokens metadata {lat lng} climbs { name grades {yds} metadata {lat lng} type {sport trad} pitches { grades {yds} } } } }';
 
@@ -31,6 +32,13 @@ function label(value, max) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max) fail('Invalid area or route label');
   return value.trim();
 }
+// Shared by line labels and places: UTF-16 length, trimmed, controls rejected before trimming.
+function shortName(value) {
+  if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) fail('Invalid label');
+  const name = value.trim();
+  if (!name || name.length > 40) fail('Invalid label');
+  return name;
+}
 function coordinate(value, elevation) {
   if (!Array.isArray(value) || value.length < 2 || value.length > 3 ||
     !validFix({ lon: value[0], lat: value[1] })) fail('Invalid coordinate');
@@ -39,21 +47,32 @@ function coordinate(value, elevation) {
 }
 
 function fromGeoJSON(value) {
-  if (!Array.isArray(value.features) || value.features.length > 43) fail('Invalid GeoJSON features');
-  const result = { name: value.name, source: value.source || 'Imported GeoJSON', routes: [], approach: [], lines: [] };
+  // 43 keeps the existing route/approach/context allowance; places add up to 24.
+  if (!Array.isArray(value.features) || value.features.length > 43 + 24) fail('Invalid GeoJSON features');
+  const result = { name: value.name, source: value.source || 'Imported GeoJSON', routes: [], approach: [], lines: [], lineLabels: [], places: [] };
+  if (value.osm !== undefined) result.osm = value.osm;
   for (const feature of value.features) {
     if (!record(feature) || feature.type !== 'Feature' || !record(feature.geometry)) fail('Invalid GeoJSON feature');
     const properties = feature.properties || {};
     const geometry = feature.geometry;
     if (geometry.type === 'Point') {
       const point = coordinate(geometry.coordinates, false);
-      result.routes.push({ name: properties.name, point: { lon: point[0], lat: point[1] }, pitches: properties.pitches });
+      const located = { lon: point[0], lat: point[1] };
+      if (properties.pitches === undefined && placeKinds.includes(properties.kind)) {
+        result.places.push({ name: properties.name, kind: properties.kind, point: located });
+      } else result.routes.push({ name: properties.name, point: located, pitches: properties.pitches });
     } else if (geometry.type === 'LineString') {
       if (!Array.isArray(geometry.coordinates) || geometry.coordinates.length < 2) fail('Invalid LineString');
       if (properties.kind === 'approach') {
         if (result.approach.length) fail('Only one approach is supported');
         result.approach = geometry.coordinates;
-      } else result.lines.push(geometry.coordinates);
+      } else {
+        const index = result.lines.length;
+        result.lines.push(geometry.coordinates);
+        if ((properties.kind === 'Trail' || properties.kind === 'Road') && properties.name !== undefined) {
+          result.lineLabels.push({ index, kind: properties.kind, name: properties.name });
+        }
+      }
     } else fail('Unsupported GeoJSON geometry');
   }
   return result;
@@ -125,6 +144,31 @@ export function validateArea(value) {
     }).sort((a, b) => a.index - b.index);
     if (waypoints.some((waypoint, index) => index > 0 && waypoint.index === waypoints[index - 1].index)) fail('Waypoint indices must be unique');
     if (waypoints.length) area.waypoints = waypoints;
+  }
+  if (value.lineLabels !== undefined) {
+    if (!Array.isArray(value.lineLabels) || value.lineLabels.length > 12) fail('Too many line labels');
+    const lineLabels = value.lineLabels.map(entry => {
+      if (!record(entry) || Object.keys(entry).some(key => !['index', 'kind', 'name'].includes(key)) ||
+        !Number.isInteger(entry.index) || entry.index < 0 || entry.index >= area.lines.length ||
+        !['Trail', 'Road'].includes(entry.kind)) fail('Invalid line label');
+      return { index: entry.index, kind: entry.kind, name: shortName(entry.name) };
+    }).sort((a, b) => a.index - b.index);
+    if (lineLabels.some((entry, index) => index > 0 && entry.index === lineLabels[index - 1].index)) fail('Line label indices must be unique');
+    if (lineLabels.length) area.lineLabels = lineLabels;
+  }
+  if (value.places !== undefined) {
+    if (!Array.isArray(value.places) || value.places.length > 24) fail('Too many places');
+    const places = value.places.map(place => {
+      if (!record(place) || Object.keys(place).some(key => !['name', 'kind', 'point'].includes(key)) ||
+        !placeKinds.includes(place.kind) || !record(place.point) ||
+        Object.keys(place.point).some(key => !['lat', 'lon'].includes(key)) || !validFix(place.point)) fail('Invalid place');
+      return { name: shortName(place.name), kind: place.kind, point: { lat: place.point.lat, lon: place.point.lon } };
+    });
+    if (places.length) area.places = places;
+  }
+  if (value.osm !== undefined) {
+    if (typeof value.osm !== 'boolean') fail('Invalid osm flag');
+    if (value.osm) area.osm = true;
   }
   if (!area.routes.length && !area.approach.length) fail('Area needs routes or an approach');
   if (bytes(JSON.stringify(area)) > MAX_BYTES) fail('Area exceeds 22 KB');

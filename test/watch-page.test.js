@@ -20,6 +20,8 @@ import { phaseSections } from '../common/analytics.js';
 import { activityAlert, resetAlertContinuity } from '../common/alerts.js';
 import { dataViews } from '../common/data-view.js';
 import { formatDistance } from '../common/navigation.js';
+import { navigation, returnPath, returnLimited, drawNavigation, bindMapPan } from '../common/navigation.js';
+import { validateArea, placeKinds } from '../common/areas.js';
 import { recordTrace } from '../common/session.js';
 import { motionSample, consumeMotion } from '../common/motion.js';
 import { wallFix } from '../common/watch-gps.js';
@@ -48,6 +50,8 @@ const savedCoursesSource = readFileSync(new URL('../common/saved-courses.js', im
 const recoverySource = readFileSync(new URL('../common/recovery-view.js', import.meta.url), 'utf8');
 const recoveryWatchSource = readFileSync(new URL('../common/recovery-watch.js', import.meta.url), 'utf8');
 const historySource = readFileSync(new URL('../common/history-view.js', import.meta.url), 'utf8');
+const mapSource = readFileSync(new URL('../common/map-view.js', import.meta.url), 'utf8');
+const placesSource = readFileSync(new URL('../common/places-view.js', import.meta.url), 'utf8');
 
 function hangPage(options = {}) {
   const p = page({ ...options, createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; } });
@@ -86,7 +90,7 @@ function inputDevice(options = {}) {
       setProperty(prop, value) {
         if (prop === 'more') { if (this.failPaint) return false; this.painted = value; }
         else this.value = value;
-      }, setPaint() {}, drawLine() {}
+      }, setPaint() {}, drawLine() {}, clear() {}, drawText() {}
     }; }
   });
   p.render = p.renderPage; p.request = async () => ({ ok: true }); p.build();
@@ -265,6 +269,12 @@ function page(audio = {}) {
   const compassViews = new Function('Compass', 'ui', 'validFix', 'rangeTo', 'formatDistance', compassSource.replace(/^import .*;\n/gm, '').replace('export const compassViews', 'const compassViews') + '\nreturn compassViews;')(
     audio.Compass || class { start() {} stop() {} getStatus() { return true; } getDirectionAngle() { return 45; } }, ui, validFix, rangeTo, formatDistance);
   const storage = { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
+  const placesViews = new Function('listSectors', 'readSector', 'placeKinds', 'validFix', 'rangeTo', 'formatDistance',
+    placesSource.replace(/^import .*;\n/gm, '').replace('export const placesViews', 'const placesViews') + '\nreturn placesViews;')(
+      audio.listSectors || (() => []), audio.readSector || (() => null), placeKinds, validFix, rangeTo, formatDistance);
+  const actualMaps = new Function('ui', 'storage', 'validateArea', 'validFix', 'navigation', 'returnPath', 'returnLimited', 'drawNavigation', 'bindMapPan', 'formatDistance', 'rangeTo',
+    mapSource.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
+      ui, storage, validateArea, validFix, navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance, rangeTo);
   const readyViews = new Function('Geolocation', 'freshFix', 'validFix',
     readySource.replace(/^import .*;\n/gm, '').replace('export const readyViews', 'const readyViews') + '\nreturn readyViews;')(
       audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, freshFix, validFix);
@@ -296,7 +306,7 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt',
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt', 'placesViews', 'placeKinds',
     source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -309,7 +319,7 @@ function page(audio = {}) {
     audio.Gyroscope || class { constructor() { throw new Error('Unavailable'); } },
     (...args) => audio.background.start(...args), session => audio.background.resume(session),
     () => audio.background.stop(), () => audio.exit ? audio.exit() : audio.background.exit(), audio.applyPlan || applyPlan, targets, validatePlan,
-    { readAreaCache() {}, openMaps() { this.show('maps'); }, mapsView() {}, mapView() {}, areaRoutesView() {}, updateMap() {},
+    audio.realMaps ? actualMaps : { readAreaCache() {}, openMaps() { this.show('maps'); }, mapsView() {}, mapView() {}, areaRoutesView() {}, updateMap() {},
       cancelAreaLoad() { this.areaRequest = null; },
       backMaps() { this.show(this.view === 'maps' ? this.session ? 'gps' : 'setupControls' : 'maps'); },
       endCourse() { this.mapFollowing = null; this.mapNextWaypoint = null; this.resetCourseReading(); },
@@ -332,7 +342,7 @@ function page(audio = {}) {
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
     audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState,
-    audio.offKey || (() => {}), audio.onDigitalCrown || (() => {}), audio.offDigitalCrown || (() => {}), 'HOME', createButtonFocus, backActions, styles, updateAttempt);
+    audio.offKey || (() => {}), audio.onDigitalCrown || (() => {}), audio.offDigitalCrown || (() => {}), 'HOME', createButtonFocus, backActions, styles, updateAttempt, placesViews, placeKinds);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -2352,12 +2362,106 @@ test('saved grade/style/trip pages paginate through real standalone keys and Wor
   }
 });
 
-test('0.18.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('real places/Track/Compass work from setup through a session in both apps without sharing the target', t => {
+  let now=1000;
+  t.mock.method(Date,'now',()=>now);
+  for(const extension of [false,true])for(const mode of ['Outdoor','Boulder']) {
+    const h=inputDevice({extension,realMaps:true}),p=h.p,requests=[];
+    const checkButtons=()=>{
+      const buttons=p.widgets.filter(w=>w.type==='button').map(w=>w.spec);
+      for(const b of buttons)for(const x of [b.x,b.x+b.w])for(const y of [b.y,b.y+b.h])assert.ok((x-240)**2+(y-240)**2<=240**2,b.text);
+      for(let i=0;i<buttons.length;i++)for(let j=i+1;j<buttons.length;j++){
+        const a=buttons[i],b=buttons[j];assert.ok(a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y,`${a.text}/${b.text}`);
+      }
+    };
+    p.request=async data=>{requests.push(data);return {ok:true};};
+    const area=validateArea({name:'Saved area',source:'Test pack',routes:[outdoorRoute('Climbing route')],approach:[[-122.4,37.7],[-122.399,37.701]],lines:[],osm:true,
+      places:[{kind:'Crag',name:'Granite crag',point:{lat:37.701,lon:-122.4}}, {kind:'Water',name:'Creek spring',point:{lat:37.702,lon:-122.4}}]});
+    p.records.set('climb-area',JSON.stringify(area));click(p,mode==='Boulder'?'Bouldering':mode);click(p,'Controls');click(p,'Maps');
+    checkButtons();
+    if(extension)click(p,'Search crags');else{focusLabel(h,'Search crags');h.key('SELECT');}
+    assert.equal(p.view,'places');checkButtons();click(p,'Crags');checkButtons();click(p,'Granite crag');checkButtons();click(p,'Set target');checkButtons();
+    const target=p.mapTarget;
+    assert.equal(p.view,'map');assert.equal(p.mapMode,'track');assert.equal(p.session,null);assert.equal(p.placesPicker,null);
+    assert.deepEqual(target,area.places[0]);assert.notEqual(target.point,p.mapArea.places[0].point);
+    assert.equal(p.dynamic.mapCue.value,'Direct · GPS off');assert.match(p.dynamic.mapTopo.value,/© OpenStreetMap · ODbL$/);
+    assert.equal(p.dynamic.mapCredit,undefined);
+    assert.equal(p.checkpoints.length,0);assert.equal(requests.length,0);
+    p.backMaps();assert.ok(p.widgets.some(w=>w.spec.text==='Track'));p.backMaps();click(p,'Back');click(p,'Begin session');
+    assert.deepEqual(p.mapTarget,target);assert.equal(p.mapTargetMode,mode);assert.equal(p.session.mode,mode);
+    if(mode==='Outdoor')p.chooseRoute(outdoorRoute('Actual guide'),true);
+    p.openMaps();p.openMap('approach');p.backMaps();
+    p.mapDeviateAlert=true;
+    const following=p.mapFollowing,selected=p.session.selectedRoute,saved=JSON.stringify(p.session),stored=JSON.stringify(p.storedCurrent());
+    click(p,'Search crags');click(p,'Other places');click(p,'Creek spring');click(p,'Set target');
+    assert.equal(p.mapTarget.name,'Creek spring');assert.equal(p.mapFollowing,following);assert.equal(p.mapDeviateAlert,true);
+    assert.equal(p.session.selectedRoute,selected);assert.equal(JSON.stringify(p.session),saved);assert.equal(JSON.stringify(p.storedCurrent()),stored);
+    assert.equal(p.gpsEnabled,false);assert.equal(p.livePhone,false);assert.equal(requests.length,0);
+    p.openCompass();assert.match(p.dynamic.compassRange.value,/Creek spring · GPS off/);p.closeCompass();
+    now++;p.pauseTracking();p.persist();assert.equal(p.mapTarget.name,'Creek spring');p.show('menu');p.resumeTracking();
+    p.openMaps();click(p,'Search crags');click(p,'Other places');click(p,'Creek spring');
+    const stale=p.widgets.find(w=>w.spec.text==='Set target').spec.click_func;
+    p.onPause();assert.equal(p.placesPicker,null);p.onResume();assert.equal(p.view,'maps');
+    const kept=p.mapTarget;stale();assert.equal(p.mapTarget,kept);
+    click(p,'Search crags');click(p,'Clear target');click(p,'Back');assert.equal(p.mapTarget,kept);
+    click(p,'Clear target');click(p,'Clear target');assert.equal(p.mapTarget,null);assert.equal(p.view,'maps');
+    assert.equal(p.session.selectedRoute,selected);assert.equal(p.gpsEnabled,false);assert.equal(requests.length,0);
+    p.chooseMapTarget(target);assert.equal(p.mapTarget.name,'Granite crag');
+    p.show('finish');click(p,'Save & finish');assert.equal(p.mapTarget,null);assert.equal(p.mapTargetMode,null);
+    assert.equal(JSON.stringify(p.saved).includes('Granite crag'),false);p.onDestroy();now+=1000;
+  }
+});
+
+test('Search crags browses saved sectors before start without an active area or a network request', () => {
+  for(const extension of [false,true]) {
+    let reads=0;
+    const sector=validateArea({name:'Sector 1',source:'Test pack',routes:[outdoorRoute('Stored crag')],approach:[],lines:[]});
+    const h=inputDevice({extension,realMaps:true,listSectors:()=>[{name:'Sector 1',count:1}],readSector:name=>{assert.equal(name,'Sector 1');reads++;return sector;}}),p=h.p;
+    p.request=()=>assert.fail('No network request');click(p,'Outdoor');click(p,'Controls');click(p,'Maps');click(p,'Search crags');
+    assert.equal(p.mapArea,null);assert.equal(reads,0);click(p,'Saved sectors');assert.equal(reads,0);
+    click(p,'Sector 1');assert.equal(reads,1);click(p,'≈ Stored crag');click(p,'Set target');
+    assert.equal(p.mapTarget.name,'Stored crag');assert.equal(p.mapTarget.kind,'Crag');assert.equal(p.mapArea,null);
+    assert.equal(p.records.has('climb-area'),false);assert.equal(p.session,null);assert.equal(p.gpsEnabled,false);
+    p.onDestroy();
+  }
+});
+
+test('temporary target validation copies only known fields and leaving a mode or destroying clears it', () => {
+  const h=inputDevice({realMaps:true}),p=h.p;click(p,'Outdoor');p.openMaps();
+  const value={kind:'Water',name:'  Spring  ',point:{lat:37.7,lon:-122.4,altitude:100},unknown:true};
+  assert.equal(p.chooseMapTarget(value),true);assert.deepEqual(p.mapTarget,{kind:'Water',name:'Spring',point:{lat:37.7,lon:-122.4}});
+  value.point.lat=1;assert.equal(p.mapTarget.point.lat,37.7);const target=p.mapTarget;
+  for(const invalid of [undefined,{}, {...value,kind:'Unknown'}, {...value,name:'bad\nname'}, {...value,name:'x'.repeat(41)}, {...value,point:{lat:0,lon:0}}]) {
+    assert.equal(p.chooseMapTarget(invalid),false);assert.equal(p.mapTarget,target);
+  }
+  p.show('home');assert.equal(p.mapTarget,null);click(p,'Bouldering');p.openMaps();
+  assert.equal(p.chooseMapTarget({kind:'View',name:'View',point:{lat:37.7,lon:-122.4}}),true);
+  p.openHangSetup();assert.equal(p.mapTarget,null);
+  p.show('home');click(p,'Outdoor');p.openMaps();p.chooseMapTarget({kind:'Crag',name:'Crag',point:{lat:37.7,lon:-122.4}});
+  p.onDestroy();assert.equal(p.mapTarget,null);assert.equal(p.placesPicker,null);
+});
+
+test('real saved-sector picker accepts complete 41–120 character route names in both apps', () => {
+  for(const extension of [false,true])for(const name of ['R'.repeat(41),'R'.repeat(118)+'🧗']) {
+    const sector=validateArea({name:'Saved sector '+ 'S'.repeat(80),source:'Test pack',routes:[outdoorRoute(name)],approach:[],lines:[]});
+    const h=inputDevice({extension,realMaps:true,listSectors:()=>[{name:sector.name,count:1}],readSector:()=>sector}),p=h.p;
+    click(p,'Outdoor');click(p,'Controls');click(p,'Maps');click(p,'Search crags');click(p,'Saved sectors');
+    p.widgets.find(w=>w.type==='button'&&w.spec.y===173).spec.click_func();
+    p.widgets.find(w=>w.type==='button'&&w.spec.y===173).spec.click_func();click(p,'Set target');
+    assert.equal(p.view,'map');assert.equal(p.mapTarget.name,name);assert.equal(p.mapTarget.kind,'Crag');
+    assert.equal(p.mapTarget.name.length,name.length);assert.equal(p.mapArea,null);assert.equal(p.session,null);
+    const chosen=p.mapTarget;
+    assert.equal(p.chooseMapTarget({...chosen,name:'R'.repeat(121)}),false);assert.equal(p.mapTarget,chosen);
+    p.onDestroy();
+  }
+});
+
+test('0.19.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.18.0');
+  assert.equal(pkg.version, '0.19.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 18, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 19, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }

@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { navigation, drawNavigation, bindMapPan } from '../common/navigation.js';
 const path = [[10, 40, 100], [10.001, 40, 120], [10.002, 40, 110]];
-const color = { path: 0xc4ed76, trail: 0x55dce0, crag: 0xff806f, section: 0x89b8ff, saved: 0xd5a7ff, white: 0xffffff };
+const color = { path: 0xc4ed76, trail: 0x55dce0, trailContext: 0x668fe0, crag: 0xff806f, section: 0x89b8ff, saved: 0xd5a7ff, white: 0xffffff, road: 0xe0b35e, place: 0x89b8ff, temp: 0xff9b54 };
 function canvas() {
-  return { lines: [], setPaint(paint) { this.paint = paint; }, drawLine(line) {
+  return { lines: [], texts: [], setPaint(paint) { this.paint = paint; }, drawText(text) { this.texts.push(text); }, drawLine(line) {
     for (const value of Object.values(line)) assert.ok(Number.isFinite(value));
     assert.ok(line.x1 >= 2 && line.x1 <= 325 && line.x2 >= 2 && line.x2 <= 325);
     assert.ok(line.y1 >= 2 && line.y1 <= 203 && line.y2 >= 2 && line.y2 <= 203);
@@ -91,6 +91,104 @@ test('north-up, heading rotation, dateline and path-owned bounds survive saved o
   assert.ok(lines(rotated, color.path)[0].y2 < lines(rotated, color.path)[0].y1);
   const onlyPins = navigation(); onlyPins.savedPins = [[10, 40]]; const pins = canvas();
   assert.ok(drawNavigation(pins, onlyPins) > 0); assert.equal(lines(pins, color.saved).length, 4);
+});
+
+test('temporary track target gets local framing without replacing path or drawing guidance', () => {
+  const emptyTrack = navigation({}, {}, null, 'track');
+  emptyTrack.mapTarget = { kind: 'Water', name: 'Spring', point: { lat: 40, lon: 10 } };
+  const focused = canvas(); drawNavigation(focused, emptyTrack);
+  assert.ok(lines(focused, color.temp).length > 0);
+  assert.deepEqual(center(focused, color.temp), [164, 103]);
+  assert.equal(lines(focused, color.path).length, 0);
+  assert.equal(lines(focused, 0xffd166).length, 0);
+
+  const track = navigation({ trace: [[0, null, 10, 40, 10], [5, null, 12, 40, 10.001], [10, null, 15, 40, 10.002]] },
+    {}, { lat: 40, lon: 10.001 }, 'track');
+  const original = track.path.map(p => p.slice());
+  track.mapTarget = { kind: 'Crag', name: 'North Wall', point: { lat: 40, lon: 10.003 } };
+  const withTarget = canvas(); drawNavigation(withTarget, track);
+  assert.deepEqual(track.path, original);
+  assert.ok(lines(withTarget, color.trail).length > 0);
+  assert.ok(lines(withTarget, color.temp).length > 0);
+  assert.equal(lines(withTarget, 0xffd166).length, 0);
+
+  const approach = navigation({}, { approach: path }, null, 'approach');
+  approach.mapTarget = { kind: 'Parking', name: 'Far lot', point: { lat: 50, lon: 20 } };
+  assert.equal(lines((() => { const c = canvas(); drawNavigation(c, approach); return c; })(), color.temp).length, 0);
+});
+
+test('places, road and trail colors and bounded text labels render with collision avoidance', () => {
+  const approach = [[10, 40, 1], [10.001, 40, 2], [10.002, 40, 3]];
+  const area = { lines: [approach, [[10, 40.001], [10.002, 40.001]]],
+    lineLabels: [{ index: 0, kind: 'Trail', name: 'Ridge Walk' }, { index: 1, kind: 'Road', name: 'Access Road' }],
+    places: [{ name: 'Base Camp', kind: 'Camp', point: { lat: 40.0001, lon: 10.001 } },
+      { name: 'Water', kind: 'Water', point: { lat: 40.0002, lon: 10.0015 } }] };
+  const m = navigation({}, area, null, 'track');
+  m.mapTarget = { kind: 'Crag', name: '北壁 Wall', point: { lat: 40.0003, lon: 10.001 } };
+  const c = canvas(); drawNavigation(c, m);
+  assert.ok(lines(c, color.trailContext).length > 0);
+  assert.ok(lines(c, color.road).length > 0);
+  assert.ok(lines(c, color.place).length > 0);
+  assert.ok(c.texts.length > 0 && c.texts.length <= 5);
+  assert.ok(c.texts.some(value => value.text.includes('Crag')));
+  for (const text of c.texts) {
+    assert.ok(Number.isFinite(text.x) && text.x >= 3 && text.x <= 324);
+    assert.ok(Number.isFinite(text.y) && text.y >= 8 && text.y <= 184);
+  }
+  const unsupported = canvas(); unsupported.drawText = () => { throw Error('unsupported'); };
+  assert.ok(drawNavigation(unsupported, m) > 0);
+  const noText = { setPaint() {}, drawLine() {} };
+  assert.ok(drawNavigation(noText, m) > 0);
+});
+
+test('dense place labels deduplicate and visible named lines outrank POIs', () => {
+  const offset = 300 / (111195 * Math.cos(40 * Math.PI / 180));
+  const crossing = [[10 - offset, 40], [10 + offset, 40], [10 - offset, 40]];
+  const places = Array.from({ length: 18 }, (_, index) => ({
+    name: index % 2 ? 'Water' : 'Toilets', kind: index % 2 ? 'Water' : 'Toilets',
+    point: { lat: 40 + index * 0.000001, lon: 10 },
+  })).concat([
+    { name: 'Crag Sun Wall', kind: 'Crag', point: { lat: 40, lon: 10 } },
+    { name: 'North Trail', kind: 'Trail', point: { lat: 40, lon: 10 } },
+    { name: 'Spring Water', kind: 'Water', point: { lat: 40, lon: 10 } },
+  ]);
+  const area = { lines: [crossing, crossing],
+    lineLabels: [{ index: 0, kind: 'Trail', name: 'North Trail' }, { index: 1, kind: 'Road', name: 'Access Road' }], places };
+  const m = navigation({}, area, null, 'track');
+  m.mapTarget = { kind: 'Crag', name: 'Crag Sun Wall', point: { lat: 40, lon: 10 } };
+  const c = canvas(); drawNavigation(c, m);
+  const labels = c.texts.map(value => value.text);
+  assert.ok(labels.includes('Crag Sun Wall'));
+  assert.ok(labels.includes('North Trail'));
+  assert.ok(labels.includes('Access Road'));
+  assert.equal(labels.filter(value => value === 'Crag Sun Wall').length, 1);
+  assert.equal(labels.filter(value => value === 'North Trail').length, 1);
+  assert.equal(labels.some(value => /^(?:Crag Crag|Trail North|Water Spring|Water Water|Toilets Toilets)/.test(value)), false);
+  assert.ok(labels.length <= 5);
+  for (let i = 0; i < c.texts.length; i++) for (let j = i + 1; j < c.texts.length; j++) {
+    const a = c.texts[i], b = c.texts[j];
+    const aw = Array.from(a.text).length * 7, bw = Array.from(b.text).length * 7;
+    assert.ok(a.x >= b.x + bw + 3 || b.x >= a.x + aw + 3 || a.y >= b.y + 17 || b.y >= a.y + 17);
+  }
+  for (const markColor of [color.temp, color.place]) {
+    const marks = lines(c, markColor);
+    for (let i = 0; i < marks.length; i += 4) {
+      const group = marks.slice(i, i + 4);
+      const x = group.reduce((sum, line) => sum + line.x1 + line.x2, 0) / (group.length * 2);
+      const y = group.reduce((sum, line) => sum + line.y1 + line.y2, 0) / (group.length * 2);
+      for (const label of c.texts) {
+        const dx = Math.max(label.x - x, 0, x - (label.x + Array.from(label.text).length * 7));
+        const dy = Math.max(label.y - y, 0, y - (label.y + 14));
+        assert.ok(Math.hypot(dx, dy) > 6);
+      }
+    }
+  }
+  const noText = { setPaint() {}, drawLine() {} };
+  assert.ok(drawNavigation(noText, m) > 0);
+  const water = navigation({}, { places: [{ name: 'Spring Water', kind: 'Water', point: { lat: 40, lon: 10 } }] }, null, 'track');
+  water.mapTarget = { kind: 'Water', name: 'Spring Water', point: { lat: 40, lon: 10 } };
+  const waterMap = canvas(); drawNavigation(waterMap, water);
+  assert.equal(waterMap.texts.filter(value => value.text === 'Spring Water').length, 1);
 });
 
 test('compact scale is a nice 1/2/5 metre value, follows zoom and stays fixed through pan', () => {

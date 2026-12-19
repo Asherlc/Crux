@@ -1,12 +1,15 @@
 import * as ui from '@zos/ui';
 import { storage } from './store.js';
 import { validateArea } from './areas.js';
-import { validFix } from './outdoor.js';
+import { validFix, rangeTo } from './outdoor.js';
 import { navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance } from './navigation.js';
 
 const AREA_KEY = 'climb-area';
 const C = { white: 0xf4f7fa, cyan: 0x72dce8, muted: 0x9aaaba, coral: 0xff887a };
-const short = (text, max = 28) => text.length > max ? text.slice(0, max - 1) + '…' : text;
+const short = (text, max = 28) => {
+  const chars = Array.from(text);
+  return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : text;
+};
 const sessionId = page => page.session ? page.session.startedAt : null;
 const foreground = page => page.alive && !page.focusLost && (typeof page.foreground !== 'function' || page.foreground());
 const active = page => foreground(page) && page.session && ['Outdoor', 'Boulder'].includes(page.session.mode)
@@ -75,7 +78,8 @@ export const mapViews = {
     const gpsOff = this.session ? this.gpsEnabled === false : !this.setup || !this.setup.gpsEnabled;
     this.text(this.areaNotice || this.mapNotice || (gpsOff ? 'GPS off · enable in Setup / GPS' : `Offline maps · ${this.mapHeadingUp ? 'heading-up' : 'north-up'}`), 102, 17, C.muted);
     if (!this.session) {
-      this.button('Approach', 139, () => this.openMap('approach'));
+      this.button('Approach', 139, () => this.openMap('approach'), false, this.mapTarget ? 80 : 78, this.mapTarget ? 155 : 324);
+      if (this.mapTarget) this.button('Track', 139, () => this.openMap('track'), false, 245, 155);
       const routes = this.mapArea && this.mapArea.routes.length;
       this.button('Sections', 196, () => this.openSections(), false, routes ? 80 : 78, routes ? 155 : 324);
       if (routes) {
@@ -92,7 +96,8 @@ export const mapViews = {
       });
       this.button(this.loadingArea ? 'Loading…' : 'Load area', 310, () => this.loadArea(), false, 80, 155);
       this.button('Settings', 310, () => this.openMapSettings(), false, 245, 155);
-      this.button('Back', 367, () => this.backMaps(), false, 140, 200);
+      this.button('Search crags', 367, () => this.openPlaces(), false, 95, 140, 20);
+      this.button('Back', 367, () => this.backMaps(), false, 245, 140);
       return;
     }
     this.button('Approach', 139, () => this.openMap('approach'), false, 80, 155);
@@ -103,7 +108,8 @@ export const mapViews = {
     this.button('Routes', 253, () => { this.cancelAreaLoad(); this.areaRoutePage = 0; this.show('areaRoutes'); }, false, 245, 155);
     this.button('Settings', 310, () => this.openMapSettings(), false, this.mapFollowing ? 80 : 140, this.mapFollowing ? 155 : 200);
     if (this.mapFollowing) this.button('End course', 310, () => { this.endCourse(); this.mapNotice = 'Course ended'; this.render(); }, false, 245, 155);
-    this.button('Back', 367, () => this.backMaps(), false, 140, 200);
+    this.button('Search crags', 367, () => this.openPlaces(), false, 95, 140, 20);
+    this.button('Back', 367, () => this.backMaps(), false, 245, 140);
   },
   openMapSettings() { this.cancelAreaLoad(); this.mapSettings = true; this.mapSections = false; this.render(); },
   mapSettingsView() {
@@ -171,6 +177,7 @@ export const mapViews = {
     // Write first: an unavailable store must preserve both the area and guidance.
     storage.setItem(AREA_KEY, JSON.stringify(area));
     this.cancelAreaLoad(); this.endCourse();
+    this.mapTarget = null; this.mapTargetMode = null;
     this.mapArea = area; this.areaCacheRead = true; this.areaNotice = 'Area saved for offline use';
     this.mapCursors = { ...(this.mapCursors || {}), approach: 0 };
     this.mapSectionPage = 0; this.areaRoutePage = 0; this.mapViewport = viewport();
@@ -200,6 +207,7 @@ export const mapViews = {
     this.cancelAreaLoad();
     try {
       storage.removeItem(AREA_KEY);
+      this.mapTarget = null; this.mapTargetMode = null;
       this.endCourse(); this.mapArea = null; this.areaCacheRead = true; this.areaRoutePage = 0;
       if (this.mapCursors) this.mapCursors.approach = 0;
       if (this.setup) this.setup.followCourse = false;
@@ -234,7 +242,7 @@ export const mapViews = {
   },
   openMap(mode, profile = false) {
     this.prepareMapSession(); this.cancelAreaLoad(); this.closeMapPan();
-    if (!this.session && mode !== 'approach') return;
+    if (!this.session && mode !== 'approach' && !(mode === 'track' && this.mapTarget && validFix(this.mapTarget.point))) return;
     this.mapPreviewCache = null; this.mapMode = mode; this.mapRefreshKey = null; this.mapDrawKey = null; this.mapViewport = viewport();
     if (mode === 'return' && (!this.mapReturnPath || !this.mapReturnPath.length)) this.captureMapReturn();
     const available = mode === 'return' ? this.mapReturnPath && this.mapReturnPath.length : this.mapArea && this.mapArea.approach.length;
@@ -275,9 +283,9 @@ export const mapViews = {
   mapView() {
     this.closeMapPan();
     const title = this.mapMode === 'return' && this.mapReturnLimited ? 'RETURN · LIMITED' : this.mapMode === 'approach' && this.mapReverse ? 'APPROACH · REVERSE' : this.mapMode.toUpperCase();
-    this.text(title, 28, 23, C.cyan);
-    this.text('', 58, 18, C.white, 'mapStatus');
-    const canvas = this.add(ui.widget.CANVAS, { x: 76, y: 90, w: 328, h: 206 });
+    this.text(title, 11, 20, C.cyan);
+    this.text('', 38, 16, C.white, 'mapStatus');
+    const canvas = this.add(ui.widget.CANVAS, { x: 76, y: 68, w: 328, h: 206 });
     this.dynamic.mapCanvas = canvas;
     const id = sessionId(this);
     this.mapPanCleanup = bindMapPan(canvas, ui.event, (dx, dy) => {
@@ -287,9 +295,9 @@ export const mapViews = {
         panY: Math.max(-103 * (v.zoom - 1), Math.min(103 * (v.zoom - 1), v.panY + dy)) };
       this.mapDrawKey = null; this.updateMap();
     });
-    this.text('', 265, 13, C.muted, 'mapTopo');
-    this.text('', 295, 18, C.white, 'mapSummary');
-    this.text('', 321, 16, C.muted, 'mapCue');
+    this.text('', 271, 13, C.muted, 'mapTopo');
+    this.text('', 289, 18, C.white, 'mapSummary');
+    this.text('', 314, 16, C.muted, 'mapCue');
     const hasWaypointControls = this.session && this.mapMode !== 'track';
     if (hasWaypointControls) {
       const start = this.mapMode === 'return' ? 85 : 140;
@@ -365,6 +373,7 @@ export const mapViews = {
     const candidate = suppliedFix === undefined ? currentFix(this) : suppliedFix;
     const fix = active(this) && this.gpsEnabled !== false && validFix(candidate) ? candidate : null;
     const recent = Boolean(this.mapHeadingUp) && !!last && (now - s.startedAt) / 1000 >= last[0] && (now - s.startedAt) / 1000 - last[0] <= 20;
+    const target = this.mapTarget && validFix(this.mapTarget.point) ? this.mapTarget : null;
     const dataKey = `${mode}|${trace.length}|${last ? last[0] : ''}|${Boolean(this.mapReverse)}|${Boolean(this.mapHeadingUp)}|${recent}|${s.phase}|${s.pausedMs || 0}|${s.gps && s.gps.pins ? s.gps.pins.length : 0}`;
     let model;
     if (this.mapFollowing === mode) model = this.readCourseModel(fix, now, true);
@@ -380,6 +389,8 @@ export const mapViews = {
     }
     this.mapPathLength = model.path.length;
     model.savedPins = (s.gps && s.gps.pins || []).filter(validFix).map(p => [p.lon, p.lat]);
+    if (model.mapTarget !== target) this.mapDrawKey = null;
+    model.mapTarget = target;
     const v = this.mapViewport || (this.mapViewport = viewport());
     const refreshKey = `${dataKey}|${model.cursor}|${fixKey(fix)}|${Boolean(this.mapProfile)}|${this.mapManualFix || ''}`;
     const drawKey = `${refreshKey}|${v.zoom}|${v.panX}|${v.panY}`;
@@ -397,17 +408,31 @@ export const mapViews = {
       : next ? `${gainLabel(next.ascent)} · ${model.orientationLabel}` : !model.path.length ? `${model.orientationLabel} · no path`
         : model.remaining === null ? `${model.orientationLabel} · ${fix ? 'recorded track' : 'no GPS'}` : `${model.orientationLabel} · ${formatDistance(model.remaining)} left`;
     if (v.zoom > 1 && !this.mapProfile) cue = `${cue} · ${v.zoom}×`;
+    const places = this.mapArea && this.mapArea.places && this.mapArea.places.length;
     const empty = this.mapProfile && model.minElevation === null ? 'No elevation data available'
-      : !this.mapProfile && !model.path.length && !model.trail.length && !model.pins.length && !model.savedPins.length && !model.lines.some(l => l.length) && !model.contours.some(c => c.points.length > 1)
+      : !this.mapProfile && !target && !places && !model.path.length && !model.trail.length && !model.pins.length && !model.savedPins.length && !model.lines.some(l => l.length) && !model.contours.some(c => c.points.length > 1)
         ? mode === 'approach' ? 'Load an approach from Zepp' : mode === 'return' ? 'Record a track before returning' : 'Record GPS positions first' : '';
     if (empty && !this.dynamic.mapEmpty) this.text('', 174, 20, C.muted, 'mapEmpty');
     if (this.dynamic.mapEmpty) this.dynamic.mapEmpty.setProperty(ui.prop.VISIBLE, Boolean(empty));
-    const summary = this.mapProfile && model.minElevation !== null ? `${formatDistance(model.totalDistance)} · ↑${Math.round(model.ascent)} ↓${Math.round(model.descent)} m`
+    let summary = this.mapProfile && model.minElevation !== null ? `${formatDistance(model.totalDistance)} · ↑${Math.round(model.ascent)} ↓${Math.round(model.descent)} m`
       : !this.session && model.path.length ? `${formatDistance(model.totalDistance)} · ${(model.sections || []).length} ${(model.sections || []).length === 1 ? 'stop' : 'stops'}`
       : model.offTrack ? `Off course · ${formatDistance(model.offTrackMetres)}` : waypoint || model.summary;
-    const labels = { mapStatus: !this.session && model.path.length ? 'Course preview · no live GPS' : this.gpsEnabled === false && this.session && model.path.length ? 'GPS off · enable in GPS' : fix && this.courseNoticeUntil > now && this.courseNotice ? short(this.courseNotice, 30) : model.status,
+    const direct = target && mode === 'track' && !this.mapProfile;
+    if (direct) {
+      summary = short(target.name, 27);
+      const range = rangeTo(fix, target.point);
+      const gpsOff = this.session ? this.gpsEnabled === false : !this.setup || !this.setup.gpsEnabled;
+      cue = !range ? gpsOff ? 'Direct · GPS off' : 'Direct · No fresh GPS' :
+        `Direct · ${formatDistance(range.metres)}${range.metres > 5 ? ' · ' + Math.round(range.bearing) % 360 + '° true' : ''}`;
+      if (v.zoom > 1) cue += ` · ${v.zoom}×`;
+    } else if (places && !this.mapProfile && !model.path.length) cue = `Offline places · ${model.orientationLabel}`;
+    const osm = this.mapArea && this.mapArea.osm;
+    const topo = this.mapProfile ? [] : [osm ? model.contourSummary.replace(/^Topo /, '') : model.contourSummary,
+      this.mapScale === null ? '' : formatDistance(this.mapScale)];
+    if (osm) topo.push('© OpenStreetMap · ODbL');
+    const labels = { mapStatus: fix && this.courseNoticeUntil > now && this.courseNotice ? short(this.courseNotice, 30) : direct ? 'Direct reference' : places && !this.mapProfile && !model.path.length ? 'Offline places' : !this.session && model.path.length ? 'Course preview · no live GPS' : this.gpsEnabled === false && this.session && model.path.length ? 'GPS off · enable in GPS' : model.status,
       mapSummary: summary, mapCue: cue, mapEmpty: empty,
-      mapTopo: this.mapProfile ? '' : [model.contourSummary, this.mapScale === null ? '' : formatDistance(this.mapScale)].filter(Boolean).join(' · ') };
+      mapTopo: topo.filter(Boolean).join(' · ') };
     Object.keys(labels).forEach(key => { if (this.mapText[key] !== labels[key] && this.dynamic[key]) this.dynamic[key].setProperty(ui.prop.TEXT, labels[key]); });
     this.mapText = labels;
     return model;

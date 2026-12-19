@@ -1,3 +1,4 @@
+import { downloadLandmarks as loadLandmarks } from './landmarks.js';
 import { contours as contourGenerator } from 'd3-contour';
 import simplify from 'simplify-js';
 import { validateArea } from '../common/areas.js';
@@ -129,7 +130,7 @@ function importNotice(omitted, included) {
 }
 
 export function areaBounds(area) {
-  const points = [...area.approach, ...area.routes.map(route => [route.point.lon, route.point.lat]), ...area.lines.flat()];
+  const points = [...area.approach, ...area.routes.map(route => [route.point.lon, route.point.lat]), ...area.lines.flat(), ...(area.places || []).map(place => [place.point.lon, place.point.lat])];
   if (!points.length) throw new Error('Add an approach or routes first');
   points.forEach(checkPoint);
   const xs = points.map(p => p[0]); const ys = points.map(p => p[1]);
@@ -340,6 +341,7 @@ function approachDistances(area) {
 function draw(area, selected = 0) {
   const canvas = document.querySelector('#preview'); const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font = '12px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
   const bounds = areaBounds(area);
   const minX = bounds.west; const minY = bounds.south; const maxX = bounds.east; const maxY = bounds.north;
   const cos = Math.cos((minY + maxY) / 2 * Math.PI / 180);
@@ -347,11 +349,35 @@ function draw(area, selected = 0) {
   const offsetX = (canvas.width - (maxX - minX) * cos * scale) / 2;
   const offsetY = (canvas.height - (maxY - minY) * scale) / 2;
   const xy = p => [offsetX + (p[0] - minX) * cos * scale, canvas.height - offsetY - (p[1] - minY) * scale];
+  const displayWidth = Math.max(1, canvas.getBoundingClientRect().width);
+  const labelScale = canvas.width / displayWidth;
+  const labelLimit = Math.max(4, Math.min(24, Math.floor(displayWidth / 36)));
+  const labelSize = 11.5 * labelScale, padding = 3 * labelScale, gap = 7 * labelScale;
+  const labels = [], routeLabels = [], boxes = [];
+  const reserve = (point, radius) => { const [x,y] = xy(point); boxes.push({ x:x-radius, y:y-radius, w:radius*2, h:radius*2 }); };
+  (area.places || []).forEach(place => reserve([place.point.lon,place.point.lat], 4 * labelScale));
+  area.routes.forEach(route => reserve([route.point.lon,route.point.lat], 8));
+  (area.waypoints || []).forEach(stop => reserve(area.approach[stop.index], 15));
+  if (area.approach[selected]) reserve(area.approach[selected], 19);
   const line = (points, color, width) => { ctx.beginPath(); points.map(xy).forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke(); };
   (area.contours || []).forEach(c => line(c.points, '#a58c67', 1));
-  area.lines.forEach(l => line(l, '#61717a', 1.5)); line(area.approach, '#35d3b1', 3);
+  area.lines.forEach((points, index) => {
+    const label = area.lineLabels?.find(item => item.index === index);
+    line(points, label?.kind === 'Road' ? '#e1b87e' : label ? '#89b8ff' : '#61717a', 2);
+    if (label) labels.push({ point: points[Math.floor(points.length / 2)], text: 'L' + (index + 1), color: label.kind === 'Road' ? '#e1b87e' : '#89b8ff' });
+  });
+  line(area.approach, '#35d3b1', 3);
+  (area.places || []).forEach((place, index) => {
+    const [x, y] = xy([place.point.lon, place.point.lat]); ctx.fillStyle = '#d8a6ed';
+    ctx.beginPath(); ctx.arc(x, y, Math.max(4, 3 * labelScale), 0, Math.PI * 2); ctx.fill();
+    labels.push({ point: [place.point.lon, place.point.lat], text: 'P' + (index + 1), color: '#d8a6ed' });
+  });
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-  area.routes.forEach(r => { const [x, y] = xy([r.point.lon, r.point.lat]); ctx.fillStyle = '#ffb166'; ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill(); ctx.fillText(r.name, x + 9, y - 8); });
+  area.routes.forEach((route, index) => {
+    const point = [route.point.lon, route.point.lat], [x,y] = xy(point);
+    ctx.fillStyle = '#ffb166'; ctx.beginPath(); ctx.arc(x,y,5,0,Math.PI*2); ctx.fill();
+    routeLabels.push({point, text: 'R' + (index + 1) + ' ' + route.name, color: '#ffb166', route: true});
+  });
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = 'bold 14px system-ui';
   (area.waypoints || []).forEach((stop, index) => {
     const [x,y] = xy(area.approach[stop.index]);
@@ -362,10 +388,34 @@ function draw(area, selected = 0) {
     const [x,y] = xy(area.approach[selected]); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(x,y,17,0,Math.PI*2); ctx.stroke();
   }
+  ctx.font = '600 ' + labelSize + 'px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  const lines = labels.filter(label => label.text.startsWith('L')), places = labels.filter(label => label.text.startsWith('P'));
+  const ordered = routeLabels.slice();
+  for (let index = 0; index < Math.max(lines.length, places.length); index++) {
+    if (lines[index]) ordered.push(lines[index]);
+    if (places[index]) ordered.push(places[index]);
+  }
+  let placed = 0;
+  for (const label of ordered) {
+    if (placed >= labelLimit) break;
+    let shown = label.text;
+    if (label.route) {
+      const letters = Array.from(shown), maxWidth = Math.min(canvas.width * 0.42, 140 * labelScale);
+      while (letters.length > 1 && ctx.measureText(shown).width > maxWidth) { letters.pop(); shown = letters.join('') + '…'; }
+    }
+    const [x,y] = xy(label.point), w = ctx.measureText(shown).width + padding * 2, h = labelSize + padding * 2;
+    const offsets = [[gap,-h-gap],[gap,gap],[-w-gap,-h-gap],[-w-gap,gap],[-w/2,-h-gap],[-w/2,gap],[gap*2,-h/2],[-w-gap*2,-h/2]];
+    const position = offsets.map(([dx,dy]) => ({x:x+dx,y:y+dy,w,h})).find(box =>
+      box.x >= padding && box.y >= padding && box.x+w <= canvas.width-padding && box.y+h <= canvas.height-padding &&
+      !boxes.some(other => box.x < other.x+other.w+padding && box.x+w+padding > other.x && box.y < other.y+other.h+padding && box.y+h+padding > other.y));
+    if (!position) continue;
+    placed++; boxes.push(position); ctx.fillStyle = 'rgba(16,27,32,0.72)'; ctx.fillRect(position.x,position.y,w,h);
+    ctx.fillStyle = label.color; ctx.fillText(shown,position.x+padding,position.y+padding);
+  }
   return xy;
 }
 
-export function mount(mountPlanner) {
+export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
   const $ = selector => document.querySelector(selector);
   let segments = []; let current = null; let draft = null; let url; let project;
   let selected = 0; let editorDirty = false; let revision = 0;
@@ -374,6 +424,7 @@ export function mount(mountPlanner) {
   const scrollTo = selector => { $(selector)?.scrollIntoView?.({ block: 'start', behavior: 'auto' }); };
   const release = () => {
     const canvas = $('#preview'); canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+    $('#osm-credit').hidden = true; $('#landmark-key').replaceChildren();
     $('#size').textContent = ''; $('#output').value = ''; $('#copy').disabled = true;
     $('#save').hidden = true; $('#save').removeAttribute('href');
     if (url) URL.revokeObjectURL(url); url = null;
@@ -413,6 +464,10 @@ export function mount(mountPlanner) {
     $('#save').href = url; $('#save').hidden = false; $('#restore').hidden = true;
     $('#prepare').textContent = 'Replace prepared area';
     project = draw(canonical, selected); editor();
+    $('#osm-credit').hidden = canonical.osm !== true;
+    const labels = canonical.routes.map((route, index) => ({text: 'R' + (index + 1) + ' · Route · ' + route.name, kind: 'route'})).concat((canonical.lineLabels || []).map(label => ({ text: 'L' + (label.index + 1) + ' · ' + label.kind + ' · ' + label.name, kind: label.kind.toLowerCase() })))
+      .concat((canonical.places || []).map((place, index) => ({ text: 'P' + (index + 1) + ' · ' + place.kind + ' · ' + place.name, kind: 'place' })));
+    labels.forEach(label => { const item = document.createElement('li'); item.textContent = label.text; item.className = 'landmark-' + label.kind; $('#landmark-key').append(item); });
     $('#size').textContent = new TextEncoder().encode(json).length.toLocaleString() + ' / 22,528 bytes';
   };
   const choose = index => {
@@ -507,6 +562,27 @@ export function mount(mountPlanner) {
     } catch (error) { if (token === revision) status(error.message); }
     finally { downloading = false; controls.forEach(el => { el.disabled = false; }); $('#copy').disabled = !current; $('#waypoint-remove').disabled = !current?.waypoints?.some(stop => stop.index === selected); $('#draw-course').disabled = typeof mountPlanner !== 'function'; }
   });
+  $('#landmarks').addEventListener('click', async () => {
+    if (downloading || planning) return;
+    if (!current) { status('Prepare an area before downloading trails and places.'); return; }
+    if (readingGPX || editorDirty) { status('Finish the file read and save or discard the stop edit first.'); return; }
+    downloading = true;
+    const controls = Array.from(document.querySelectorAll('input, textarea, select, button'));
+    const disabled = controls.map(el => el.disabled), token = ++revision, source = current;
+    controls.forEach(el => { el.disabled = true; });
+    status('Downloading trails and places from VersaTiles…');
+    try {
+      const result = await downloadLandmarks(current, areaBounds(current), globalThis.fetch, planTiles);
+      if (token !== revision || current !== source) return;
+      show(result.area);
+      status('Reference ready · ' + countLabel(result.linesAdded, 'line') + ' and ' + countLabel(result.placesAdded, 'place') + ' added · ' + countLabel(result.omitted, 'item') + ' omitted. Paths may be incomplete. Stop edits retained.');
+    } catch (error) { if (token === revision && current === source) status(error.message); }
+    finally {
+      downloading = false; controls.forEach((el, index) => { el.disabled = disabled[index]; });
+      $('#copy').disabled = !current;
+      $('#waypoint-remove').disabled = !current?.waypoints?.some(stop => stop.index === selected);
+    }
+  });
   $('#draw-course').disabled = typeof mountPlanner !== 'function';
   $('#draw-course').addEventListener('click', () => {
     if (planning) return;
@@ -558,5 +634,6 @@ export function mount(mountPlanner) {
     try { await navigator.clipboard.writeText($('#output').value); status('JSON copied. Paste it into the Zepp area settings.'); }
     catch { $('#output').focus(); $('#output').select(); status('Select and copy the JSON below.'); }
   });
+  window.addEventListener('resize', () => { if (current && !planning) project = draw(current, selected); });
   window.addEventListener('pagehide', () => { if (planning) planning.close(); revision += 1; gpxRevision += 1; if (url) URL.revokeObjectURL(url); });
 }

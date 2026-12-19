@@ -37,6 +37,7 @@ const viewKey = 'crux.view';
 const draftKey = 'crux.planDraft';
 const messageKey = 'crux.message';
 let detailTools = null;
+let placeRemoval = null;
 function resetDetailTools(storage) {
   compareView(storage, null, []);
   lapsView(storage, null);
@@ -121,6 +122,7 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
+      if (view.tab !== 'Areas') placeRemoval = null;
       if (view.tab !== 'Trends' || !view.periods) periodsView(storage, null);
       if (view.tab !== 'Areas') routeEditor(storage, null);
       if (view.tab !== 'Workout' || view.workoutSection !== 'Programs') programView(storage, null);
@@ -181,6 +183,15 @@ AppSettingsPage({
           const selected = readArea(storage);
           const resultsSnapshot = storage.getItem(resultsKey);
           const selectedSnapshot = storage.getItem(areaKey);
+          if (placeRemoval && (placeRemoval.storage !== storage || placeRemoval.raw !== selectedSnapshot)) placeRemoval = null;
+          const places = paginate(selected?.places || [], 'areaPlacePage');
+          const lines = paginate(selected?.lineLabels || [], 'areaLinePage');
+          const removePlace = placeRemoval;
+          const placeAction = action => areaAction(() => {
+            const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+            if (latest.tab !== 'Areas' || storage.getItem(areaKey) !== selectedSnapshot) throw Error('Selected map changed. Review its places again.');
+            action();
+          });
           const results = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
           const resultPage = paginate(results, 'areaResultsPage');
           const shown = selected && !view.areaReviewResult ? selected : results.find(area => area.name === view.areaName && area.source === view.areaSource) || selected;
@@ -218,6 +229,26 @@ AppSettingsPage({
             ...(selected ? [
               ...(view.areaReviewResult ? [button('Review selected map', () => setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null }))] : []),
               text(`${(selected.contours || []).length} selected contour lines · ${selected.attribution || selected.source}`),
+              text(`Selected map · ${(selected.places || []).length} ${(selected.places || []).length === 1 ? 'place' : 'places'} · ${(selected.lineLabels || []).length} named ${(selected.lineLabels || []).length === 1 ? 'line' : 'lines'}`),
+              ...(selected.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
+              ...places.items.map((place, index) => View({}, [
+                text(`${place.name} · ${place.kind} · ${place.point.lat.toFixed(5)}, ${place.point.lon.toFixed(5)}`),
+                button('Remove place ' + (places.offset + index + 1), () => placeAction(() => {
+                  placeRemoval = { storage, raw: selectedSnapshot, index: places.offset + index };
+                  refreshAreas();
+                })),
+              ])),
+              ...((selected.places || []).length ? [places.controls] : []),
+              ...(removePlace ? [
+                text(`Remove ${selected.places[removePlace.index].name} from selected map ${selected.name}? Its saved session pin and other map copies are kept.`),
+                button('Confirm remove place', () => placeAction(() => {
+                  if (placeRemoval !== removePlace) return;
+                  selectArea(storage, { ...selected, places: selected.places.filter((_, index) => index !== removePlace.index) });
+                  placeRemoval = null; refreshAreas();
+                })), button('Cancel remove place', () => placeAction(() => { if (placeRemoval === removePlace) { placeRemoval = null; refreshAreas(); } })),
+              ] : []),
+              ...lines.items.map(line => text(`Line ${line.index + 1} · ${line.name} · ${line.kind}`)),
+              ...((selected.lineLabels || []).length ? [lines.controls] : []),
               TextInput({ label: 'Copy selected JSON', multiline: true, value: JSON.stringify(selected), onChange: () => {} }),
               text('Copy this pack into the offline terrain tool. Source attribution is included when supplied.'),
             ] : []),

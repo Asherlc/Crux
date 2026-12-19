@@ -58,6 +58,7 @@ function harness(area = null, failApply = false) {
   const layer = (kind, points, options = {}) => ({ kind, points, options, events: new Map(), layers: [],
     addTo(target) { target.layers.push(this); return this; },
     on(event, handler) { this.events.set(event, handler); return this; },
+    bindTooltip(content) { this.tooltip = content; return this; },
     clearLayers() { this.layers = []; }
   });
   const L = {
@@ -66,7 +67,7 @@ function harness(area = null, failApply = false) {
         attributionControl: { setPrefix(value) { assert.equal(value, false); } },
         getCenter() { return this.center; },
         setView(point, zoom) { this.center = coord(...point); this.zoom = zoom; return this; },
-        fitBounds(points) { this.center = coord(...points[0]); return this; },
+        fitBounds(points) { this.bounds = points; this.center = coord(...points[0]); return this; },
         on(event, handler) { this.events.set(event, handler); return this; },
         off(event, handler) { if (this.events.get(event) === handler) this.events.delete(event); return this; },
         removeLayer(value) { this.layers = this.layers.filter(layer => layer !== value); },
@@ -191,4 +192,19 @@ test('planner uses studio text controls and keeps layout overrides scoped away f
   assert.ok(css.includes('overflow-wrap:anywhere'));
   assert.ok(css.includes('.planner-tile-label input{width:auto}'));
   h.cleanup();
+});
+
+
+test('OSM context has safe inspection, distinct styles, place bounds and credit without requests or data loss',()=>{
+  const area={...base(),osm:true,lineLabels:[{index:0,kind:'Road',name:'<Road & track>'}],
+    places:[{kind:'Hut',name:'<Hut>',point:{lat:40.01,lon:10.02}}]};
+  const h=harness(area);assert.equal(h.calls.tiles.length,0);
+  const credit=h.all().find(el=>el.tagName==='a');assert.equal(credit.textContent,'© OpenStreetMap contributors');
+  assert.equal(credit.href,'https://www.openstreetmap.org/copyright');assert.ok(h.all().some(el=>el.textContent===' · ODbL · via VersaTiles'));
+  const road=h.calls.shapes.find(shape=>shape.tooltip?.textContent==='Road · <Road & track>');assert.equal(road.options.color,'#e1b87e');
+  const hut=h.calls.shapes.find(shape=>shape.tooltip?.textContent==='Hut · <Hut>');assert.equal(hut.kind,'circle');assert.equal(hut.options.bubblingMouseEvents,false);
+  assert.ok(h.map.bounds.some(p=>p[0]===40.01&&p[1]===10.02));
+  h.click('Reverse');h.click('Apply course');for(const key of ['lineLabels','places','osm','source'])assert.deepEqual(h.calls.applied[0][key],area[key]);
+  h.cleanup();
+  const legacy=harness(base());assert.equal(legacy.all().some(el=>el.tagName==='a'),false);legacy.cleanup();
 });

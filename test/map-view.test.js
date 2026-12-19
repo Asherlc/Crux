@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validateArea } from '../common/areas.js';
 import { guideViews } from '../common/guide-view.js';
-import { validFix } from '../common/outdoor.js';
+import { validFix, rangeTo } from '../common/outdoor.js';
 import { navigation, returnPath, returnLimited, drawNavigation, formatDistance } from '../common/navigation.js';
 
 const source = readFileSync(new URL('../common/map-view.js', import.meta.url), 'utf8');
@@ -13,26 +13,27 @@ function harness(saved = null, sharedStorage = null) {
   const records = new Map(saved ? [['climb-area', JSON.stringify(saved)]] : []);
   const storage = sharedStorage || { getItem:k => records.get(k), setItem(k,v) { records.set(k,v); }, removeItem:k => records.delete(k) };
   const calls = { navigation: 0, readings: [], resets: 0, interrupts: 0, disposed: 0, pans: [], navArgs: [], draws: [] };
-  const views = new Function('ui','storage','validateArea','validFix','navigation','returnPath','returnLimited','drawNavigation','bindMapPan','formatDistance',
+  const views = new Function('ui','storage','validateArea','validFix','navigation','returnPath','returnLimited','drawNavigation','bindMapPan','formatDistance','rangeTo',
     source.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
-      {widget:{CANVAS:'canvas'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance);
+      {widget:{CANVAS:'canvas'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance,rangeTo);
   const p = Object.assign({}, views, guideViews, {
     alive:true, gpsEnabled:true, setup:{mode:'Outdoor',gpsEnabled:true}, session:{startedAt:1,mode:'Outdoor',phase:'rest',trace:[[0,null,10,40,10],[1,null,20,40,10.001],[2,null,30,40,10.002]]},
-    dynamic:{}, widgets:[], buttons:[], texts:[], fix:null, renders:0, chosen:[],
+    dynamic:{}, widgets:[], buttons:[], texts:[], textSpecs:[], fix:null, renders:0, chosen:[],
     liveFix() { return this.fix; },
     courseReading(model,now) { calls.readings.push({model,now}); },
     resetCourseReading() {calls.resets++;},
     interruptCourseReading() {calls.interrupts++;},
     openSavedCourses() {this.savedOpened=true;},
+    openPlaces() {this.cancelAreaLoad();this.show('places');},
     chooseRoute(...args) { this.chosen.push(args); },
     show(v) { this.view=v; this.render(); },
-    render() { this.renders++; this.buttons=[]; this.texts=[]; this.widgets=[]; this.dynamic={};
+    render() { this.renders++; this.buttons=[]; this.texts=[]; this.textSpecs=[]; this.widgets=[]; this.dynamic={};
       if(this.view === 'maps') this.mapsView();
       if(this.view === 'map') this.mapView();
       if(this.view === 'areaRoutes') this.areaRoutesView();
       if(this.view === 'guide') this.guideView();
     },
-    text(value,y,size,color,key) { this.texts.push(value); if(key) this.dynamic[key]={value, y, size, updates:0,setProperty(prop,v) {if(prop==='visible') this.visible=v; else {this.value=v;this.updates++;}}}; },
+    text(value,y,size,color,key) { this.texts.push(value); this.textSpecs.push({value,y,size,key}); if(key) this.dynamic[key]={value, y, size, updates:0,setProperty(prop,v) {if(prop==='visible') this.visible=v; else {this.value=v;this.updates++;}}}; },
     button(label,y,action,primary,x,w) { this.buttons.push({label,y,action,x,w}); },
     add(type,props) { const c={props,clears:0,lines:[],clear(p) { assert.deepEqual(p,{x:0,y:0,w:328,h:206});this.clears++;this.lines=[]; },setPaint(p) {this.paint=p;},drawLine(l) {this.lines.push({...l,...this.paint});}}; this.widgets.push(c);return c; },
     request:async () => ({area})
@@ -57,6 +58,105 @@ test('cached areas survive sessions and offline route browsing reaches all thirt
   p.session={startedAt:2,mode:'Boulder',phase:'rest',trace:[]};p.openMaps();
   assert.equal(p.mapArea,old);
   h.click('Routes');assert.ok(p.texts.includes('Browse · choose at Outdoor rest'));
+});
+
+test('Search crags stays accessible without an area before start and during Outdoor/Boulder sessions', () => {
+  for (const mode of ['Outdoor','Boulder']) for (const preparing of [false,true]) {
+    const h=harness(),{p}=h;
+    p.setup.mode=mode;
+    if(preparing)p.session=null;else p.session.mode=mode;
+    p.openMaps();assert.ok(p.buttons.some(b=>b.label==='Search crags'));
+    p.areaRequest={};p.loadingArea=true;h.click('Search crags');
+    assert.equal(p.view,'places');assert.equal(p.areaRequest,null);assert.equal(p.loadingArea,false);
+  }
+});
+
+test('temporary target alone opens pre-start Track with no fake GPS or no-path overlay', () => {
+  const h=harness(),{p,calls}=h;p.session=null;p.setup.gpsEnabled=false;
+  p.mapTarget={kind:'Water',name:'Creek spring',point:{lat:40,lon:10}};
+  p.openMaps();h.click('Track');
+  assert.equal(p.view,'map');assert.equal(p.mapMode,'track');assert.equal(p.mapFollowing,null);
+  assert.deepEqual(calls.draws.at(-1)[1].mapTarget,p.mapTarget);
+  assert.equal(calls.draws.at(-1)[1].fix,null);
+  assert.ok(Number.isFinite(p.mapScale)&&p.mapScale>0);assert.ok(p.dynamic.mapCanvas.lines.length>0);
+  assert.equal(p.dynamic.mapStatus.value,'Direct reference');assert.equal(p.dynamic.mapSummary.value,'Creek spring');
+  assert.equal(p.dynamic.mapCue.value,'Direct · GPS off');assert.notEqual(p.dynamic.mapEmpty?.visible,true);
+  p.setup.gpsEnabled=true;p.updateMap();assert.equal(p.dynamic.mapCue.value,'Direct · No fresh GPS');
+  assert.equal(p.session,null);assert.equal(h.records.size,0);
+});
+
+test('target distance/bearing uses only fresh enabled fixes, suppresses arrival bearing, and redraws only on change', () => {
+  const h=harness(),{p,calls}=h;p.session.trace=[];p.openMaps();h.click('Track');
+  assert.equal(p.dynamic.mapEmpty.visible,true);
+  p.mapTarget={kind:'Crag',name:'North wall',point:{lat:40,lon:10}};p.fix={lat:40,lon:9.999};
+  p.updateMap();assert.equal(p.dynamic.mapEmpty.visible,false);
+  assert.match(p.dynamic.mapCue.value,/Direct · 85 m · 90° true/);
+  const clears=p.dynamic.mapCanvas.clears;p.updateMap();assert.equal(p.dynamic.mapCanvas.clears,clears);
+  const same={...p.mapTarget,point:{...p.mapTarget.point}};
+  Object.defineProperty(same,'toJSON',{value:()=>assert.fail('Do not serialize temporary targets on ticks')});
+  p.mapTarget=same;p.updateMap();assert.equal(p.dynamic.mapCanvas.clears,clears+1);
+  p.updateMap();assert.equal(p.dynamic.mapCanvas.clears,clears+1);
+  p.mapTarget={kind:'Water',name:'New choice',point:{lat:40,lon:10.001}};p.updateMap();
+  assert.equal(p.dynamic.mapCanvas.clears,clears+2);assert.equal(p.dynamic.mapSummary.value,'New choice');
+  assert.deepEqual(calls.draws.at(-1)[1].mapTarget,p.mapTarget);
+  p.fix=null;p.updateMap();assert.equal(p.dynamic.mapCue.value,'Direct · No fresh GPS');
+  p.gpsEnabled=false;p.fix={lat:40,lon:9.999};p.updateMap();assert.equal(p.dynamic.mapCue.value,'Direct · GPS off');
+  p.gpsEnabled=true;p.fix={...p.mapTarget.point};p.updateMap();
+  assert.equal(p.dynamic.mapCue.value,'Direct · 0 m');assert.doesNotMatch(p.dynamic.mapCue.value,/°/);
+});
+
+test('Track target does not change course following, session data, route cursors or waypoint readings', () => {
+  const h=harness(area),{p,calls}=h;p.fix={lat:40,lon:10};p.openMaps();h.click('Approach');
+  const saved=JSON.stringify(p.session),cursor=p.mapCursors.approach,following=p.mapFollowing;
+  p.mapTarget={kind:'Camp',name:'Camp',point:{lat:40.001,lon:10.002}};p.openMap('track');p.tickCourse(1000);
+  assert.equal(p.mapFollowing,following);assert.equal(p.mapCursors.approach,cursor);
+  assert.equal(JSON.stringify(p.session),saved);assert.equal(p.gpsEnabled,true);
+  assert.ok(calls.readings.at(-1).model.nextWaypoint===null || typeof calls.readings.at(-1).model.nextWaypoint==='object');
+  assert.equal(calls.readings.at(-1).model.mode,'approach');
+});
+
+test('area replacement/clear discard temporary target only after successful storage and failures retain it', async () => {
+  const h=harness(area),{p,storage}=h;p.openMaps();
+  const target={kind:'Peak',name:'Peak',point:{lat:40,lon:10}};p.mapTarget=target;p.mapTargetMode='Outdoor';
+  p.request=async()=>{throw Error('Offline');};await p.loadArea();assert.equal(p.mapTarget,target);
+  const set=storage.setItem;storage.setItem=()=>{throw Error('Full');};
+  assert.throws(()=>p.useMapArea(validateArea({...area,name:'New'})));assert.equal(p.mapTarget,target);
+  storage.setItem=set;p.useMapArea(validateArea({...area,name:'New'}));assert.equal(p.mapTarget,null);assert.equal(p.mapTargetMode,null);
+  p.mapTarget=target;p.mapTargetMode='Outdoor';const remove=storage.removeItem;
+  storage.removeItem=()=>{throw Error('Unavailable');};p.clearArea();assert.equal(p.mapTarget,target);
+  storage.removeItem=remove;p.clearArea();assert.equal(p.mapTarget,null);assert.equal(p.mapTargetMode,null);
+});
+
+test('OSM credit remains separate from scale/contours and places-only maps never advertise no path', () => {
+  const h=harness({...area,approach:[],osm:true,places:[{kind:'Crag',name:'Crag',point:{lat:40,lon:10}}]}),{p}=h;
+  p.session.trace=[];p.openMaps();h.click('Track');
+  assert.equal(p.dynamic.mapCredit,undefined);assert.match(p.dynamic.mapTopo.value,/© OpenStreetMap · ODbL$/);
+  assert.doesNotMatch(p.dynamic.mapCue.value,/no path/);assert.match(p.dynamic.mapCue.value,/Offline places/);
+  assert.equal(p.dynamic.mapStatus.value,'Offline places');
+  assert.notEqual(p.dynamic.mapEmpty?.visible,true);
+  assert.ok(p.dynamic.mapTopo.value.length>0);h.click('Profile');assert.equal(p.dynamic.mapTopo.value,'© OpenStreetMap · ODbL');
+});
+
+test('map caption glyphs stay outside the 328x206 canvas and clear all bottom controls', () => {
+  for(const mode of ['track','approach','return'])for(const profile of [false,true])for(const osm of [false,true]) {
+    const h=harness({...area,osm}),{p}=h;p.openMaps();p.openMap(mode,profile);
+    const canvas=p.dynamic.mapCanvas.props;
+    assert.deepEqual(canvas,{x:76,y:68,w:328,h:206});
+    const title=p.textSpecs.find(row=>!row.key);
+    const headers=[title,p.dynamic.mapStatus];
+    assert.equal(title.y+7+title.size/2,28);assert.equal(p.dynamic.mapStatus.y+7+p.dynamic.mapStatus.size/2,53);
+    assert.ok(headers[0].y+7+headers[0].size<=headers[1].y+7);
+    assert.ok(headers[1].y+7+headers[1].size<=canvas.y);
+    const rows=['mapTopo','mapSummary','mapCue'].map(key=>p.dynamic[key]);
+    assert.ok(rows[0].y+7>=canvas.y+canvas.h);
+    for(let i=1;i<rows.length;i++)assert.ok(rows[i-1].y+7+rows[i-1].size<=rows[i].y+7);
+    const end=rows.at(-1).y+7+rows.at(-1).size;
+    assert.ok(end<=Math.min(...p.buttons.map(b=>b.y)));
+    assert.equal(p.dynamic.mapCredit,undefined);
+    assert.equal(p.dynamic.mapTopo.value.includes('© OpenStreetMap · ODbL'),osm);
+    assert.equal(p.dynamic.mapSummary.size,18);assert.equal(p.dynamic.mapCue.size,16);
+    assert.deepEqual(rows.map(row=>row.y+7+row.size/2),[284.5,305,329]);
+  }
 });
 
 test('loads area without GPS, validates response, and retains prior cache on any failure', async () => {
@@ -99,7 +199,7 @@ test('clear invalidates pending request while newer download can still finish', 
 test('map refresh clears canvas only when changed; profile and labels explain missing GPS', () => {
   const h=harness(area),{p}=h;p.openMaps();h.click('Approach');
   const c=p.dynamic.mapCanvas;
-  assert.deepEqual(c.props,{x:76,y:90,w:328,h:206});
+  assert.deepEqual(c.props,{x:76,y:68,w:328,h:206});
   assert.equal(c.clears,1);assert.equal(p.dynamic.mapStatus.value,'Waiting for GPS');
   p.updateMap();assert.equal(c.clears,1);assert.equal(p.dynamic.mapStatus.updates,1);
   h.click('Next');assert.equal(p.mapCursors.approach,1);assert.equal(c.clears,2);
@@ -270,6 +370,14 @@ test('map topo legend and profile totals and progress remain visible', () => {
   assert.ok(p.dynamic.mapCanvas.lines.some(l => l.color===0x927553));
   h.click('Profile');assert.match(p.dynamic.mapSummary.value,/m · ↑10 ↓0 m/);assert.match(p.dynamic.mapCue.value,/%/);
   assert.equal(p.dynamic.mapTopo.value,'');
+});
+
+test('OSM combines compact topo, scale and credit in one caption and keeps credit on Profile', () => {
+  const h=harness({...area,osm:true}),{p}=h;p.openMaps();
+  p.mapArea.contours=[{elevation:100,points:[[9.99,40],[10.01,40]]},{elevation:120,points:[[9.99,40.0001],[10.01,40.0001]]}];
+  h.click('Approach');assert.match(p.dynamic.mapTopo.value,/^100–120 m · [\d.]+ m · © OpenStreetMap · ODbL$/);
+  assert.equal(p.dynamic.mapCredit,undefined);
+  h.click('Profile');assert.equal(p.dynamic.mapTopo.value,'© OpenStreetMap · ODbL');
 });
 
 test('readAreaCache is independently callable, reads once, and leaves screen/session state alone', () => {
@@ -514,7 +622,7 @@ test('Follow preparation uses current GPS settings and never retains the setup G
   p.session={startedAt:200,mode:'Outdoor',phase:'rest',trace:[]};p.startPreparedCourse();
   p.fix={lat:40,lon:10};p.show('gps');p.openMaps();
   assert.equal(p.mapFollowing,'approach');assert.equal(p.texts.some(text=>text.includes('GPS off')),false);
-  h.click('Approach');assert.equal(p.dynamic.mapSummary.y,295);assert.equal(p.dynamic.mapCue.y,321);
+  h.click('Approach');assert.equal(p.dynamic.mapSummary.y,289);assert.equal(p.dynamic.mapCue.y,314);
   assert.doesNotMatch(p.dynamic.mapStatus.value,/GPS off/);
 });
 

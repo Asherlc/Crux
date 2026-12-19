@@ -58,6 +58,12 @@ export function mountPlanner(container, area, apply, L) {
   const name = node('input', title, '', 'studio-control'); name.value = draft.name; name.maxLength = 120;
   const mapElement = node('div', container, '', 'planner-map');
   mapElement.setAttribute('aria-label', 'Manual course planner map');
+  if (draft.osm === true) {
+    const credit = node('p', container, '', 'studio-copy note');
+    const link = node('a', credit, '© OpenStreetMap contributors', 'studio-link');
+    link.href = 'https://www.openstreetmap.org/copyright'; link.target = '_blank'; link.rel = 'noreferrer';
+    node('span', credit, ' · ODbL · via VersaTiles');
+  }
   const coordinates = node('p', container, '', 'studio-copy note');
   const summary = node('p', container, '', 'studio-copy note');
   const controls = node('div', container, '', 'planner-controls');
@@ -85,7 +91,17 @@ export function mountPlanner(container, area, apply, L) {
   const polyline = (points, color, group, weight = 2) => {
     if (points.length > 1) L.polyline(points.map(latlng), { color, weight, interactive: false }).addTo(group);
   };
-  draft.lines.forEach(points => polyline(points, '#61717a', context));
+  const inspect = (layer, label) => {
+    const content = doc.createElement('span'); content.textContent = label; layer.bindTooltip(content);
+  };
+  draft.lines.forEach((points, index) => {
+    const label = draft.lineLabels?.find(item => item.index === index);
+    const line = L.polyline(points.map(latlng), { color: label?.kind === 'Road' ? '#e1b87e' : label ? '#89b8ff' : '#61717a',
+      weight: 2, interactive: Boolean(label), bubblingMouseEvents: false }).addTo(context);
+    if (label) inspect(line, label.kind + ' · ' + label.name);
+  });
+  (draft.places || []).forEach(place => inspect(L.circleMarker([place.point.lat, place.point.lon],
+    { radius: 5, color: '#d8a6ed', bubblingMouseEvents: false }).addTo(context), place.kind + ' · ' + place.name));
   (draft.contours || []).forEach(c => polyline(c.points, '#a58c67', context, 1));
   draft.routes.forEach(route => L.circleMarker([route.point.lat, route.point.lon], { radius: 5, color: '#ffb166', interactive: false }).addTo(context));
   const render = () => {
@@ -114,7 +130,7 @@ export function mountPlanner(container, area, apply, L) {
     const p = event.latlng.wrap(); edit('add', [p.lng, p.lat, null]);
   };
   map.on('click', click); map.on('moveend', centerText);
-  const all = [...draft.approach, ...draft.routes.map(r => [r.point.lon, r.point.lat]), ...draft.lines.flat(), ...(draft.contours || []).flatMap(c => c.points)];
+  const all = [...draft.approach, ...draft.routes.map(r => [r.point.lon, r.point.lat]), ...draft.lines.flat(), ...(draft.places || []).map(place => [place.point.lon, place.point.lat]), ...(draft.contours || []).flatMap(c => c.points)];
   if (all.length) map.fitBounds(all.map(latlng), { padding: [20, 20], maxZoom: 16 }); else map.setView([39, -98], 4);
   const initial = map.getCenter().wrap(); latitude.value = initial.lat.toFixed(6); longitude.value = initial.lng.toFixed(6);
   const typedPoint = () => {

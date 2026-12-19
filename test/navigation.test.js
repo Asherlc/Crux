@@ -119,6 +119,12 @@ test('track reports distance and locations without navigation or target markers'
   assert.equal(c.lines.some(l => l.color === 0xffd166), false);
   assert.equal(navigation({}, {lines:[path]}, null, 'track').status, 'Area overview');
   assert.equal(navigation({}, {routes:[{point:{lat:40,lon:10}}]}, null, 'track').status, 'Area overview');
+  const places = [{ name: 'Start', kind: 'Trailhead', point: { lat: 40, lon: 10 } }];
+  const lineLabels = [{ index: 0, kind: 'Trail', name: 'Ridge' }];
+  const context = navigation({}, { places, lineLabels }, null, 'track');
+  assert.equal(context.status, 'Area overview');
+  assert.deepEqual(context.places, places);
+  assert.deepEqual(context.lineLabels, lineLabels);
 });
 
 test('selected paths remain readable with remote area or recorded trail', () => {

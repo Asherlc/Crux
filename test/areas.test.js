@@ -2,7 +2,7 @@ import { gradeRank } from '../common/grades.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { validateArea, downloadAreas } from '../common/areas.js';
+import { validateArea, downloadAreas, placeKinds } from '../common/areas.js';
 
 const pitch = grade => ({ discipline: 'rock', system: 'YDS', grade });
 const route = () => ({ name: 'Ridge', point: { lat: 38, lon: -120 }, pitches: [pitch('5.7'), pitch('5.9')] });
@@ -434,4 +434,177 @@ test('fictional Long Wall Practice pack retains the ordered 31-pitch Granite Lan
   assert.equal(Math.max(...line.pitches.slice(16).map(p => rank(p.grade))), rank('5.11a'));
   assert.ok(line.pitches.some(p => p.grade.includes('/')));
   assert.ok(Buffer.byteLength(raw) < 22 * 1024);
+});
+
+
+const contextLine = index => [[-120 + index / 1000, 38], [-120 + index / 1000, 38.1]];
+const lineArea = (count = 3) => ({ ...area(), lines: Array.from({ length: count }, (_, index) => contextLine(index)) });
+const place = (name, kind, lat = 38.2, lon = -120.2) => ({ name, kind, point: { lat, lon } });
+const geoPoint = (properties, coordinates = [-120, 38]) => ({ type: 'Feature', properties, geometry: { type: 'Point', coordinates } });
+const geoLine = (properties, coordinates) => ({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates } });
+
+test('line labels and places canonicalize strictly, sort by index and roundtrip', () => {
+  const input = { ...lineArea(),
+    lineLabels: [{ index: 2, kind: 'Road', name: '  Ridge road  ' }, { index: 0, kind: 'Trail', name: 'North trail' }],
+    places: [{ name: '  Base camp  ', kind: 'Camp', point: { lat: 38.3, lon: -120.3 } },
+      { name: 'Spring', kind: 'Water', point: { lat: 38.4, lon: -120.4 } }],
+    osm: true, ignored: 'dropped' };
+  const result = validateArea(input);
+  assert.deepEqual(result.lineLabels, [
+    { index: 0, kind: 'Trail', name: 'North trail' },
+    { index: 2, kind: 'Road', name: 'Ridge road' }
+  ]);
+  assert.deepEqual(result.places, [
+    { name: 'Base camp', kind: 'Camp', point: { lat: 38.3, lon: -120.3 } },
+    { name: 'Spring', kind: 'Water', point: { lat: 38.4, lon: -120.4 } }
+  ]);
+  assert.equal(result.osm, true);
+  assert.equal('ignored' in result, false);
+  assert.deepEqual(validateArea(JSON.stringify(result)), result);
+  result.lineLabels[0].name = 'Changed'; result.places[0].name = 'Changed';
+  assert.equal(input.lineLabels[1].name, 'North trail');
+  assert.equal(input.places[0].name, '  Base camp  ');
+  assert.deepEqual(placeKinds, ['Crag', 'Trailhead', 'Parking', 'Water', 'Toilets', 'Camp', 'Hut', 'View', 'Peak', 'Other']);
+});
+
+test('legacy packs omit new fields and osm keeps only true', () => {
+  const demo = validateArea(readFileSync(new URL('../examples/demo-area.json', import.meta.url), 'utf8'));
+  for (const input of [area(), { ...area(), lineLabels: [], places: [] }, { ...area(), osm: false }, demo]) {
+    const result = validateArea(input);
+    assert.equal('lineLabels' in result, false);
+    assert.equal('places' in result, false);
+    assert.equal('osm' in result, false);
+  }
+  assert.deepEqual(validateArea({ ...area(), places: [] }), area());
+  assert.deepEqual(validateArea({ ...area(), lineLabels: [] }), area());
+  assert.equal(validateArea({ ...lineArea(1), lineLabels: [{ index: 0, kind: 'Trail', name: 'T' }], osm: true }).osm, true);
+  for (const osm of [null, 0, 1, 'true', [], {}]) assert.throws(() => validateArea({ ...area(), osm }), /osm/);
+});
+
+test('line label indices must be unique, in range and strictly shaped', () => {
+  const input = lineArea(2);
+  for (const lineLabels of [
+    [{ index: 0, kind: 'Trail', name: 'A' }, { index: 0, kind: 'Road', name: 'B' }],
+    [{ index: 2, kind: 'Trail', name: 'A' }], [{ index: -1, kind: 'Trail', name: 'A' }],
+    [{ index: 0.5, kind: 'Trail', name: 'A' }], [{ index: '0', kind: 'Trail', name: 'A' }],
+    [{ index: 0, kind: 'Path', name: 'A' }], [{ index: 0, kind: 'Trail' }], [{ index: 0, name: 'A' }],
+    [{ index: 0, kind: 'Trail', name: '' }], [{ index: 0, kind: 'Trail', name: '   ' }],
+    [{ index: 0, kind: 'Trail', name: 'a'.repeat(41) }], [{ index: 0, kind: 'Trail', name: '😀'.repeat(21) }],
+    [{ index: 0, kind: 'Trail', name: 5 }], [{ index: 0, kind: 'Trail', name: 'A', note: 'extra' }],
+    null, {}, 'A', [null], [[]],
+    [JSON.parse('{"index":0,"kind":"Trail","name":"A","constructor":{}}')]
+  ]) assert.throws(() => validateArea({ ...input, lineLabels }));
+  assert.throws(() => validateArea({ ...area(), lineLabels: [{ index: 0, kind: 'Trail', name: 'A' }] }));
+  assert.deepEqual(validateArea({ ...input, lineLabels: [{ index: 0, kind: 'Trail', name: '😀'.repeat(20) }] }).lineLabels,
+    [{ index: 0, kind: 'Trail', name: '😀'.repeat(20) }]);
+});
+
+test('new names reject ASCII controls even where trimming would hide them', () => {
+  const input = lineArea(1);
+  for (const code of [...Array.from({ length: 32 }, (_, index) => index), 127]) {
+    const hidden = '  ' + String.fromCharCode(code) + '  ';
+    assert.throws(() => validateArea({ ...input, lineLabels: [{ index: 0, kind: 'Trail', name: hidden }] }));
+    assert.throws(() => validateArea({ ...area(), places: [place(hidden, 'Crag')] }));
+  }
+  const json = JSON.stringify({ ...input, lineLabels: [{ index: 0, kind: 'Trail', name: '\u0001A' }] });
+  assert.throws(() => validateArea(json));
+});
+
+test('place kinds coordinates keys and unsafe nested data are validated strictly', () => {
+  const good = place('Hut', 'Hut');
+  for (const places of [null, {}, 'Hut', [null], [[]], [{}],
+    [{ ...good, kind: 'Unknown' }], [{ ...good, kind: 'trailhead' }],
+    [{ ...good, name: '' }], [{ ...good, name: 'a'.repeat(41) }], [{ ...good, name: 3 }],
+    [{ ...good, point: null }], [{ ...good, point: {} }], [{ ...good, point: [38.2, -120.2] }],
+    [{ ...good, point: { lat: 38.2 } }], [{ ...good, point: { lat: 91, lon: -120.2 } }],
+    [{ ...good, point: { lat: 38.2, lon: -181 } }], [{ ...good, point: { lat: 0, lon: 0 } }],
+    [{ ...good, point: { lat: '38.2', lon: -120.2 } }], [{ ...good, point: { lat: 38.2, lon: Infinity } }],
+    [{ ...good, point: { lat: 38.2, lon: -120.2, alt: 10 } }], [{ ...good, note: 'extra' }],
+    [JSON.parse('{"name":"Hut","kind":"Hut","point":{"lat":38.2,"lon":-120.2,"__proto__":{}}}')]
+  ]) assert.throws(() => validateArea({ ...area(), places }));
+  for (const kind of placeKinds) assert.equal(validateArea({ ...area(), places: [{ ...good, kind }] }).places[0].kind, kind);
+  const raw = JSON.stringify({ ...area(), lineLabels: [{ index: 0, kind: 'Trail', name: 'A' }] });
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    const unsafe = raw.slice(0, -1) + ',"places":[{"name":"A","kind":"Crag","point":{"lat":38.2,"lon":-120.2,"' + key + '":{}}}]}';
+    assert.throws(() => validateArea(unsafe), /Unsafe/);
+  }
+  assert.throws(() => validateArea(raw.slice(0, -1) + ',"places":[{"name":"A","kind":"Crag","point":{"lat":1e400,"lon":-120.2}}]}'), /Unsafe/);
+});
+
+test('twelve line labels and twenty four places are allowed at the cap', () => {
+  const input = { ...lineArea(12),
+    lineLabels: Array.from({ length: 12 }, (_, index) => ({ index: 11 - index, kind: index % 2 ? 'Road' : 'Trail', name: 'L' + index })),
+    places: Array.from({ length: 24 }, (_, index) => place('P' + index, placeKinds[index % placeKinds.length], 38 + index / 1000)) };
+  const result = validateArea(input);
+  assert.deepEqual(result.lineLabels.map(entry => entry.index), Array.from({ length: 12 }, (_, index) => index));
+  assert.equal(result.places.length, 24);
+  assert.deepEqual(validateArea(JSON.stringify(result)), result);
+  assert.throws(() => validateArea({ ...input, lineLabels: [...input.lineLabels, { index: 0, kind: 'Trail', name: 'X' }] }));
+  assert.throws(() => validateArea({ ...input, places: [...input.places, place('X', 'Crag')] }));
+});
+
+test('line labels places features and bytes are bounded by the unchanged caps', () => {
+  const point = [-120.12345678901234, 38.12345678901234];
+  const huge = { name: 'a'.repeat(120), source: 's'.repeat(500), routes: [], approach: Array(160).fill(point),
+    lines: [Array(320).fill(point)], places: Array.from({ length: 24 }, (_, index) => place('界'.repeat(40), 'Crag', 38 + index / 1000)) };
+  assert.throws(() => validateArea(huge), /22 KB/);
+  assert.throws(() => validateArea(JSON.stringify(huge)), /22 KB/);
+  const maxGeo = () => ({ type: 'FeatureCollection', name: 'Max', source: 'Test', osm: true, features: [
+    ...Array.from({ length: 30 }, (_, index) => geoPoint({ name: 'R' + index, pitches: [pitch('5.7')] }, [-120 - index / 10000, 38])),
+    geoLine({ kind: 'approach' }, [[-120, 38], [-120.1, 38.1]]),
+    ...Array.from({ length: 12 }, (_, index) => geoLine({}, [[-121 - index / 10000, 39], [-121.1 - index / 10000, 39.1]])),
+    ...Array.from({ length: 24 }, (_, index) => geoPoint({ name: 'P' + index, kind: 'Crag' }, [-122 - index / 10000, 40]))
+  ] });
+  const result = validateArea(maxGeo());
+  assert.equal(result.routes.length, 30);
+  assert.deepEqual(result.approach, [[-120, 38, null], [-120.1, 38.1, null]]);
+  assert.equal(result.lines.length, 12);
+  assert.equal(result.places.length, 24);
+  assert.equal(result.osm, true);
+  assert.deepEqual(validateArea(JSON.stringify(result)), result);
+  const over = maxGeo(); over.features.push(over.features[over.features.length - 1]);
+  assert.throws(() => validateArea(over));
+  assert.throws(() => validateArea({ type: 'FeatureCollection', name: 'Max', features: Array.from({ length: 31 },
+    (_, index) => geoPoint({ name: 'R' + index, pitches: [pitch('5.7')] }, [-120 - index / 10000, 38])) }));
+  assert.throws(() => validateArea({ type: 'FeatureCollection', name: 'Max', features: Array.from({ length: 13 },
+    (_, index) => geoLine({}, [[-121 - index / 10000, 39], [-121.1 - index / 10000, 39.1]])) }));
+});
+
+test('mixed GeoJSON labels trails and roads while keeping points and other lines unchanged', () => {
+  const input = { type: 'FeatureCollection', name: 'Mixed', source: 'Test', osm: true, features: [
+    geoPoint({ name: 'Route', pitches: [pitch('5.7')] }),
+    geoPoint({ name: '  Parking  ', kind: 'Parking' }, [-120.5, 38.5]),
+    geoPoint({ name: 'Crag with grades', kind: 'Crag', pitches: [pitch('5.8')] }, [-120.6, 38.6]),
+    geoLine({ name: 'North', kind: 'Trail' }, [[-120.2, 38], [-120.2, 38.1]]),
+    geoLine({ name: 'Drive', kind: 'Road' }, [[-120.3, 38], [-120.3, 38.1]]),
+    geoLine({ name: 'Unlabeled', kind: 'Other' }, [[-120.4, 38], [-120.4, 38.1]]),
+    geoLine({ kind: 'approach' }, [[-120, 38], [-120, 38.1, 500]])
+  ] };
+  const result = validateArea(input);
+  assert.deepEqual(result.routes.map(route => route.name), ['Route', 'Crag with grades']);
+  assert.deepEqual(result.approach, [[-120, 38, null], [-120, 38.1, 500]]);
+  assert.equal(result.lines.length, 3);
+  assert.deepEqual(result.lines[0], [[-120.2, 38], [-120.2, 38.1]]);
+  assert.deepEqual(result.lineLabels, [
+    { index: 0, kind: 'Trail', name: 'North' },
+    { index: 1, kind: 'Road', name: 'Drive' }
+  ]);
+  assert.deepEqual(result.places, [{ name: 'Parking', kind: 'Parking', point: { lat: 38.5, lon: -120.5 } }]);
+  assert.equal(result.osm, true);
+  assert.deepEqual(validateArea(JSON.stringify(result)), result);
+  assert.equal('osm' in validateArea({ ...input, osm: false }), false);
+  assert.throws(() => validateArea({ ...input, osm: 1 }), /osm/);
+  const unnamed = { ...input, features: [...input.features, geoLine({ kind: 'Trail' }, [[-120.7, 38], [-120.7, 38.1]])] };
+  assert.equal(validateArea(unnamed).lineLabels.length, 2);
+  assert.throws(() => validateArea({ ...input, features: [...input.features, geoLine({ name: 'Bad', kind: 'Trail' }, [[-120, 38]])] }));
+});
+
+test('fictional crag-search example preserves named lines places and route grades through JSON roundtrip', () => {
+  const input = JSON.parse(readFileSync(new URL('../examples/crag-search.json', import.meta.url), 'utf8'));
+  const result = validateArea(input);
+  assert.deepEqual(result, input);
+  assert.deepEqual(validateArea(JSON.stringify(result)), result);
+  assert.equal(result.lineLabels[0].name, 'North Trail');
+  assert.equal(result.places[0].kind, 'Crag');
+  assert.deepEqual(result.routes[0].pitches.map(pitch => pitch.grade), ['5.8', '5.9']);
 });

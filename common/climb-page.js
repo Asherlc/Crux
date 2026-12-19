@@ -5,6 +5,8 @@ import { createHeart } from './heart.js';
 import { strapViews } from './strap-view.js';
 import { scheduleViews } from './schedule-view.js';
 import { guideViews } from './guide-view.js';
+import { placesViews } from './places-view.js';
+import { placeKinds } from './areas.js';
 import { guideState } from './guide.js';
 import { createButtonFocus } from './button-focus.js';
 import { backActions } from './activity.js';
@@ -86,7 +88,11 @@ return BasePage({
   ...strapViews,
   ...scheduleViews,
   ...guideViews,
+  ...placesViews,
   build() {
+    this.closePlaces();
+    this.mapTarget = null;
+    this.mapTargetMode = null;
     this.stopInputs();
     if (this.buttonFocus) this.buttonFocus.reset();
     this.buttonFocus = !workout ? createButtonFocus(ui) : null;
@@ -283,6 +289,7 @@ return BasePage({
     }
   },
   onPause() {
+    this.closePlaces();
     this.clearButtonFocus();
     this.crownAt = null;
     this.closeGuide();
@@ -335,6 +342,7 @@ return BasePage({
     this.detector = {};
     this.lastInteraction = Date.now();
     if (this.view === 'straps') this.view = 'home';
+    if (this.view === 'places') this.view = 'maps';
     if (this.view === 'guide') this.view = this.session ? 'live' : this.setup ? 'setup' : 'home';
     if (this.view === 'schedule') this.view = ['workout', 'setup', 'hangSetup'].includes(this.scheduleResumeView) ? this.scheduleResumeView : 'home';
     this.scheduleResumeView = null;
@@ -799,6 +807,11 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState(keepRecovery = false) {
+    this.closePlaces();
+    if (this.session || keepRecovery || !this.setup || this.setup.mode !== this.mapTargetMode) {
+      this.mapTarget = null;
+      this.mapTargetMode = null;
+    }
     this.clearButtonFocus();
     this.closeGuide();
     this.liveGuideLabel = '';
@@ -943,6 +956,9 @@ return BasePage({
     if (this.buttonFocus) this.buttonFocus.add(button, spec, view);
   },
   show(view) {
+    if (this.view === 'places' && view !== 'places') this.closePlaces();
+    const mode = (this.session || this.setup || {}).mode;
+    if (view === 'home' || mode !== this.mapTargetMode) { this.mapTarget = null; this.mapTargetMode = null; }
     if (view !== this.view) this.clearButtonFocus();
     if (this.view === 'guide' && view !== 'guide') this.closeGuide();
     if (this.view === 'workout' && view !== 'workout') {
@@ -977,6 +993,7 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'places') { this.backPlaces(); return; }
     if (this.view === 'defaults') { this.show('display'); return; }
     if (this.view === 'guide') { this.backGuide(); return; }
     if (this.view === 'schedule') { this.backSchedule(); return; }
@@ -1063,6 +1080,7 @@ return BasePage({
       return;
     }
     if (this.view === 'home') this.home();
+    else if (this.view === 'places') this.placesView();
     else if (this.view === 'defaults') this.defaultsView();
     else if (this.view === 'guide') this.guideView();
     else if (this.view === 'schedule') this.scheduleView();
@@ -1138,6 +1156,20 @@ return BasePage({
     });
     this.button('Hangboard', 316, () => this.openHangSetup(), false, 80, 150);
     this.button('HR straps', 380, () => this.openStraps(), false, 140, 200);
+  },
+  chooseMapTarget(target) {
+    const mode = (this.session || this.setup || {}).mode;
+    if (!this.alive || !this.foreground() || !['Outdoor', 'Boulder'].includes(mode) ||
+        (this.session && this.session.finishedAt != null)) return false;
+    if (target !== null && (!target || !placeKinds.includes(target.kind) || typeof target.name !== 'string' ||
+        !target.name.trim() || target.name.trim().length > (target.kind === 'Crag' ? 120 : 40) || /[\x00-\x1f\x7f]/.test(target.name) || !validFix(target.point))) return false;
+    this.mapTarget = target === null ? null : { kind: target.kind, name: target.name.trim(), point: { lat: target.point.lat, lon: target.point.lon } };
+    this.mapTargetMode = target === null ? null : mode;
+    this.compassTargetIndex = 0;
+    this.mapPreviewCache = null; this.mapDrawKey = null;
+    if (target === null) this.show('maps');
+    else this.openMap('track');
+    return true;
   },
   defaultGrade(usePreference = false) {
     const preferred = usePreference && !this.setup.plan && this.preferredGrade(this.setup.discipline);
@@ -2230,6 +2262,9 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.closePlaces();
+    this.mapTarget = null;
+    this.mapTargetMode = null;
     this.stopInputs();
     if (this.buttonFocus) this.buttonFocus.reset();
     this.closeGuide();

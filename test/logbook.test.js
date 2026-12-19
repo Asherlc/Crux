@@ -48,7 +48,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   if (!trackView) trackView = track.trackView;
   const { liveTrackView } = track;
   const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
-  const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...liveMap, ...outdoor, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
+  const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...liveMap, ...outdoor, ...areaSettings, ...areas, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
   const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers }, 'courseView');
   const routeEditor = load('../setting/route-editor.js', { ...native, ...areaSettings, ...areas, ...grades, ...session, ...outdoor }, 'routeEditor');
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...recoveryData }, '({sessionPerformance, trainingView})');
@@ -1364,6 +1364,110 @@ function savedPinSessions(store) {
   companion.saveClimb(store, outdoorSession); companion.saveClimb(store, boulderSession);
   return { outdoorSession, boulderSession };
 }
+
+const pinMap = () => areas.validateArea({ name: 'Local map', source: 'Personal map', routes: [], approach: [[-122, 37], [-122, 37.001]],
+  lines: [[[-122, 37], [-122, 37.001]]], lineLabels: [{ index: 0, kind: 'Trail', name: 'Path' }], osm: true });
+
+test('saved pin favorites preserve filtering, Journal detail reset and phone-only export boundaries', () => {
+  const store = storage(); savedPinSessions(store); const ui = page(store);
+  ui.click('Saved pins'); ui.click('Water'); ui.input('Search pin names / notes', 'north');
+  const star = callback(ui, 'Star pin 1'), getItem = store.getItem;
+  let historyReads = 0;
+  store.getItem = key => { if (key === companion.historyKey) historyReads++; return getItem(key); };
+  star(); assert.equal(historyReads, 1);
+  store.getItem = getItem;
+  ui.click('Favorites only');
+  assert.ok(texts(ui).includes('1 matching pin · page 1 of 1'));
+  let entry = companion.readHistory(store).find(value => value.session.startedAt === 10000);
+  assert.deepEqual(entry.favoritePins, [1]); assert.equal(entry.session.favoritePins, undefined);
+  ui.click('Open pin 1'); ui.click('Reset pin to watch');
+  entry = companion.readHistory(store).find(value => value.session.startedAt === 10000);
+  assert.deepEqual(entry.favoritePins, [1]);
+  ui.click('Export FIT');
+  const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
+  assert.equal(exported.favoritePins, undefined);
+  ui.click('Back to saved pins');
+  assert.ok(ui.render().some(node => node.props.label === 'Show all pins'));
+  assert.ok(ui.render().some(node => node.props.label === '✓ Water'));
+  assert.equal(ui.render().find(node => node.props.label === 'Search pin names / notes').props.value, 'north');
+  ui.click('Unstar pin 1');
+  assert.ok(texts(ui).includes('0 matching pins · page 1 of 1'));
+  assert.equal(companion.readHistory(store).find(value => value.session.startedAt === 10000).favoritePins, undefined);
+  assert.ok(!store.getItem('crux.view').includes('north'));
+});
+
+test('favorite toggles retain the saved-pin page and reject stale slot, navigation and eviction callbacks', () => {
+  const store = storage(); const { outdoorSession } = savedPinSessions(store); const ui = page(store);
+  ui.click('Saved pins'); ui.click('Next saved pins'); ui.click('Star pin 8');
+  assert.ok(texts(ui).includes('10 matching pins · page 2 of 2'));
+  ui.click('Open pin 8'); ui.click('Back to saved pins');
+  assert.ok(texts(ui).includes('10 matching pins · page 2 of 2'));
+  const stale = callback(ui, 'Unstar pin 8');
+  ui.click('Areas'); ui.render(); stale();
+  assert.deepEqual(companion.readHistory(store).find(value => value.session.startedAt === 1000).favoritePins, [8]);
+  ui.click('Logbook');
+  assert.ok(texts(ui).includes('10 matching pins · page 2 of 2'));
+  const changed = callback(ui, 'Unstar pin 8');
+  outdoorSession.gps.pins[7].at++;
+  companion.saveClimb(store, outdoorSession); changed();
+  assert.equal(companion.readHistory(store).find(value => value.session.startedAt === 1000).favoritePins, undefined);
+  const removed = callback(ui, 'Star pin 8');
+  companion.deleteActivity(store, 1000, outdoorSession.finishedAt); removed();
+  assert.ok(companion.readHistory(store).every(value => value.session.startedAt !== 1000));
+});
+
+test('Add to map confirms a separate minimal place copy, preserves the full map and never writes session data', () => {
+  const store = storage(); savedPinSessions(store); const selected = pinMap(); areaSettings.selectArea(store, selected);
+  const originalHistory = store.getItem(companion.historyKey), ui = page(store); ui.click('Saved pins');
+  ui.click('Add to map · pin 1');
+  assert.deepEqual(areaSettings.readArea(store), selected);
+  assert.ok(!store.getItem('crux.view').includes('approach'));
+  assert.ok(!store.getItem('crux.view').includes('40.00000'));
+  assert.ok(texts(ui).some(value => value.includes('Local map') && value.includes('separate location copy')));
+  assert.ok(texts(ui).some(value => value.includes('40.00000, -121.00000') && value.includes('Load area')));
+  ui.click('Confirm add to map');
+  assert.ok(texts(ui).includes('Location copied to Local map. Use Load area again on the connected watch to transfer the updated map.'));
+  const copied = areaSettings.readArea(store);
+  assert.deepEqual(copied.places, [{ name: 'Spring', kind: 'Water', point: { lat: 40, lon: -121 } }]);
+  assert.deepEqual({ ...copied, places: undefined }, { ...selected, places: undefined });
+  assert.equal(store.getItem(companion.historyKey), originalHistory);
+  assert.ok(!store.getItem('crux.view').includes('Secret north plate'));
+  ui.click('Pin'); ui.click('Add to map · pin 1'); ui.click('Confirm add to map');
+  assert.deepEqual(areaSettings.readArea(store).places[1], { name: 'Pin 1', kind: 'Other', point: { lat: 35, lon: -120 } });
+});
+
+test('pin-to-map confirmations reject cancel, changed same-name map, details, slot identity and other screens', () => {
+  for (const change of ['cancel', 'map', 'details', 'slot', 'session', 'back', 'tab', 'deleted']) {
+    const store = storage(); const { boulderSession } = savedPinSessions(store);
+    areaSettings.selectArea(store, pinMap()); const ui = page(store); ui.click('Saved pins');
+    ui.click('Add to map · pin 1'); const confirm = callback(ui, 'Confirm add to map');
+    if (change === 'cancel') ui.click('Cancel add to map');
+    if (change === 'map') areaSettings.selectArea(store, { ...pinMap(), source: 'Replaced same-name map' });
+    if (change === 'details') companion.editPin(store, 10000, 1, boulderSession.gps.pins[0], { kind: 'Water', name: 'Renamed', note: '' });
+    if (change === 'slot') { boulderSession.gps.pins.reverse(); companion.saveClimb(store, boulderSession); }
+    if (change === 'session') { ui.click('Open pin 2'); ui.render(); }
+    if (change === 'back') { ui.click('Back to logbook'); ui.render(); }
+    if (change === 'tab') { ui.click('Areas'); ui.render(); }
+    if (change === 'deleted') companion.deleteActivity(store, 10000, boulderSession.finishedAt);
+    confirm();
+    assert.equal(areaSettings.readArea(store).places, undefined, change);
+    assert.ok(!store.getItem('crux.view').includes('40.00000'), change);
+  }
+});
+
+test('pin map copy rejects duplicate coordinates, absent or malformed map and the 24-place capacity atomically', () => {
+  for (const type of ['duplicate', 'missing', 'malformed', 'full']) {
+    const store = storage(); savedPinSessions(store);
+    if (type === 'duplicate') areaSettings.selectArea(store, { ...pinMap(), places: [{ name: 'Existing', kind: 'Other', point: { lat: 40, lon: -121 } }] });
+    if (type === 'full') areaSettings.selectArea(store, { ...pinMap(), places: Array.from({ length: 24 }, (_, i) => ({ name: 'Place ' + i, kind: 'Other', point: { lat: 10 + i / 100, lon: 20 } })) });
+    if (type === 'malformed') store.setItem(areaSettings.areaKey, '{bad');
+    const before = store.getItem(areaSettings.areaKey), history = store.getItem(companion.historyKey), ui = page(store);
+    ui.click('Saved pins'); ui.click('Add to map · pin 1');
+    assert.ok(!ui.render().some(node => node.props.label === 'Confirm add to map'), type);
+    assert.equal(store.getItem(areaSettings.areaKey), before, type);
+    assert.equal(store.getItem(companion.historyKey), history, type);
+  }
+});
 
 test('Saved pins browses retained activities five at a time and opens the exact Journal slot with Back paging preserved', () => {
   const store = storage(); savedPinSessions(store);

@@ -19,7 +19,7 @@ function harness(config = {}) {
   const views=new Function('Compass','ui','validFix','rangeTo','formatDistance','setInterval','setTimeout',
     source.replace(/^import .*;\n/gm,'').replace('export const compassViews','const compassViews')+'\nreturn compassViews;')(
       Compass,ui,validFix,rangeTo,formatDistance,() => {throw Error('No timers');},() => {throw Error('No timers');});
-  const p=Object.assign({},views,{alive:true,view:'compass',focusLost:false,gpsEnabled:false,fix:{lat:40,lon:9.999},fixReads:0,
+  const p=Object.assign({},views,{alive:true,view:'compass',focusLost:false,gpsEnabled:true,fix:{lat:40,lon:9.999},fixReads:0,
     session:{startedAt:1,finishedAt:null,mode:'Outdoor',phase:'rest',gps:{start:{lat:40,lon:10},pins:[{lat:40.001,lon:10},{lat:40,lon:10.001}]}},
     dynamic:{},widgets:[],texts:[],buttons:[],canvases:[],
     text(value,y,size=26,color,key) {const t={value,y,size,color,updates:0,setProperty(prop,v) {assert.equal(prop,'text');this.value=v;this.updates++;}};this.texts.push(t);if(key)this.dynamic[key]=t;},
@@ -92,7 +92,7 @@ test('GPS target bearing and distances remain available independently of sensor 
   assert.match(p.dynamic.compassRange.value,/Trailhead · 85 m · 90° true/);
   state.status=true;state.angle=270;p.updateCompass();assert.equal(p.dynamic.compassHeading.value,'270° W');assert.match(p.dynamic.compassRange.value,/90° true/);
   p.fix={lat:40,lon:-120};p.updateCompass();assert.match(p.dynamic.compassRange.value,/km/);
-  assert.equal(p.gpsEnabled,false);assert.equal(JSON.stringify(p.session),saved);
+  assert.equal(p.gpsEnabled,true);assert.equal(JSON.stringify(p.session),saved);
 });
 
 test('touch cycles trailhead and valid saved pins without polling sensor, preserving original pin numbers', () => {
@@ -112,7 +112,7 @@ test('Next target is absent without valid saved pins and Back always remains rea
 });
 
 test('missing GPS, missing target and arrival have explicit labels with no invented bearing', () => {
-  const {p}=harness();p.fix=null;p.render();p.updateCompass();assert.equal(p.dynamic.compassRange.value,'Trailhead · GPS off');assert.equal(p.compassHeading,90);
+  const {p}=harness();p.gpsEnabled=false;p.fix=null;p.render();p.updateCompass();assert.equal(p.dynamic.compassRange.value,'Trailhead · GPS off');assert.equal(p.compassHeading,90);
   p.gpsEnabled=true;p.updateCompass();assert.equal(p.dynamic.compassRange.value,'Trailhead · no fresh GPS');
   p.fix={lat:40,lon:10};p.updateCompass();assert.equal(p.dynamic.compassRange.value,'At Trailhead · 0 m');assert.doesNotMatch(p.dynamic.compassRange.value,/°/);
   p.session.gps.start=null;p.updateCompass();assert.equal(p.dynamic.compassRange.value,'Trailhead not saved');
@@ -186,4 +186,49 @@ test('GPS accessor failures cannot prevent fresh compass heading or Back', () =>
   const h=harness(),{p}=h;p.gpsEnabled=true;p.liveFix=() => {throw Error('No GPS sensor');};
   p.render();p.updateCompass();assert.equal(p.dynamic.compassHeading.value,'90° E');assert.equal(p.dynamic.compassRange.value,'Trailhead · no fresh GPS');
   h.click('Back');assert.equal(p.view,'menu');assert.equal(h.sensors[0].stops,1);
+});
+
+test('new temporary target is first and trailhead/pins remain cyclable without changing recorded GPS', () => {
+  for(const mode of ['Outdoor','Boulder']) {
+    const h=harness(),{p}=h;p.session.mode=mode;
+    p.mapTarget={kind:'Water',name:'Spring',point:{lat:40,lon:10}};
+    const saved=JSON.stringify(p.session);p.render();p.updateCompass();
+    assert.equal(p.dynamic.compassRange.value,'Spring · 85 m · 90° true');
+    h.click('Next target');assert.match(p.dynamic.compassRange.value,/^Trailhead/);
+    h.click('Next target');assert.match(p.dynamic.compassRange.value,/^Pin 1/);
+    h.click('Next target');assert.match(p.dynamic.compassRange.value,/^Pin 2/);
+    h.click('Next target');assert.match(p.dynamic.compassRange.value,/^Spring/);
+    h.click('Next target');
+    const same={...p.mapTarget,point:{...p.mapTarget.point}};
+    Object.defineProperty(same,'toJSON',{value:()=>assert.fail('Do not serialize temporary targets on ticks')});
+    p.mapTarget=same;p.updateCompass();assert.equal(p.compassTargetIndex,0);assert.match(p.dynamic.compassRange.value,/^Spring/);
+    p.mapTarget={kind:'Camp',name:'Camp',point:{lat:40.001,lon:10}};p.updateCompass();
+    assert.equal(p.compassTargetIndex,0);assert.match(p.dynamic.compassRange.value,/^Camp/);
+    assert.equal(JSON.stringify(p.session),saved);
+  }
+});
+
+test('temporary reference loses stale ranges on missing/disabled GPS and clearing it restores trailhead', () => {
+  const h=harness(),{p}=h;
+  p.mapTarget={kind:'Peak',name:'Peak',point:{lat:40,lon:10}};
+  p.render();p.updateCompass();assert.match(p.dynamic.compassRange.value,/90° true/);
+  p.fix=null;p.updateCompass();assert.equal(p.dynamic.compassRange.value,'Peak · no fresh GPS');
+  p.gpsEnabled=false;p.fix={lat:40,lon:9.999};const reads=p.fixReads;
+  p.updateCompass();assert.equal(p.dynamic.compassRange.value,'Peak · GPS off');assert.equal(p.fixReads,reads);
+  p.gpsEnabled=true;p.fix={...p.mapTarget.point};p.updateCompass();
+  assert.equal(p.dynamic.compassRange.value,'At Peak · 0 m');assert.doesNotMatch(p.dynamic.compassRange.value,/°/);
+  p.mapTarget=null;p.updateCompass();assert.match(p.dynamic.compassRange.value,/^At Trailhead/);assert.equal(p.compassTargetIndex,0);
+  p.mapTarget={kind:'Water',name:'Invalid fix',point:{lat:0,lon:0}};p.updateCompass();assert.match(p.dynamic.compassRange.value,/Trailhead/);
+});
+
+test('temporary names fit without splitting emoji and pause keeps the target but clears live readings', () => {
+  const h=harness(),{p}=h;
+  p.mapTarget={kind:'View',name:'abcdefghijkl🧗qrstuvwxyz',point:{lat:40,lon:10}};
+  const target=JSON.stringify(p.mapTarget);p.render();p.updateCompass();
+  assert.match(p.dynamic.compassRange.value,/^abcdefghijkl🧗… ·/);
+  p.session.phase='paused';p.updateCompass();assert.equal(p.dynamic.compassRange.value,'');
+  assert.equal(JSON.stringify(p.mapTarget),target);
+  p.session.phase='rest';p.render();assert.match(p.dynamic.compassRange.value,/^abcdefghijkl🧗… ·/);
+  p.session.mode='Indoor';p.render();p.updateCompass();assert.equal(p.dynamic.compassRange.value,'Watch heading');
+  assert.equal(p.buttons.some(b=>b.label==='Next target'),false);
 });

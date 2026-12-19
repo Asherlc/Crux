@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { saveMemo, readMemo, clearMemo, memoKey } from '../common/companion.js';
 import { setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity, hasRecorded, historyKey, setSessionNotes } from '../common/companion.js';
-import { attemptKey, editAttempt, editPin, resetAttempt, getTotals, cropEntry } from '../common/companion.js';
+import { attemptKey, editAttempt, editPin, resetAttempt, setFavoritePin, getTotals, cropEntry } from '../common/companion.js';
 import { routeCatalog } from '../common/outdoor.js';
 import { gradeBreakdown } from '../common/breakdown.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase, recordSample, recordTrace } from '../common/session.js';
@@ -906,4 +906,103 @@ test('personal catalog keeps exact linked guide grades through summary edits and
   }
   resetAttempt(store, 5000, key);
   assert.deepEqual(routeCatalog(readHistory(store))[0].pitches, first.guidePitches);
+});
+
+test('favorite slots are sorted unique metadata and preserve one watch original', () => {
+  const store = storage(), s = pinSession(); saveClimb(store, s);
+  for (const slot of [2, 1, 2]) setFavoritePin(store, s.startedAt, slot, s.gps.pins[slot - 1], true);
+  editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails());
+  editAttempt(store, s.startedAt, attemptKey(s, 0), { beta: 'High feet' });
+  setSessionNotes(store, s.startedAt, 'Private notes');
+  saveClimb(store, JSON.parse(JSON.stringify(s)));
+  assert.deepEqual(readHistory(store)[0].favoritePins, [1, 2]);
+  const raw = JSON.parse(store.getItem(historyKey))[0];
+  assert.deepEqual(raw.session, s);
+  assert.equal((store.getItem(historyKey).match(/"gps":/g) || []).length, 1);
+  for (const slot of [1, 2, 2]) setFavoritePin(store, s.startedAt, slot, s.gps.pins[slot - 1], false);
+  assert.equal('favoritePins' in readHistory(store)[0], false);
+});
+
+test('favorite and pin edits share active identity guards and injected history time', () => {
+  const store = storage(), s = pinSession(); saveClimb(store, s);
+  const before = store.getItem(historyKey);
+  for (const favorite of [null, 1, 'true', undefined, {}, []]) {
+    assert.throws(() => setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], favorite), /Favorite/);
+  }
+  for (const update of [
+    (slot, point, now) => setFavoritePin(store, s.startedAt, slot, point, true, now),
+    (slot, point, now) => editPin(store, s.startedAt, slot, point, pinDetails(), now)
+  ]) {
+    for (const slot of [0, 13, 1.5, '1', null, 5]) assert.throws(() => update(slot, s.gps.pins[0], 100000));
+    for (const point of [null, { lat: 99, lon: -122 }, { ...s.gps.pins[1], id: 999 }, { ...s.gps.pins[1], at: undefined }]) {
+      assert.throws(() => update(2, point, 100000), /Saved pin changed/);
+    }
+    assert.throws(() => update(1, s.gps.pins[0], -1), /history time/);
+  }
+  assert.equal(store.getItem(historyKey), before);
+  deleteActivity(store, s.startedAt, s.finishedAt, 100000);
+  assert.throws(() => editPin(store, s.startedAt, 1, s.gps.pins[0], null, 100001), /trash/);
+  assert.throws(() => setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], true, 100001), /trash/);
+  restoreActivity(store, s.startedAt, 100000, 100002);
+  for (const mode of ['Indoor', 'Hangboard']) {
+    saveClimb(store, { ...s, mode }, 100003);
+    assert.throws(() => setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], true, 100004), /Outdoor or Boulder/);
+  }
+});
+
+test('hidden cropped favorites survive writes and trash while hidden pin edits are rejected until restore', () => {
+  const store = storage(), s = finalDescent(); saveClimb(store, s, 100000);
+  const pin = s.gps.pins[2];
+  setFavoritePin(store, s.startedAt, 3, pin, true, 100000);
+  cropEntry(store, s.startedAt, s.finishedAt, 14500, 100001);
+  assert.equal(readHistory(store, 100001)[0].session.gps.pins.length, 2);
+  for (const favorite of [true, false]) assert.throws(() => setFavoritePin(store, s.startedAt, 3, pin, favorite, 100002), /Saved pin changed/);
+  assert.throws(() => editPin(store, s.startedAt, 3, pin, pinDetails(), 100002), /Saved pin changed/);
+  setSessionNotes(store, s.startedAt, 'Keep favorites', 100002);
+  saveClimb(store, JSON.parse(JSON.stringify(s)), 100003);
+  deleteActivity(store, s.startedAt, 14500, 100004);
+  assert.deepEqual(readDeleted(store, 100005)[0].favoritePins, [3]);
+  restoreActivity(store, s.startedAt, 100004, 100006);
+  cropEntry(store, s.startedAt, 14500, null, 100007);
+  const restored = readHistory(store, 100007)[0];
+  assert.deepEqual(restored.favoritePins, [3]);
+  assert.deepEqual(restored.session.gps.pins[2], pin);
+  editPin(store, s.startedAt, 3, pin, pinDetails(), 100008);
+  setFavoritePin(store, s.startedAt, 3, pin, false, 100009);
+  assert.equal('favoritePins' in readHistory(store, 100009)[0], false);
+});
+
+test('favorites follow original slot identity on sync and never import watch stars', () => {
+  for (const change of [
+    s => { s.gps.pins.reverse(); },
+    s => { s.gps.pins[1].id++; },
+    s => { delete s.gps.pins[1].at; },
+    s => { s.gps.pins[1].lat += 0.01; },
+    s => { s.gps.pins.pop(); },
+    s => { s.mode = 'Indoor'; }
+  ]) {
+    const store = storage(), s = pinSession(); saveClimb(store, s);
+    setFavoritePin(store, s.startedAt, 2, s.gps.pins[1], true);
+    change(s); saveClimb(store, s);
+    assert.equal('favoritePins' in readHistory(store)[0], false);
+  }
+  const store = storage(), s = pinSession();
+  s.mode = 'Boulder'; s.favoritePins = [1, 2]; saveClimb(store, s);
+  assert.equal('favoritePins' in readHistory(store)[0], false);
+  setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], true);
+  saveClimb(store, JSON.parse(JSON.stringify(s)));
+  assert.deepEqual(readHistory(store)[0].favoritePins, [1]);
+});
+
+test('stored favorites normalize only valid raw pins in supported modes', () => {
+  const store = storage(), s = pinSession();
+  s.gps.pins.push({ lat: 999, lon: 0 });
+  for (const [mode, favorites, expected] of [
+    ['Outdoor', [2, 1, 2, 5, 3, 0, 13, '1', null], [1, 2]],
+    ['Boulder', [2], [2]], ['Indoor', [1], undefined],
+    ['Outdoor', false, undefined], ['Outdoor', [], undefined], ['Outdoor', '1', undefined]
+  ]) {
+    store.setItem(historyKey, JSON.stringify([{ session: { ...s, mode }, favoritePins: favorites }]));
+    assert.deepEqual(readHistory(store)[0].favoritePins, expected);
+  }
 });

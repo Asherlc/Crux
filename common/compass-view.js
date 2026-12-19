@@ -30,7 +30,10 @@ function setText(page, key, value) {
 function targets(page) {
   const gps = page.session && page.session.gps || {};
   const pins = Array.isArray(gps.pins) ? gps.pins.slice(0, 12) : [];
-  return [{ name: 'Trailhead', point: validFix(gps.start) ? gps.start : null }].concat(
+  const target = page.mapTarget && validFix(page.mapTarget.point) ? page.mapTarget : null;
+  const name = target && Array.from(target.name);
+  const temporary = target ? [{ name: name.length > 14 ? name.slice(0, 13).join('') + '…' : target.name, point: target.point }] : [];
+  return temporary.concat([{ name: 'Trailhead', point: validFix(gps.start) ? gps.start : null }],
     pins.map((p, i) => ({ name: `Pin ${i + 1}`, point: p })).filter(item => validFix(item.point)));
 }
 function targetText(page) {
@@ -39,11 +42,14 @@ function targetText(page) {
     page.compassSessionId = page.session.startedAt;
     page.compassTargetIndex = 0;
   }
+  const temporary = page.mapTarget && validFix(page.mapTarget.point) ? page.mapTarget : null;
+  if (page.compassMapTarget !== temporary) { page.compassMapTarget = temporary; page.compassTargetIndex = 0; }
   const items = targets(page);
   const index = Number.isInteger(page.compassTargetIndex) && page.compassTargetIndex >= 0 && page.compassTargetIndex < items.length ? page.compassTargetIndex : 0;
   page.compassTargetIndex = index;
   const target = items[index];
   if (!target.point) return page.gpsEnabled === false ? 'GPS off · no saved trailhead' : 'Trailhead not saved';
+  if (page.gpsEnabled === false) return `${target.name} · GPS off`;
   let fix = null;
   try { fix = page.liveFix(); } catch (_) {}
   const range = rangeTo(fix, target.point);

@@ -1,0 +1,50 @@
+{
+  "name": "Juniper Ridge",
+  "source": "Synthetic demo only. All climbs and terrain are fictional.",
+  "routes": [
+    {
+      "name": "Sun Wall",
+      "point": { "lat": 38.1234, "lon": -120.5678 },
+      "pitches": [
+        { "discipline": "rock", "system": "YDS", "grade": "5.8" },
+        { "discipline": "rock", "system": "YDS", "grade": "5.9" }
+      ]
+    },
+    {
+      "name": "Ridge Traverse",
+      "point": { "lat": 38.1239, "lon": -120.5671 },
+      "pitches": [
+        { "discipline": "rock", "system": "YDS", "grade": "5.7" },
+        { "discipline": "rock", "system": "YDS", "grade": "5.6" },
+        { "discipline": "rock", "system": "YDS", "grade": "5.8" }
+      ]
+    }
+  ],
+  "approach": [
+    [ -120.5690, 38.1220, 1850 ],
+    [ -120.5685, 38.1225, 1900 ],
+    [ -120.5680, 38.1230, 1940 ],
+    [ -120.5675, 38.1234, 1980 ],
+    [ -120.5672, 38.1237, 2010 ],
+    [ -120.5670, 38.1239, 2030 ],
+    [ -120.5668, 38.1241, 2040 ],
+    [ -120.5667, 38.1242, 2045 ]
+  ],
+  "waypoints": [
+    { "index": 0, "name": "Juniper trailhead", "alert": false },
+    { "index": 7, "name": "Base camp", "alert": false }
+  ],
+  "lines": [
+    [ [ -120.5695, 38.1225 ], [ -120.5680, 38.1235 ], [ -120.5665, 38.1240 ] ],
+    [ [ -120.5685, 38.1220 ], [ -120.5670, 38.1220 ], [ -120.5665, 38.1215 ] ]
+  ],
+  "lineLabels": [
+    { "index": 0, "kind": "Trail", "name": "North Trail" },
+    { "index": 1, "kind": "Road", "name": "Ridge Access Road" }
+  ],
+  "places": [
+    { "name": "Sun Wall", "kind": "Crag", "point": { "lat": 38.1234, "lon": -120.5678 } },
+    { "name": "North Parking", "kind": "Parking", "point": { "lat": 38.1220, "lon": -120.5690 } },
+    { "name": "Spring Water", "kind": "Water", "point": { "lat": 38.1242, "lon": -120.5665 } }
+  ]
+}

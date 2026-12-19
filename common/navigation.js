@@ -1,7 +1,7 @@
 import { validFix, rangeTo } from './outdoor.js';
 
 const RAD = Math.PI / 180;
-const COLORS = { minor: 0x645442, major: 0x927553, context: 0x536479, pins: 0xff806f, trail: 0x55dce0, path: 0xc4ed76, target: 0xffd166, live: 0xffffff };
+const COLORS = { minor: 0x645442, major: 0x927553, context: 0x536479, trailContext: 0x668fe0, pins: 0xff806f, trail: 0x55dce0, road: 0xe0b35e, place: 0x89b8ff, temp: 0xff9b54, path: 0xc4ed76, target: 0xffd166, live: 0xffffff };
 const wrap = degrees => ((degrees + 540) % 360) - 180;
 const point = p => ({ lon: p[0], lat: p[1] });
 const valid = p => Array.isArray(p) && validFix(point(p));
@@ -259,14 +259,18 @@ export function navigation(session = {}, area = {}, fix = null, mode = 'track', 
   const contourHeights = contours.filter(c => c.points.length > 1).map(c => c.elevation);
   const contourSummary = contourHeights.length ? `Topo ${Math.round(Math.min(...contourHeights))}–${Math.round(Math.max(...contourHeights))} m` : '';
   const locationCount = trail.length;
-  const hasContext = (area.routes || []).some(r => validFix(r.point)) || (area.lines || []).some(l => clean(l).length) || contourHeights.length > 0;
+  const places = Array.isArray(area.places) ? area.places : [];
+  const lineLabels = Array.isArray(area.lineLabels) ? area.lineLabels : [];
+  const hasContext = (area.routes || []).some(r => validFix(r.point)) || (area.lines || []).some(l => clean(l).length)
+    || places.some(place => place && validFix(place.point)) || contourHeights.length > 0;
   const status = !path.length ? (mode === 'track' ? (hasContext ? 'Area overview' : 'No recorded track') : mode === 'return' ? 'No return track' : 'No approach path')
     : mode === 'track' ? 'Recorded track' : !fix ? 'Waiting for GPS' : arrived ? 'Arrived'
       : outsideMap ? 'Outside map' : offTrackMetres > 20 ? `Off track · ${formatDistance(offTrackMetres)} away` : `Waypoint ${cursor + 1} of ${path.length}`;
   const summary = mode === 'track' ? `${formatDistance(totalDistance)} · ${locationCount} locations`
     : !path.length ? 'No path available' : !fix ? `${path.length} waypoints` : `${formatDistance(range.metres)} · ${Math.round(range.bearing) % 360}° true`;
   return { path, cursor, status, summary, mode, fix, target, trail,
-    lines: (area.lines || []).map(clean), pins: (area.routes || []).filter(r => validFix(r.point)).map(r => [r.point.lon, r.point.lat]),
+    lines: (area.lines || []).map(clean), lineLabels, places,
+    pins: (area.routes || []).filter(r => validFix(r.point)).map(r => [r.point.lon, r.point.lat]),
     totalDistance, locationCount, outsideMap, ascent, descent, climbProgress, heading, orientationLabel, contours, contourSummary,
     distance: range ? range.metres : null, bearing: range ? range.bearing : null,
     remaining, offTrackMetres, offTrack: mode !== 'track' && offTrackMetres !== null && offTrackMetres > 20, arrived,
@@ -326,8 +330,15 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
   const live = model.fix && validFix(model.fix) ? [model.fix.lon, model.fix.lat] : null;
   const savedPins = (Array.isArray(model.savedPins) ? model.savedPins : []).filter(valid).slice(0, 12);
   // The selected path owns the viewport; remote overlays never shrink it.
-  const all = model.path.length ? model.path.concat(live && !model.outsideMap ? [live] : [])
-    : model.pins.concat(...model.lines, ...(model.contours || []).map(c => c.points), savedPins, live ? [live] : []);
+  const mapTarget = model.mapTarget && model.mapTarget.point && validFix(model.mapTarget.point)
+    ? [model.mapTarget.point.lon, model.mapTarget.point.lat] : null;
+  const targetFocus = model.mode === 'track' && mapTarget;
+  const nearbyTrack = targetFocus ? model.path.slice(-12).filter(p => valid(p)
+    && distance(p, live || mapTarget) <= 160) : [];
+  const places = (Array.isArray(model.places) ? model.places : []).filter(place => place && validFix(place.point)).slice(0, 24);
+  const all = targetFocus ? [mapTarget, ...(live ? [live] : []), ...nearbyTrack]
+    : model.path.length ? model.path.concat(live && !model.outsideMap ? [live] : [])
+      : model.pins.concat(...model.lines, ...(model.contours || []).map(c => c.points), places.map(place => [place.point.lon, place.point.lat]), savedPins, live ? [live] : []);
   if (!all.length) return null;
   const origin = all[0];
   const angle = (model.heading || 0) * RAD;
@@ -336,6 +347,13 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
   const coords = all.map(rotate);
   let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
   coords.forEach(p => { xmin = Math.min(xmin, p[0]); xmax = Math.max(xmax, p[0]); ymin = Math.min(ymin, p[1]); ymax = Math.max(ymax, p[1]); });
+  if (targetFocus) {
+    const focus = rotate(mapTarget);
+    const centerX = live ? (xmin + xmax) / 2 : focus[0], centerY = live ? (ymin + ymax) / 2 : focus[1];
+    const halfX = Math.max(100, Math.abs(xmin - centerX) + 30, Math.abs(xmax - centerX) + 30);
+    const halfY = Math.max(100, Math.abs(ymin - centerY) + 30, Math.abs(ymax - centerY) + 30);
+    xmin = centerX - halfX; xmax = centerX + halfX; ymin = centerY - halfY; ymax = centerY + halfY;
+  }
   const scale = Math.min(300 / Math.max(1, xmax - xmin), 178 / Math.max(1, ymax - ymin));
   const overview = p => { const xy = rotate(p); return [164 + (xy[0] - (xmin + xmax) / 2) * scale, 103 - (xy[1] - (ymin + ymax) / 2) * scale]; };
   const inside = p => p[0] >= 8 && p[0] <= 319 && p[1] >= 8 && p[1] <= 197;
@@ -358,9 +376,11 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
       previous = xy;
     });
   };
+  const markerPoints = [];
   const marker = (p, color, size, shape) => {
     const q = project(p), x = q[0], y = q[1];
     if (!inside(q)) return;
+    markerPoints.push({ x, y, radius: size + 2 });
     if (shape === 'cross') { line([x - size, y], [x + size, y], color); line([x, y - size], [x, y + size], color); }
     else if (shape === 'square') {
       line([x - size, y - size], [x + size, y - size], color);
@@ -370,14 +390,97 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
     } else { line([x, y - size], [x + size, y], color); line([x + size, y], [x, y + size], color); line([x, y + size], [x - size, y], color); line([x - size, y], [x, y - size], color); }
   };
   (model.contours || []).forEach(c => stroke(c.points, c.elevation % 100 === 0 ? COLORS.major : COLORS.minor, c.elevation % 100 === 0 ? 2 : 1));
-  model.lines.forEach(p => stroke(p, COLORS.context, 1));
+  const lineLabels = new Map((Array.isArray(model.lineLabels) ? model.lineLabels : [])
+    .filter(item => item && Number.isInteger(item.index) && typeof item.name === 'string' && ['Trail', 'Road'].includes(item.kind))
+    .map(item => [item.index, item]));
+  (Array.isArray(model.lines) ? model.lines : []).forEach((p, index) => {
+    const label = lineLabels.get(index);
+    stroke(p, label ? label.kind === 'Trail' ? COLORS.trailContext : COLORS.road : COLORS.context, 1);
+  });
   stroke(model.trail, COLORS.trail, 2, trailGaps);
   stroke(model.path, COLORS.path, 3, model.mode === 'track' ? trailGaps : null);
   model.pins.forEach(p => marker(p, COLORS.pins, 3));
+  places.forEach(place => marker([place.point.lon, place.point.lat], COLORS.place, 4, 'square'));
   savedPins.forEach(p => marker(p, savedPinColor, 4, 'square'));
   sections.forEach(section => marker(model.path[section.index], sectionColor, 4, 'square'));
   if (model.target) marker(model.target, COLORS.target, 6);
+  if (mapTarget) marker(mapTarget, COLORS.temp, 7);
   if (live) marker(live, COLORS.live, 4, 'cross');
+  if (typeof canvas.drawText === 'function') {
+    const candidates = [];
+    const seen = new Set();
+    const labelName = (kind, name) => {
+      const type = typeof kind === 'string' ? kind.trim() : '';
+      const title = typeof name === 'string' ? name.trim() : '';
+      return !title || !type || title.toLowerCase().includes(type.toLowerCase()) ? title || type : `${type} ${title}`;
+    };
+    const addText = (q, value) => {
+      if (!q || typeof value !== 'string' || !value.trim()) return;
+      const cleanName = Array.from(value.replace(/[\x00-\x1f\x7f]/g, '').trim());
+      if (!cleanName.length) return;
+      const text = cleanName.length > 18 ? cleanName.slice(0, 17).join('') + '…' : cleanName.join('');
+      const key = text.toLowerCase();
+      if (inside(q) && !seen.has(key)) { seen.add(key); candidates.push({ q, text }); }
+    };
+    const addLabel = (p, value) => { if (valid(p)) addText(project(p), value); };
+    if (mapTarget && model.mapTarget) addLabel(mapTarget, labelName(model.mapTarget.kind, model.mapTarget.name));
+    const lineMidpoint = path => {
+      let best = null, bestOffset = Infinity, bestLength = 0;
+      const middle = (path.length - 2) / 2;
+      for (let index = 1; index < path.length; index++) {
+        if (!valid(path[index - 1]) || !valid(path[index])) continue;
+        const a = project(path[index - 1]), b = project(path[index]);
+        const dx = b[0] - a[0], dy = b[1] - a[1];
+        let from = 0, to = 1;
+        for (const [p, q] of [[-dx, a[0] - 8], [dx, 319 - a[0]], [-dy, a[1] - 8], [dy, 197 - a[1]]]) {
+          if (p === 0) { if (q < 0) { from = 1; to = 0; break; } }
+          else {
+            const t = q / p;
+            if (p < 0) from = Math.max(from, t); else to = Math.min(to, t);
+            if (from > to) break;
+          }
+        }
+        if (from > to) continue;
+        const length = Math.hypot(dx * (to - from), dy * (to - from));
+        const offset = Math.abs(index - 1 - middle);
+        if (length >= 4 && (offset < bestOffset || offset === bestOffset && length > bestLength)) {
+          best = [a[0] + dx * (from + to) / 2, a[1] + dy * (from + to) / 2];
+          bestOffset = offset; bestLength = length;
+        }
+      }
+      return best;
+    };
+    lineLabels.forEach((item, index) => {
+      const path = model.lines[index];
+      if (path && path.length) addText(lineMidpoint(path), labelName(item.kind, item.name));
+    });
+    places.forEach(place => addLabel([place.point.lon, place.point.lat], labelName(place.kind, place.name)));
+    const boxes = [];
+    const intersects = (a, b) => a.x1 < b.x2 + 3 && a.x2 + 3 > b.x1 && a.y1 < b.y2 + 3 && a.y2 + 3 > b.y1;
+    for (const item of candidates) {
+      if (boxes.length >= 5) break;
+      const width = item.text.length * 7, height = 14;
+      const positions = [[item.q[0] + 8, item.q[1] - height - 3], [item.q[0] + 8, item.q[1] + 8],
+        [item.q[0] - width - 8, item.q[1] - height - 3], [item.q[0] - width - 8, item.q[1] + 8]];
+      let box = null;
+      for (const [x, y] of positions) {
+        const candidate = { x1: x, x2: x + width, y1: y, y2: y + height };
+        if (candidate.x1 < 3 || candidate.x2 > 324 || candidate.y1 < 8 || candidate.y2 > 198) continue;
+        if (boxes.some(other => intersects(candidate, other))) continue;
+        if (markerPoints.some(marker => {
+          const dx = Math.max(candidate.x1 - marker.x, 0, marker.x - candidate.x2);
+          const dy = Math.max(candidate.y1 - marker.y, 0, marker.y - candidate.y2);
+          return Math.hypot(dx, dy) <= marker.radius;
+        })) continue;
+        if (intersects(candidate, { x1: 10, x2: 90, y1: 176, y2: 203 })) continue;
+        box = candidate; break;
+      }
+      if (!box) continue;
+      try { canvas.drawText({ x: box.x1, y: box.y1, text_size: 12, text: item.text, color: COLORS.live }); }
+      catch (_) { break; }
+      boxes.push(box);
+    }
+  }
   // A 1/2/5 scale no wider than 72 px, independent of pan and heading.
   const maxMetres = 72 / (scale * zoom);
   const power = 10 ** Math.floor(Math.log10(maxMetres));

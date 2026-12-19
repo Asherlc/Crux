@@ -85,6 +85,15 @@ function matchingPinEdits(entry) {
   return edits;
 }
 
+function normalizeFavorites(entry) {
+  if (!Object.prototype.hasOwnProperty.call(entry, 'favoritePins')) return;
+  const pins = entry.session.gps && entry.session.gps.pins;
+  const slots = ['Outdoor', 'Boulder'].includes(entry.session.mode) && Array.isArray(pins) && Array.isArray(entry.favoritePins)
+    ? entry.favoritePins.filter(slot => Number.isInteger(slot) && slot >= 1 && slot <= 12 && validFix(pins[slot - 1])) : [];
+  if (slots.length) entry.favoritePins = [...new Set(slots)].sort((a, b) => a - b);
+  else delete entry.favoritePins;
+}
+
 function historyTime(now) {
   if (!Number.isSafeInteger(now) || now < 0) throw new Error('Invalid history time');
 }
@@ -103,6 +112,7 @@ function readStoredHistory(storage, now = Date.now()) {
   if (!Array.isArray(entries)) throw new Error('Invalid phone history');
   const kept = entries.filter(entry => retained(entry, now));
   if (kept.length !== entries.length) writeHistory(storage, kept, now);
+  kept.forEach(normalizeFavorites);
   return kept.map(entry => ({ ...entry, edits: entry.edits || {} }));
 }
 
@@ -128,6 +138,7 @@ function writeHistory(storage, entries, now = Date.now()) {
     const pinEdits = matchingPinEdits(entry);
     if (Object.keys(pinEdits).length) next.pinEdits = pinEdits;
     else delete next.pinEdits;
+    normalizeFavorites(next);
     return next;
   })));
 }
@@ -194,20 +205,34 @@ export function editAttempt(storage, startedAt, key, changes, now = Date.now()) 
 }
 
 export function editPin(storage, startedAt, slot, point, details, now = Date.now()) {
-  const history = readStoredHistory(storage, now);
-  const entry = activeEntry(history, startedAt);
-  if (!['Outdoor', 'Boulder'].includes(entry.session.mode)) throw new Error('Pins require an Outdoor or Boulder session');
-  if (!Number.isInteger(slot) || slot < 1 || slot > 12) throw new Error('Pin slot must be 1–12');
-  const session = applyCrop(entry).session;
-  const pins = session.gps && session.gps.pins;
-  const saved = Array.isArray(pins) && pins[slot - 1];
-  if (!samePin(saved, point)) throw new Error('Saved pin changed. Reload before editing');
+  const { history, entry, saved } = activePin(storage, startedAt, slot, point, now);
   const clean = details === null ? null : validatePinDetails(details);
   if (clean) {
     const identity = { lat: saved.lat, lon: saved.lon };
     ['id', 'at'].forEach(key => { if (Object.prototype.hasOwnProperty.call(saved, key)) identity[key] = saved[key]; });
     entry.pinEdits = { ...entry.pinEdits, [slot]: { point: identity, details: clean } };
   } else if (entry.pinEdits) delete entry.pinEdits[slot];
+  writeHistory(storage, history, now);
+}
+
+function activePin(storage, startedAt, slot, point, now) {
+  if (!Number.isInteger(slot) || slot < 1 || slot > 12) throw new Error('Pin slot must be 1–12');
+  const history = readStoredHistory(storage, now);
+  const entry = activeEntry(history, startedAt);
+  if (!['Outdoor', 'Boulder'].includes(entry.session.mode)) throw new Error('Pins require an Outdoor or Boulder session');
+  const session = applyCrop(entry).session;
+  const saved = session.gps && Array.isArray(session.gps.pins) && session.gps.pins[slot - 1];
+  if (!samePin(saved, point)) throw new Error('Saved pin changed. Reload before editing');
+  return { history, entry, saved };
+}
+
+export function setFavoritePin(storage, startedAt, slot, point, favorite, now = Date.now()) {
+  if (typeof favorite !== 'boolean') throw new Error('Favorite must be true or false');
+  const { history, entry } = activePin(storage, startedAt, slot, point, now);
+  const slots = (entry.favoritePins || []).filter(value => value !== slot);
+  if (favorite) slots.push(slot);
+  if (slots.length) entry.favoritePins = slots.sort((a, b) => a - b);
+  else delete entry.favoritePins;
   writeHistory(storage, history, now);
 }
 
@@ -305,6 +330,11 @@ export function saveClimb(storage, session, now = Date.now()) {
   const previous = history.find(entry => entry.session.startedAt === session.startedAt);
   if (previous && previous.deletedAt !== undefined) throw new Error('Session is in trash. Restore or erase it before syncing');
   const entry = { ...previous, session, routes: previous ? previous.routes : {}, edits: previous ? previous.edits : {} };
+  if (entry.favoritePins) {
+    const oldPins = previous.session.gps.pins;
+    const newPins = session.gps && session.gps.pins;
+    entry.favoritePins = entry.favoritePins.filter(slot => Array.isArray(newPins) && samePin(oldPins[slot - 1], newPins[slot - 1]));
+  }
   const trash = history.filter(item => item.deletedAt !== undefined);
   const next = history.filter(item => item.deletedAt === undefined && item.session.startedAt !== session.startedAt);
   next.push(entry);

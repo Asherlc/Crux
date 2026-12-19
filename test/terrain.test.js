@@ -173,14 +173,16 @@ test('terrain source uses singular contour line when one line is omitted', () =>
 test('a newer GPX selection wins over slow reads and stale failures, and clears old output links', async () => {
   const previousDocument = globalThis.document; const previousWindow = globalThis.window; const previousParser = globalThis.DOMParser;
   const nodes = {};
-  const context = Object.fromEntries(['clearRect', 'beginPath', 'lineTo', 'moveTo', 'stroke', 'arc', 'fill', 'fillText'].map(name => [name, () => {}]));
-  for (const name of ['gpx', 'segment', 'existing', 'name', 'interval', 'status', 'output', 'copy', 'save', 'size', 'prepare', 'terrain', 'canvas', 'waypoint-editor', 'point', 'stops', 'waypoint-name', 'waypoint-alert', 'waypoint-save', 'waypoint-remove', 'waypoint-reset', 'restore', 'draw-course', 'planner', 'planner-cancel']) {
+  const context = Object.fromEntries(['clearRect', 'beginPath', 'lineTo', 'moveTo', 'stroke', 'arc', 'fill', 'fillText', 'fillRect'].map(name => [name, () => {}]));
+  for (const name of ['gpx', 'segment', 'existing', 'name', 'interval', 'status', 'output', 'copy', 'save', 'size', 'prepare', 'terrain', 'canvas', 'waypoint-editor', 'point', 'stops', 'waypoint-name', 'waypoint-alert', 'waypoint-save', 'waypoint-remove', 'waypoint-reset', 'restore', 'draw-course', 'planner', 'planner-cancel','landmarks','osm-credit','landmark-key']) {
     nodes[name] = { value: '', hidden: false, disabled: false, files: [], children: [], handlers: {}, width: 900, height: 720,
       addEventListener(event, callback) { this.handlers[event] = callback; },
       removeAttribute(name) { delete this[name]; }, replaceChildren() { this.children = []; this.value = ''; },
       append(option) { this.children.push(option); if (this.children.length === 1) this.value = option.value; },
       getContext() { return context; } };
   }
+  context.measureText = text => ({width:text.length*9});
+  nodes.canvas.getBoundingClientRect = () => ({width:900});
   const parsed = [];
   globalThis.document = { querySelector: selector => nodes[selector === '#preview' ? 'canvas' : selector.replace('#', '')], createElement: () => ({}) };
   globalThis.window = { addEventListener() {} };
@@ -291,17 +293,18 @@ test('waypoint edits validate atomically and terrain retains every saved name an
 });
 
 
-async function withTerrainUI(run, planner) {
+async function withTerrainUI(run, planner, landmarks) {
   const previous = Object.fromEntries(['document','window','DOMParser','fetch','createImageBitmap'].map(key => [key,globalThis[key]]));
   const handlers = {};
-  const context = Object.fromEntries(['clearRect','beginPath','lineTo','moveTo','stroke','arc','fill','fillText','drawImage'].map(name => [name,()=>{}]));
+  const context = Object.fromEntries(['clearRect','beginPath','lineTo','moveTo','stroke','arc','fill','fillText','fillRect','drawImage'].map(name => [name,()=>{}]));
+  context.measureText = text => ({width:text.length*9});
   const pixels = new Uint8ClampedArray(256*256*4); for(let i=0;i<pixels.length;i+=4) pixels.set([131,232,0,255],i);
   context.getImageData = () => ({ data: pixels });
   const node = () => ({ value:'',hidden:false,disabled:false,checked:false,files:[],children:[],handlers:{},className:'studio-control',width:900,height:720,
     addEventListener(event,callback){this.handlers[event]=callback;}, removeAttribute(name){delete this[name];},
     replaceChildren(){this.children=[];this.value='';}, append(child){this.children.push(child);if(this.children.length===1)this.value=child.value;},
     getContext(){return context;}, getBoundingClientRect(){return {left:0,top:0,width:900,height:720};} });
-  const ids=['gpx','segment','existing','name','interval','status','output','copy','save','size','prepare','terrain','preview','waypoint-editor','point','stops','waypoint-name','waypoint-alert','waypoint-save','waypoint-remove','waypoint-reset','restore','draw-course','planner','planner-cancel'];
+  const ids=['gpx','segment','existing','name','interval','status','output','copy','save','size','prepare','terrain','preview','waypoint-editor','point','stops','waypoint-name','waypoint-alert','waypoint-save','waypoint-remove','waypoint-reset','restore','draw-course','planner','planner-cancel','landmarks','osm-credit','landmark-key'];
   const nodes=Object.fromEntries(ids.map(id=>[id,node()])); nodes.interval.value='20'; nodes.name.value='My area';
   const controls=ids.filter(id=>!['status','size','preview','waypoint-editor','stops','planner','save'].includes(id)).map(id=>nodes[id]);
   globalThis.document={querySelector:selector=>nodes[selector.slice(1)],querySelectorAll:()=>controls,createElement:()=>node()};
@@ -311,8 +314,8 @@ async function withTerrainUI(run, planner) {
   globalThis.fetch=async()=>response;
   globalThis.createImageBitmap=async()=>({width:256,height:256,close(){}});
   try {
-    mount(planner);
-    await run({nodes,click:id=>nodes[id].handlers.click(),response});
+    mount(planner, landmarks);
+    await run({nodes,click:id=>nodes[id].handlers.click(),response,context,hide:()=>handlers.pagehide?.()});
   } finally {handlers.pagehide?.(); Object.entries(previous).forEach(([key,value])=>{globalThis[key]=value;});}
 }
 
@@ -456,4 +459,120 @@ test('planner cancel stays near the map and terrain controls fit narrow layouts'
   assert.match(html,/#planner-cancel\{[^}]*position:sticky/);assert.match(html,/#planner\{[^}]*scroll-margin-top:80px/);
   assert.match(html,/grid-template-columns:380px minmax\(0,1fr\)/);assert.match(html,/.legend\{[^}]*flex-wrap:wrap/);
   assert.match(html,/@media\(max-width:850px\)\{.layout\{grid-template-columns:1fr/);
+});
+
+
+const landmarkArea = () => ({ ...editableArea(),
+  lines: [[[-120,38],[-119.9998,38.0001]], [[-120,38],[-120,38.0002]]],
+  lineLabels: [{index:0,kind:'Trail',name:'<Trail & shade>'},{index:1,kind:'Road',name:'Access road'}],
+  places:[{name:'<Water>',kind:'Water',point:{lat:38.00015,lon:-119.9997}}], osm:true });
+
+test('landmarks require an explicit click and prepared pack, keep terrain separate and pass tile planner function',async()=>{
+  const calls=[];
+  await withTerrainUI(async({nodes:n,click})=>{
+    assert.equal(calls.length,0); await click('landmarks'); assert.equal(calls.length,0); assert.match(n.status.textContent,/Prepare/);
+    n.existing.value=JSON.stringify(editableArea()); await click('prepare'); saveStop(n,'Water stop');
+    const before=JSON.parse(n.output.value); await click('landmarks');
+    assert.equal(calls.length,1); assert.deepEqual(calls[0][0],before); assert.deepEqual(calls[0][1],areaBounds(before));
+    assert.equal(calls[0][2],globalThis.fetch); assert.equal(calls[0][3],planTiles);
+    const result=JSON.parse(n.output.value); assert.deepEqual(result.waypoints,before.waypoints); assert.equal(result.source,before.source);
+    assert.deepEqual(result.approach,before.approach); assert.equal(n['osm-credit'].hidden,false);
+    assert.deepEqual(n['landmark-key'].children.map(item=>item.textContent),['L1 · Trail · <Trail & shade>','L2 · Road · Access road','P1 · Water · <Water>']);
+    assert.match(n.status.textContent,/2 lines.*1 place.*3 items omitted/);
+    assert.equal(n.copy.disabled,false);
+  },undefined,async(...args)=>{calls.push(args);return{area:{...args[0],...landmarkArea(),waypoints:args[0].waypoints},linesAdded:2,placesAdded:1,omitted:3};});
+});
+
+test('landmark transfer locks controls, protects stop edits, rejects stale replies and preserves pack on failure',async()=>{
+  let resolve, fail=false, calls=0;
+  await withTerrainUI(async({nodes:n,click})=>{
+    n.existing.value=JSON.stringify(editableArea()); await click('prepare'); const original=n.output.value;
+    n['waypoint-name'].value='Draft stop'; n['waypoint-name'].handlers.input(); await click('landmarks'); assert.equal(calls,0);
+    await click('waypoint-reset');
+    const pending=click('landmarks'); assert.equal(n.prepare.disabled,true); assert.equal(n.landmarks.disabled,true);
+    await click('landmarks'); assert.equal(calls,1);
+    saveStop(n,'New stop'); const edited=n.output.value;
+    resolve({area:landmarkArea(),linesAdded:2,placesAdded:1,omitted:0}); await pending;
+    assert.equal(n.output.value,edited); assert.notEqual(edited,original); assert.equal(n.prepare.disabled,false);
+    fail=true; await click('landmarks'); assert.equal(n.output.value,edited); assert.match(n.status.textContent,/Offline landmarks/);
+  },undefined,async()=>{calls++;if(fail)throw Error('Offline landmarks');return new Promise(r=>resolve=r);});
+});
+
+test('landmark fields survive stop edits, missing-height terrain fills, and bounds include place locations',async()=>{
+  const area=validateArea(landmarkArea());
+  const bounds=areaBounds({...area,places:[{name:'Far hut',kind:'Hut',point:{lon:-119.98,lat:38.02}}]});
+  assert.ok(bounds.east>-119.98&&bounds.north>38.02);
+  const filled=addTerrain(area,{contours:[],interval:20},()=>1500).area;
+  for(const key of ['lineLabels','places','osm']) assert.deepEqual(filled[key],area[key]);
+  await withTerrainUI(async({nodes:n,click})=>{
+    n.existing.value=JSON.stringify(area);await click('prepare');saveStop(n,'Stop');
+    const edited=JSON.parse(n.output.value);for(const key of ['lineLabels','places','osm'])assert.deepEqual(edited[key],area[key]);
+    n.existing.value='';n.existing.handlers.input();assert.equal(n['osm-credit'].hidden,true);assert.equal(n['landmark-key'].children.length,0);
+  });
+});
+
+test('trails action explains separate opt-in provider, limits and visible OSM credit',()=>{
+  const html=readFileSync(new URL('../.tools/terrain.html',import.meta.url),'utf8');
+  assert.match(html,/Download trails and places sends map tile locations to VersaTiles/);
+  assert.match(html,/small prepared areas only/);assert.match(html,/Paths may be incomplete and are reference only/);
+  assert.match(html,/id="osm-credit"[^>]*hidden/);assert.match(html,/https:\/\/www.openstreetmap.org\/copyright/);
+  assert.match(html,/ODbL · via VersaTiles/);
+});
+
+
+test('pagehide invalidates pending landmarks without applying late data or replacing feedback',async()=>{
+  let resolve;
+  await withTerrainUI(async({nodes:n,click,hide})=>{
+    n.existing.value=JSON.stringify(editableArea());await click('prepare');const before=n.output.value;
+    const pending=click('landmarks');const message=n.status.textContent;hide();
+    resolve({area:landmarkArea(),linesAdded:2,placesAdded:1,omitted:0});await pending;
+    assert.equal(n.output.value,before);assert.equal(n.status.textContent,message);
+  },undefined,()=>new Promise(r=>resolve=r));
+});
+
+
+test('real Yosemite preview omits colliding mobile labels but keeps every dot and colored full key',async()=>{
+  // Keep the real QA label anchors inline so this regression stays portable.
+  const fixture={"name":"Yosemite label anchors","source":"Local QA regression geometry","routes":[],"approach":[[-119.59,37.743,1200],[-119.581,37.748,1220]],"lines":[[[-119.5898562669754,37.74316395837255],[-119.58844006061554,37.74263795083266],[-119.58401890789676,37.741906755300036]],[[-119.59135,37.742339277982964],[-119.58791434764862,37.742565836604356],[-119.58368975859541,37.741906755300036]],[[-119.59135,37.74244098199249],[-119.59039270877838,37.74319789421452],[-119.58960950374603,37.743159716391204]],[[-119.58978652954102,37.74312153854822],[-119.58940029144287,37.7442371718396],[-119.5862889289856,37.74504313219603]],[[-119.58639085292816,37.744754684234806],[-119.5892608165741,37.7442583814351],[-119.58960950374603,37.74310881259619]],[[-119.58960950374603,37.743159716391204],[-119.58696484565735,37.742553110556784],[-119.58348190437825,37.741906755300036]],[[-119.57964999999999,37.748368677946345],[-119.58150386810303,37.74842382817312],[-119.58358526229858,37.747473685809695]],[[-119.58010911941528,37.74860197850819],[-119.58150386810303,37.74862318685285],[-119.58297908306122,37.747723947704884]],[[-119.58207266200033,37.749093244699964],[-119.581857919693,37.74876316177513],[-119.58150386810303,37.74862318685285]],[[-119.58355844020844,37.74711313752363],[-119.58186864852905,37.746761071031585],[-119.58268404006958,37.74516190455918]],[[-119.58010911941528,37.74860197850819],[-119.57990527153015,37.7486147035157],[-119.57964999999999,37.74858615986362]],[[-119.57964999999999,37.74839852292174],[-119.5796799659729,37.748343236214026],[-119.5796799659729,37.748343236214026]]],"lineLabels":[{"index":0,"kind":"Trail","name":"Bike Path"},{"index":1,"kind":"Road","name":"Southside Drive"},{"index":2,"kind":"Trail","name":"Bike Path"},{"index":3,"kind":"Road","name":"Sentinel Drive"},{"index":4,"kind":"Road","name":"Sentinel Drive"},{"index":5,"kind":"Trail","name":"Valley Loop Trail"},{"index":6,"kind":"Road","name":"Ahwahnee Drive"},{"index":7,"kind":"Trail","name":"Bike Path"},{"index":8,"kind":"Trail","name":"Valley Loop Trail"},{"index":9,"kind":"Road","name":"Tecoya Road"},{"index":10,"kind":"Trail","name":"Valley Loop Trail"},{"index":11,"kind":"Trail","name":"Bike Path"}],"places":[{"name":"Viewpoint","kind":"View","point":{"lat":37.74341423484117,"lon":-119.589604139328}},{"name":"Water","kind":"Water","point":{"lat":37.74872074515996,"lon":-119.58092987537384}},{"name":"Toilets","kind":"Toilets","point":{"lat":37.74871650349712,"lon":-119.5808333158493}},{"name":"Viewpoint","kind":"View","point":{"lat":37.744746200454216,"lon":-119.58866536617279}},{"name":"Toilets","kind":"Toilets","point":{"lat":37.74732522496346,"lon":-119.58449184894562}},{"name":"Water","kind":"Water","point":{"lat":37.746727136823395,"lon":-119.58422362804413}},{"name":"Toilets","kind":"Toilets","point":{"lat":37.74621812183308,"lon":-119.58407878875732}},{"name":"Toilets","kind":"Toilets","point":{"lat":37.74662957588812,"lon":-119.5845240354538}},{"name":"Water","kind":"Water","point":{"lat":37.746867115331966,"lon":-119.58480834960938}},{"name":"Toilets","kind":"Toilets","point":{"lat":37.7479784504592,"lon":-119.58533942699432}},{"name":"Water","kind":"Water","point":{"lat":37.74461045983264,"lon":-119.58401441574097}},{"name":"Toilets","kind":"Toilets","point":{"lat":37.74455955703536,"lon":-119.58399832248688}},{"name":"Shelter","kind":"Other","point":{"lat":37.74441957416232,"lon":-119.58374083042145}},{"name":"Water","kind":"Water","point":{"lat":37.74288398708278,"lon":-119.58119809627533}},{"name":"Water","kind":"Water","point":{"lat":37.748466244958465,"lon":-119.58750128746033}},{"name":"Water","kind":"Water","point":{"lat":37.74282035709648,"lon":-119.58145022392273}},{"name":"Water","kind":"Water","point":{"lat":37.74284580909756,"lon":-119.57990527153015}},{"name":"Toilets","kind":"Toilets","point":{"lat":37.748631670189,"lon":-119.5875871181488}},{"name":"Toilets","kind":"Toilets","point":{"lat":37.74878012841437,"lon":-119.58761394023895}},{"name":"Water","kind":"Water","point":{"lat":37.742485238266084,"lon":-119.581498503685}},{"name":"Water","kind":"Water","point":{"lat":37.742485238266084,"lon":-119.58042562007904}},{"name":"Toilets","kind":"Toilets","point":{"lat":37.742408881864634,"lon":-119.58085477352142}},{"name":"Water","kind":"Water","point":{"lat":37.742196780336215,"lon":-119.5810478925705}},{"name":"Water","kind":"Water","point":{"lat":37.742188296262455,"lon":-119.58126783370972}}]};
+  await withTerrainUI(async({nodes:n,click,context:ctx})=>{
+    const boxes=[],labels=[],places=[];
+    n.preview.getBoundingClientRect=()=>({width:303,height:242,left:0,top:0});
+    ctx.measureText=text=>({width:text.length*Number(/([\d.]+)px/.exec(ctx.font)[1])*.62});
+    ctx.fillRect=(x,y,w,h)=>boxes.push({x,y,w,h});
+    ctx.fillText=(value,x,y)=>{if(/^[LP]\d+$/.test(value))labels.push({value,x,y,font:ctx.font});};
+    ctx.arc=(x,y,r)=>{if(ctx.fillStyle==='#d8a6ed'&&Math.abs(r-3*900/303)<1e-8)places.push([x,y,r]);};
+    n.existing.value=JSON.stringify(fixture);await click('prepare');
+    assert.equal(places.length,fixture.places.length);
+    assert.ok(labels.length>0&&labels.length<fixture.lineLabels.length+fixture.places.length);
+    assert.equal(labels.length,boxes.length);
+    for(let i=0;i<boxes.length;i++){
+      const a=boxes[i];assert.ok(a.x>=0&&a.y>=0&&a.x+a.w<=900&&a.y+a.h<=720);
+      for(const b of boxes.slice(i+1))assert.ok(a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y);
+    }
+    assert.ok(labels.length<=8);
+    assert.ok(labels.some(label=>label.value.startsWith('L'))&&labels.some(label=>label.value.startsWith('P')));
+    assert.ok(labels.every(label=>Math.abs(Number(/([\d.]+)px/.exec(label.font)[1])*303/900-11.5)<0.01));
+    assert.equal(n['landmark-key'].children.length,fixture.lineLabels.length+fixture.places.length);
+    assert.ok(n['landmark-key'].children.some(row=>row.className==='landmark-road'));
+    assert.ok(n['landmark-key'].children.some(row=>row.className==='landmark-trail'));
+    assert.ok(n['landmark-key'].children.some(row=>row.className==='landmark-place'));
+  });
+});
+
+
+test('narrow preview gives route names priority, uses translucent collision-safe plates and keeps full names in key',async()=>{
+  await withTerrainUI(async({nodes:n,click,context:ctx})=>{
+    const area=landmarkArea(); area.routes=[{name:'Long climbing route '.repeat(5).trim(),point:{lat:38.00005,lon:-119.99995},pitches:[{discipline:'rock',system:'YDS',grade:'5.9'}]}];
+    const labels=[],plates=[];
+    n.preview.getBoundingClientRect=()=>({width:303,height:242,left:0,top:0});
+    ctx.measureText=text=>({width:text.length*Number(/([\d.]+)px/.exec(ctx.font)[1])*.62});
+    ctx.fillText=(value,x,y)=>{if(value.startsWith('R1 ')||/^[LP]\d+$/.test(value))labels.push({value,x,y,font:ctx.font});};
+    ctx.fillRect=(x,y,w,h)=>plates.push({x,y,w,h,fill:ctx.fillStyle});
+    n.existing.value=JSON.stringify(area);await click('prepare');
+    assert.ok(labels[0].value.startsWith('R1 Long climbing'));assert.ok(labels[0].value.endsWith('…'));
+    assert.ok(labels.length<=8);assert.ok(plates.every(plate=>plate.fill==='rgba(16,27,32,0.72)'));
+    assert.ok(n['landmark-key'].children.some(row=>row.textContent.endsWith(area.routes[0].name)&&row.className==='landmark-route'));
+    assert.equal(JSON.parse(n.output.value).routes[0].name,area.routes[0].name);
+    for(let i=0;i<plates.length;i++)for(const b of plates.slice(i+1)){const a=plates[i];assert.ok(a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y);}
+  });
 });

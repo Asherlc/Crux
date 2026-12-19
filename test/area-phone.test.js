@@ -164,6 +164,53 @@ function courseUI(store) {
 const coursePack = name => ({ ...pack, name, approach: [[-122, 37, 100], [-122, 37.001, 110]],
   contours: [{ elevation: 100, points: [[-122, 37], [-122, 37.001]] }], waypoints: [{ index: 1, name: 'Summit', alert: true }] });
 
+test('selected map shows paged places and named lines with OSM credit and confirmed removal while another pack is reviewed', () => {
+  const store = storage();
+  const selected = areas.validateArea({ ...coursePack('Active map'), osm: true,
+    lines: Array.from({ length: 6 }, (_, i) => [[-122, 37 + i / 100], [-122, 37.001 + i / 100]]),
+    lineLabels: Array.from({ length: 6 }, (_, i) => ({ index: i, kind: i % 2 ? 'Road' : 'Trail', name: 'Line name ' + i })),
+    places: Array.from({ length: 6 }, (_, i) => ({ name: 'Place name ' + i, kind: i ? 'Parking' : 'Water', point: { lat: 37 + i / 100, lon: -122 } })),
+  });
+  areaActions.selectArea(store, selected); areaActions.importArea(store, JSON.stringify({ ...pack, name: 'Other review' }));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas', areaName: 'Other review', areaSource: pack.source, areaReviewResult: true }));
+  const ui = courseUI(store);
+  assert.ok(ui.text().includes('Selected map · 6 places · 6 named lines'));
+  assert.ok(ui.text().includes('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright'));
+  assert.ok(ui.text().includes('Place name 0 · Water · 37.00000, -122.00000'));
+  assert.ok(ui.text().includes('Line 1 · Line name 0 · Trail'));
+  assert.equal(ui.render().filter(node => node.props.label?.startsWith('Remove place ')).length, 5);
+  const rawResults = store.getItem(areaActions.resultsKey);
+  ui.click('Remove place 1'); ui.click('Cancel remove place');
+  assert.deepEqual(areaActions.readArea(store), selected);
+  ui.click('Remove place 1'); ui.click('Confirm remove place');
+  const expected = areas.validateArea({ ...selected, places: selected.places.slice(1) });
+  assert.deepEqual(areaActions.readArea(store), expected);
+  assert.equal(store.getItem(areaActions.resultsKey), rawResults);
+  assert.equal(JSON.parse(store.getItem('crux.view')).areaReviewResult, false);
+  assert.ok(!store.getItem('crux.view').includes('37.00000'));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas', areaPlacePage: 0, areaLinePage: 1 }));
+  assert.ok(ui.text().includes('Line 6 · Line name 5 · Road'));
+  areaActions.selectArea(store, { ...selected, places: selected.places.slice(0, 1), lineLabels: selected.lineLabels.slice(0, 1) });
+  assert.ok(ui.text().includes('Selected map · 1 place · 1 named line'));
+});
+
+test('map-place removal rejects canceled, replaced-map and other-tab confirmations while legacy maps stay unchanged', () => {
+  for (const change of ['cancel', 'replace', 'tab']) {
+    const store = storage(), selected = areas.validateArea({ ...pack, places: [{ name: 'Spring', kind: 'Water', point: { lat: 37, lon: -122 } }] });
+    areaActions.selectArea(store, selected); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+    const ui = courseUI(store); ui.click('Remove place 1'); const confirm = ui.callback('Confirm remove place');
+    if (change === 'cancel') ui.click('Cancel remove place');
+    if (change === 'replace') areaActions.selectArea(store, { ...selected, source: 'Same-name replacement' });
+    if (change === 'tab') { ui.click('Logbook'); ui.render(); }
+    confirm(); assert.equal(areaActions.readArea(store).places.length, 1, change);
+  }
+  const store = storage(); areaActions.selectArea(store, pack); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const before = store.getItem(areaActions.areaKey), ui = courseUI(store);
+  assert.ok(!ui.render().some(node => node.props.label?.startsWith('Remove place ')));
+  assert.ok(!ui.text().includes('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright'));
+  assert.equal(store.getItem(areaActions.areaKey), before);
+});
+
 test('selected route editor saves edited imported grades to reviewed sectors while preserving the original result and map context', () => {
   const store = storage(); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   const imported = areas.validateArea(coursePack('Imported'));
