@@ -4,7 +4,7 @@ Crux is a Zepp OS climbing logbook with watch recording and phone review in its 
 
 ## Install and preview
 
-Use Node **22+**, npm **9+**, and the pinned dependencies. The commands below use RTK. Omit `rtk proxy` if unavailable.
+Use Node **22.14+**, npm **9+**, and the pinned dependencies. The commands below use RTK. Omit `rtk proxy` if unavailable.
 
 ```sh
 rtk proxy npm ci
@@ -313,6 +313,18 @@ For real terrain, open the generated **Crux-Terrain.html** locally. Optionally i
 Only clicking Download terrain requests public [Mapzen terrain tiles hosted on AWS](https://registry.opendata.aws/terrain-tiles/). Tile locations reveal the requested area to AWS. GPX contents, route names and pasted JSON are not uploaded. Local preparation needs no network. Attribution stays in the output. Downloads cover at most nine tiles. Contours are simplified and can be reduced/omitted to fit. Terrain fills missing approach elevations, preserving supplied heights. The tool requires latitude within 85° and rejects areas crossing the date line. Split those first. Heights and contours provide simplified terrain context with limited precision.
 
 Each selected map area allows 22 KiB, 30 routes, 64 pitches per route, 160 approach points, 12 context lines/320 points, 24 places, and 40 contours/560 contour points. Coordinates use longitude, latitude, optional elevation metres.
+
+### Online catalogue on a computer
+
+After `npm ci`, run `npm run catalogue` from this checkout and open the printed localhost address on the same computer. Expand **Online catalogue**. The server listens on 127.0.0.1 until you press Ctrl+C. Keep it private. The standalone **Crux-Routes.html** continues to work entirely offline.
+
+- **By area name** sends the name to Mountain Project and OpenBeta. Choose **View routes** under the right area to request its direct routes from that provider. Try **Northeast Face** under Cragmont Park. If one provider fails, you can still use the other.
+- **Near coordinates** sends the entered location and radius to OpenBeta. The results are partial. Each search shows up to 25 areas per provider. Direct route lists stop at 200. Try a smaller subarea for a large crag.
+- **My theCrag logbook** uses your [personal supporter key](https://www.thecrag.com/en/article/logbookreadapi). **Load page** sends the key through the local server to theCrag for one page of your ascents. Crux clears the key field, omits private notes from results and never uses the logbook to query public sources. Enter missing coordinates yourself. Clear results and your selection when finished.
+
+Use **Add to map** for rock routes with a supported YDS grade. Area points may be shared by several routes. Review the position and any published OpenBeta pitches in **Your route map** before exporting. Only consecutive grades starting at P1 can prefill a multi-pitch guide. Verify the last pitch against a current guidebook. Copy or download the map and import it into phone **Areas**, then validate, select and **Load area** on the watch. Exports include selected names, coordinates, grades and source labels. Treat them as private. **Reopen route map** supports bundled-book exports only.
+
+The desktop server uses the [Dofek climbing catalogue](https://github.com/Asherlc/dofek/tree/27a8bcc35a35d32149c9d8be1b92770aea920d4f/packages/climbing-catalogue). The development dependency in `.tools/vendor` is its unmodified `pnpm pack` archive, including the MIT license. The registry's 0.1.6 build predates discovery.
 
 ### Bundled OpenBeta routes
 

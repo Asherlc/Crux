@@ -1,0 +1,40 @@
+<details class="panel" id="catalogue" style="margin:0 0 20px">
+  <summary><strong class="brand">Online catalogue</strong> · Optional · Mountain Project, OpenBeta &amp; theCrag</summary>
+  <div class="actions" style="align-items:end">
+    <div style="flex:1 1 14rem;min-width:0">
+      <label for="catalogue-mode">Find routes online</label>
+      <select id="catalogue-mode" autocomplete="off">
+        <option value="areas">By area name</option>
+        <option value="nearby">Near coordinates</option>
+        <option value="logbook">My theCrag logbook</option>
+      </select>
+    </div>
+    <div id="catalogue-areas" style="flex:2 1 16rem;min-width:0">
+      <label for="catalogue-name">Area name</label>
+      <input id="catalogue-name" type="search" maxlength="120" autocomplete="off" placeholder="e.g. Yosemite Valley">
+    </div>
+    <div id="catalogue-nearby" class="nearby" style="flex:3 1 28rem;margin:0;min-width:0" hidden>
+      <div><label for="catalogue-lat">Latitude</label><input id="catalogue-lat" inputmode="decimal" autocomplete="off" placeholder="37.75"></div>
+      <div><label for="catalogue-lon">Longitude</label><input id="catalogue-lon" inputmode="decimal" autocomplete="off" placeholder="-119.58"></div>
+      <div><label for="catalogue-radius">Radius</label><select id="catalogue-radius"><option value="1000">1 km</option><option value="5000" selected>5 km</option><option value="25000">25 km</option></select></div>
+    </div>
+    <div id="catalogue-logbook" style="display:grid;grid-template-columns:minmax(0,1fr) 5rem;gap:10px;flex:2 1 18rem;min-width:0" hidden>
+      <div><label for="catalogue-key">theCrag access key</label><input id="catalogue-key" type="password" autocomplete="off" spellcheck="false"></div>
+      <div><label for="catalogue-page">Page</label><input id="catalogue-page" type="number" min="1" value="1" autocomplete="off"></div>
+    </div>
+    <button id="catalogue-search" class="primary" type="button">Find areas</button>
+    <button id="catalogue-clear" type="button">Clear results</button>
+  </div>
+  <p class="hint" id="catalogue-disclosure"></p>
+  <p class="hint" id="catalogue-status" role="status" style="color:var(--lime)"></p>
+  <div id="catalogue-filter-box" style="margin-top:12px" hidden>
+    <label for="catalogue-filter">Filter these routes locally</label>
+    <input id="catalogue-filter" type="search" maxlength="120" autocomplete="off" spellcheck="false" placeholder="Route, area or YDS grade">
+  </div>
+  <div id="catalogue-pager" class="pager" style="margin-bottom:10px" hidden>
+    <span id="catalogue-count" class="eyebrow" aria-live="polite"></span>
+    <button id="catalogue-previous" type="button">Previous</button>
+    <button id="catalogue-next" type="button">Next</button>
+  </div>
+  <div id="catalogue-results"></div>
+</details>
