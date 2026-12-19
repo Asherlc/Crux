@@ -17,7 +17,7 @@ function harness(saved = null, sharedStorage = null) {
   const calls = { navigation: 0, readings: [], resets: 0, interrupts: 0, disposed: 0, pans: [], navArgs: [], draws: [] };
   const views = new Function('ui','storage','validateArea','validFix','navigation','returnPath','returnLimited','drawNavigation','bindMapPan','formatDistance','rangeTo',
     'courseHills', source.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
-      {widget:{CANVAS:'canvas'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance,rangeTo,courseHills);
+      {widget:{CANVAS:'canvas',FILL_RECT:'fill'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance,rangeTo,courseHills);
   const p = Object.assign({}, views, guideViews, {
     alive:true, gpsEnabled:true, setup:{mode:'Outdoor',gpsEnabled:true}, session:{startedAt:1,mode:'Outdoor',phase:'rest',trace:[[0,null,10,40,10],[1,null,20,40,10.001],[2,null,30,40,10.002]]},
     dynamic:{}, widgets:[], buttons:[], texts:[], textSpecs:[], fix:null, renders:0, chosen:[],
@@ -27,6 +27,7 @@ function harness(saved = null, sharedStorage = null) {
     interruptCourseReading() {calls.interrupts++;},
     openSavedCourses() {this.savedOpened=true;},
     openPlaces() {this.cancelAreaLoad();this.show('places');},
+    openData(origin) {this.dataOpened=origin;this.show('data');},
     chooseRoute(...args) { this.chosen.push(args); },
     show(v) { this.view=v; this.render(); },
     render() { this.renders++; this.buttons=[]; this.texts=[]; this.textSpecs=[]; this.widgets=[]; this.dynamic={};
@@ -36,8 +37,14 @@ function harness(saved = null, sharedStorage = null) {
       if(this.view === 'guide') this.guideView();
     },
     text(value,y,size,color,key) { this.texts.push(value); this.textSpecs.push({value,y,size,color,key}); if(key) this.dynamic[key]={value, y, size, updates:0,setProperty(prop,v) {if(prop==='visible') this.visible=v; else {this.value=v;this.updates++;}}}; },
-    button(label,y,action,primary,x,w) { this.buttons.push({label,y,action,x,w}); },
-    add(type,props) { const c={props,clears:0,lines:[],clear(p) { assert.deepEqual(p,{x:0,y:0,w:328,h:206});this.clears++;this.lines=[]; },setPaint(p) {this.paint=p;},drawLine(l) {this.lines.push({...l,...this.paint});}}; this.widgets.push(c);return c; },
+    button(label,y,action,primary,x,w,size=24) {
+      const view=this.view, widget={type:'button'}; this.widgets.push(widget);
+      this.buttons.push({label,y,x,w,size,action:()=>{
+        if(!this.alive||this.focusLost||this.locked||this.view!==view||!this.widgets.includes(widget))return;
+        action();
+      }});
+    },
+    add(type,props) { const c={type,props,clears:0,lines:[],clear(p) { assert.deepEqual(p,{x:0,y:0,w:328,h:206});this.clears++;this.lines=[]; },setPaint(p) {this.paint=p;},drawLine(l) {this.lines.push({...l,...this.paint});}}; this.widgets.push(c);return c; },
     request:async () => ({area})
   });
   return {p,records,storage,calls,click(label) { const b=p.buttons.find(b => b.label === label);assert.ok(b,label);return b.action(); }};
@@ -467,14 +474,14 @@ test('shared storage preserves area and session data across interleaved writes a
   assert.equal(afterClear.loadSaved('1').attempts[0].grade,'5.9');
 });
 
-test('approach controls are centered while return retains its three-button row', () => {
+test('approach controls stay centered with Data while return retains Restart in its four-button row', () => {
   const h = harness(area), {p} = h;p.openMaps();h.click('Approach');
   const approach = p.buttons.filter(b => b.y === 345);
-  assert.deepEqual(approach.map(b => b.label), ['Prev','Next']);
-  assert.equal((approach[0].x + approach[1].x + approach[1].w) / 2,240);
+  assert.deepEqual(approach.map(b => b.label), ['Prev','Next','Data']);
+  assert.equal((approach[0].x + approach[2].x + approach[2].w) / 2,240);
   h.click('Back');h.click('Return');
   assert.deepEqual(p.buttons.filter(b => b.y === 345).map(b => [b.label,b.x,b.w]),
-    [['Prev',85,95],['Next',190,95],['Restart',295,100]]);
+    [['Prev',72.5,80],['Next',157.5,80],['Restart',242.5,80],['Data',327.5,80]]);
 });
 
 test('Maps settings toggle reverse approach, orientation and optional alerts without new view dispatch', () => {
@@ -743,7 +750,8 @@ test('setup previews and track use higher wide controls while setup summary coun
   assert.deepEqual(p.buttons.filter(b=>b.y===370).map(b=>[b.label,b.w]),[['Profile',90],['Zoom',90],['Back',90]]);
   h.click('Profile');assert.equal(p.buttons.some(b=>b.label==='Zoom'),false);assert.match(p.dynamic.mapSummary.value,/↑30 ↓0 m/);
   h.click('Map');p.backMaps();p.session={startedAt:2,mode:'Outdoor',phase:'rest',trace:[]};p.openMaps();h.click('Track');
-  assert.deepEqual(p.buttons.filter(b=>b.y===370).map(b=>[b.label,b.w]),[['Profile',90],['Zoom',90],['Back',90]]);
+  assert.deepEqual(p.buttons.filter(b=>b.y===345).map(b=>[b.label,b.x,b.w]),[['Data',160,160]]);
+  assert.deepEqual(p.buttons.filter(b=>b.y===399).map(b=>[b.label,b.w]),[['Profile',78],['Zoom',71],['Back',66]]);
 });
 
 
@@ -863,4 +871,125 @@ test('watch Hills separates empty, no elevation, lone known height, negative and
     const ordered = p.textSpecs.slice().sort((a, b) => a.y - b.y);
     for (let i = 1; i < ordered.length; i++) assert.ok(ordered[i - 1].y + ordered[i - 1].size + 14 <= ordered[i].y);
   }
+});
+
+
+test('Appearance settings are available before start and live in both modes with one verified app-local preference', () => {
+  const records=new Map(), writes=[];
+  let reads=0;
+  const storage={getItem:key=>{if(key==='climb-map-appearance')reads++;return records.get(key);},setItem:(key,value)=>{writes.push(key);records.set(key,value);}};
+  const h=harness(area,storage),p=h.p;
+  p.openMaps();h.click('Settings');h.click('Appearance');
+  assert.equal(reads,1);assert.deepEqual(writes,[]);assert.equal(p.view,'maps');
+  assert.deepEqual(p.mapAppearance,{style:'Hybrid',light:false});
+  const course={following:p.mapFollowing,cursors:JSON.stringify(p.mapCursors),session:JSON.stringify(p.session),area:p.mapArea,resets:h.calls.resets};
+  h.click('Style: Hybrid');assert.equal(p.mapAppearance.style,'Landscape');
+  h.click('Style: Landscape');assert.equal(p.mapAppearance.style,'Topo');
+  h.click('Style: Topo');assert.equal(p.mapAppearance.style,'Hybrid');
+  h.click('Color: Dark');assert.deepEqual(JSON.parse(records.get('climb-map-appearance')),{style:'Hybrid',light:true});
+  assert.equal(p.mapFollowing,course.following);assert.equal(JSON.stringify(p.mapCursors),course.cursors);
+  assert.equal(JSON.stringify(p.session),course.session);assert.equal(p.mapArea,course.area);assert.equal(h.calls.resets,course.resets);
+  h.click('Back');assert.equal(p.mapSettings,true);assert.equal(p.mapAppearanceOpen,false);
+  assert.ok(p.buttons.some(b=>b.label==='Hills'));h.click('Back');assert.equal(p.mapSettings,false);
+  const readCount=reads;p.openMaps();assert.equal(reads,readCount);
+  const restored=harness(area,storage);restored.p.openMaps();assert.deepEqual(restored.p.mapAppearance,{style:'Hybrid',light:true});
+  for(const mode of ['Outdoor','Boulder'])for(const live of [true,false]){
+    const h=harness(area),p=h.p;p.setup.mode=mode;p.session=live?{...p.session,mode,mountain:mode==='Outdoor'}:null;
+    p.openMaps();h.click('Settings');h.click('Appearance');assert.ok(p.buttons.some(b=>b.label==='Style: Hybrid'));
+  }
+});
+
+test('Appearance malformed or unreadable storage uses safe defaults and failed writes never apply edits', () => {
+  for(const raw of ['{','null','[]','{"style":"Topo","light":false,"extra":1}','{"style":"topo","light":false}','{"style":"Hybrid","light":0}']){
+    const h=harness(area);h.records.set('climb-map-appearance',raw);h.p.openMaps();h.click('Settings');h.click('Appearance');
+    assert.deepEqual(h.p.mapAppearance,{style:'Hybrid',light:false});assert.ok(h.p.texts.includes('Saved appearance unavailable'));
+  }
+  for(const failure of ['read','throw','silent','false','readback']){
+    const h=harness(area),p=h.p,get=h.storage.getItem,set=h.storage.setItem;
+    if(failure==='read')h.storage.getItem=key=>{if(key==='climb-map-appearance')throw Error('Read');return get(key);};
+    p.openMaps();h.click('Settings');h.click('Appearance');
+    if(failure==='read'){assert.deepEqual(p.mapAppearance,{style:'Hybrid',light:false});continue;}
+    h.storage.setItem=(key,value)=>{if(key==='climb-map-appearance'){if(failure==='throw')throw Error('Full');if(failure==='false')return false;if(failure==='silent')return;}return set(key,value);};
+    if(failure==='readback')h.storage.getItem=key=>{if(key==='climb-map-appearance')throw Error('Readback');return get(key);};
+    h.click('Style: Hybrid');assert.equal(p.mapAppearance.style,'Hybrid');assert.ok(p.texts.includes('Appearance not saved · retry'));
+    h.storage.setItem=set;h.storage.getItem=get;h.click('Style: Hybrid');assert.equal(p.mapAppearance.style,'Landscape');
+  }
+});
+
+test('native button and owner guards reject stale Appearance edits and lifecycle cancellation returns to Settings', () => {
+  for(const change of ['render','back','cancel','exit','blur','dead','session','setup','mode']){
+    const h=harness(area),p=h.p;p.openMaps();h.click('Settings');h.click('Appearance');
+    const old=p.buttons.find(b=>b.label==='Style: Hybrid').action;
+    if(change==='render')p.render();if(change==='back')p.backMaps();if(change==='cancel')p.cancelAreaLoad();
+    if(change==='exit')p.show('gps');if(change==='blur')p.focusLost=true;if(change==='dead')p.alive=false;
+    if(change==='session')p.session={...p.session,startedAt:2};if(change==='setup')p.setup={...p.setup};if(change==='mode')p.session.mode='Boulder';
+    old();assert.equal(p.mapAppearance.style,'Hybrid',change);assert.equal(h.records.has('climb-map-appearance'),false,change);
+    if(change==='cancel'){p.render();assert.ok(p.buttons.some(b=>b.label==='Appearance'));}
+  }
+});
+
+test('light flat maps use a shadowless fill before canvas and pass appearance plus centered zoom without changing viewport shape', () => {
+  const h=harness(area),p=h.p;p.openMaps();h.click('Settings');h.click('Appearance');h.click('Color: Dark');
+  h.click('Back');h.click('Back');h.click('Approach');
+  const canvas=p.dynamic.mapCanvas;
+  assert.deepEqual(p.widgets.filter(w=>w.type==='fill').map(w=>w.props),[{x:76,y:68,w:328,h:206,color:0xf1f5ed}]);
+  assert.ok(p.widgets.findIndex(w=>w.type==='fill')<p.widgets.indexOf(canvas));
+  let args=h.calls.draws.at(-1);assert.equal(args[4],p.mapAppearance);assert.equal(args[3].centerLive,false);
+  const navigationCount=h.calls.navigation,draws=h.calls.draws.length;p.mapAppearance={style:'Topo',light:true};p.updateMap();
+  assert.equal(h.calls.draws.length,draws+1);assert.equal(h.calls.navigation,navigationCount);
+  p.zoomMap(1);args=h.calls.draws.at(-1);assert.equal(args[3].centerLive,true);
+  assert.deepEqual(Object.keys(p.mapViewport),['zoom','panX','panY']);
+  h.click('Profile');assert.equal(p.widgets.some(w=>w.type==='fill'),false);
+  assert.equal(h.calls.draws.at(-1)[2],true);
+});
+
+test('Appearance captions keep OSM credit while hiding unavailable style layers and light empty text uses dark ink', () => {
+  const pack={...area,routes:[],approach:[],lines:[],osm:true,places:[{kind:'Crag',name:'Crag',point:{lat:40,lon:10}}]};
+  const h=harness(pack),p=h.p;p.session.trace=[];p.openMaps();
+  p.mapArea=pack;p.mapAppearance={style:'Topo',light:true};h.click('Track');
+  assert.doesNotMatch(p.dynamic.mapCue.value,/places/i);assert.doesNotMatch(p.dynamic.mapStatus.value,/places/i);
+  assert.equal(p.dynamic.mapEmpty.value,'No offline layers for this style');assert.equal(p.dynamic.mapEmpty.visible,true);
+  assert.equal(p.textSpecs.find(s=>s.key==='mapEmpty').color,0x25352d);
+  assert.match(p.dynamic.mapTopo.value,/© OpenStreetMap · ODbL/);
+  const terrain=harness({...area,osm:true,contours:[{elevation:10,points:[[10,40],[10.001,40]]}]}),q=terrain.p;
+  q.openMaps();q.mapAppearance={style:'Landscape',light:false};terrain.click('Approach');
+  assert.doesNotMatch(q.dynamic.mapTopo.value,/Topo|10.*m.*10/);assert.match(q.dynamic.mapTopo.value,/© OpenStreetMap · ODbL/);
+  terrain.click('Profile');assert.equal(q.dynamic.mapTopo.value,'© OpenStreetMap · ODbL');
+});
+
+test('directional zoom clamps and resets pan only on change, touch wraps and Back recenters only flat maps', () => {
+  const h=harness(area),p=h.p;p.openMaps();h.click('Approach');
+  p.zoomMap(-1);assert.deepEqual(p.mapViewport,{zoom:1,panX:0,panY:0});
+  for(let i=0;i<10;i++)p.zoomMap(1);assert.equal(p.mapViewport.zoom,32);
+  h.calls.pans.at(-1)(20,10);const panned={...p.mapViewport};p.zoomMap(1);assert.deepEqual(p.mapViewport,panned);
+  const following=p.mapFollowing,resets=h.calls.resets;
+  p.backMaps();assert.equal(p.view,'map');assert.deepEqual(p.mapViewport,{zoom:32,panX:0,panY:0});assert.equal(p.mapFollowing,following);assert.equal(h.calls.resets,resets);
+  p.backMaps();assert.equal(p.view,'maps');
+  h.click('Approach');p.zoomMap(1);h.calls.pans.at(-1)(20,10);h.click('Profile');p.backMaps();assert.equal(p.view,'maps');
+  h.click('Approach');for(let i=0;i<6;i++)h.click('Zoom');assert.equal(p.mapViewport.zoom,1);
+});
+
+test('active Data is available once on every map/profile including Track and Return with bounded two-row controls', () => {
+  for(const mode of ['approach','track','return'])for(const profile of [false,true])for(const deviceMode of ['Outdoor','Boulder']){
+    const h=harness(area),p=h.p;p.session.mode=deviceMode;p.openMaps();p.openMap(mode,profile);
+    const data=p.buttons.filter(b=>b.label==='Data');assert.equal(data.length,1);
+    assert.ok(new Set(p.buttons.map(b=>b.y)).size<=2);
+    const clamp=b=>{const vertical=Math.max(Math.abs(b.y-240),Math.abs(b.y+52-240));const half=Math.sqrt(240*240-vertical*vertical)-3;const x=Math.max(b.x,Math.ceil(240-half));return {...b,x,w:Math.min(b.w,Math.floor(240+half)-x)};};
+    const controls=p.buttons.map(clamp);
+    for(const button of controls){assert.ok(button.w>0);assert.ok(button.label.length*button.size*.54<=button.w,button.label);}
+    for(let i=0;i<controls.length;i++)for(const b of controls.slice(i+1)){const a=controls[i];assert.ok(a.y+52<=b.y||b.y+52<=a.y||a.x+a.w<=b.x||b.x+b.w<=a.x);}
+    h.click('Data');assert.equal(p.dataOpened,'map');assert.equal(p.view,'data');
+  }
+  const h=harness(area),p=h.p;p.session=null;p.openMaps();h.click('Approach');assert.equal(p.buttons.some(b=>b.label==='Data'),false);
+  p.session={startedAt:2,mode:'Outdoor',phase:'paused',trace:[]};p.openMaps();h.click('Track');assert.equal(p.buttons.some(b=>b.label==='Data'),false);
+});
+
+
+test('Appearance explains missing offline area and Data cannot open after the session pauses', () => {
+  const h=harness(),p=h.p;p.openMaps();h.click('Settings');h.click('Appearance');
+  assert.ok(p.texts.includes('No offline area saved'));
+  h.click('Back');h.click('Back');h.click('Track');
+  const old=p.buttons.find(button=>button.label==='Data').action;
+  p.session.phase='paused';old();assert.equal(p.dataOpened,undefined);assert.equal(p.view,'map');
+  p.render();assert.equal(p.buttons.some(button=>button.label==='Data'),false);
 });

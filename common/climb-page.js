@@ -517,6 +517,9 @@ return BasePage({
     this.crownAt = now;
     this.lastInteraction = now;
     if (this.view === 'data') { this.clearButtonFocus(); this.moveData(degree > 0 ? -1 : 1); return true; }
+    if (this.view === 'map' && !this.mapProfile && !(this.buttonFocus && this.buttonFocus.active())) {
+      this.zoomMap(degree < 0 ? 1 : -1); return true;
+    }
     try { return this.buttonFocus ? this.buttonFocus.move(degree > 0 ? -1 : 1) : false; } catch (_) { return false; }
   },
   handleKey(key, event) {
@@ -543,6 +546,8 @@ return BasePage({
       return true;
     }
     if (key === KEY_SHORTCUT && this.view === 'data') { this.back(); return true; }
+    if (key === KEY_SHORTCUT && this.view === 'map' && this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) &&
+        !['paused', 'finished'].includes(this.session.phase)) { this.openData('map'); return true; }
     if ((key === KEY_UP || key === KEY_DOWN) && this.view === 'data') { this.clearButtonFocus(); this.moveData(key === KEY_UP ? -1 : 1); return true; }
     if (key === KEY_UP || key === KEY_DOWN) {
       if (!focused && key === KEY_UP && this.view === 'live' && this.session && this.session.mode !== 'Hangboard') this.openData('live');
@@ -1027,6 +1032,7 @@ return BasePage({
     if (this.view === 'display' && view !== 'display') this.displayRequest = null;
     if (this.view === 'compass' && view !== 'compass') this.closeCompass();
     if (this.view === 'data' && view === 'menu' && this.dataOrigin === 'live') view = 'live';
+    if (this.view === 'data' && view === 'menu' && this.dataOrigin === 'map') view = 'map';
     if (view === 'data' && this.view !== 'data' && this.dataState) this.dataState.page =
       this.session && this.session.mountain === true && !this.phonePageCount() ? this.nativePageCount() + 5 : 0;
     if (this.view === 'sectors' && view !== 'sectors') this.cancelSectors();
@@ -1109,6 +1115,7 @@ return BasePage({
     else this.show(this.session ? 'live' : 'home');
   },
   render() {
+    if (this.mapPanCleanup) this.closeMapPan();
     if (this.buttonFocus) this.buttonFocus.reset();
     this.widgets.forEach(widget => ui.deleteWidget(widget));
     this.widgets = [];
@@ -2523,6 +2530,7 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    if (this.mapPanCleanup) this.closeMapPan();
     this.closeHistoryLoad();
     this.closeBook();
     this.routePrompt = null;

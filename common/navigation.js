@@ -1,7 +1,8 @@
 import { validFix, rangeTo } from './outdoor.js';
 
 const RAD = Math.PI / 180;
-const COLORS = { minor: 0x645442, major: 0x927553, context: 0x536479, trailContext: 0x668fe0, pins: 0xff806f, trail: 0x55dce0, road: 0xe0b35e, place: 0x89b8ff, temp: 0xff9b54, path: 0xc4ed76, target: 0xffd166, live: 0xffffff };
+const COLORS = { minor: 0x645442, major: 0x927553, context: 0x536479, trailContext: 0x668fe0, pins: 0xff806f, trail: 0x55dce0, road: 0xe0b35e, place: 0x89b8ff, temp: 0xff9b54, path: 0xc4ed76, target: 0xffd166, live: 0xffffff, section: 0x89b8ff, saved: 0xd5a7ff };
+const LIGHT_COLORS = { minor: 0x85745e, major: 0x665039, context: 0x59697a, trailContext: 0x365fa0, pins: 0xa33424, trail: 0x00767b, road: 0x805b16, place: 0x245a94, temp: 0xac4d00, path: 0x3c6818, target: 0x8c5700, live: 0x18291f, section: 0x245a94, saved: 0x74418e };
 const wrap = degrees => ((degrees + 540) % 360) - 180;
 const point = p => ({ lon: p[0], lat: p[1] });
 const valid = p => Array.isArray(p) && validFix(point(p));
@@ -279,9 +280,7 @@ export function navigation(session = {}, area = {}, fix = null, mode = 'track', 
     returnLimited: returnLimited(session), projection: routeProjection };
 }
 
-export function drawNavigation(canvas, model, profile = false, viewport = {}) {
-  const sectionColor = 0x89b8ff;
-  const savedPinColor = 0xd5a7ff;
+export function drawNavigation(canvas, model, profile = false, viewport = {}, appearance = {}) {
   const line = (a, b, color, width = 2) => {
     if (![...a, ...b].every(Number.isFinite)) return;
     const dx = b[0] - a[0], dy = b[1] - a[1];
@@ -298,7 +297,9 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
     b = [a[0] + to * dx, a[1] + to * dy];
     a = [a[0] + from * dx, a[1] + from * dy];
     canvas.setPaint({ color, line_width: width });
-    canvas.drawLine({ x1: Math.round(a[0]), y1: Math.round(a[1]), x2: Math.round(b[0]), y2: Math.round(b[1]) });
+    const segment = { x1: Math.round(a[0]), y1: Math.round(a[1]), x2: Math.round(b[0]), y2: Math.round(b[1]) };
+    canvas.drawLine(segment);
+    return segment;
   };
   const sections = (Array.isArray(model.sections) ? model.sections : []).slice(0, 24)
     .filter(section => section && typeof section.name === 'string' && section.name.trim() &&
@@ -319,7 +320,7 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
     });
     sections.forEach(section => {
       const x = 14 + model.cumulative[section.index] / total * 300;
-      line([x, 184], [x, 198], sectionColor, 2);
+      line([x, 184], [x, 198], COLORS.section, 2);
     });
     if (model.climbProgress !== null && model.climbProgress !== undefined) {
       const x = 14 + model.climbProgress * 300;
@@ -327,6 +328,10 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
     }
     return null;
   }
+  appearance = appearance || {};
+  const colors = appearance.light === true ? LIGHT_COLORS : COLORS;
+  const contextLines = appearance.style === 'Topo' ? [] : model.lines;
+  const contours = appearance.style === 'Landscape' ? [] : model.contours || [];
   const live = model.fix && validFix(model.fix) ? [model.fix.lon, model.fix.lat] : null;
   const savedPins = (Array.isArray(model.savedPins) ? model.savedPins : []).filter(valid).slice(0, 12);
   // The selected path owns the viewport; remote overlays never shrink it.
@@ -335,10 +340,10 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
   const targetFocus = model.mode === 'track' && mapTarget;
   const nearbyTrack = targetFocus ? model.path.slice(-12).filter(p => valid(p)
     && distance(p, live || mapTarget) <= 160) : [];
-  const places = (Array.isArray(model.places) ? model.places : []).filter(place => place && validFix(place.point)).slice(0, 24);
+  const places = (appearance.style !== 'Topo' && Array.isArray(model.places) ? model.places : []).filter(place => place && validFix(place.point)).slice(0, 24);
   const all = targetFocus ? [mapTarget, ...(live ? [live] : []), ...nearbyTrack]
     : model.path.length ? model.path.concat(live && !model.outsideMap ? [live] : [])
-      : model.pins.concat(...model.lines, ...(model.contours || []).map(c => c.points), places.map(place => [place.point.lon, place.point.lat]), savedPins, live ? [live] : []);
+      : model.pins.concat(...contextLines, ...contours.map(c => c.points), places.map(place => [place.point.lon, place.point.lat]), savedPins, live ? [live] : []);
   if (!all.length) return null;
   const origin = all[0];
   const angle = (model.heading || 0) * RAD;
@@ -363,16 +368,24 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
   const panY = Number.isFinite(viewport.panY) ? viewport.panY : 0;
   const liveAnchor = live && !model.outsideMap ? overview(live) : null;
   const anchor = liveAnchor && inside(liveAnchor) ? liveAnchor : valid(model.target) ? overview(model.target) : [164, 103];
+  const screenAnchor = viewport.centerLive === true && zoom > 1 && liveAnchor && inside(liveAnchor) ? [164, 103] : anchor;
   const project = p => {
     const xy = overview(p);
-    return [anchor[0] + (xy[0] - anchor[0]) * zoom + panX, anchor[1] + (xy[1] - anchor[1]) * zoom + panY];
+    return [screenAnchor[0] + (xy[0] - anchor[0]) * zoom + panX, screenAnchor[1] + (xy[1] - anchor[1]) * zoom + panY];
   };
-  const stroke = (path, color, width, gaps = null) => {
+  const lineLabels = new Map((appearance.style !== 'Topo' && Array.isArray(model.lineLabels) ? model.lineLabels : [])
+    .filter(item => item && Number.isInteger(item.index) && typeof item.name === 'string' && ['Trail', 'Road'].includes(item.kind))
+    .map(item => [item.index, item]));
+  const guidance = typeof canvas.drawText === 'function' && (lineLabels.size || places.length || mapTarget) ? [] : null;
+  const stroke = (path, color, width, gaps = null, segments = null) => {
     let previous = null;
     path.forEach((p, index) => {
       if (!valid(p)) { previous = null; return; }
       const xy = project(p);
-      if (previous && (!gaps || !gaps.has(index))) line(previous, xy, color, width);
+      if (previous && (!gaps || !gaps.has(index))) {
+        const segment = line(previous, xy, color, width);
+        if (segments && segment) segments.push(segment);
+      }
       previous = xy;
     });
   };
@@ -389,23 +402,20 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
       line([x - size, y + size], [x - size, y - size], color);
     } else { line([x, y - size], [x + size, y], color); line([x + size, y], [x, y + size], color); line([x, y + size], [x - size, y], color); line([x - size, y], [x, y - size], color); }
   };
-  (model.contours || []).forEach(c => stroke(c.points, c.elevation % 100 === 0 ? COLORS.major : COLORS.minor, c.elevation % 100 === 0 ? 2 : 1));
-  const lineLabels = new Map((Array.isArray(model.lineLabels) ? model.lineLabels : [])
-    .filter(item => item && Number.isInteger(item.index) && typeof item.name === 'string' && ['Trail', 'Road'].includes(item.kind))
-    .map(item => [item.index, item]));
-  (Array.isArray(model.lines) ? model.lines : []).forEach((p, index) => {
+  contours.forEach(c => stroke(c.points, c.elevation % 100 === 0 ? colors.major : colors.minor, c.elevation % 100 === 0 ? 2 : 1));
+  (Array.isArray(contextLines) ? contextLines : []).forEach((p, index) => {
     const label = lineLabels.get(index);
-    stroke(p, label ? label.kind === 'Trail' ? COLORS.trailContext : COLORS.road : COLORS.context, 1);
+    stroke(p, label ? label.kind === 'Trail' ? colors.trailContext : colors.road : colors.context, 1);
   });
-  stroke(model.trail, COLORS.trail, 2, trailGaps);
-  stroke(model.path, COLORS.path, 3, model.mode === 'track' ? trailGaps : null);
-  model.pins.forEach(p => marker(p, COLORS.pins, 3));
-  places.forEach(place => marker([place.point.lon, place.point.lat], COLORS.place, 4, 'square'));
-  savedPins.forEach(p => marker(p, savedPinColor, 4, 'square'));
-  sections.forEach(section => marker(model.path[section.index], sectionColor, 4, 'square'));
-  if (model.target) marker(model.target, COLORS.target, 6);
-  if (mapTarget) marker(mapTarget, COLORS.temp, 7);
-  if (live) marker(live, COLORS.live, 4, 'cross');
+  stroke(model.trail, colors.trail, 2, trailGaps, guidance);
+  stroke(model.path, colors.path, 3, model.mode === 'track' ? trailGaps : null, guidance);
+  model.pins.forEach(p => marker(p, colors.pins, 3));
+  places.forEach(place => marker([place.point.lon, place.point.lat], colors.place, 4, 'square'));
+  savedPins.forEach(p => marker(p, colors.saved, 4, 'square'));
+  sections.forEach(section => marker(model.path[section.index], colors.section, 4, 'square'));
+  if (model.target) marker(model.target, colors.target, 6);
+  if (mapTarget) marker(mapTarget, colors.temp, 7);
+  if (live) marker(live, colors.live, 4, 'cross');
   if (typeof canvas.drawText === 'function') {
     const candidates = [];
     const seen = new Set();
@@ -457,12 +467,21 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
     places.forEach(place => addLabel([place.point.lon, place.point.lat], labelName(place.kind, place.name)));
     const boxes = [];
     const intersects = (a, b) => a.x1 < b.x2 + 3 && a.x2 + 3 > b.x1 && a.y1 < b.y2 + 3 && a.y2 + 3 > b.y1;
+    const crossesGuidance = (box, segment) => {
+      const left = box.x1 - 4.5, right = box.x2 + 4.5, top = box.y1 - 4.5, bottom = box.y2 + 4.5;
+      if (Math.max(segment.x1, segment.x2) < left || Math.min(segment.x1, segment.x2) > right ||
+          Math.max(segment.y1, segment.y2) < top || Math.min(segment.y1, segment.y2) > bottom) return false;
+      const dx = segment.x2 - segment.x1, dy = segment.y2 - segment.y1;
+      const side = (x, y) => dx * (y - segment.y1) - dy * (x - segment.x1);
+      const a = side(left, top), b = side(right, top), c = side(right, bottom), d = side(left, bottom);
+      return Math.min(a, b, c, d) <= 0 && Math.max(a, b, c, d) >= 0;
+    };
     for (const item of candidates) {
       if (boxes.length >= 5) break;
       const width = item.text.length * 7, height = 14;
       const positions = [[item.q[0] + 8, item.q[1] - height - 3], [item.q[0] + 8, item.q[1] + 8],
         [item.q[0] - width - 8, item.q[1] - height - 3], [item.q[0] - width - 8, item.q[1] + 8]];
-      let box = null;
+      let box = null, fallback = null;
       for (const [x, y] of positions) {
         const candidate = { x1: x, x2: x + width, y1: y, y2: y + height };
         if (candidate.x1 < 3 || candidate.x2 > 324 || candidate.y1 < 8 || candidate.y2 > 198) continue;
@@ -473,10 +492,17 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
           return Math.hypot(dx, dy) <= marker.radius;
         })) continue;
         if (intersects(candidate, { x1: 10, x2: 90, y1: 176, y2: 203 })) continue;
+        if (!fallback) fallback = candidate;
+        if (guidance.some(segment => crossesGuidance(candidate, segment))) continue;
         box = candidate; break;
       }
+      if (box && typeof canvas.clear === 'function') {
+        try { canvas.clear({ x: Math.round(box.x1), y: Math.round(box.y1), w: Math.round(box.x2 - box.x1), h: Math.round(box.y2 - box.y1) }); }
+        catch (_) {}
+      }
+      box = box || fallback;
       if (!box) continue;
-      try { canvas.drawText({ x: box.x1, y: box.y1, text_size: 12, text: item.text, color: COLORS.live }); }
+      try { canvas.drawText({ x: box.x1, y: box.y1, text_size: 12, text: item.text, color: colors.live }); }
       catch (_) { break; }
       boxes.push(box);
     }
@@ -486,9 +512,9 @@ export function drawNavigation(canvas, model, profile = false, viewport = {}) {
   const power = 10 ** Math.floor(Math.log10(maxMetres));
   const metres = (maxMetres / power >= 5 ? 5 : maxMetres / power >= 2 ? 2 : 1) * power;
   const width = metres * scale * zoom;
-  line([14, 190], [14 + width, 190], COLORS.live, 2);
-  line([14, 186], [14, 194], COLORS.live, 2);
-  line([14 + width, 186], [14 + width, 194], COLORS.live, 2);
+  line([14, 190], [14 + width, 190], colors.live, 2);
+  line([14, 186], [14, 194], colors.live, 2);
+  line([14 + width, 186], [14 + width, 194], colors.live, 2);
   return metres;
 }
 

@@ -89,6 +89,183 @@ function bookRoute(row = bookRow()) {
   return { name: row.name, point: { ...row.point }, pitches: [{ discipline: 'rock', system: 'YDS', grade: row.grade }] };
 }
 
+test('standalone crown delegates flat-map zoom with throttle while focused and profile controls retain navigation', t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  const h = inputDevice({ realMaps: true }), { p } = h;
+  click(p, 'Outdoor'); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
+  const zoom = [];
+  p.zoomMap = delta => zoom.push(delta);
+  assert.equal(h.crown(-1), true); assert.deepEqual(zoom, [1]);
+  h.crown(1); assert.deepEqual(zoom, [1]);
+  now += 100; h.crown(1); assert.deepEqual(zoom, [1, -1]);
+  h.key('DOWN'); assert.equal(p.buttonFocus.active(), true);
+  now += 100; h.crown(-1); assert.equal(zoom.length, 2);
+  h.key('BACK'); assert.equal(p.buttonFocus.active(), false); assert.equal(p.view, 'map');
+  click(p, 'Profile'); now += 100; h.crown(-1);
+  assert.equal(zoom.length, 2); assert.equal(p.buttonFocus.active(), true);
+  p.locked = true; now += 100; assert.equal(h.crown(-1), false);
+  p.locked = false; const stale = h.crowns.at(-1); p.onPause();
+  assert.equal(stale('HOME', -1), false); p.onDestroy(); assert.equal(stale('HOME', -1), false);
+});
+
+test('map shortcut Data round trips preserve viewport and profile without changing consent or session', () => {
+  for (const mode of ['Outdoor', 'Mountain', 'Bouldering']) for (const profile of [false, true]) {
+    const h = inputDevice({ realMaps: true }), { p } = h;
+    click(p, mode); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
+    if (profile) click(p, 'Profile');
+    p.mapViewport = { zoom: 4, panX: 12, panY: -15 };
+    const viewport = { ...p.mapViewport }, session = JSON.stringify(p.session), gps = p.gpsEnabled;
+    for (const key of ['BACK', 'SHORTCUT']) {
+      h.key('SHORTCUT'); assert.equal(p.view, 'data'); assert.equal(p.dataOrigin, 'map');
+      h.key(key); assert.equal(p.view, 'map'); assert.equal(p.mapMode, 'track'); assert.equal(p.mapProfile, profile);
+      assert.deepEqual(p.mapViewport, viewport); assert.equal(p.gpsEnabled, gps);
+      assert.equal(JSON.stringify(p.session), session);
+    }
+    p.locked = true; h.key('SHORTCUT'); assert.equal(p.view, 'map'); p.locked = false;
+    p.onDestroy();
+  }
+});
+
+test('real map crown zoom clamps while touch Zoom wraps and panned Back resets before exit', t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  const h = inputDevice({ realMaps: true }), { p } = h;
+  click(p, 'Outdoor'); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
+  for (let i = 0; i < 8; i++) { now += 100; h.crown(-1); }
+  assert.equal(p.mapViewport.zoom, 32);
+  now += 100; h.crown(1); assert.equal(p.mapViewport.zoom, 16);
+  for (let i = 0; i < 8; i++) { now += 100; h.crown(1); }
+  assert.equal(p.mapViewport.zoom, 1);
+  for (let i = 0; i < 5; i++) click(p, 'Zoom');
+  assert.equal(p.mapViewport.zoom, 32);
+  click(p, 'Zoom'); assert.equal(p.mapViewport.zoom, 1);
+  p.mapViewport = { zoom: 4, panX: 10, panY: -15 };
+  h.key('BACK'); assert.equal(p.view, 'map');
+  assert.deepEqual(p.mapViewport, { zoom: 4, panX: 0, panY: 0 });
+  h.key('BACK'); assert.equal(p.view, 'maps');
+  p.onDestroy();
+});
+
+test('real Appearance persists and touch Data preserves every active map and profile in both apps', () => {
+  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Mountain', 'Bouldering']) {
+    const h = inputDevice({ extension, realMaps: true }), { p } = h;
+    const area = validateArea({ name: 'Appearance test', source: 'Synthetic', osm: true, routes: [outdoorRoute('Guide')],
+      approach: [[-122.4, 37.7, 100], [-122.399, 37.701, 120]], lines: [] });
+    p.records.set('climb-area', JSON.stringify(area));
+    click(p, mode); click(p, 'Begin session');
+    p.openMaps(); click(p, 'Settings'); click(p, 'Appearance');
+    const staleStyle = p.widgets.find(w => w.spec.text === 'Style: Hybrid').spec.click_func;
+    click(p, 'Style: Hybrid'); assert.equal(p.mapAppearance.style, 'Landscape');
+    staleStyle(); assert.equal(p.mapAppearance.style, 'Landscape');
+    click(p, 'Style: Landscape'); click(p, 'Color: Dark');
+    assert.deepEqual(p.mapAppearance, { style: 'Topo', light: true });
+    const saved = p.records.get('climb-map-appearance');
+    assert.deepEqual(JSON.parse(saved), p.mapAppearance);
+    click(p, 'Back'); assert.equal(p.mapSettings, true); click(p, 'Back');
+    const consent = p.gpsEnabled, session = JSON.stringify(p.session);
+    const bounds = () => {
+      const buttons = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
+      buttons.forEach((a, i) => {
+        for (const x of [a.x, a.x + a.w]) for (const y of [a.y, a.y + a.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, a.text);
+        buttons.slice(i + 1).forEach(b => assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, a.text + '/' + b.text));
+      });
+    };
+    for (const mapMode of ['approach', 'track', 'return']) for (const profile of [false, true]) {
+      p.openMap(mapMode, profile);
+      bounds();
+      assert.ok(p.dynamic.mapTopo.value.includes('© OpenStreetMap · ODbL'));
+      p.mapViewport = { zoom: 4, panX: 14, panY: -9 };
+      const viewport = { ...p.mapViewport };
+      const data = p.widgets.find(w => w.spec.text === 'Data').spec.click_func;
+      data(); assert.equal(p.view, 'data'); assert.equal(p.dataOrigin, 'map');
+      data(); assert.equal(p.view, 'data', 'old map tap cannot run from Data');
+      click(p, 'Back'); assert.equal(p.view, 'map');
+      assert.equal(p.mapMode, mapMode); assert.equal(p.mapProfile, profile);
+      assert.deepEqual(p.mapViewport, viewport); bounds();
+      assert.equal(p.gpsEnabled, consent); assert.equal(JSON.stringify(p.session), session);
+    }
+    const oldData = p.widgets.find(w => w.spec.text === 'Data').spec.click_func;
+    p.onPause(); oldData(); assert.equal(p.view, 'map');
+    p.onDestroy(); oldData(); assert.equal(p.alive, false);
+    const next = inputDevice({ extension, realMaps: true }).p;
+    next.records.set('climb-map-appearance', saved);
+    click(next, mode); click(next, 'Begin session'); next.openMaps();
+    assert.deepEqual(next.mapAppearance, { style: 'Topo', light: true });
+    assert.equal(next.gpsEnabled, false); next.onDestroy();
+  }
+});
+
+test('map shortcut leaves previews and paused sessions alone and Workout registers no crown or keys', () => {
+  const h = inputDevice({ realMaps: true }), { p } = h;
+  click(p, 'Outdoor'); p.openMaps(); click(p, 'Approach');
+  assert.equal(h.key('SHORTCUT'), false); assert.equal(p.view, 'map');
+  p.show('setup'); click(p, 'Begin session'); p.pauseTracking(); p.openMaps(); click(p, 'Track');
+  assert.equal(h.key('SHORTCUT'), false); assert.equal(p.view, 'map'); p.onDestroy();
+  const workout = inputDevice({ extension: true, realMaps: true });
+  assert.equal(workout.keys.length, 0); assert.equal(workout.crowns.length, 0);
+  assert.equal(workout.p.handleKey('SHORTCUT', 'CLICK'), false);
+  assert.equal(workout.p.handleCrown('HOME', -1), false); workout.p.onDestroy();
+});
+
+test('real map pan listeners detach before canvas deletion and cannot move replacements in either app', () => {
+  const events = { CLICK_DOWN: 11, CLICK_UP: 12, MOVE: 13, MOVE_OUT: 14 };
+  for (const extension of [false, true]) {
+    const canvases = [];
+    let deleted = 0;
+    const workout = () => {}; workout.reset = () => {};
+    const p = page({ realMaps: true, workout: extension ? workout : null, events,
+      createWidget(type, spec) {
+        const widget = { type, spec, listeners: new Map(), setProperty(_, value) { this.value = value; },
+          clear() {}, setPaint() {}, drawLine() {}, drawText() {},
+          addEventListener(event, callback) { this.listeners.set(event, callback); },
+          removeEventListener(event, callback) { assert.equal(this.listeners.get(event), callback); this.listeners.delete(event); }
+        };
+        if (type === 'canvas') canvases.push(widget);
+        return widget;
+      },
+      deleteWidget(widget) {
+        assert.equal(widget.listeners.size, 0, 'listeners must detach before native widget deletion');
+        if (widget.type === 'canvas') deleted++;
+      }
+    });
+    p.render = p.renderPage; p.request = async () => ({ ok: true }); p.build();
+    click(p, 'Outdoor'); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
+    const drag = listeners => {
+      listeners.get(events.CLICK_DOWN)({ x: 100, y: 100 });
+      listeners.get(events.MOVE)({ x: 120, y: 110 });
+      listeners.get(events.CLICK_UP)({ x: 120, y: 110 });
+    };
+    for (const action of ['data', 'profile', 'map']) {
+      const old = p.dynamic.mapCanvas;
+      assert.equal(old.listeners.size, 4);
+      const stale = new Map(old.listeners);
+      p.mapViewport = { zoom: 4, panX: 0, panY: 0 };
+      drag(old.listeners); assert.equal(p.mapViewport.panX, p.mapProfile ? 0 : 20);
+      if (action === 'data') {
+        if (extension) click(p, 'Data'); else p.handleKey('SHORTCUT', 'CLICK');
+        assert.equal(p.view, 'data'); assert.equal(old.listeners.size, 0);
+        click(p, 'Back');
+      } else click(p, action === 'profile' ? 'Profile' : 'Map');
+      assert.equal(old.listeners.size, 0);
+      const replacement = p.dynamic.mapCanvas;
+      assert.notEqual(replacement, old); assert.equal(replacement.listeners.size, 4);
+      const before = { ...p.mapViewport }; drag(stale); assert.deepEqual(p.mapViewport, before);
+      if (!p.mapProfile) { drag(replacement.listeners); assert.equal(p.mapViewport.panX, before.panX + 20); }
+    }
+    assert.ok(deleted >= 3);
+    const last = p.dynamic.mapCanvas, stale = new Map(last.listeners);
+    p.onPause(); assert.equal(last.listeners.size, 4, 'focus loss keeps reusable widgets');
+    const before = { ...p.mapViewport }; drag(stale); assert.deepEqual(p.mapViewport, before);
+    p.onResume(); assert.equal(last.listeners.size, 0);
+    const finalCanvas = p.dynamic.mapCanvas;
+    assert.equal(finalCanvas.listeners.size, 4);
+    p.onDestroy(); assert.equal(finalCanvas.listeners.size, 0);
+    const after = { ...p.mapViewport }; drag(stale); assert.deepEqual(p.mapViewport, after);
+    assert.ok(canvases.every(canvas => canvas.listeners.size === 0));
+  }
+});
+
 test('Mountain 3D preference is verified, setup-only and never enables GPS in either app', () => {
   for (const extension of [false, true]) {
     const { p } = inputDevice({ extension });
@@ -1078,7 +1255,7 @@ function page(audio = {}) {
   const recoveryWatch = new Function('startRecovery', 'appendRecovery', 'recoverySummary', 'loadSaved', 'saveHistory',
     recoveryWatchSource.replace(/^import .*;\n/gm, '').replace('export const recoveryWatch', 'const recoveryWatch') + '\nreturn recoveryWatch;')(
       startRecovery, appendRecovery, recoverySummary, loadSaved, saveHistory);
-  const ui = { prop: { TEXT: 'text', MORE: 'more' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, align: {}, deleteWidget() {},
+  const ui = { prop: { TEXT: 'text', MORE: 'more' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, event: audio.events || {}, align: {}, deleteWidget: audio.deleteWidget || (() => {}),
     createWidget: audio.createWidget || (() => ({ setProperty() {}, clear() {}, setPaint() {}, drawLine() {}, drawText() {} })) };
   const historyViews = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
     'motionValues', 'travelDistanceSummary', historySource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn historyViews;')(
@@ -3274,12 +3451,12 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   }
 });
 
-test('0.28.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.29.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.28.0');
+  assert.equal(pkg.version, '0.29.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 28, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 29, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }

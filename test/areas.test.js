@@ -1,4 +1,5 @@
 import { gradeRank } from '../common/grades.js';
+import { navigation } from '../common/navigation.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -607,4 +608,13 @@ test('fictional crag-search example preserves named lines places and route grade
   assert.equal(result.lineLabels[0].name, 'North Trail');
   assert.equal(result.places[0].kind, 'Crag');
   assert.deepEqual(result.routes[0].pitches.map(pitch => pitch.grade), ['5.8', '5.9']);
+  assert.deepEqual(result.contours.map(contour => contour.elevation), [1900, 1940, 1980, 2000, 2020, 2040]);
+  const model = navigation({}, result, null, 'approach');
+  assert.deepEqual(model.contours, result.contours.map(contour => ({
+    ...contour, points: contour.points.map(point => [...point, null])
+  })));
+  assert.equal(model.contourSummary, 'Topo 1900–2040 m');
+  assert.deepEqual(model.lineLabels, result.lineLabels);
+  assert.deepEqual(model.places, result.places);
+  assert.equal(model.lines.length, result.lines.length);
 });

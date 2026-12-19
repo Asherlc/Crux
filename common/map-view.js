@@ -6,6 +6,8 @@ import { navigation, returnPath, returnLimited, drawNavigation, bindMapPan, form
 import { courseHills } from './hills.js';
 
 const AREA_KEY = 'climb-area';
+const APPEARANCE_KEY = 'climb-map-appearance';
+const MAP_STYLES = ['Hybrid', 'Landscape', 'Topo'];
 const C = { white: 0xf4f7fa, cyan: 0x72dce8, muted: 0x9aaaba, coral: 0xff887a };
 const short = (text, max = 28) => {
   const chars = Array.from(text);
@@ -26,6 +28,7 @@ const gainLabel = metres => metres === null || !Number.isFinite(metres) ? 'gain 
 
 export const mapViews = {
   prepareMapSession() {
+    this.readMapAppearance();
     const id = sessionId(this);
     if (this.mapSessionId === id) return;
     this.readHillAlerts();
@@ -50,6 +53,7 @@ export const mapViews = {
     this.show('maps');
   },
   readAreaCache() {
+    this.readMapAppearance();
     this.readHillAlerts();
     if (!this.areaCacheRead) {
       this.areaCacheRead = true;
@@ -60,15 +64,22 @@ export const mapViews = {
     }
   },
   cancelAreaLoad() {
+    this.mapAppearanceOpen = false;
     this.mapHills = false;
     this.areaRequest = null;
     this.loadingArea = false;
     if (this.areaNotice === 'Loading from phone') this.areaNotice = '';
   },
   backMaps() {
+    if (this.view === 'map' && !this.mapProfile && this.mapViewport && (this.mapViewport.panX || this.mapViewport.panY)) {
+      this.mapViewport = { zoom: this.mapViewport.zoom, panX: 0, panY: 0 };
+      this.mapDrawKey = null; this.updateMap(); return;
+    }
+    const appearance = this.mapAppearanceOpen;
     const hills = this.mapHills;
     this.cancelAreaLoad();
     this.closeMapPan();
+    if (appearance) { this.mapSettings = true; this.render(); return; }
     if (hills) { this.mapSettings = true; this.render(); return; }
     if (this.view === 'map' || this.view === 'areaRoutes') { this.show('maps'); return; }
     if (this.mapSettings || this.mapSections) {
@@ -77,6 +88,7 @@ export const mapViews = {
     this.show(this.session ? 'gps' : 'setupControls');
   },
   mapsView() {
+    if (this.mapAppearanceOpen) { this.mapAppearanceView(); return; }
     if (this.mapHills) { this.hillsView(); return; }
     if (this.mapSettings) { this.mapSettingsView(); return; }
     if (this.mapSections) { this.mapSectionsView(); return; }
@@ -133,12 +145,51 @@ export const mapViews = {
     });
     this.button(`Deviate alert: ${this.mapDeviateAlert ? 'On' : 'Off'}`, 265, () => {
       this.mapDeviateAlert = !this.mapDeviateAlert; this.resetCourseReading(); this.render();
-    });
+    }, false, 80, 155, 16);
+    this.button('Appearance', 265, () => this.openMapAppearance(), false, 245, 155, 20);
     this.button('Clear area', 326, () => this.clearArea(), false, 80, 155);
     this.button('Saved', 326, () => { this.cancelAreaLoad(); this.openSavedCourses(); }, false, 245, 155);
     const outdoor = (this.session || this.setup || {}).mode === 'Outdoor';
     if (outdoor) this.button('Hills', 387, () => this.openHills(), false, 110, 125);
     this.button('Back', 387, () => this.backMaps(), false, outdoor ? 245 : 140, outdoor ? 125 : 200);
+  },
+  readMapAppearance() {
+    if (this.mapAppearanceRead) return;
+    this.mapAppearanceRead = true;
+    this.mapAppearance = { style: 'Hybrid', light: false };
+    try {
+      const raw = storage.getItem(APPEARANCE_KEY);
+      if (raw == null) return;
+      const value = JSON.parse(raw);
+      if (!value || Array.isArray(value) || Object.keys(value).length !== 2 || !MAP_STYLES.includes(value.style) || typeof value.light !== 'boolean') throw Error('Invalid appearance');
+      this.mapAppearance = { style: value.style, light: value.light };
+    } catch (_) { this.mapAppearanceNotice = 'Saved appearance unavailable'; }
+  },
+  openMapAppearance() {
+    if (!foreground(this) || this.view !== 'maps' || !this.mapSettings || this.mapAppearanceOpen || !['Outdoor', 'Boulder'].includes((this.session || this.setup || {}).mode)) return;
+    this.cancelAreaLoad(); this.readMapAppearance(); this.mapAppearanceOpen = true; this.render();
+  },
+  mapAppearanceView() {
+    const session = this.session, setup = this.setup, id = sessionId(this), mode = (session || setup || {}).mode;
+    const valid = () => foreground(this) && this.view === 'maps' && this.mapAppearanceOpen &&
+      this.session === session && this.setup === setup && sessionId(this) === id && (this.session || this.setup || {}).mode === mode;
+    const edit = changes => {
+      if (!valid()) return;
+      const value = { ...this.mapAppearance, ...changes }, json = JSON.stringify(value);
+      try {
+        if (storage.setItem(APPEARANCE_KEY, json) === false || storage.getItem(APPEARANCE_KEY) !== json) throw Error('Save failed');
+        this.mapAppearance = value; this.mapAppearanceNotice = ''; this.mapDrawKey = null;
+      } catch (_) { this.mapAppearanceNotice = 'Appearance not saved · retry'; }
+      this.render();
+    };
+    this.text('MAP APPEARANCE', 48, 24, C.cyan);
+    this.button('Style: ' + this.mapAppearance.style, 104, () => edit({ style: MAP_STYLES[(MAP_STYLES.indexOf(this.mapAppearance.style) + 1) % MAP_STYLES.length] }));
+    this.button('Color: ' + (this.mapAppearance.light ? 'Light' : 'Dark'), 168, () => edit({ light: !this.mapAppearance.light }));
+    this.text('Hybrid · both layers', 234, 17, C.white);
+    this.text('Landscape · roads, trails, places', 266, 17, C.muted);
+    this.text('Topo · contour lines', 298, 17, C.muted);
+    this.text(this.mapAppearanceNotice || (this.mapArea ? 'Uses your saved map' : 'No offline area saved'), 330, 15, C.muted);
+    this.button('Back', 379, () => { if (valid()) this.backMaps(); }, false, 140, 200);
   },
   readHillAlerts() {
     if (this.hillAlertsRead) return;
@@ -344,9 +395,13 @@ export const mapViews = {
     if (typeof this.mapPanCleanup === 'function') this.mapPanCleanup();
     this.mapPanCleanup = null;
   },
-  zoomMap() {
+  zoomMap(direction) {
+    if (!foreground(this) || this.view !== 'map' || this.mapProfile) return;
     const current = this.mapViewport || viewport();
-    this.mapViewport = current.zoom >= 32 ? viewport() : { zoom: current.zoom * 2, panX: 0, panY: 0 };
+    const zoom = direction === undefined ? current.zoom >= 32 ? 1 : current.zoom * 2
+      : direction > 0 ? Math.min(32, current.zoom * 2) : direction < 0 ? Math.max(1, current.zoom / 2) : current.zoom;
+    if (zoom === current.zoom) return;
+    this.mapViewport = { zoom, panX: 0, panY: 0 };
     this.mapDrawKey = null; this.updateMap();
   },
   mapView() {
@@ -354,6 +409,7 @@ export const mapViews = {
     const title = this.mapMode === 'return' && this.mapReturnLimited ? 'RETURN · LIMITED' : this.mapMode === 'approach' && this.mapReverse ? 'APPROACH · REVERSE' : this.mapMode.toUpperCase();
     this.text(title, 11, 20, C.cyan);
     this.text('', 38, 16, C.white, 'mapStatus');
+    if (!this.mapProfile && this.mapAppearance.light) this.add(ui.widget.FILL_RECT, { x: 76, y: 68, w: 328, h: 206, color: 0xf1f5ed });
     const canvas = this.add(ui.widget.CANVAS, { x: 76, y: 68, w: 328, h: 206 });
     this.dynamic.mapCanvas = canvas;
     const id = sessionId(this);
@@ -367,21 +423,25 @@ export const mapViews = {
     this.text('', 271, 13, C.muted, 'mapTopo');
     this.text('', 289, 18, C.white, 'mapSummary');
     this.text('', 314, 16, C.muted, 'mapCue');
-    const hasWaypointControls = this.session && this.mapMode !== 'track';
-    if (hasWaypointControls) {
-      const start = this.mapMode === 'return' ? 85 : 140;
-      this.button('Prev', 345, () => this.moveMapWaypoint(-1), false, start, 95);
-      this.button('Next', 345, () => this.moveMapWaypoint(1), false, start + 105, 95);
-      if (this.mapMode === 'return') this.button('Restart', 345, () => this.restartReturn(), false, 295, 100);
+    const controls = [];
+    if (this.session && this.mapMode !== 'track') {
+      controls.push(['Prev', () => this.moveMapWaypoint(-1)], ['Next', () => this.moveMapWaypoint(1)]);
+      if (this.mapMode === 'return') controls.push(['Restart', () => this.restartReturn()]);
     }
-    const row = hasWaypointControls ? 399 : 370;
+    if (active(this)) controls.push(['Data', () => { if (active(this)) this.openData('map'); }]);
+    if (controls.length) {
+      const width = controls.length === 1 ? 160 : controls.length === 4 ? 80 : 100;
+      const start = 240 - (controls.length * width + (controls.length - 1) * 5) / 2;
+      controls.forEach(([label, action], index) => this.button(label, 345, action, false, start + index * (width + 5), width, 18));
+    }
+    const row = controls.length ? 399 : 370;
     if (this.mapProfile) {
       this.button('Map', row, () => { this.mapProfile = false; this.render(); }, false, 130, 105);
       this.button('Back', row, () => this.backMaps(), false, 245, 105);
     } else {
-      this.button('Profile', row, () => { this.mapProfile = true; this.render(); }, false, hasWaypointControls ? 129 : 95, hasWaypointControls ? 78 : 90);
-      this.button('Zoom', row, () => this.zoomMap(), false, hasWaypointControls ? 210 : 195, hasWaypointControls ? 71 : 90);
-      this.button('Back', row, () => this.backMaps(), false, hasWaypointControls ? 284 : 295, hasWaypointControls ? 66 : 90);
+      this.button('Profile', row, () => { this.mapProfile = true; this.render(); }, false, controls.length ? 129 : 95, controls.length ? 78 : 90, 18);
+      this.button('Zoom', row, () => this.zoomMap(), false, controls.length ? 210 : 195, controls.length ? 71 : 90, 18);
+      this.button('Back', row, () => this.backMaps(), false, controls.length ? 284 : 295, controls.length ? 66 : 90, 18);
     }
     this.mapRefreshKey = null; this.mapDrawKey = null; this.mapText = {};
     this.updateMap();
@@ -462,11 +522,12 @@ export const mapViews = {
     model.mapTarget = target;
     const v = this.mapViewport || (this.mapViewport = viewport());
     const refreshKey = `${dataKey}|${model.cursor}|${fixKey(fix)}|${Boolean(this.mapProfile)}|${this.mapManualFix || ''}`;
-    const drawKey = `${refreshKey}|${v.zoom}|${v.panX}|${v.panY}`;
+    const appearance = this.mapAppearance;
+    const drawKey = `${refreshKey}|${v.zoom}|${v.panX}|${v.panY}|${appearance.style}|${appearance.light}`;
     let scale = this.mapScale;
     if (drawKey !== this.mapDrawKey) {
       this.dynamic.mapCanvas.clear({ x: 0, y: 0, w: 328, h: 206 });
-      scale = drawNavigation(this.dynamic.mapCanvas, model, this.mapProfile, v);
+      scale = drawNavigation(this.dynamic.mapCanvas, model, this.mapProfile, { ...v, centerLive: v.zoom > 1 }, appearance);
       this.mapScale = Number.isFinite(scale) ? scale : null; this.mapDrawKey = drawKey;
     }
     this.mapRefreshKey = refreshKey;
@@ -477,11 +538,20 @@ export const mapViews = {
       : next ? `${gainLabel(next.ascent)} · ${model.orientationLabel}` : !model.path.length ? `${model.orientationLabel} · no path`
         : model.remaining === null ? `${model.orientationLabel} · ${fix ? 'recorded track' : 'no GPS'}` : `${model.orientationLabel} · ${formatDistance(model.remaining)} left`;
     if (v.zoom > 1 && !this.mapProfile) cue = `${cue} · ${v.zoom}×`;
-    const places = this.mapArea && this.mapArea.places && this.mapArea.places.length;
-    const empty = this.mapProfile && model.minElevation === null ? 'No elevation data available'
-      : !this.mapProfile && !target && !places && !model.path.length && !model.trail.length && !model.pins.length && !model.savedPins.length && !model.lines.some(l => l.length) && !model.contours.some(c => c.points.length > 1)
-        ? mode === 'approach' ? 'Load an approach from Zepp' : mode === 'return' ? 'Record a track before returning' : 'Record GPS positions first' : '';
-    if (empty && !this.dynamic.mapEmpty) this.text('', 174, 20, C.muted, 'mapEmpty');
+    const savedPlaces = this.mapArea && this.mapArea.places && this.mapArea.places.length;
+    const places = appearance.style !== 'Topo' && savedPlaces;
+    const lines = model.lines.some(line => line.length), contours = model.contours.some(contour => contour.points.length > 1);
+    const offline = places || appearance.style !== 'Topo' && lines || appearance.style !== 'Landscape' && contours;
+    const emptyMap = !target && !model.path.length && !model.trail.length && !model.pins.length && !model.savedPins.length && !offline;
+    let empty = '';
+    if (this.mapProfile && model.minElevation === null) empty = 'No elevation data available';
+    else if (!this.mapProfile && emptyMap) {
+      if (savedPlaces || lines || contours) empty = 'No offline layers for this style';
+      else if (mode === 'approach') empty = 'Load an approach from Zepp';
+      else if (mode === 'return') empty = 'Record a track before returning';
+      else empty = 'Record GPS positions first';
+    }
+    if (empty && !this.dynamic.mapEmpty) this.text('', 174, 20, !this.mapProfile && appearance.light ? 0x25352d : C.muted, 'mapEmpty');
     if (this.dynamic.mapEmpty) this.dynamic.mapEmpty.setProperty(ui.prop.VISIBLE, Boolean(empty));
     let summary = this.mapProfile && model.minElevation !== null ? `${formatDistance(model.totalDistance)} · ↑${Math.round(model.ascent)} ↓${Math.round(model.descent)} m`
       : !this.session && model.path.length ? `${formatDistance(model.totalDistance)} · ${(model.sections || []).length} ${(model.sections || []).length === 1 ? 'stop' : 'stops'}`
@@ -496,7 +566,7 @@ export const mapViews = {
       if (v.zoom > 1) cue += ` · ${v.zoom}×`;
     } else if (places && !this.mapProfile && !model.path.length) cue = `Offline places · ${model.orientationLabel}`;
     const osm = this.mapArea && this.mapArea.osm;
-    const topo = this.mapProfile ? [] : [osm ? model.contourSummary.replace(/^Topo /, '') : model.contourSummary,
+    const topo = this.mapProfile ? [] : [appearance.style === 'Landscape' ? '' : osm ? model.contourSummary.replace(/^Topo /, '') : model.contourSummary,
       this.mapScale === null ? '' : formatDistance(this.mapScale)];
     if (osm) topo.push('© OpenStreetMap · ODbL');
     const labels = { mapStatus: fix && this.courseNoticeUntil > now && this.courseNotice ? short(this.courseNotice, 30) : direct ? 'Direct reference' : places && !this.mapProfile && !model.path.length ? 'Offline places' : !this.session && model.path.length ? 'Course preview · no live GPS' : this.gpsEnabled === false && this.session && model.path.length ? 'GPS off · enable in GPS' : model.status,
