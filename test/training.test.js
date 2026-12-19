@@ -129,7 +129,10 @@ test('side methods return validated names, named plan and preferences and reply 
 function page(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const dependencies = { ...shared, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, pitchProfile: () => null, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const native = { View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const transferDependencies = { ...training, ...native };
+  const workoutTransferView = new Function(...Object.keys(transferDependencies), source('../setting/workout-transfer.js').replace(/^export /gm, '') + '\nreturn workoutTransferView;')(...Object.values(transferDependencies));
+  const dependencies = { ...shared, workoutTransferView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, pitchProfile: () => null, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
     const nodes = [];
@@ -199,4 +202,250 @@ test('corrupt preferences leave editor navigation and calendar accessible with n
   ui.click('Calendar');
   assert.ok(ui.render().some(node => node.props.label === 'Choose from library'));
   assert.equal(companion.readDefaultPlan(store), null);
+});
+
+test('external libraries normalize sorted fresh plans with descriptions sets and all workout types', () => {
+  const climbing = { exercises: [{ ...legacy }, { ...legacy, grade: '5.10a' }], rounds: 2,
+    sets: [{ start: 1, end: 2, repeats: 3 }], description: '  Work\nRecover  ' };
+  const hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', reps: 2, climbSeconds: 7, restSeconds: 3 }], rounds: 1, description: '  Easy  ' };
+  const input = [{ name: ' Zebra ', plan: climbing, private: 'omit' }, { name: ' Alpha ', plan: hang }, { name: 'Legacy', plan: legacy }];
+  const original = JSON.stringify(input), result = training.parseLibrary(input);
+  assert.deepEqual(result.map(item => item.name), ['Alpha', 'Legacy', 'Zebra']);
+  assert.equal(result[0].plan.description, 'Easy');
+  assert.equal(result[2].plan.description, 'Work\nRecover');
+  assert.deepEqual(result[1].plan, legacy);
+  assert.equal('private' in result[2], false);
+  assert.deepEqual(training.parseLibrary(JSON.stringify(input)), result);
+  const store = storage(); store.setItem(training.libraryKey, original);
+  assert.deepEqual(training.readLibrary(store), result);
+  result[2].plan.sets[0].repeats = 2; result[0].plan.exercises[0].name = 'Changed';
+  assert.equal(JSON.stringify(input), original);
+  assert.deepEqual(training.parseLibrary([]), []);
+  assert.deepEqual(training.parseLibrary('[]'), []);
+});
+
+test('external library rejects malformed names counts plans sparse arrays and raw UTF8 oversize imports', () => {
+  const item = { name: 'Circuit', plan: legacy };
+  for (const value of ['', '  ', 'null', '{}', null, {}, [null], Array(1), [{ ...item, name: '' }],
+    [{ ...item, name: 'x'.repeat(41) }], [item, { ...item, name: ' Circuit ' }],
+    [{ ...item, plan: { ...legacy, grade: 'bad' } }],
+    [{ ...item, plan: { exercises: [legacy, legacy], sets: [{ start: 1, end: 2, repeats: 11 }] } }]]) {
+    assert.throws(() => training.parseLibrary(value));
+  }
+  for (let code = 0; code <= 127; code++) {
+    if (code > 31 && code !== 127) continue;
+    assert.throws(() => training.parseLibrary([{ ...item, name: String.fromCharCode(code) + 'Circuit' }]), /printable/);
+  }
+  const maximum = Array.from({ length: 100 }, (_, i) => ({ name: 'Workout ' + i, plan: legacy }));
+  assert.equal(training.parseLibrary(maximum).length, 100);
+  assert.throws(() => training.parseLibrary([...maximum, { name: 'Extra', plan: legacy }]));
+  const valid = JSON.stringify([item]);
+  assert.deepEqual(training.parseLibrary(' '.repeat(512 * 1024 - valid.length) + valid), [item]);
+  assert.throws(() => training.parseLibrary(' '.repeat(512 * 1024 - valid.length + 1) + valid), /512/);
+  const unicode = [{ ...item, ignored: 'é'.repeat(262144) }];
+  assert.throws(() => training.parseLibrary(unicode), /512/);
+  assert.throws(() => training.parseLibrary(JSON.stringify(unicode)), /512/);
+  const store = storage(); store.setItem(training.libraryKey, JSON.stringify([{ ...item, name: '\tCircuit\n' }]));
+  assert.equal(training.readLibrary(store)[0].name, 'Circuit');
+  assert.throws(() => training.parseLibrary(store.getItem(training.libraryKey)), /printable/);
+});
+
+
+const descriptionLabel = 'Workout description (optional, up to 240 characters)';
+const findControl = (nodes, type, label) => {
+  const found = nodes.find(node => node.type === type && node.props.label === label);
+  assert.ok(found, label);
+  return found;
+};
+const shownText = ui => ui.render()
+  .filter(node => node.type === 'Text')
+  .flatMap(node => node.children)
+  .join('\n');
+
+function describedPlan(hang = false) {
+  return workouts.validatePlan(hang ? {
+    exercises: [{
+      discipline: 'hangboard', name: 'Edge', reps: 3, climbSeconds: 10, restSeconds: 60,
+    }],
+    rounds: 2,
+    description: 'Old notes',
+  } : {
+    exercises: [
+      { ...legacy, climbSeconds: 12 },
+      { ...legacy, grade: '5.10a', climbSeconds: 9 },
+    ],
+    rounds: 2,
+    sets: [{ start: 1, end: 2, repeats: 3 }],
+    description: 'Old notes',
+  });
+}
+
+test('description typing and immediate same-tree saves use exact latest valid, invalid or cleared text for both editors', () => {
+  const actions = ['Save default', 'Save named workout', 'Overwrite named workout'];
+  const values = [
+    '  New notes\nRecover fully  ',
+    '',
+    'x'.repeat(241),
+    'bad\u0000note',
+    'bad\tnote',
+    'bad\u007fnote',
+  ];
+
+  for (const hang of [false, true]) {
+    for (const action of actions) {
+      for (const value of values) {
+        const store = storage();
+        const original = describedPlan(hang);
+        const key = hang ? 'crux.hangboardDraft' : 'crux.planDraft';
+        store.setItem(key, JSON.stringify(original));
+        store.setItem(companion.planKey, JSON.stringify(original));
+        store.setItem('crux.view', JSON.stringify({
+          tab: 'Workout',
+          workoutSection: 'Editor',
+          planKind: hang ? 'Hangboard' : 'Climbing',
+          libraryName: 'Target',
+        }));
+        if (action === 'Overwrite named workout') {
+          training.saveWorkout(store, 'Target', original);
+        }
+
+        const ui = page(store);
+        const nodes = ui.render();
+        const beforeDefault = store.getItem(companion.planKey);
+        const beforeLibrary = store.getItem(training.libraryKey);
+        const beforeView = store.getItem('crux.view');
+        findControl(nodes, 'TextInput', descriptionLabel).props.onChange(value);
+        assert.equal(JSON.parse(store.getItem(key)).description, value);
+        assert.equal(store.getItem('crux.view'), beforeView);
+        findControl(nodes, 'Button', action).props.onClick();
+
+        const valid = value.length <= 240 && !/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/.test(value);
+        if (valid) {
+          const saved = action === 'Save default'
+            ? companion.readDefaultPlan(store)
+            : training.readWorkout(store, 'Target');
+          assert.equal(saved.description, value.trim() || undefined);
+          assert.deepEqual(saved.sets, original.sets);
+        } else {
+          assert.equal(store.getItem(companion.planKey), beforeDefault);
+          assert.equal(store.getItem(training.libraryKey), beforeLibrary);
+          assert.ok(shownText(ui).includes('240'));
+          assert.equal(findControl(ui.render(), 'TextInput', descriptionLabel).props.value, value);
+        }
+      }
+    }
+  }
+});
+
+test('same-tree description edits compose and stale Editor cannot mutate a newly loaded same-kind draft', () => {
+  const store = storage();
+  const original = describedPlan();
+  store.setItem('crux.planDraft', JSON.stringify(original));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Editor' }));
+  const ui = page(store);
+  const nodes = ui.render();
+  const input = findControl(nodes, 'TextInput', descriptionLabel).props.onChange;
+  input('First');
+  input('Second');
+  findControl(nodes, 'Button', 'Save default').props.onClick();
+  assert.equal(companion.readDefaultPlan(store).description, 'Second');
+
+  const loaded = { ...original, description: 'New loaded notes' };
+  training.saveWorkout(store, 'Loaded', loaded);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Library' }));
+  ui.click('Load Loaded');
+  const expected = store.getItem('crux.planDraft');
+  const saved = store.getItem(companion.planKey);
+  input('Stale overwrite');
+  findControl(nodes, 'Button', 'Save default').props.onClick();
+  assert.equal(store.getItem('crux.planDraft'), expected);
+  assert.equal(store.getItem(companion.planKey), saved);
+  assert.equal(
+    findControl(ui.render(), 'TextInput', descriptionLabel).props.value,
+    'New loaded notes',
+  );
+});
+
+test('Library mounts real transfer once with description/reps/time previews and resets its drafts on section exit', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Library' }));
+  const ui = page(store);
+  assert.equal(
+    ui.render().filter(node => node.type === 'Button' && node.props.label === 'Import workouts').length,
+    1,
+  );
+  const plan = {
+    exercises: [{
+      discipline: 'boulder', system: 'V', grade: 'V1', reps: 3, restSeconds: 4, climbSeconds: 17,
+    }],
+    rounds: 2,
+    description: 'Session focus',
+  };
+  ui.click('Import workouts');
+  ui.input('Workout JSON to import', JSON.stringify([{ name: 'Imported', plan }]));
+  ui.click('Review workouts');
+  const preview = shownText(ui);
+  assert.ok(preview.includes('V1 · 3 reps · 17s minimum · 4s rest'));
+  assert.equal(preview.includes('V V1'), false);
+  assert.ok(preview.includes('Session focus'));
+  ui.click('Save reviewed workout');
+  assert.equal(training.readWorkout(store, 'Imported').description, 'Session focus');
+
+  ui.click('Export workout');
+  ui.click('Export Imported');
+  const exported = findControl(ui.render(), 'TextInput', 'Workout JSON to copy');
+  assert.deepEqual(JSON.parse(exported.props.value), training.readLibrary(store));
+  const oldExport = findControl(ui.render(), 'Button', 'Export Imported').props.onClick;
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Grades' }));
+  ui.render();
+  oldExport();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Library' }));
+  assert.equal(ui.render().some(node => node.type === 'TextInput'
+    && ['Workout JSON to copy', 'Workout JSON to import'].includes(node.props.label)), false);
+});
+
+test('all phone plan previews preserve description, original grade repetitions, timing and repeated sets', () => {
+  const store = storage();
+  const plan = describedPlan();
+  training.saveWorkout(store, 'Circuit', plan);
+  store.setItem(companion.planKey, JSON.stringify(plan));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Library' }));
+  const ui = page(store);
+  let text = shownText(ui);
+  for (const expected of [
+    'YDS 5.9 · 5 reps · 12s minimum · 120s rest',
+    'Exercises 1–2 ×3 per round',
+    '2 rounds',
+    'Old notes',
+  ]) {
+    assert.ok(text.includes(expected), expected);
+  }
+
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Editor' }));
+  text = shownText(ui);
+  assert.ok(text.includes('Old notes'));
+  ui.input(descriptionLabel, 'Too long '.repeat(40));
+  ui.click('Save default');
+  assert.equal(companion.readDefaultPlan(store).description, 'Old notes');
+  ui.input(descriptionLabel, 'Corrected');
+  ui.click('Save default');
+  assert.equal(companion.readDefaultPlan(store).description, 'Corrected');
+});
+
+test('Workout summaries use singular and plural repetitions for any-grade and required targets', () => {
+  for (const anyGrade of [false, true]) {
+    for (const reps of [1, 3]) {
+      const store = storage();
+      const plan = {
+        exercises: [{ ...legacy, anyGrade, reps, climbSeconds: 12 }],
+        rounds: 1,
+      };
+      training.saveWorkout(store, 'Repetitions', plan);
+      store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Library' }));
+      const text = shownText(page(store));
+      const target = anyGrade ? 'Any grade' : 'YDS 5.9';
+      assert.ok(text.includes(`${target} · ${reps} ${reps === 1 ? 'rep' : 'reps'} · 12s minimum`));
+      if (reps === 1) assert.equal(text.includes('1 reps'), false);
+    }
+  }
 });

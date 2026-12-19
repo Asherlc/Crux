@@ -13,6 +13,7 @@ import { journalView, savedPinsView } from './journal.js';
 import { courseView } from './course-view.js';
 import { routeEditor } from './route-editor.js';
 import { sessionPerformance, trainingView } from './performance.js';
+import { workoutTransferView } from './workout-transfer.js';
 import { cropView } from './crop-view.js';
 import { inProgressView } from './in-progress.js';
 import { logbookView, activityDetails } from './logbook.js';
@@ -125,6 +126,7 @@ AppSettingsPage({
       if (view.tab !== 'Areas') placeRemoval = null;
       if (view.tab !== 'Trends' || !view.periods) periodsView(storage, null);
       if (view.tab !== 'Areas') routeEditor(storage, null);
+      if (view.tab !== 'Workout' || view.workoutSection !== 'Library') workoutTransferView(storage, null);
       if (view.tab !== 'Workout' || view.workoutSection !== 'Programs') programView(storage, null);
       if (view.tab !== 'Workout' || view.workoutSection !== 'Schedule') scheduleView(storage);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) resetDetailTools(storage);
@@ -381,10 +383,22 @@ AppSettingsPage({
           if (!plan) return 'None';
           const checked = validatePlan(plan);
           const { sets = [], ...source } = checked;
-          return targets(source).map((value, index) => value.discipline === 'hangboard' ? `${index + 1}. ${value.category || 'Training'} · ${value.name} · ${value.reps} × ${value.climbSeconds}s hold · ${value.restSeconds}s rest` : `${index + 1}. ${value.category || 'Training'} · ${human(value.discipline)} · ${value.open ? 'Open attempt, any grade, no minimum time' : value.anyGrade ? `Any grade · ${value.reps} reps · ${value.climbSeconds}s minimum` : `${value.system} ${value.grade} · ${value.reps} reps · ${value.climbSeconds}s minimum`} · ${value.restSeconds}s rest`).concat(
+          const gradeLabel = value => value.system === 'V' ? value.grade : `${value.system} ${value.grade}`;
+          const out = targets(source).map((value, index) => {
+            const prefix = `${index + 1}. ${value.category || 'Training'}`;
+            if (value.discipline === 'hangboard') {
+              return `${prefix} · ${value.name} · ${value.reps} × ${value.climbSeconds}s hold · ${value.restSeconds}s rest`;
+            }
+            const target = value.open
+              ? 'Open attempt, any grade, no minimum time'
+              : `${value.anyGrade ? 'Any grade' : gradeLabel(value)} · ${value.reps} ${value.reps === 1 ? 'rep' : 'reps'} · ${value.climbSeconds}s minimum`;
+            return `${prefix} · ${human(value.discipline)} · ${target} · ${value.restSeconds}s rest`;
+          }).concat(
             sets.map(set => `Exercises ${set.start}–${set.end} ×${set.repeats} per round`),
             [`${checked.rounds || 1} round${(checked.rounds || 1) === 1 ? '' : 's'}`],
-          ).join('\n');
+          );
+          if (checked.description) out.push(checked.description);
+          return out.join('\n');
         };
         let body;
         if (section === 'Programs' || section === 'Schedule') {
@@ -395,6 +409,7 @@ AppSettingsPage({
             const library = readLibrary(storage);
             const page = paginate(library, 'libraryPage');
             body = [
+              workoutTransferView(storage, refreshWorkout('Library'), library, summary),
               heading('Named workouts'),
               text(`${library.length}/100 saved. Names are unique after trimming, up to 40 characters.`),
               ...page.items.map(item => View({ style: { marginBottom: '12px' } }, [
@@ -412,6 +427,7 @@ AppSettingsPage({
               ...(!library.length ? [text('No named workouts. Save one from the editor.')] : []), page.controls,
             ];
           } catch (error) {
+            workoutTransferView(storage, null);
             body = [text('Library could not be read: ' + error.message), button('Clear workout library', () => act(() => storage.setItem(libraryKey, '[]')))];
           }
         } else if (section === 'Grades') {
@@ -461,17 +477,29 @@ AppSettingsPage({
           ];
         } else {
           try {
-            const initial = JSON.parse(storage.getItem(draftKey) || 'null') || (saved && isHangPlan(saved) === hangEditor ? saved : null) || { exercises: [hangEditor ? newHangExercise() : newExercise(storage)], rounds: 1 };
-            const draft = initial.exercises ? initial : { exercises: [{ ...initial, offset: 0, climbSeconds: 0 }], rounds: 1 };
+            let expectedDraft = storage.getItem(draftKey);
+            const initial = JSON.parse(expectedDraft || 'null') || (saved && isHangPlan(saved) === hangEditor ? saved : null) || { exercises: [hangEditor ? newHangExercise() : newExercise(storage)], rounds: 1 };
+            let draft = initial.exercises ? initial : { exercises: [{ ...initial, offset: 0, climbSeconds: 0 }], rounds: 1 };
             if (draft.exercises.some(value => (value.discipline === 'hangboard') !== hangEditor)) throw new Error('Use separate homogeneous climbing and Hangboard drafts. Load the plan from its library to select the matching editor.');
             const index = Math.max(0, Math.min(view.exerciseIndex || 0, draft.exercises.length - 1));
             const selected = draft.exercises[index];
-            const update = changes => {
+            const currentEditor = () => {
+              try {
+                const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+                return latest.tab === 'Workout' && (!latest.workoutSection || latest.workoutSection === 'Editor') &&
+                  (latest.planKind === 'Hangboard') === hangEditor && storage.getItem(draftKey) === expectedDraft;
+              } catch (_) { return false; }
+            };
+            const update = (changes, redraw = true) => {
+              if (!currentEditor()) return;
               const next = { ...draft, ...changes };
               if (Array.isArray(next.sets) && !next.sets.length) delete next.sets;
-              storage.setItem(draftKey, JSON.stringify(next));
-              setView({});
+              const json = JSON.stringify(next);
+              storage.setItem(draftKey, json);
+              draft = next; expectedDraft = json;
+              if (redraw) setView({});
             };
+            const saveDraft = action => { if (currentEditor()) act(() => action(draft)); };
             const edit = changes => update({ exercises: draft.exercises.map((value, i) => i === index ? { ...value, ...changes } : value) });
             const scale = hangEditor ? [] : grades[selected.system];
             const rank = hangEditor ? 0 : Math.max(0, scale.indexOf(selected.grade));
@@ -496,10 +524,12 @@ AppSettingsPage({
               setView({ exerciseIndex: Math.max(0, index - 1) });
             };
             let resolved = 'Save requires valid fields.';
-            try { resolved = summary(draft); } catch (_) {}
+            try { resolved = summary(draft); } catch (error) { resolved = error.message; }
             body = [
               heading(hangEditor ? 'Hangboard plan editor' : 'Climbing plan editor'),
               text(`Saved default: ${summary(saved)}`),
+              TextInput({ label: 'Workout description (optional, up to 240 characters)', multiline: true, value: draft.description || '', onChange: value => update({ description: String(value) }, false) }),
+              text('Optional workout notes · up to 240 characters including line breaks. Clear to omit. Correct invalid notes before saving.'),
               TextInput({ label: 'Rounds (1–10)', value: String(draft.rounds), onChange: value => update({ rounds: Number(value) }) }),
               chips(draft.exercises.map((_, i) => String(i + 1)), String(index + 1), value => setView({ exerciseIndex: Number(value) - 1 })),
               text(`Exercise ${index + 1} of ${draft.exercises.length}`),
@@ -519,7 +549,7 @@ AppSettingsPage({
               })),
               text(selected.open ? 'Open counts one successful or unsuccessful attempt in this discipline, any grade, with no minimum time.' : selected.anyGrade ? 'Any grade in this discipline counts when repetition/time targets are met.' : 'Attempts match the resolved grade in this scale.'),
               chips(systemsByDiscipline[selected.discipline], selected.system, system => edit({ system, grade: grades[system][0] })),
-              text(`Starting / reference grade: ${selected.system} ${selected.grade}`),
+              text(`Starting / reference grade: ${selected.system === 'V' ? selected.grade : `${selected.system} ${selected.grade}`}`),
               row([
                 ...(rank > 0 ? [button('Easier reference', () => edit({ grade: scale[rank - 1] }))] : []),
                 ...(rank < scale.length - 1 ? [button('Harder reference', () => edit({ grade: scale[rank + 1] }))] : []),
@@ -571,14 +601,14 @@ AppSettingsPage({
               text(`Resolved targets: ${resolved}`),
               text(hangEditor ? 'Timed holds use a fixed plan timeline, up to 500 holds. No automatic climb detection.' : 'Offset is captured from the reference grade and clamped within its scale. Send success is not required.'),
               row([
-                button('Save default', () => act(() => storage.setItem(planKey, JSON.stringify(validatePlan(draft))))),
+                button('Save default', () => saveDraft(value => storage.setItem(planKey, JSON.stringify(validatePlan(value))))),
                 button('Clear default', () => act(() => { storage.setItem(planKey, 'null'); setView({}); })),
               ]),
               TextInput({ label: 'Workout name (1–40 characters)', value: view.libraryName || '', onChange: libraryName => setView({ libraryName }) }),
-              button('Save named workout', () => act(() => saveWorkout(storage, view.libraryName, draft))),
-              button('Overwrite named workout', () => act(() => {
+              button('Save named workout', () => saveDraft(value => saveWorkout(storage, view.libraryName, value))),
+              button('Overwrite named workout', () => saveDraft(value => {
                 readWorkout(storage, view.libraryName);
-                saveWorkout(storage, view.libraryName, draft, true);
+                saveWorkout(storage, view.libraryName, value, true);
               })),
             ];
           } catch (error) {

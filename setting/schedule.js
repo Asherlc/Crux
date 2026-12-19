@@ -10,14 +10,19 @@ const button = (label, onClick) => Button({ label, color: 'primary', onClick });
 const card = children => View({ style: { padding: '14px', margin: '10px 0', borderRadius: '12px', backgroundColor: '#182330' } }, children);
 let current = null;
 
+function planShape(plan) {
+  const { description, ...shape } = validatePlan(plan);
+  return JSON.stringify(shape);
+}
+
 function completion(history, date, plan) {
   let key;
-  try { key = JSON.stringify(validatePlan(plan)); } catch (_) { return 'No measured completion'; }
+  try { key = planShape(plan); } catch (_) { return 'No measured completion'; }
   let best = null;
   for (const entry of history) {
     const session = entry.session;
     if (session.phase !== 'finished' || !Number.isFinite(session.finishedAt) || localDate(session.startedAt) !== date) continue;
-    try { if (JSON.stringify(validatePlan(session.plan)) !== key) continue; } catch (_) { continue; }
+    try { if (planShape(session.plan) !== key) continue; } catch (_) { continue; }
     if (session.mode === 'Hangboard') {
       const result = hangProgress(session, session.finishedAt);
       if (result && (!best || result.done > best.done)) best = { done: result.done, goal: result.goal, hangMs: result.hangMs, unit: 'timed holds' };
@@ -97,6 +102,7 @@ export function scheduleView(storage, refresh = () => {}, history) {
         let date = null;
         try { date = shiftDay(state.start, previewWeek * 7 + index); } catch (_) {}
         children.push(text(`${date || 'Date out of range'} · ${day ? day.name : 'Open day'}`));
+        if (day?.plan?.description) children.push(text(day.plan.description));
       });
     } else children.push(text('Enter a valid local date to preview this week.'));
     if (activeRaw) children.push(text('The active program is damaged and cannot be loaded.'));
@@ -138,6 +144,7 @@ export function scheduleView(storage, refresh = () => {}, history) {
       else if (slot) label = slot.plan ? `Program · ${slot.name}` : `Program rest · ${slot.name}`;
       if (slot?.plan) detail = completion(sessions, date, slot.plan);
       children.push(text(`${date} · ${label}${detail ? ` · ${detail}` : ''}`));
+      if (slot?.plan?.description) children.push(text(slot.plan.description));
     }
     if (!state.pending) children.push(button('Leave program', () => act(() => {
       state.pending = { action: 'leave', active: JSON.stringify(active) };

@@ -1,23 +1,17 @@
 import { validateProgram, shiftDay } from '../common/program.js';
-import { readLibrary as storedLibrary } from '../common/training.js';
+import { parseLibrary } from '../common/training.js';
+import { editWorkout } from './workout-editor.js';
 import { bytes } from '../common/areas.js';
 import { validatePlan, targets, validDate } from '../common/workouts.js';
 
 const LIMIT = 512 * 1024;
-export function readLibrary(value) {
-  const text = typeof value === 'string' ? value : JSON.stringify(value);
-  if (typeof text !== 'string' || bytes(text) > LIMIT) throw Error('Choose library JSON up to 512 KiB.');
-  if (!text.trim()) throw Error('Paste a workout library JSON array. Use [] for an empty library.');
-  const rows = storedLibrary({ getItem: () => text });
-  if (rows.some(row => /[\x00-\x1f\x7f]/.test(row.name))) throw Error('Workout names must use printable characters.');
-  return rows;
-}
+export function readLibrary(value) { return parseLibrary(value); }
 export function workoutSummary(plan) {
   const steps = targets(plan);
   const summary = steps.slice(0, 3).map(step => step.discipline === 'hangboard'
     ? `${step.name} · ${step.climbSeconds}s × ${step.reps} · rest ${step.restSeconds}s`
     : `${step.discipline} · ${step.open ? 'Open climb' : step.anyGrade ? 'Any grade' : step.system === 'V' ? step.grade : `${step.system} ${step.grade}`} × ${step.reps} · rest ${step.restSeconds}s`);
-  if (steps.length > 3) summary.push(`+${steps.length - 3} steps`);
+  if (steps.length > 3) summary.push(`+${steps.length - 3} ${steps.length - 3 === 1 ? 'step' : 'steps'}`);
   return `${summary.join(' / ')} · ${plan.rounds || 1} ${(plan.rounds || 1) === 1 ? 'round' : 'rounds'}`;
 }
 export function transferDay(program, from, to, copy = false) {
@@ -39,13 +33,16 @@ export function mount(root = document) {
   const button = (label, callback) => { const el = node('button', label); el.type = 'button'; el.addEventListener('click', callback); return el; };
   const emptyWeek = () => ({ goal: '', days: Array(7).fill(null) });
   let program = validateProgram({ name: 'My program', description: '', weeks: [emptyWeek()] });
-  let library = [], week = 0, selected = 0, pending = null, dragging = null, revision = 0, dirty = false, operation = 0, workoutName = '';
+  let library = [], week = 0, selected = 0, pending = null, dragging = null, revision = 0, dirty = false, operation = 0, workoutName = '', editor = null, libraryDirty = false;
   const status = (message, error = false) => { $('status').textContent = message; $('status').dataset.error = String(error); };
-  const touch = () => {
-    dirty = true; revision++; operation++; pending = null; dragging = null;
-    $('save-state').textContent = 'Unsaved changes'; $('output').hidden = true; $('output-json').value = '';
+  const invalidateOutput = () => {
+    revision++; operation++; $('output').hidden = true; $('output-json').value = '';
   };
-  const act = action => { try { action(); } catch (error) { status(error.message || 'Could not make that change.', true); } };
+  const touch = () => {
+    dirty = true; invalidateOutput(); pending = null; dragging = null;
+    $('save-state').textContent = 'Unsaved changes';
+  };
+  const act = action => { if (editor) return; try { action(); } catch (error) { status(error.message || 'Could not make that change.', true); } };
   const currentDay = () => program.weeks[Math.floor(selected / 7)].days[selected % 7];
   const label = index => {
     const relative = `Day ${index + 1}`;
@@ -71,6 +68,10 @@ export function mount(root = document) {
     const day = currentDay();
     $('selected-title').textContent = `Week ${Math.floor(selected / 7) + 1} · ${label(selected)}`;
     $('day-name').value = day?.name || '';
+    $('day-description').textContent = day?.plan?.description || '';
+    $('day-description').hidden = !day?.plan?.description;
+    $('library-state').textContent = libraryDirty ? 'Library has unsaved changes · download it to keep your workouts' : `${library.length} ${library.length === 1 ? 'workout' : 'workouts'} · no autosave`;
+    for (const id of ['edit-workout', 'duplicate-workout', 'remove-workout', 'download-workout', 'copy-workout']) $(id).disabled = !library.length;
     $('day-summary').textContent = day?.plan ? workoutSummary(day.plan) : day ? 'Rest or note day' : 'Open day';
     $('workout-select').replaceChildren(...library.map((row, index) => { const option = node('option', row.name); option.value = String(index); return option; }));
     const selectedWorkout = library.findIndex(row => row.name === workoutName);
@@ -84,6 +85,7 @@ export function mount(root = document) {
     $('cancel-transfer').hidden = !pending;
   }
   function setWeek(index) {
+    if (editor) return;
     week = index; selected = week * 7 + selected % 7; dragging = null; render();
   }
   function render() {
@@ -114,7 +116,7 @@ export function mount(root = document) {
         node('span', day?.plan ? workoutSummary(day.plan) : day ? 'Rest or note' : 'Choose your training or leave open', 'day-detail'));
       card.draggable = Boolean(day);
       card.addEventListener('dragstart', event => {
-        if (!day) return;
+        if (!day || editor) return;
         dragging = { from: absolute, revision };
         event.dataTransfer.effectAllowed = 'copyMove'; event.dataTransfer.setData('text/plain', String(absolute));
       });
@@ -130,20 +132,21 @@ export function mount(root = document) {
     renderSelection();
   }
   async function importText(type, read) {
+    if (editor) return;
     const token = ++operation;
     try {
-      const text = await read(); if (token !== operation) return;
+      const text = await read(); if (token !== operation || editor) return;
       if (typeof text !== 'string' || bytes(text) > LIMIT) throw Error('Choose JSON up to 512 KiB.');
       const next = type === 'program' ? validateProgram(text) : readLibrary(text);
-      if (token !== operation) return;
+      if (token !== operation || editor) return;
       const empty = !dirty && program.name === 'My program' && !program.description && program.weeks.length === 1 && !program.weeks[0].goal && program.weeks[0].days.every(day => day === null);
       if ((type === 'program' ? !empty : library.length > 0) && !win.confirm(type === 'program' ? 'Replace the current program? Download it first to keep your work.' : 'Replace the workout library? Assigned workouts stay in the program.')) return;
       if (type === 'program') {
         program = next; week = 0; selected = 0;
         $('program-name').value = program.name; $('description').value = program.description;
         touch(); dirty = false; $('save-state').textContent = 'Opened program · no autosave';
-      } else { library = next; dragging = null; revision++; operation++; }
-      render(); status(type === 'program' ? 'Program opened. Preview dates are separate from the portable program.' : `${library.length} workouts loaded. Assigned workouts remain independent snapshots.`);
+      } else { library = next; libraryDirty = false; dragging = null; invalidateOutput(); }
+      render(); status(type === 'program' ? 'Program opened. Preview dates are separate from the portable program.' : `${library.length} ${library.length === 1 ? 'workout' : 'workouts'} loaded. Assigned workouts remain independent snapshots.`);
     } catch (error) { if (token === operation) status(error.message || 'Could not read JSON. Current work is kept.', true); }
   }
   for (const type of ['program', 'library']) {
@@ -154,10 +157,10 @@ export function mount(root = document) {
     });
   }
   $('program-name').value = program.name; $('description').value = program.description;
-  $('program-name').addEventListener('input', event => { program.name = event.target.value; touch(); });
-  $('description').addEventListener('input', event => { program.description = event.target.value; touch(); });
-  $('week-goal').addEventListener('input', event => { program.weeks[week].goal = event.target.value; touch(); });
-  $('preview-date').addEventListener('change', () => { dragging = null; operation++; revision++; render(); });
+  $('program-name').addEventListener('input', event => { if (editor) return; program.name = event.target.value; touch(); });
+  $('description').addEventListener('input', event => { if (editor) return; program.description = event.target.value; touch(); });
+  $('week-goal').addEventListener('input', event => { if (editor) return; program.weeks[week].goal = event.target.value; touch(); });
+  $('preview-date').addEventListener('change', () => { if (editor) return; dragging = null; operation++; revision++; render(); });
   $('previous-week').addEventListener('click', () => { if (week) setWeek(week - 1); });
   $('next-week').addEventListener('click', () => { if (week + 1 < program.weeks.length) setWeek(week + 1); });
   $('add-week').addEventListener('click', () => act(() => update(next => {
@@ -173,7 +176,60 @@ export function mount(root = document) {
     if (!win.confirm(`Remove week ${week + 1} and its assigned days?`)) return;
     update(next => { next.weeks.splice(week, 1); week = Math.min(week, next.weeks.length - 1); selected = week * 7; });
   }));
-  $('workout-select').addEventListener('change', () => { workoutName = library[Number($('workout-select').value)]?.name || ''; });
+  $('workout-select').addEventListener('change', () => { if (editor) return; invalidateOutput(); workoutName = library[Number($('workout-select').value)]?.name || ''; });
+  const chosenWorkout = () => {
+    const value = $('workout-select').value;
+    const item = /^(0|[1-9]\d*)$/.test(value) && library[Number(value)];
+    if (!item) throw Error('Choose a workout from the library.');
+    return item;
+  };
+  function libraryChanged() {
+    libraryDirty = true; dragging = null; invalidateOutput(); render();
+  }
+  function closeEditor(token, focus = true) {
+    if (editor !== token) return;
+    editor = null; operation++; revision++;
+    $('workout-editor').replaceChildren(); $('workout-dialog').close();
+    if (focus) $(token.opener).focus();
+  }
+  function openEditor(mode, opener) {
+    if (editor) return;
+    if (typeof $('workout-dialog').showModal !== 'function') throw Error('Workout editing needs a browser with native dialog support.');
+    const original = mode === 'new' ? null : chosenWorkout();
+    const token = { mode, original, base: library, opener };
+    const initial = original ? { name: original.name, plan: validatePlan(original.plan) } : null;
+    operation++; revision++; dragging = null; editor = token;
+    $('workout-editor').replaceChildren();
+    $('workout-dialog-title').textContent = mode === 'new' ? 'New workout' : mode === 'duplicate' ? 'Duplicate workout · choose a new name' : 'Edit workout';
+    try {
+      $('workout-dialog').showModal();
+      editWorkout($('workout-editor'), initial, item => {
+        if (editor !== token || library !== token.base) throw Error('Editor is no longer current. Reopen the workout.');
+        const saved = readLibrary([item])[0];
+        if (mode === 'duplicate' && saved.name === original.name) throw Error('Choose a new name for the duplicate.');
+        const conflict = library.find(row => row.name === saved.name);
+        if (conflict && (mode !== 'edit' || conflict !== original)) throw Error('That workout name already exists. Choose a different name.');
+        const next = readLibrary(library.filter(row => mode !== 'edit' || row !== original).concat(saved));
+        if (mode === 'edit' && !win.confirm(`Replace ${original.name} in the library? Assigned days keep their snapshots.`)) throw Error('Workout kept. Continue editing or discard.');
+        library = next; workoutName = saved.name;
+        closeEditor(token, false); libraryChanged();
+        $('assign-workout').scrollIntoView({ block: 'center', behavior: 'auto' }); $('assign-workout').focus({ preventScroll: true });
+        status('Workout saved locally. Assign it to the selected day or download the library to keep it.');
+      }, () => closeEditor(token));
+      $('workout-editor').querySelector('#workout-name')?.focus();
+    } catch (error) { closeEditor(token); throw error; }
+  }
+  for (const [id, mode] of [['new-workout', 'new'], ['new-day-workout', 'new'], ['edit-workout', 'edit'], ['duplicate-workout', 'duplicate']]) {
+    $(id).addEventListener('click', () => act(() => openEditor(mode, id)));
+  }
+  $('workout-dialog').addEventListener('cancel', event => {
+    event.preventDefault(); if (editor) $('workout-editor').querySelector('#cancel-workout')?.click();
+  });
+  $('remove-workout').addEventListener('click', () => act(() => {
+    const item = chosenWorkout();
+    if (!win.confirm(`Remove ${item.name} from the library? Assigned days keep their snapshots.`)) return;
+    library = library.filter(row => row !== item); libraryChanged(); status('Workout removed locally. Assigned days are unchanged.');
+  }));
   $('assign-workout').addEventListener('click', () => act(() => {
     const value = $('workout-select').value;
     const chosen = /^(0|[1-9]\d*)$/.test(value) && library[Number(value)];
@@ -197,26 +253,45 @@ export function mount(root = document) {
     update(next => { next.weeks[Math.floor(selected / 7)].days[selected % 7] = null; });
   }));
   for (const [id, copy] of [['move-day', false], ['copy-day', true]]) $(id).addEventListener('click', () => {
-    if (!currentDay()) return; pending = { from: selected, copy }; renderSelection();
+    if (editor || !currentDay()) return; pending = { from: selected, copy }; renderSelection();
   });
-  $('cancel-transfer').addEventListener('click', () => { pending = null; renderSelection(); });
-  const output = () => {
-    const text = JSON.stringify(validateProgram(program));
-    if (bytes(text) > LIMIT) throw Error('Program exceeds the phone limit of 512 KiB.');
+  $('cancel-transfer').addEventListener('click', () => { if (editor) return; pending = null; renderSelection(); });
+  const output = (kind = 'program') => {
+    invalidateOutput();
+    const value = kind === 'program' ? validateProgram(program) : kind === 'workout' ? readLibrary([chosenWorkout()]) : readLibrary(library);
+    const text = JSON.stringify(value);
+    if (bytes(text) > LIMIT) throw Error('JSON exceeds the phone limit of 512 KiB.');
+    $('output-title').textContent = kind === 'program' ? 'Program for phone Programs' : 'Workouts for Workout → Library → Import workouts';
+    $('output-label').textContent = kind === 'program' ? 'Portable program JSON' : kind === 'workout' ? 'Selected workout JSON array' : 'Workout library JSON array';
     $('output-json').value = text; $('output').hidden = false; return text;
   };
-  $('copy-program').addEventListener('click', () => act(() => {
-    const text = output(), version = revision, token = operation;
+  const copy = kind => act(() => {
+    const text = output(kind), version = revision, token = operation;
+    const destination = kind === 'program' ? 'phone Programs' : 'Workout → Library → Import workouts';
     const current = () => revision === version && operation === token;
-    if (!win.navigator?.clipboard?.writeText) { $('output-json').focus(); $('output-json').select(); status('Select and copy the program JSON below.'); return; }
-    win.navigator.clipboard.writeText(text).then(() => { if (current()) status('Program JSON copied for phone Programs.'); }, () => { if (!current()) return; $('output-json').focus(); $('output-json').select(); status('Clipboard unavailable. Copy the selected JSON below.'); });
-  }));
-  $('download-program').addEventListener('click', () => act(() => {
-    const text = output(), url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-    const link = node('a'); link.href = url; link.download = 'Crux-Program.json'; root.body.appendChild(link); link.click(); link.remove();
+    const fallback = () => {
+      if (!current()) return;
+      $('output-json').focus(); $('output-json').select(); status('Select and copy the JSON below into ' + destination + '.');
+    };
+    try {
+      if (!win.navigator?.clipboard?.writeText) throw Error('Clipboard unavailable');
+      Promise.resolve(win.navigator.clipboard.writeText(text)).then(() => { if (current()) status('JSON copied for ' + destination + '.'); }, fallback);
+    } catch (_) { fallback(); }
+  });
+  const download = kind => act(() => {
+    const text = output(kind), url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const link = node('a'); link.href = url; link.download = { program: 'Crux-Program.json', library: 'Crux-Library.json', workout: 'Crux-Workout.json' }[kind];
+    root.body.appendChild(link); link.click(); link.remove();
     win.setTimeout(() => URL.revokeObjectURL(url), 30000);
-    dirty = false; $('save-state').textContent = 'Download requested · no autosave'; status('Program download requested. Keep the JSON to reopen or import in phone Programs.');
-  }));
-  win.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
+    if (kind === 'program') { dirty = false; $('save-state').textContent = 'Download requested · no autosave'; }
+    if (kind === 'library') { libraryDirty = false; renderSelection(); }
+    status(kind === 'program' ? 'JSON download requested. Import it in phone Programs.' : 'JSON download requested. Use Workout → Library → Import workouts.');
+  });
+  for (const kind of ['program', 'library', 'workout']) {
+    $(`copy-${kind}`).addEventListener('click', () => copy(kind));
+    $(`download-${kind}`).addEventListener('click', () => download(kind));
+  }
+  win.addEventListener('pagehide', () => { if (editor) closeEditor(editor, false); operation++; revision++; });
+  win.addEventListener('beforeunload', event => { if (dirty || libraryDirty || editor) { event.preventDefault(); event.returnValue = ''; } });
   render(); return { importText };
 }

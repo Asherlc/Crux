@@ -60,8 +60,9 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const inspectorView = load('../setting/inspector.js', { ...native, ...outdoor, locatedPauses }, 'inspectorView');
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
   const programView = load('../setting/programs.js', { ...native, ...programData, ...programStorage, ...training }, 'programView');
+  const workoutTransferView = load('../setting/workout-transfer.js', { ...native, ...training }, 'workoutTransferView');
   const scheduleView = load('../setting/schedule.js', { ...native, ...programData, ...programStorage, ...companion, ...watchData, ...hangboard, ...workouts }, 'scheduleView');
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, inspectorView, compareView, programView, scheduleView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, inspectorView, compareView, programView, scheduleView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));

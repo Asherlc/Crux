@@ -151,11 +151,77 @@
     #status[data-error=true] { color: #ffb8a8; }
     #save-state { font-size: .8rem; color: var(--muted); margin-bottom: 8px; }
     footer { max-width: 1440px; margin: 0 auto; padding: 0 20px 26px; color: var(--muted); font-size: .85rem; }
+    #day-description { white-space: pre-wrap; }
+    #workout-dialog {
+      width: calc(100% - 28px);
+      max-width: 850px;
+      max-height: 90vh;
+      overflow-y: auto;
+      padding: 24px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--white);
+      color: var(--ink);
+      box-shadow: 0 20px 80px #07151d66;
+    }
+    #workout-dialog::backdrop { background: #07151dcc; }
+    #workout-dialog-title { margin-bottom: 20px; }
+    #workout-editor .workout-form {
+      min-width: 0;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 16px;
+    }
+    #workout-editor .workout-form > * { grid-column: 1 / -1; margin: 0; min-width: 0; }
+    #workout-editor .workout-form > h2 { display: none; }
+    #workout-editor .workout-form > label { grid-column: auto; }
+    #workout-editor label { margin: 0; font-size: .82rem; line-height: 1.35; }
+    #workout-editor input, #workout-editor select, #workout-editor textarea {
+      padding: 8px;
+      margin-top: 4px;
+      min-height: 40px;
+    }
+    #workout-editor input[type=checkbox] { width: auto; min-height: 20px; }
+    #workout-editor ol { padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+    #workout-editor ol .workout-step { padding: 0; margin: 0; border: 0; }
+    #workout-editor .workout-form > .actions:last-of-type {
+      position: sticky;
+      bottom: -16px;
+      z-index: 2;
+      padding: 10px 0;
+      background: var(--white);
+      border-top: 1px solid var(--line);
+    }
+    #workout-editor button { padding: 8px 12px; min-height: 40px; }
+    #workout-editor p:empty { display: none; }
+    #workout-editor section > h3 { margin-bottom: 6px; }
+    #workout-editor .field-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+      gap: 10px 12px;
+      align-items: start;
+    }
+    #workout-editor .field-grid > *, #workout-editor .actions > * { min-width: 0; max-width: 100%; }
+    #workout-editor .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    #workout-editor .workout-step {
+      min-width: 0;
+      margin: 0;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      overflow-wrap: anywhere;
+    }
+    #workout-editor .selected { border-color: #4c7860; background: #f0f6df; }
+    #workout-editor p { margin: 6px 0; overflow-wrap: anywhere; font-size: .8rem; line-height: 1.4; }
+    #workout-editor textarea { min-height: 64px; height: 64px; }
     @media (max-width: 1000px) {
       .calendar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
       .day { min-height: 180px; }
     }
     @media (max-width: 700px) {
+      #workout-dialog { padding: 16px; }
+      #workout-editor .workout-form { grid-template-columns: minmax(0, 1fr); }
+      #workout-editor .workout-form > label { grid-column: 1 / -1; }
       .metadata, .interchange, .edit-grid { grid-template-columns: minmax(0, 1fr); }
       .metadata details, .metadata details[open] { margin-top: 0; }
       .calendar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -175,6 +241,7 @@
   <header>
     <div class="topbar">
       <h1><span>crux</span> / Training planner</h1>
+      <button id="new-workout" class="primary" type="button">New workout</button>
       <nav aria-label="Import and export">
         <a href="#library-import">Import library</a>
         <a href="#program-import">Open program</a>
@@ -225,9 +292,18 @@
           <div>
             <label for="workout-select">Workout from your library</label>
             <select id="workout-select"></select>
-            <p id="library-empty" class="muted">Use Import library above to load your phone workouts.</p>
-            <button id="assign-workout" type="button" class="primary">Assign workout</button>
+            <p id="library-empty" class="muted">Create a workout or use Import library above to load phone workouts.</p>
+            <div class="actions">
+              <button id="assign-workout" type="button" class="primary">Assign workout</button>
+              <button id="new-day-workout" type="button">New workout</button>
+            </div>
+            <div class="actions">
+              <button id="edit-workout" type="button">Edit workout</button>
+              <button id="duplicate-workout" type="button">Duplicate workout</button>
+              <button id="remove-workout" class="danger" type="button">Remove workout</button>
+            </div>
             <p id="day-summary"></p>
+            <p id="day-description" class="muted" hidden></p>
           </div>
           <div>
             <label for="day-name">Day name or short rest note</label>
@@ -250,7 +326,14 @@
     <div class="interchange">
       <section id="library-import" class="panel">
         <h2>Workout library</h2>
-        <p>Export the named workout library from phone Programs and load its JSON array here.</p>
+        <p>Create workouts here or load your named library from phone Workout → Library. Assigned days keep independent snapshots.</p>
+        <p id="library-state" class="muted"></p>
+        <div class="actions">
+          <button id="download-library" type="button">Download library</button>
+          <button id="copy-library" type="button">Copy library JSON</button>
+          <button id="download-workout" type="button">Download selected workout JSON</button>
+          <button id="copy-workout" type="button">Copy selected workout JSON</button>
+        </div>
         <label for="library-file">Open library JSON</label>
         <input id="library-file" type="file" accept=".json,application/json">
         <details>
@@ -276,15 +359,16 @@
       </section>
     </div>
     <section id="export" class="panel export">
-      <h2>Keep your program</h2>
-      <p>Download for later or copy the compact JSON into phone Programs. Dates are only a preview.</p>
+      <h2>Save or transfer</h2>
+      <p>Programs go to phone Programs. Workouts go to Workout → Library → Import workouts. Preview dates stay local.</p>
       <p id="save-state">Empty program · no autosave</p>
       <div class="actions">
         <button id="download-program" class="primary" type="button">Download program</button>
         <button id="copy-program" type="button">Copy program JSON</button>
       </div>
       <section id="output" hidden>
-        <label for="output-json">Portable program JSON</label>
+        <h3 id="output-title">Program for phone Programs</h3>
+        <label id="output-label" for="output-json">Portable program JSON</label>
         <textarea id="output-json" readonly spellcheck="false"></textarea>
       </section>
     </section>
@@ -292,6 +376,10 @@
   <footer>Crux · Offline training planner · No accounts, network requests, uploads or autosave</footer>
   <p id="status" role="status" aria-live="polite">Choose a day or import your own program.</p>
   <noscript>This local planner needs JavaScript enabled.</noscript>
+  <dialog id="workout-dialog" aria-labelledby="workout-dialog-title">
+    <h2 id="workout-dialog-title">Workout editor</h2>
+    <div id="workout-editor"></div>
+  </dialog>
   <script><!--SCRIPT--></script>
 </body>
 </html>

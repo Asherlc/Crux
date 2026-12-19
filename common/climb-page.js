@@ -979,6 +979,11 @@ return BasePage({
     if (view === 'home' || mode !== this.mapTargetMode) { this.mapTarget = null; this.mapTargetMode = null; }
     if (view !== this.view) this.clearButtonFocus();
     if (this.view === 'guide' && view !== 'guide') this.closeGuide();
+    if (this.view === 'description' && view !== 'description') {
+      this.descriptionPlan = null;
+      this.descriptionLines = null;
+      this.descriptionPage = 0;
+    }
     if (this.view === 'workout' && view !== 'workout') {
       this.planRequest = null;
       this.loadingPlan = false;
@@ -1011,6 +1016,7 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'description') { this.show('workout'); return; }
     if (this.view === 'book') { this.backBook(); return; }
     if (this.view === 'places') { this.backPlaces(); return; }
     if (this.view === 'defaults') { this.show('display'); return; }
@@ -1144,6 +1150,7 @@ return BasePage({
     else if (this.view === 'controls') this.controls();
     else if (this.view === 'background') this.backgroundView();
     else if (this.view === 'workout') this.workoutView();
+    else if (this.view === 'description') this.descriptionView();
     else if (this.view === 'planControls') this.planControls();
     else if (this.view === 'library') this.libraryView();
     else if (this.view === 'sectors') this.sectorsView();
@@ -1747,10 +1754,10 @@ return BasePage({
     const index = (this.previewStep || 0) % (steps.length || 1);
     const step = steps[index];
     if (step) {
-      this.button(`Step ${index + 1}/${steps.length} · ${countLabel(plan.rounds || 1, 'round')}`, 94, () => { this.previewStep = index + 1; this.render(); });
-      this.text(`${step.reps} × ${step.grade}${step.system === 'V' ? '' : ' ' + step.system}`, 153, 25);
+      this.previewControls(94, steps.length, index);
+      this.text(`${step.reps} × ${step.anyGrade || step.open ? 'Any grade' : step.grade + (step.system === 'V' ? '' : ' ' + step.system)}`, 153, 25);
       this.text(`${step.category ? step.category + ' · ' : ''}${title(step.discipline)}`, 191, 21, C.muted);
-      this.text(`${step.open ? 'Manual open climb' : step.climbSeconds ? 'Climb ' + step.climbSeconds + 's' : 'Open climb'} · Rest ${step.restSeconds}s`, 224, 19, C.muted);
+      this.text(`${step.open ? 'Manual entry' : step.climbSeconds ? 'Min ' + step.climbSeconds + 's' : 'No time minimum'} · Rest ${step.restSeconds}s`, 224, 19, C.muted);
     } else this.text('Load from Zepp settings', 137, 24, C.muted);
     this.text(this.planNotice || '', 258, 18, C.coral, 'planNotice');
     const calendar = !this.session && ['Indoor', 'Boulder'].includes(this.setup.mode);
@@ -1759,6 +1766,57 @@ return BasePage({
     this.button('Library', 357, () => this.openLibrary(), false, 80, 150);
     this.button('Clear', 357, () => { delete this.setup.plan; this.render(); }, false, 245, 155);
     this.button('Back', 417, () => this.show('setup'), false, 180, 120);
+  },
+  previewControls(y, length, index) {
+    const plan = this.setup.plan;
+    const next = () => { this.previewStep = index + 1; this.render(); };
+    if (plan.description) {
+      this.button(`${index + 1}/${length} · ${plan.rounds || 1} rnd`, y, next, false, 80, 190, 22);
+      this.button('Notes', y, () => this.showDescription(), false, 280, 120, 22);
+    } else {
+      this.button(`Step ${index + 1}/${length} · ${countLabel(plan.rounds || 1, 'round')}`, y, next);
+    }
+  },
+  wrapDescription(text) {
+    const lines = [];
+    for (const paragraph of text.replace(/\r\n?/g, '\n').split('\n')) {
+      let chars = Array.from(paragraph);
+      while (chars.length) {
+        let width = 0;
+        let end = 0;
+        for (; end < chars.length; end++) {
+          const char = chars[end];
+          const units = char.codePointAt(0) >= 0x2e80 ? 2 : /[mwMW@%]/.test(char) ? 2 : /[A-Z]/.test(char) ? 1.4 : 1;
+          if (width + units > 32) break;
+          width += units;
+        }
+        if (end === chars.length) break;
+        const space = chars.lastIndexOf(' ', end);
+        const cut = space > 0 ? space : end;
+        lines.push(chars.slice(0, cut).join(''));
+        chars = chars.slice(cut + (chars[cut] === ' ' ? 1 : 0));
+      }
+      lines.push(chars.join(''));
+    }
+    return lines;
+  },
+  showDescription() {
+    this.descriptionPlan = this.setup.plan;
+    this.descriptionLines = this.wrapDescription(this.descriptionPlan.description);
+    this.descriptionPage = 0;
+    this.show('description');
+  },
+  descriptionView() {
+    if (this.setup.plan !== this.descriptionPlan) { this.show('workout'); return; }
+    const lines = this.descriptionLines;
+    const pages = Math.ceil(lines.length / 6);
+    const page = this.descriptionPage;
+    this.text('WORKOUT NOTES', 40, 24, C.cyan);
+    this.text(`Page ${page + 1}/${pages}`, 78, 16, C.muted);
+    lines.slice(page * 6, page * 6 + 6).forEach((line, i) => this.text(line, 109 + i * 32, 18));
+    if (page > 0) this.button('Previous', 306, () => { this.descriptionPage--; this.render(); }, false, 80, 150, 22);
+    if (page + 1 < pages) this.button('Next', 306, () => { this.descriptionPage++; this.render(); }, false, 250, 150, 22);
+    this.button('Back', 374, () => this.show('workout'), false, 140, 200);
   },
   acceptPlan(value) {
     if (!validPlan(value, this.setup.mode)) return false;

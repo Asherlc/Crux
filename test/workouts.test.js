@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validatePlan, targets, validDate, localDate } from '../common/workouts.js';
+import { validateProgram, validateSchedule } from '../common/program.js';
 import { validatePlan as companionValidate, readPlan, readDefaultPlan, schedulePlan, readCalendar, clearScheduledPlan, planKey, calendarKey } from '../common/companion.js';
 
 const legacy = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 5, restSeconds: 120 };
@@ -249,4 +250,43 @@ test('repeated open and any-grade steps retain matching rules and canonical offs
   assert.equal(planProgress(s, 8900).done, 3);
   startAttempt(s, 9000, { discipline: 'lead', system: 'YDS', grade: '5.5' }); finishAttempt(s, 9100);
   assert.equal(planProgress(s, 9100).complete, true);
+});
+
+test('descriptions survive extended climbing and Hangboard defaults named plans programs and schedules', () => {
+  const hang = { discipline: 'hangboard', name: 'Edge', climbSeconds: 7, restSeconds: 3, reps: 2 };
+  for (const base of [blockPlan(), { exercises: [hang, { ...hang, name: 'Jug' }], rounds: 2,
+    sets: [{ start: 1, end: 2, repeats: 2 }] }]) {
+    const plan = { ...base, description: '  Warm up slowly\r\nKeep it controlled  ' };
+    const original = JSON.stringify(plan), checked = validatePlan(plan);
+    assert.equal(checked.description, 'Warm up slowly\r\nKeep it controlled');
+    assert.deepEqual(validatePlan(JSON.parse(JSON.stringify(checked))), checked);
+    assert.deepEqual(targets(plan), targets(base));
+    const store = storage(); store.setItem(planKey, JSON.stringify(plan));
+    assert.deepEqual(readDefaultPlan(store), checked);
+    saveWorkout(store, 'Described', plan);
+    assert.deepEqual(readWorkout(store, 'Described'), checked);
+    schedulePlan(store, ['2026-12-18'], plan);
+    assert.deepEqual(readCalendar(store)['2026-12-18'], checked);
+    const days = [{ name: 'Practice', plan }, ...Array(6).fill(null)];
+    const program = validateProgram({ name: 'Week', weeks: [{ days }] });
+    assert.deepEqual(program.weeks[0].days[0].plan, checked);
+    const schedule = validateSchedule({ start: '2026-12-18', days: [...days, ...Array(7).fill(null)] });
+    assert.deepEqual(schedule.days[0].plan, checked);
+    checked.exercises[0].reps = 99;
+    assert.equal(JSON.stringify(plan), original);
+  }
+});
+
+test('description limits use trimmed UTF16 and reject raw controls while legacy plans stay unchanged', () => {
+  const plan = { exercises: [exercise], rounds: 1 };
+  for (const description of ['', ' \r\n ', undefined]) assert.deepEqual(validatePlan({ ...plan, description }), validatePlan(plan));
+  for (const description of ['x'.repeat(240), '🪨'.repeat(120)]) {
+    assert.equal(validatePlan({ ...plan, description: ' ' + description + ' ' }).description, description);
+  }
+  const invalid = [null, 1, {}, [], false, 'x'.repeat(241), '🪨'.repeat(121)];
+  for (let code = 0; code <= 32; code++) if (code !== 10 && code !== 13 && code !== 32) invalid.push(String.fromCharCode(code) + 'Text');
+  invalid.push('Text' + String.fromCharCode(127));
+  for (const description of invalid) assert.throws(() => validatePlan({ ...plan, description }), /Description/);
+  assert.deepEqual(validatePlan({ ...legacy, description: 'ignored legacy extension' }), legacy);
+  assert.equal('description' in validatePlan(plan), false);
 });

@@ -60,7 +60,7 @@ export const hangViews = {
     const index = (this.previewStep || 0) % steps.length;
     const step = steps[index];
     this.text('HANGBOARD PLAN', 35, 24);
-    this.button(`Step ${index + 1}/${steps.length} · ${count(plan.rounds || 1, 'round')}`, 78, () => { this.previewStep = index + 1; this.render(); });
+    this.previewControls(78, steps.length, index);
     this.text(shortName(step.name), 140, 25);
     this.text(`${count(step.reps, 'rep')} · Hang ${step.climbSeconds}s`, 180, 22);
     this.text(`Rest ${step.restSeconds}s${step.category ? ' · ' + step.category : ''}`, 214, 18);

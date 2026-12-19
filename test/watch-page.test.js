@@ -1332,7 +1332,7 @@ test('structured workout preview cycles resolved steps without changing the orig
   p.button = (label, _, action) => actions.set(label, action);
   p.workoutView();
   assert.ok(labels.includes('2 × 5.9 YDS'));
-  assert.ok(labels.includes('Climb 20s · Rest 10s'));
+  assert.ok(labels.includes('Min 20s · Rest 10s'));
   actions.get('Step 1/2 · 2 rounds')();
   labels.length = 0;
   p.workoutView();
@@ -1465,7 +1465,7 @@ test('completed workouts do not schedule alerts for additional climbs and previe
   p.button = label => labels.push(label);
   p.workoutView();
   assert.ok(labels.includes('Step 1/1 · 1 round'));
-  assert.ok(labels.includes('Open climb · Rest 1s'));
+  assert.ok(labels.includes('No time minimum · Rest 1s'));
 });
 
 const outdoorRoute = (name, grade = '5.9') => ({ name, point: { lat: 37.7, lon: -122.4 }, pitches: [
@@ -2739,12 +2739,12 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   }
 });
 
-test('0.20.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.21.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.20.0');
+  assert.equal(pkg.version, '0.21.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 20, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 21, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -4816,4 +4816,116 @@ test('first Outdoor descent GPS stores trailhead acquisition time beside start b
   const at = now; now++; gps(); assert.equal(p.session.gps.startAt, at);
   const boulder = signalsPage({ setup: { gpsEnabled: true } }); boulder.p.saveSetup(); boulder.gps();
   assert.equal(boulder.p.session.gps.startAt, undefined);
+});
+
+function notesPlan(mode, description) {
+  const exercise = mode === 'Hangboard' ?
+    { discipline: 'hangboard', name: 'A long exercise name now', climbSeconds: 7, restSeconds: 3, reps: 2 } :
+    { discipline: mode === 'Boulder' ? 'boulder' : 'lead', system: mode === 'Boulder' ? 'V' : 'YDS', grade: mode === 'Boulder' ? 'V3' : '5.9', reps: 2, restSeconds: 10 };
+  return validatePlan({ exercises: [exercise, { ...exercise }], rounds: 10, ...(description ? { description } : {}) });
+}
+
+test('workout Notes pages preserve previews, focus-first Back, bounds and both app variants', () => {
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder', 'Hangboard']) {
+    const h = inputDevice({ extension });
+    const { p } = h;
+    p.setup = { mode, plan: notesPlan(mode, 'W'.repeat(240)) };
+    const before = JSON.stringify(p.setup);
+    p.show('workout');
+    const step = p.widgets.find(w => w.spec.text === '1/2 · 10 rnd');
+    const notes = p.widgets.find(w => w.spec.text === 'Notes');
+    assert.equal(step.spec.w, 190); assert.equal(step.spec.text_size, 22);
+    assert.equal(notes.spec.x, 280); assert.equal(notes.spec.h, 52);
+    assert.ok(step.spec.x + step.spec.w <= notes.spec.x);
+    click(p, '1/2 · 10 rnd'); assert.equal(p.previewStep, 1);
+    click(p, 'Notes'); assert.equal(p.view, 'description');
+    const lines = p.descriptionLines.slice();
+    assert.equal(lines.join(''), 'W'.repeat(240));
+    assert.ok(lines.length > 6);
+    assert.equal(p.widgets.filter(w => w.type === 'text' && w.spec.y >= 109 && w.spec.y <= 269).length, 6);
+    const textRows = p.widgets.filter(w => w.type === 'text').map(w => w.spec).sort((a, b) => a.y - b.y);
+    for (let i = 1; i < textRows.length; i++) assert.ok(textRows[i - 1].y + textRows[i - 1].h <= textRows[i].y);
+    const buttons = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
+    for (const b of buttons) { assert.ok(b.h >= 52); assert.ok(b.x >= 0 && b.x + b.w <= 480); }
+    click(p, 'Next'); assert.equal(p.descriptionPage, 1);
+    click(p, 'Previous'); assert.equal(p.descriptionPage, 0);
+    while (p.widgets.some(w => w.spec.text === 'Next')) click(p, 'Next');
+    assert.equal(p.descriptionPage, Math.ceil(lines.length / 6) - 1);
+    click(p, 'Back'); assert.equal(p.view, 'workout'); assert.equal(p.previewStep, 1);
+    assert.equal(p.descriptionLines, null);
+    click(p, 'Notes');
+    if (extension) p.back();
+    else {
+      h.key('DOWN'); assert.equal(p.buttonFocus.active(), true);
+      h.key('BACK'); assert.equal(p.view, 'description'); assert.equal(p.buttonFocus.active(), false);
+      h.key('BACK');
+    }
+    assert.equal(p.view, 'workout'); assert.equal(p.previewStep, 1);
+    assert.equal(JSON.stringify(p.setup), before);
+    assert.equal(p.session, null); assert.equal(p.writes.length, 0); assert.equal(p.checkpoints.length, 0);
+    p.onDestroy();
+  }
+});
+
+test('description wrapping preserves newlines, Unicode and long words with wide-character breaks', () => {
+  const p = page();
+  const text = 'First line\r\n\rSecond line\n' + '界'.repeat(40) + '😀'.repeat(40) + 'W'.repeat(40);
+  const lines = p.wrapDescription(text);
+  assert.deepEqual(lines.slice(0, 3), ['First line', '', 'Second line']);
+  assert.equal(lines.slice(3).join(''), '界'.repeat(40) + '😀'.repeat(40) + 'W'.repeat(40));
+  for (const line of lines.slice(3)) {
+    assert.ok(Array.from(line).length <= 20);
+    assert.ok(!/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/.test(line));
+  }
+});
+
+test('legacy previews retain full-width Step and stale plan loads cannot replace open Notes', async () => {
+  for (const mode of ['Indoor', 'Boulder', 'Hangboard']) {
+    const { p } = inputDevice();
+    p.setup = { mode, plan: notesPlan(mode) }; p.show('workout');
+    const step = p.widgets.find(w => w.spec.text === 'Step 1/2 · 10 rounds');
+    assert.equal(step.spec.w, 324); assert.equal(step.spec.x, 78);
+    assert.ok(!p.widgets.some(w => w.spec.text === 'Notes'));
+    p.setup.plan = notesPlan(mode, 'Original instructions'); p.render();
+    let resolve;
+    p.request = () => new Promise(done => { resolve = done; });
+    const pending = p.loadWorkout();
+    click(p, 'Notes');
+    resolve({ plan: notesPlan(mode, 'Late replacement') }); await pending;
+    assert.equal(p.view, 'description'); assert.equal(p.descriptionPlan, p.setup.plan);
+    assert.deepEqual(p.descriptionLines, ['Original instructions']);
+    p.setup.plan = notesPlan(mode, 'New plan'); p.render();
+    assert.equal(p.view, 'workout'); assert.equal(p.descriptionLines, null);
+    click(p, 'Notes'); assert.deepEqual(p.descriptionLines, ['New plan']);
+    p.onDestroy();
+  }
+});
+
+
+test('workout preview distinguishes required grades, any grade, manual entry and time minimums', () => {
+  for (const extension of [false, true]) {
+    const { p } = inputDevice({ extension });
+    const exercises = [
+      { discipline: 'boulder', system: 'V', grade: 'V0', reps: 2, restSeconds: 0 },
+      { discipline: 'boulder', system: 'V', grade: 'V3', reps: 2, restSeconds: 10, anyGrade: true, climbSeconds: 30 },
+      { discipline: 'boulder', system: 'V', grade: 'V3', reps: 2, restSeconds: 15, open: true },
+      { discipline: 'lead', system: 'YDS', grade: '5.10a', reps: 2, restSeconds: 900, climbSeconds: 3600 }
+    ];
+    p.setup = { mode: 'Boulder', plan: validatePlan({ exercises, rounds: 1, description: 'Coach instructions' }) };
+    const expected = [
+      ['2 × V0', 'No time minimum · Rest 0s'],
+      ['2 × Any grade', 'Min 30s · Rest 10s'],
+      ['1 × Any grade', 'Manual entry · Rest 15s'],
+      ['2 × 5.10a YDS', 'Min 3600s · Rest 900s']
+    ];
+    p.show('workout');
+    expected.forEach(([grade, timing], i) => {
+      assert.ok(p.widgets.some(w => w.spec.text === grade));
+      const row = p.widgets.find(w => w.spec.text === timing);
+      assert.equal(row.spec.w, 328); assert.equal(row.spec.text_size, 19);
+      click(p, `${i + 1}/4 · 1 rnd`);
+    });
+    assert.ok(p.widgets.some(w => w.spec.text === expected[0][0]));
+    p.onDestroy();
+  }
 });

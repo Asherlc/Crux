@@ -1,4 +1,5 @@
 import { validatePlan } from './workouts.js';
+import { bytes } from './areas.js';
 import { grades, systemsByDiscipline, gradeIndex } from './grades.js';
 
 export const libraryKey = 'crux.library';
@@ -10,16 +11,27 @@ function nameOf(value) {
   return value.trim();
 }
 
-export function readLibrary(storage) {
-  const saved = JSON.parse(storage.getItem(libraryKey) || '[]');
+function normalizeLibrary(saved, external = false) {
   if (!Array.isArray(saved) || saved.length > 100) throw new Error('Invalid workout library');
-  const names = new Set();
-  return saved.map(item => {
+  const names = new Set(), result = [];
+  for (const item of saved) {
     const name = nameOf(item && item.name);
+    if (external && /[\x00-\x1f\x7f]/.test(item.name)) throw new Error('Workout names must be printable');
     if (names.has(name)) throw new Error('Duplicate workout name');
     names.add(name);
-    return { name, plan: validatePlan(item.plan) };
-  }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    result.push({ name, plan: validatePlan(item.plan) });
+  }
+  return result.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+
+export function readLibrary(storage) {
+  return normalizeLibrary(JSON.parse(storage.getItem(libraryKey) || '[]'));
+}
+
+export function parseLibrary(value) {
+  const raw = typeof value === 'string' ? value : JSON.stringify(value);
+  if (typeof raw !== 'string' || bytes(raw) > 512 * 1024) throw new Error('Workout library exceeds 512 KiB');
+  return normalizeLibrary(typeof value === 'string' ? JSON.parse(value) : value, true);
 }
 
 export function readWorkout(storage, name) {

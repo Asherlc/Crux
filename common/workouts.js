@@ -95,6 +95,13 @@ export function validatePlan(plan) {
   const hangboard = plan.exercises.some(value => value && value.discipline === 'hangboard');
   const result = { exercises: plan.exercises.map(value => hangboard ? hangboardExercise(value) : exercise(value, true)),
     rounds: integer(plan.rounds === undefined ? 1 : plan.rounds, 1, 10, 'Rounds') };
+  if (plan.description !== undefined) {
+    if (typeof plan.description !== 'string' || /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/.test(plan.description) || plan.description.trim().length > 240) {
+      throw new Error('Description must be printable multiline text up to 240 characters');
+    }
+    const description = plan.description.trim();
+    if (description) result.description = description;
+  }
   const sets = validateSets(plan, result.exercises.length);
   if (sets) result.sets = sets;
   if (hangboard && hangCount(result) > 500) throw new Error('Hangboard plans are limited to 500 holds');

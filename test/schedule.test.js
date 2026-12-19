@@ -167,3 +167,93 @@ test('start date bounds do not throw while previewing and history can be supplie
   oldInput.props.onChange('2030-01-01');
   assert.ok(h.refreshes >= 0);
 });
+
+
+import { validatePlan, targets } from '../common/workouts.js';
+
+function completedWorkout(workout, mode, at) {
+  const steps = targets(workout), first = steps[0];
+  const s = createSession(mode, at, { discipline: first.discipline, system: first.system, grade: first.grade });
+  s.plan = workout; s.planStartedAt = at;
+  let now = at;
+  if (mode === 'Hangboard') now += 6500;
+  else for (let round = 0; round < (workout.rounds || 1); round++) {
+    for (const step of steps) for (let rep = 0; rep < step.reps; rep++) {
+      startAttempt(s, now += 1000, { discipline: step.discipline, system: step.system, grade: step.grade });
+      finishAttempt(s, now += Math.max(1000, step.climbSeconds * 1000 || 0));
+    }
+  }
+  finishSession(s, now + 1);
+  return s;
+}
+function workoutSchedule(workout, history = []) {
+  const store = storage(), p = { name: 'Description week', weeks: [{ goal: 'Keep this goal',
+    days: days([{ name: 'Practice', plan: workout }, { name: 'Rest' }]) }] };
+  saveProgram(store, p); startProgram(store, p, localDate());
+  return { store, h: harness(store, history) };
+}
+
+test('completion ignores only normalized top-level descriptions for every workout kind', () => {
+  const rope = { discipline: 'lead', system: 'YDS', grade: '5.8', reps: 1, restSeconds: 0 };
+  const cases = [
+    ['Indoor', rope],
+    ['Indoor', { exercises: [rope, { ...rope, discipline: 'top-rope', grade: '5.9' }], rounds: 2,
+      sets: [{ start: 1, end: 2, repeats: 2 }] }],
+    ['Boulder', plan('V2', 1)],
+    ['Boulder', { exercises: [{ ...plan().exercises[0], open: true, category: 'Warm up' }], rounds: 1 }],
+    ['Boulder', { exercises: [{ ...plan().exercises[0], anyGrade: true, category: 'Training' }], rounds: 1 }],
+    ['Hangboard', { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 1, restSeconds: 0, reps: 1 }], rounds: 1 }]
+  ];
+  const at = new Date(`${localDate()}T12:00:00`).getTime();
+  for (const [mode, base] of cases) {
+    const workout = { ...base, description: 'Scheduled instructions' };
+    for (const description of ['Different recorded instructions', undefined]) {
+      const recorded = validatePlan({ ...base, description });
+      const original = JSON.stringify(recorded);
+      const session = completedWorkout(recorded, mode, at);
+      const { h } = workoutSchedule(workout, [{ session }]);
+      const row = texts(h.tree).find(value => value.startsWith(`${localDate()} · Program · Practice`));
+      assert.match(row, mode === 'Hangboard' ? /1\/1 timed holds/ : /reps recorded/);
+      assert.equal(JSON.stringify(recorded), original);
+    }
+  }
+});
+
+test('description matching still rejects changed exercises grades categories sets rounds dates and modes', () => {
+  const base = { exercises: [{ ...plan('V2', 1).exercises[0], category: 'Training' }, plan('V3', 1).exercises[0]],
+    rounds: 1, sets: [{ start: 1, end: 2, repeats: 2 }], description: 'Scheduled' };
+  const at = new Date(`${localDate()}T12:00:00`).getTime();
+  const changes = [p => { p.exercises[0].grade = 'V4'; }, p => { p.exercises[0].category = 'Warm up'; },
+    p => { p.exercises[0].restSeconds = 5; }, p => { p.exercises[0].reps = 2; },
+    p => { p.sets[0].repeats = 3; }, p => { p.rounds = 2; }];
+  for (const change of changes) {
+    const altered = JSON.parse(JSON.stringify(base)); altered.description = 'Recorded'; change(altered);
+    const { h } = workoutSchedule(base, [{ session: completedWorkout(altered, 'Boulder', at) }]);
+    assert.ok(texts(h.tree).includes(`${localDate()} · Program · Practice · No matching finished session`));
+  }
+  const wrongDate = completedWorkout(base, 'Boulder', new Date(`${shiftDay(localDate(), -1)}T12:00:00`).getTime());
+  const wrongMode = completedWorkout(base, 'Boulder', at); wrongMode.mode = 'Outdoor';
+  const { h } = workoutSchedule(base, [{ session: wrongDate }, { session: wrongMode }]);
+  assert.ok(texts(h.tree).includes(`${localDate()} · Program · Practice · No matching finished session`));
+});
+
+test('preview and active entries show their own descriptions and calendar override instructions', () => {
+  const workout = { ...plan('V2', 1), description: 'First line\nSecond line' };
+  const { store, h } = workoutSchedule(workout);
+  assert.equal(texts(h.tree).filter(value => value === workout.description).length, 2);
+  assert.ok(texts(h.tree).includes('Calendar · Description week · week 1 of 1 · Keep this goal'));
+  assert.ok(texts(h.tree).includes(`${shiftDay(localDate(), 1)} · Program rest · Rest`));
+  schedulePlan(store, [localDate()], { ...workout, description: 'One-off instructions' }); h.render();
+  assert.equal(texts(h.tree).filter(value => value === workout.description).length, 1);
+  assert.equal(texts(h.tree).filter(value => value === 'One-off instructions').length, 1);
+});
+
+test('description differences keep best matching finished session selection', () => {
+  const at = new Date(`${localDate()}T12:00:00`).getTime();
+  const scheduled = { ...plan('V2', 2), description: 'Scheduled' };
+  const full = completedWorkout({ ...scheduled, description: 'Completed' }, 'Boulder', at);
+  const partial = completedWorkout({ ...scheduled, description: 'Partial' }, 'Boulder', at + 10000);
+  partial.attempts.pop();
+  const { h } = workoutSchedule(scheduled, [{ session: partial }, { session: full }]);
+  assert.ok(texts(h.tree).includes(`${localDate()} · Program · Practice · 2/2 reps recorded`));
+});

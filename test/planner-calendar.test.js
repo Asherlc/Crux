@@ -13,13 +13,22 @@ const program = () => ({ name: 'Build strength', description: 'My own training',
 ] });
 const html = readFileSync(new URL('../.tools/planner-calendar.html', import.meta.url), 'utf8');
 class Element {
-  constructor(tag = 'div') { this.tagName = tag; this.children = []; this.handlers = {}; this.attributes = {}; this.value = ''; this.hidden = false; this.dataset = {}; this.files = []; }
+  constructor(tag = 'div', doc = null) { this.ownerDocument = doc; this.style = {}; this.tagName = tag; this.children = []; this.handlers = {}; this.attributes = {}; this.value = ''; this.hidden = false; this.dataset = {}; this.files = []; }
   append(...items) { this.children.push(...items); }
   appendChild(item) { this.children.push(item); return item; }
   replaceChildren(...items) { this.children = items; }
   addEventListener(type, callback) { (this.handlers[type] ||= []).push(callback); }
   async emit(type, props = {}) { if (type === 'click' && this.disabled) return; for (const callback of this.handlers[type] || []) await callback({ target: this, preventDefault() {}, ...props }); }
   setAttribute(key, value) { this.attributes[key] = value; }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  querySelectorAll(selector) {
+    const all = this.children.flatMap(child => [child, ...(typeof child.querySelectorAll === 'function' ? child.querySelectorAll('*') : [])]);
+    return selector === '*' ? all : all.filter(child => selector.startsWith('#') ? child.id === selector.slice(1) || child.attributes.id === selector.slice(1) : child.tagName === selector);
+  }
+  contains(element) { return element === this || this.querySelectorAll('*').includes(element); }
+  scrollIntoView(options) { this.scrolled = options; }
+  showModal() { this.open = true; this.shown = (this.shown || 0) + 1; }
+  close() { this.open = false; this.closed = (this.closed || 0) + 1; }
   focus() { this.focused = true; }
   select() { this.selected = true; }
   click() { return this.emit('click'); }
@@ -30,9 +39,10 @@ function harness() {
   const calls = { confirms: [], timers: [], events: {}, answer: true };
   const win = { confirm(message) { calls.confirms.push(message); return calls.answer; },
     addEventListener(type, fn) { calls.events[type] = fn; }, setTimeout(fn) { calls.timers.push(fn); }, navigator: {} };
-  const root = { defaultView: win, body: new Element('body'), getElementById(id) { assert.ok(elements.has(id), id); return elements.get(id); }, createElement: tag => new Element(tag) };
-  const api = mount(root), $ = id => elements.get(id);
-  return { $, win, root, calls, api, async open(type, value) { await api.importText(type, () => typeof value === 'string' ? value : JSON.stringify(value)); },
+  const root = { defaultView: win, body: new Element('body'), getElementById(id) { const element = elements.get(id) || [...elements.values()].flatMap(el => el.querySelectorAll('*')).find(el => el.id === id || el.attributes.id === id); assert.ok(element, id); return element; }, createElement: tag => new Element(tag, root) };
+  for (const element of elements.values()) element.ownerDocument = root;
+  const api = mount(root), $ = id => root.getElementById(id);
+  return { $, win, root, calls, api, async saveWorkout() { await $('workout-editor').querySelector('form').emit('submit'); }, async editorButton(label) { const el = $('workout-editor').querySelectorAll('button').find(el => el.textContent === label); assert.ok(el, label); await el.emit('click'); }, async open(type, value) { await api.importText(type, () => typeof value === 'string' ? value : JSON.stringify(value)); },
     async click(id) { await $(id).emit('click'); }, async input(id, value) { $(id).value = value; await $(id).emit('input'); },
     async output() { await $('copy-program').emit('click'); return JSON.parse($('output-json').value); } };
 }
@@ -209,4 +219,107 @@ test('Assign confirms occupied workout or rest destination and declined replacem
   const count = h.calls.confirms.length;
   await h.$('calendar').children[2].emit('click'); await h.click('assign-workout');
   assert.equal(h.calls.confirms.length, count); assert.equal((await h.output()).weeks[0].days[2].name, 'New routes');
+});
+
+
+test('library and single-workout copy and download use the shared array format with descriptions', async t => {
+  const h = harness(); const extended = { exercises: [{ ...plan(), climbSeconds: 0, offset: 0 }], rounds: 2, description: 'Footwork focus\nRest fully' };
+  await h.open('library', [{name:'A',plan:extended},{name:'B',plan:plan()}]);
+  await h.click('copy-library'); const library = JSON.parse(h.$('output-json').value); assert.equal(library.length,2); assert.equal(library[0].plan.description,extended.description);
+  await h.click('copy-workout'); assert.deepEqual(JSON.parse(h.$('output-json').value),[library[0]]);
+  await h.click('assign-workout'); assert.equal(h.$('day-description').textContent,extended.description);
+  let blob; t.mock.method(URL,'createObjectURL',value=>{blob=value;return'blob:library';});t.mock.method(URL,'revokeObjectURL',()=>{});
+  await h.click('download-library'); assert.deepEqual(JSON.parse(await blob.text()),library); assert.equal(h.root.body.children.at(-1).download,'Crux-Library.json');
+  await h.click('download-workout'); assert.deepEqual(JSON.parse(await blob.text()),[library[0]]); assert.equal(h.root.body.children.at(-1).download,'Crux-Workout.json');
+});
+
+test('native editor modal is visible from initial top and day controls and cancel restores focus', async () => {
+  const h=harness();await h.click('new-workout');
+  assert.equal(h.$('workout-dialog').open,true);assert.equal(h.$('workout-dialog').shown,1);
+  assert.equal(h.$('workout-name').focused,true);
+  await h.click('new-day-workout');assert.equal(h.$('workout-dialog').shown,1);
+  await h.click('cancel-workout');assert.equal(h.$('workout-dialog').open,false);
+  assert.equal(h.$('workout-editor').children.length,0);assert.equal(h.$('new-workout').focused,true);
+  await h.click('new-day-workout');await h.click('cancel-workout');assert.equal(h.$('new-day-workout').focused,true);
+});
+
+test('opening editor invalidates pending imports and blocks calendar operations until editor closes',async()=>{
+  const h=harness();let resolve;const delayed=h.api.importText('program',()=>new Promise(r=>resolve=r));
+  await h.click('new-workout');const before=h.$('program-name').value;
+  await h.input('program-name','Blocked edit');await h.click('add-week');
+  resolve(JSON.stringify(program()));await delayed;assert.equal(h.$('week-title').textContent,'Week 1 of 1');
+  await h.open('library',[{name:'Ignored import',plan:plan()}]);
+  await h.click('cancel-workout');await h.click('copy-library');assert.deepEqual(JSON.parse(h.$('output-json').value),[]);
+  // Native modality prevents the actual input event. The handler also kept the underlying program unchanged.
+  assert.equal((await h.output()).name,before);
+});
+
+test('workout dialog layout is scoped, readable and responsive without a second editor implementation',()=>{
+  assert.ok(html.includes('<dialog id="workout-dialog"'));
+  assert.ok(html.includes('<div id="workout-editor"></div>'));
+  assert.ok(html.includes('max-width: 850px'));assert.ok(html.includes('minmax(min(100%, 145px), 1fr)'));
+  assert.equal(html.includes('id="workout-name"'),false);
+});
+
+
+test('Escape uses the editor discard button and honors its dirty confirmation',async()=>{
+  const h=harness();await h.click('new-workout');await h.input('workout-name','Unsaved name');
+  let prevented=0;
+  await h.$('workout-dialog').emit('cancel',{preventDefault(){prevented++;}});await Promise.resolve();
+  assert.equal(prevented,1);assert.equal(h.$('workout-dialog').open,true);await h.editorButton('Keep editing');
+  await h.$('workout-dialog').emit('cancel',{preventDefault(){prevented++;}});await Promise.resolve();
+  await h.editorButton('Discard changes');
+  assert.equal(h.$('workout-dialog').open,false);assert.equal(h.$('new-workout').focused,true);
+});
+
+test('confirmed removal leaves independently assigned plans and descriptions intact',async()=>{
+  const h=harness();const extended={exercises:[{...plan(),climbSeconds:0,offset:0}],rounds:1,description:'Keep this description'};
+  await h.open('library',[{name:'A',plan:extended}]);await h.click('assign-workout');
+  h.calls.answer=false;await h.click('remove-workout');assert.equal(h.$('edit-workout').disabled,false);
+  h.calls.answer=true;await h.click('remove-workout');assert.equal(h.$('edit-workout').disabled,true);
+  await h.click('copy-library');assert.deepEqual(JSON.parse(h.$('output-json').value),[]);
+  const saved=await h.output();assert.equal(saved.weeks[0].days[0].plan.description,extended.description);
+});
+
+
+test('real editor creates, edits and duplicates with conflict errors while assigned days stay independent',async()=>{
+  const h=harness();await h.click('new-workout');await h.input('workout-name','Alpha');await h.input('workout-description','Original notes');await h.saveWorkout();
+  assert.equal(h.$('workout-dialog').open,false);assert.equal(h.$('assign-workout').focused,true);assert.equal(h.$('assign-workout').scrolled.block,'center');
+  assert.equal(h.$('library-state').textContent,'Library has unsaved changes · download it to keep your workouts');
+  await h.click('assign-workout');assert.equal(h.$('day-description').textContent,'Original notes');
+  await h.click('edit-workout');await h.input('workout-description','Edited notes');h.calls.answer=false;await h.saveWorkout();
+  assert.equal(h.$('workout-dialog').open,true);assert.ok(h.$('workout-editor').querySelectorAll('p').some(el=>el.textContent.includes('Workout kept')));
+  h.calls.answer=true;await h.saveWorkout();assert.equal(h.$('day-description').textContent,'Original notes');
+  await h.click('copy-library');assert.equal(JSON.parse(h.$('output-json').value)[0].plan.description,'Edited notes');
+  await h.click('duplicate-workout');await h.saveWorkout();
+  assert.equal(h.$('workout-dialog').open,true);assert.ok(h.$('workout-editor').querySelectorAll('p').some(el=>el.textContent.includes('new name')));
+  await h.input('workout-name','Beta');await h.saveWorkout();await h.click('copy-library');assert.equal(JSON.parse(h.$('output-json').value).length,2);
+  await h.click('new-workout');await h.input('workout-name','Beta');await h.saveWorkout();
+  assert.ok(h.$('workout-editor').querySelectorAll('p').some(el=>el.textContent.includes('already exists')));
+  await h.click('cancel-workout');await h.editorButton('Discard changes');await h.click('copy-library');assert.equal(JSON.parse(h.$('output-json').value).length,2);
+});
+
+test('library import and chosen workout changes clear generated JSON and supersede delayed clipboard fallback',async()=>{
+  for(const change of ['import','selection','export']){
+    const h=harness();await h.open('library',[{name:'A',plan:plan()},{name:'B',plan:plan()}]);let reject;
+    h.win.navigator.clipboard={writeText:()=>new Promise((_,r)=>reject=r)};await h.click('copy-workout');assert.ok(h.$('output-json').value);
+    if(change==='import')await h.open('library',[{name:'C',plan:plan()}]);
+    if(change==='selection'){h.$('workout-select').value='1';await h.$('workout-select').emit('change');}
+    if(change==='export'){delete h.win.navigator.clipboard;await h.click('copy-program');}
+    const value=h.$('output-json').value,message=h.$('status').textContent;h.$('output-json').selected=false;
+    reject(Error('Old denied copy'));await Promise.resolve();await Promise.resolve();
+    assert.equal(h.$('output-json').value,value);assert.equal(h.$('status').textContent,message);assert.equal(h.$('output-json').selected,false);
+    if(change!=='export'){assert.equal(value,'');assert.equal(h.$('output').hidden,true);}
+  }
+});
+
+test('export destinations and output labels distinguish workouts from programs with manual fallback',async()=>{
+  const h=harness();await h.open('library',[{name:'One',plan:plan()}]);
+  assert.equal(h.$('library-state').textContent,'1 workout · no autosave');
+  for(const kind of ['workout','library']){
+    await h.click('copy-'+kind);assert.ok(h.$('status').textContent.includes('Workout → Library → Import workouts'));
+    assert.equal(h.$('output-title').textContent,'Workouts for Workout → Library → Import workouts');
+    assert.equal(h.$('output-label').textContent,kind==='workout'?'Selected workout JSON array':'Workout library JSON array');
+  }
+  await h.click('copy-program');assert.ok(h.$('status').textContent.includes('phone Programs'));assert.equal(h.$('output-label').textContent,'Portable program JSON');
 });

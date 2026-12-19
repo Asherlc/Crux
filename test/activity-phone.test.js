@@ -13,6 +13,7 @@ import { compareView } from '../setting/compare.js';
 import { lapsView } from '../setting/laps.js';
 import { inspectorView } from '../setting/inspector.js';
 import { programView } from '../setting/programs.js';
+import { workoutTransferView } from '../setting/workout-transfer.js';
 import { scheduleView } from '../setting/schedule.js';
 import { routeEditor } from '../setting/route-editor.js';
 import { periodsView } from '../setting/periods.js';
@@ -36,7 +37,7 @@ function nativePage(store, root = false) {
   const activityView = new Function(...Object.keys(dependencies), source('../setting/activity.js') + '\nreturn activityView;')(...Object.values(dependencies));
   let definition;
   if (root) {
-    const imports = { ...native, ...companion, ...programStorage, activityView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, AppSettingsPage: value => { definition = value; } };
+    const imports = { ...native, ...companion, ...programStorage, activityView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, workoutTransferView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {
