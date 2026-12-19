@@ -640,3 +640,45 @@ test('3D pairing accepts aligned delayed heights and loses invalid height contin
     close(s.motion.distanceM - before, rangeTo(point(8), point(16)).metres);
   }
 });
+
+
+test('Mountain cues use semantic speed and cadence sides only when a real sustained alert wins', () => {
+  for (const [alerts, id] of [[{ lowSpeed: 5 }, 'speed-low'], [{ highSpeed: 3 }, 'speed-high'],
+    [{ lowCadence: 150 }, 'cadence-low'], [{ highCadence: 100 }, 'cadence-high']]) {
+    const s = session(), state = {}, cues = [], notices = [];
+    for (let i = 0; i <= 10; i++) {
+      tick(s, state, i);
+      const notice = mountainAlert(s, state, at(i), alerts, cue => cues.push(cue));
+      if (notice) notices.push(notice);
+    }
+    assert.equal(notices.length, 1); assert.deepEqual(cues, [id]);
+    assert.equal(mountainAlert(s, state, at(10), alerts, cue => cues.push(cue)), null);
+    assert.equal(mountainAlert(s, state, at(20), alerts, cue => cues.push(cue)), null);
+    assert.deepEqual(cues, [id]);
+  }
+});
+
+test('simultaneous Mountain cues keep speed priority and identical measured state without queued cadence', () => {
+  const plain = session(), spoken = session(), plainState = {}, spokenState = {}, cues = [];
+  for (let i = 0; i <= 10; i++) {
+    tick(plain, plainState, i); tick(spoken, spokenState, i);
+    const alerts = { lowSpeed: 5, lowCadence: 150 };
+    assert.equal(mountainAlert(spoken, spokenState, at(i), alerts, cue => cues.push(cue)),
+      mountainAlert(plain, plainState, at(i), alerts));
+  }
+  assert.deepEqual(cues, ['speed-low']); assert.deepEqual(spokenState, plainState); assert.deepEqual(spoken, plain);
+  pauseSession(spoken, at(11));
+  assert.equal(mountainAlert(spoken, spokenState, at(12), { lowSpeed: 5 }, cue => cues.push(cue)), null);
+  assert.deepEqual(cues, ['speed-low']);
+});
+
+
+test('Mountain callback failures cannot suppress text or replay an already fired event', () => {
+  const s = session(), state = {}; let calls = 0;
+  const unavailable = () => { calls++; throw Error('Audio unavailable'); };
+  for (let i = 0; i <= 7; i++) {
+    tick(s, state, i);
+    assert.equal(mountainAlert(s, state, at(i), { highCadence: 100 }, unavailable), i === 6 ? 'High cadence 120 steps/min' : null);
+  }
+  assert.equal(calls, 1);
+});

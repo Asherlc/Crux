@@ -241,12 +241,12 @@ export function mountainValues(session, state, now) {
   return result;
 }
 
-export function mountainAlert(session, state, now, alerts = {}) {
+export function mountainAlert(session, state, now, alerts = {}, onCue) {
   if (!state || !active(session, now) || !matches(session, state) || !fresh(state.now, now)) {
     if (state) { interruptAlert(state, 'speed'); interruptAlert(state, 'cadence'); }
     return null;
   }
-  let message = null;
+  let message = null, cue = null;
   for (const [key, lowKey, highKey, max, unit] of [
     ['speed', 'lowSpeed', 'highSpeed', 60, 'km/h'],
     ['cadence', 'lowCadence', 'highCadence', 300, 'steps/min'],
@@ -269,8 +269,12 @@ export function mountainAlert(session, state, now, alerts = {}) {
     entry.side = side; entry.at = window.at;
     if (!entry.fired && window.at - entry.since >= 5000) {
       entry.fired = true;
-      if (!message) message = `${side} ${key === 'speed' ? 'speed' : 'cadence'} ${key === 'speed' ? Math.round(value * 10) / 10 : Math.round(value)} ${unit}`;
+      if (!message) {
+        message = `${side} ${key === 'speed' ? 'speed' : 'cadence'} ${key === 'speed' ? Math.round(value * 10) / 10 : Math.round(value)} ${unit}`;
+        cue = key + '-' + side.toLowerCase();
+      }
     }
   }
+  if (message && typeof onCue === 'function') { try { onCue(cue); } catch (_) {} }
   return message;
 }

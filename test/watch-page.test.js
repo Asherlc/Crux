@@ -59,6 +59,8 @@ const mapSource = readFileSync(new URL('../common/map-view.js', import.meta.url)
 const placesSource = readFileSync(new URL('../common/places-view.js', import.meta.url), 'utf8');
 const bookSource = readFileSync(new URL('../common/book-view.js', import.meta.url), 'utf8');
 const sectorSource = readFileSync(new URL('../common/sector-view.js', import.meta.url), 'utf8');
+const voiceSource = readFileSync(new URL('../common/voice-view.js', import.meta.url), 'utf8');
+const cuesSource = readFileSync(new URL('../common/cues.js', import.meta.url), 'utf8');
 
 function hangPage(options = {}) {
   const p = page({ ...options, createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; } });
@@ -1749,6 +1751,8 @@ function signalsPage(options = {}) {
 
 function page(audio = {}) {
   let definition;
+  const cues = new Function('create', 'id', cuesSource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
+    '\nreturn {voiceLanguages,playVoice,playCue,stopCue};')(audio.mediaCreate || (() => null), { PLAYER: 1 });
   const writes = [];
   const records = new Map();
   if (audio.schedule !== undefined) records.set('climb-schedule', typeof audio.schedule === 'string' ? audio.schedule : JSON.stringify(audio.schedule));
@@ -1816,6 +1820,9 @@ function page(audio = {}) {
   const compassViews = new Function('Compass', 'ui', 'validFix', 'rangeTo', 'formatDistance', compassSource.replace(/^import .*;\n/gm, '').replace('export const compassViews', 'const compassViews') + '\nreturn compassViews;')(
     audio.Compass || class { start() {} stop() {} getStatus() { return true; } getDirectionAngle() { return 45; } }, ui, validFix, rangeTo, formatDistance);
   const storage = nativeStore ? nativeStore.storage : { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
+  const voiceViews = new Function('storage', 'voiceLanguages', 'playVoice', 'stopCue',
+    voiceSource.replace(/^import .*;\n/gm, '').replace('export const voiceViews', 'const voiceViews') + '\nreturn voiceViews;')(
+      storage, cues.voiceLanguages, audio.playVoice || cues.playVoice, audio.stopCue || cues.stopCue);
   const placesViews = new Function('listSectors', 'readSector', 'placeKinds', 'validFix', 'rangeTo', 'formatDistance',
     placesSource.replace(/^import .*;\n/gm, '').replace('export const placesViews', 'const placesViews') + '\nreturn placesViews;')(
       audio.listSectors || (() => []), audio.readSector || (() => null), placeKinds, validFix, rangeTo, formatDistance);
@@ -1834,7 +1841,7 @@ function page(audio = {}) {
   const hangViews = new Function('hangProgress', 'targets', 'validatePlan', 'createSession', 'pauseSession', 'resumeSession', 'finishSession', 'saveHistory', 'saveCurrent', 'playCue', 'stopCue',
     hangSource.replace(/^import .*;\n/gm, '').replace('export const hangViews', 'const hangViews') + '\nreturn hangViews;')(
       hangProgress, targets, validatePlan, createSession, pauseSession, resumeSession, finishSession, saveHistory, saveCurrent,
-      audio.playCue || (() => {}), audio.stopCue || (() => {}));
+      audio.playCue || cues.playCue, audio.stopCue || cues.stopCue);
   const savedCourseViews = new Function('listCourses', 'readCourse', 'saveCourse', 'deleteCourse', 'clearCourses',
     savedCoursesSource.replace(/^import .*;\n/gm, '').replace('export const savedCourseViews', 'const savedCourseViews') + '\nreturn savedCourseViews;')(
       () => [], () => null, () => {}, () => {}, () => {});
@@ -1853,8 +1860,8 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'preferCrag', 'boulderGrades', 'Step', 'sampleMountain', 'mountainAlert', 'markDistanceLap', 'phaseSections',
-    'formatDistance', 'pitchGradesViews', 'maxRoutePitches', 'bookGuide', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'preferCrag', 'boulderGrades', 'Step', 'sampleMountain', 'mountainAlert', 'markDistanceLap', 'phaseSections',
+    'formatDistance', 'pitchGradesViews', 'maxRoutePitches', 'bookGuide', 'voiceViews', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
     freshFix, validFix, rememberFix, nearbyRoutes, usableRoute, countLabel,
@@ -1888,9 +1895,9 @@ function page(audio = {}) {
     displayViews, compassViews,
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
-    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState,
+    audio.wallFix || wallFix, finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState,
     audio.offKey || (() => {}), audio.onDigitalCrown || (() => {}), audio.offDigitalCrown || (() => {}), 'HOME', createButtonFocus, backActions, styles, updateAttempt, placesViews, placeKinds, bookViews, nearbyBook, markTravelLap, preferCrag, boulderGrades,
-    audio.Step || class { constructor() { throw Error('Unavailable'); } }, audio.sampleMountain || sampleMountain, audio.mountainAlert || mountainAlert, audio.markDistanceLap || markDistanceLap, phaseSections, formatDistance, pitchGradesViews, maxRoutePitches, bookGuide);
+    audio.Step || class { constructor() { throw Error('Unavailable'); } }, audio.sampleMountain || sampleMountain, audio.mountainAlert || mountainAlert, audio.markDistanceLap || markDistanceLap, phaseSections, formatDistance, pitchGradesViews, maxRoutePitches, bookGuide, voiceViews);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, historyReads, historyStore: nativeStore, widgets: [], dynamic: {},
@@ -4004,12 +4011,12 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   }
 });
 
-test('0.35.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.36.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.35.0');
+  assert.equal(pkg.version, '0.36.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 35, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 36, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -5221,6 +5228,240 @@ test('Live phone status updates dynamically and closing covers replacement, fini
     leave(q); await Promise.resolve();
     assert.equal(q.livePhone, false);
     assert.equal(frames.at(-1).closed, true);
+  }
+});
+
+test('voice settings use real native views, persist per app and cancel stale controls in every mode', () => {
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder', 'Outdoor', 'Hangboard']) {
+    const disk = new Map(), spoken = [];
+    let fail = false;
+    const storage = { getItem: key => disk.get(key), removeItem: key => disk.delete(key),
+      setItem(key, value) { if (fail && key === 'climb-voice') throw Error('Private storage details'); disk.set(key, value); } };
+    const options = { extension, historyStorage: storage, playVoice: (...args) => spoken.push(args) };
+    const h = inputDevice(options), p = h.p;
+    assert.equal(p.voiceLanguage, '');
+    click(p, mode === 'Boulder' ? 'Bouldering' : mode);
+    if (mode === 'Hangboard') click(p, 'Options');
+    else { click(p, 'Display'); click(p, 'Alerts: 0'); }
+    const origin = p.view;
+    click(p, 'Voice');
+    assert.equal(p.view, 'voice');
+    assert.equal(p.session, null);
+    const buttons = p.widgets.filter(w => w.type === 'button');
+    for (const { spec: b } of buttons) {
+      for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h])
+        assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.text);
+      for (const { spec: other } of buttons) if (b !== other)
+        assert.ok(b.x + b.w <= other.x || other.x + other.w <= b.x || b.y + b.h <= other.y || other.y + other.h <= b.y, b.text);
+    }
+    click(p, 'English');
+    assert.equal(disk.get('climb-voice'), 'en');
+    assert.deepEqual(spoken, []);
+    click(p, 'Try voice');
+    assert.deepEqual(spoken, [['en', 'preview']]);
+    const stale = p.widgets.find(w => w.spec.text === 'Español').spec.click_func;
+    if (extension) click(p, 'Back');
+    else h.key('BACK');
+    assert.equal(p.view, origin);
+    stale(); assert.equal(p.voiceLanguage, 'en');
+    p.onDestroy();
+    const q = inputDevice(options).p;
+    assert.equal(q.voiceLanguage, 'en');
+    click(q, mode === 'Boulder' ? 'Bouldering' : mode);
+    click(q, 'Begin session');
+    q.show(mode === 'Hangboard' ? 'hangControls' : 'displayAlerts'); click(q, 'Voice');
+    fail = true; click(q, 'Español');
+    assert.equal(q.voiceLanguage, '');
+    assert.ok(q.widgets.some(w => w.spec.text === 'Check setting · muted now'));
+    assert.equal(q.widgets.some(w => /Private storage/.test(w.spec.text)), false);
+    fail = false; click(q, 'English'); click(q, 'Off');
+    assert.equal(disk.get('climb-voice'), '');
+    assert.equal(q.speakAlert('time'), false);
+    assert.equal('voiceLanguage' in q.session, false);
+    assert.equal('voice' in q.session, false);
+    q.onPause(); stale(); q.onDestroy();
+  }
+});
+
+test('natural Hangboard completion keeps real pending final speech and tones audible through auto freeze in both apps', t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) for (const language of ['', 'en']) {
+    now = 0;
+    const players = [];
+    const { p } = inputDevice({ extension, mediaCreate() {
+      const listeners = new Map();
+      const player = { event: { STOP: 'stop', COMPLETE: 'complete', PREPARE: 'prepare', PLAY: 'play' }, source: { FILE: 'file' },
+        starts: 0, stops: 0, prepares: 0,
+        addEventListener(event, callback) { listeners.set(event, callback); },
+        setSource(_, value) { this.file = value.file; },
+        prepare() { this.prepares++; }, start() { this.starts++; }, stop() { this.stops++; },
+        ready() { listeners.get('prepare')(true); } };
+      players.push(player); return player;
+    } });
+    click(p, 'Hangboard');
+    p.acceptPlan(hangPlan());
+    p.voiceLanguage = language;
+    p.hangSound = true;
+    click(p, 'Begin session');
+    for (now = 4000; now <= 10000; now += 1000) p.tick();
+    const final = players.at(-1);
+    assert.equal(final.file, language ? 'raw/en-complete.mp3' : 'raw/rest.mp3');
+    assert.equal(final.prepares, 1);
+    assert.equal(final.starts, 0);
+    assert.equal(final.stops, 0);
+    assert.equal(p.session.phase, 'paused');
+    assert.equal(p.session.pausedAt, 10000);
+    now = 11000; p.tick();
+    assert.equal(players.at(-1), final);
+    assert.equal(final.stops, 0);
+    final.ready(); final.ready();
+    assert.equal(final.starts, 1);
+    p.onPause();
+    assert.equal(final.stops, 1);
+    assert.equal(p.session.pausedAt, 10000);
+    p.onDestroy();
+  }
+});
+
+test('real activity, pressure, nutrition and workout boundaries speak exact cue ids once in both apps', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    now = 1000;
+    const cues = [];
+    const { p } = inputDevice({ extension, playVoice: (language, cue) => cues.push([language, cue]) });
+    click(p, 'Outdoor'); click(p, 'Begin session'); p.voiceLanguage = 'en';
+    p.activityProfile = validateActivity({ alerts: { timeMinutes: 1, lowHr: 100 } });
+    p.tick(); now += 60000; p.tick(); p.tick();
+    assert.deepEqual(cues, [['en', 'time']]);
+    now += 6000;
+    for (let i = 0; i <= 5; i++) { p.hr = 80; p.hrAt = now; p.tick(); now += 1000; }
+    assert.deepEqual(cues.at(-1), ['en', 'hr-low']);
+    const count = cues.length;
+    now += 6000; p.tick(); assert.equal(cues.length, count, 'stale HR is not replayed');
+    p.session.pressureAlert = true;
+    let hPa = 1000;
+    p.barometer = { getAirPressure: () => hPa };
+    p.pollPressure(); now += 60000; hPa = 995; p.pollPressure(); p.pollPressure();
+    assert.deepEqual(cues.at(-1), ['en', 'pressure']);
+    p.session.nutritionMinutes = 1; p.initializeNutrition();
+    now += 60000; p.checkSessionControls(now); p.checkSessionControls(now);
+    assert.deepEqual(cues.at(-1), ['en', 'nutrition']);
+    p.pauseTracking(now);
+    assert.equal(p.speakAlert('time'), false);
+    p.onDestroy();
+
+    now += 10000;
+    const q = inputDevice({ extension, playVoice: (language, cue) => cues.push([language, cue]),
+      Vibrator: class { stop() {} start() {} } }).p;
+    click(q, 'Bouldering'); click(q, 'Begin session'); q.voiceLanguage = 'en';
+    q.session.plan = { rounds: 1, exercises: [{ discipline: 'boulder', system: 'V', grade: q.session.grade, reps: 2, restSeconds: 3, climbSeconds: 3 }] };
+    q.session.planStartedAt = now;
+    q.toggleClimb(); now += 3000; q.tick(); q.tick();
+    assert.deepEqual(cues.at(-1), ['en', 'target']);
+    q.toggleClimb(); now += 3000; q.tick(); q.tick();
+    assert.deepEqual(cues.at(-1), ['en', 'ready']);
+    assert.equal(cues.filter(([, cue]) => cue === 'target').length, 1);
+    assert.equal(cues.filter(([, cue]) => cue === 'ready').length, 1);
+    cues.length = 0; q.onDestroy();
+  }
+});
+
+test('voice pacing and cleanup block stale, paused, hidden and recording playback without changing legacy tones', t => {
+  let now = 1000, stopped = 0;
+  const cues = [];
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const { p } = inputDevice({ extension, stopCue() { stopped++; }, playVoice: (_, cue) => cues.push(cue),
+      start: () => () => {} });
+    click(p, 'Indoor'); click(p, 'Begin session');
+    assert.equal(p.speakAlert('time'), false);
+    p.voiceLanguage = 'fr';
+    assert.equal(p.speakAlert('time'), true);
+    assert.equal(p.speakAlert('distance'), false);
+    assert.equal(p.speakAlert('lap'), true);
+    const before = stopped;
+    p.show('displayAlerts'); click(p, 'Voice');
+    assert.ok(stopped > before);
+    assert.equal(p.speakAlert('lap'), false);
+    click(p, 'Back');
+    p.pauseTracking(); assert.ok(stopped > before + 1);
+    assert.equal(p.speakAlert('lap'), false);
+    p.resumeTracking(); p.show('live'); now += 3000;
+    p.openNote(p.session, 'live'); click(p, 'Record');
+    const recordingStops = stopped;
+    assert.equal(p.speakAlert('lap'), false);
+    p.onPause(); assert.ok(stopped > recordingStops);
+    assert.equal(p.speakAlert('lap'), false);
+    p.onDestroy(); assert.equal(p.speakAlert('lap'), false);
+  }
+});
+
+test('real Mountain cadence and travel laps speak through the existing alert priority without extra samples or replay', t => {
+  let now = 1000, steps = 0;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) for (const priority of [false, true]) {
+    const cues = [];
+    const { p } = inputDevice({ extension, Step: class { getCurrent() { return steps; } },
+      playVoice: (_, cue) => cues.push(cue) });
+    click(p, 'Mountain'); click(p, 'Begin session');
+    p.voiceLanguage = 'en';
+    p.activityProfile = validateActivity({ alerts: { lowCadence: 100 } });
+    if (priority) { p.activityNotice = 'High HR'; p.activityNoticeUntil = now + 20000; }
+    for (let i = 0; i < 13; i++) { steps++; p.tick(); now += 1000; }
+    assert.deepEqual(cues, priority ? [] : ['cadence-low']);
+    p.activityNoticeUntil = 0;
+    for (let i = 0; i < 3; i++) { steps++; p.tick(); now += 1000; }
+    assert.deepEqual(cues, priority ? [] : ['cadence-low'], 'suppressed alerts do not replay');
+    p.travelLap();
+    assert.equal(cues.at(-1), 'lap');
+    assert.equal(p.session.travelLaps.length, 1);
+    p.onDestroy();
+
+    const automatic = [];
+    const q = inputDevice({ extension, playVoice: (_, cue) => automatic.push(cue),
+      recordTrace(s, at) { s.phaseStats.approach = { distanceM: 120, gpsCount: 2 }; s.phaseGpsAt = at; return true; } }).p;
+    click(q, 'Mountain'); click(q, 'Begin session');
+    q.voiceLanguage = 'en'; q.activityProfile = validateActivity({ alerts: { autoLapM: 100 } });
+    if (priority) { q.activityNotice = 'High HR'; q.activityNoticeUntil = now + 5000; }
+    q.locked = true; now += 1000; q.tick(); q.tick();
+    assert.deepEqual(automatic, priority ? [] : ['auto-lap']);
+    assert.equal(q.session.travelLaps.length, 1);
+    q.onDestroy();
+  }
+});
+
+test('voice stops on preview exit, Music, background, finish and teardown without starting audio from stale controls', () => {
+  for (const extension of [false, true]) {
+    let stops = 0;
+    const h = inputDevice({ extension, stopCue() { stops++; }, playVoice() {},
+      background: { start() {}, stop() {} }, launchApp() {} });
+    const p = h.p;
+    click(p, 'Indoor'); click(p, 'Begin session'); p.voiceLanguage = 'en';
+    p.show('displayAlerts'); click(p, 'Voice'); click(p, 'Try voice');
+    const stale = p.widgets.find(w => w.spec.text === 'Try voice').spec.click_func;
+    const previewStops = stops;
+    click(p, 'Back');
+    assert.equal(stops, previewStops + 1);
+    stale(); assert.equal(stops, previewStops + 1);
+    if (!extension) {
+      p.musicSession = p.session; p.show('music');
+      p.confirmMusic();
+      assert.ok(stops > previewStops + 1);
+      p.resumeTracking();
+      p.show('background');
+      const before = stops; p.confirmBackground();
+      assert.ok(stops > before);
+      p.cancelBackground();
+    }
+    p.show('finish');
+    const beforeFinish = stops;
+    click(p, 'Save & finish');
+    assert.ok(stops > beforeFinish);
+    const beforeDestroy = stops;
+    p.onDestroy();
+    assert.ok(stops > beforeDestroy);
   }
 });
 

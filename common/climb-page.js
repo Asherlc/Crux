@@ -47,7 +47,7 @@ import { readyViews } from './ready-view.js';
 import { hangViews } from './hang-view.js';
 import { liveViews } from './live.js';
 import { hangProgress } from './hangboard.js';
-import { stopCue } from './cues.js';
+import { voiceViews } from './voice-view.js';
 import { pinKinds, validatePinDetails } from './live-map.js';
 import { courseTracking } from './course-tracking.js';
 import { savedCourseViews } from './saved-courses.js';
@@ -97,6 +97,7 @@ return BasePage({
   ...placesViews,
   ...bookViews,
   ...pitchGradesViews,
+  ...voiceViews,
   build() {
     this.ratingDraft = null;
     this.closePitchGrades();
@@ -132,6 +133,7 @@ return BasePage({
     else this.activityProfile = null;
     this.dataTextProperty = ui.prop.TEXT;
     this.dataStorage = storage;
+    this.loadVoice();
     this.initDataSensors({ Battery, BodyTemperature, Calorie, Workout });
     this.gpsEnabled = Boolean(this.session && this.session.gpsEnabled);
     if (this.session && this.session.mode === 'Hangboard') this.recoverHang();
@@ -273,6 +275,7 @@ return BasePage({
     const s = this.session;
     if (workout || !this.foreground() || !this.alive || this.locked || this.view !== 'music' ||
         !s || s !== this.musicSession || s.phase === 'finished' || this.musicLaunching) return;
+    this.stopVoice();
     this.closeRecovery();
     const induced = s.phase !== 'paused';
     const previous = { phase: s.phase, pausedAt: s.pausedAt, pausedPhase: s.pausedPhase };
@@ -326,7 +329,7 @@ return BasePage({
     this.interruptCourseReading();
     this.cancelAreaLoad();
     if (!this.session && this.setup) delete this.setup.followCourse;
-    stopCue();
+    this.stopVoice();
     this.freezeHang(Date.now());
     this.closePhone();
     this.stopReady();
@@ -386,6 +389,7 @@ return BasePage({
     try {
       if (recordPressure(s, now, this.barometer.getAirPressure())) {
         this.pressureNoticeUntil = now + 10000;
+        this.speakAlert('pressure');
         try { if (this.vibrator) { this.vibrator.stop(); this.vibrator.start(); } } catch (_) {}
       }
       this.dirty = true;
@@ -443,6 +447,7 @@ return BasePage({
     if (workout) return;
     const session = this.session;
     if (this.backgroundRequest || !session || session.mode === 'Hangboard' || ['paused', 'finished'].includes(session.phase)) return;
+    this.stopVoice();
     this.closeRecovery();
     this.endCourse(); this.cancelAreaLoad();
     this.closePhone();
@@ -667,6 +672,7 @@ return BasePage({
         s.nutritionLast = ordinal;
         this.persist();
         this.reminderUntil = now + 8000;
+        this.speakAlert('nutrition');
         try { if (this.vibrator) { this.vibrator.stop(); this.vibrator.start(); } } catch (_) {}
       }
     }
@@ -918,7 +924,9 @@ return BasePage({
       else { this.closeCompass(); this.show('menu'); }
     }
     if (this.session && this.activityProfile && !['paused', 'finished'].includes(this.session.phase) && !this.backgroundRequest && !this.backgroundLeaving) {
-      const notice = activityAlert(this.session, Date.now(), this.activityProfile.alerts, this.hr, this.hrAt);
+      const canAlert = !this.reminderText();
+      const notice = activityAlert(this.session, Date.now(), this.activityProfile.alerts, this.hr, this.hrAt,
+        cue => { if (canAlert) this.speakAlert(cue); });
       if (notice) {
         this.activityNotice = notice; this.activityNoticeUntil = Date.now() + 5000; this.dirty = true;
         try { if (this.vibrator) { this.vibrator.stop(); this.vibrator.start(); } } catch (_) {}
@@ -962,11 +970,13 @@ return BasePage({
         this.session.targetAlertAt !== this.session.current.startedAt) {
       this.session.targetAlertAt = this.session.current.startedAt;
       this.persist();
+      this.speakAlert('target');
       try { if (this.vibrator) { this.vibrator.stop(); this.vibrator.start(); } } catch (_) {}
     }
     if (progress && progress.remaining === 0 && this.session.phase === 'rest' &&
         this.session.restAlertAt !== restId) {
       this.session.restAlertAt = restId;
+      this.speakAlert('ready');
       if (this.vibrator) {
         this.vibrator.stop();
         this.vibrator.start();
@@ -1042,8 +1052,8 @@ return BasePage({
     if (this.view === 'savedCourses' && view !== 'savedCourses') this.cancelSavedCourses();
     if (['maps', 'map', 'areaRoutes'].includes(this.view) && !['maps', 'map', 'areaRoutes'].includes(view)) this.cancelAreaLoad();
     if (view === 'home' && !this.session && this.setup) { delete this.setup.followCourse; this.endCourse(); }
-    if (this.session && this.session.mode === 'Hangboard' && !['live', 'hangControls', 'finish', 'phone', 'recovery'].includes(view)) return;
-    if ((this.session || this.setup) && (this.session || this.setup).mode === 'Hangboard' && this.view !== view) stopCue();
+    if (this.session && this.session.mode === 'Hangboard' && !['live', 'hangControls', 'finish', 'phone', 'recovery', 'voice'].includes(view)) return;
+    if (this.view !== view && (this.view === 'voice' || view === 'voice' || (this.session || this.setup) && (this.session || this.setup).mode === 'Hangboard')) this.stopVoice();
     if (this.view === 'ready' && view !== 'ready') this.stopReady();
     if (this.view === 'music' && view !== 'music') { this.musicLaunching = false; this.musicSession = null; }
     if (this.view === 'display' && view !== 'display') this.displayRequest = null;
@@ -1061,6 +1071,7 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'voice') { this.show((this.session || this.setup || {}).mode === 'Hangboard' ? 'hangControls' : 'displayAlerts'); return; }
     if (this.view === 'rating') { this.show('summary'); return; }
     if (['pitchGrades', 'pitchReview'].includes(this.view)) { this.closePitchGrades(); this.show('fields'); return; }
     if (this.view === 'setup' && !this.session && this.setup.mountain && this.mountainTechnical) {
@@ -1186,6 +1197,7 @@ return BasePage({
     else if (this.view === 'music') this.musicView();
     else if (this.view === 'display') this.displayView();
     else if (this.view === 'displayAlerts') this.displayAlertsView();
+    else if (this.view === 'voice') this.voiceView();
     else if (this.view === 'mountainAlerts') this.mountainAlertsView();
     else if (this.view === 'displayEdit') this.displayEditView();
     else if (this.view === 'shortcuts') this.shortcutsView();
@@ -1467,6 +1479,7 @@ return BasePage({
     const lap = markTravelLap(s, now);
     if (!lap) return;
     this.showTravelLap(lap, now);
+    this.speakAlert('lap');
     this.updateLive();
   },
   showTravelLap(lap, now) {
@@ -1500,7 +1513,9 @@ return BasePage({
     const canAlert = !this.reminderText();
     const lap = markDistanceLap(s, now, alerts.autoLapM, previousDistance);
     if (lap) this.showTravelLap(lap, now);
-    const notice = mountainAlert(s, this.mountainState, now, alerts);
+    if (lap && canAlert) this.speakAlert('auto-lap');
+    const notice = mountainAlert(s, this.mountainState, now, alerts,
+      cue => { if (canAlert && !lap) this.speakAlert(cue); });
     if (notice && canAlert) { this.activityNotice = notice; this.activityNoticeUntil = now + 5000; }
     if ((lap || notice) && canAlert) try { if (this.vibrator) { this.vibrator.stop(); this.vibrator.start(); } } catch (_) {}
   },
@@ -2303,7 +2318,7 @@ return BasePage({
     this.text('FINISH SESSION?', 100, 29, C.cyan);
     this.text('Save to your logbook', 155, 24, C.muted);
     this.button('Save & finish', 230, () => {
-      this.closePhone(); stopCue();
+      this.closePhone(); this.stopVoice();
       if (this.session.mode === 'Hangboard') { this.finishHang(); return; }
       const now = Date.now();
       if (this.session.phase !== 'paused') this.beginTrackingRecovery(this.session, now);
@@ -2342,6 +2357,7 @@ return BasePage({
   },
   noteAction(action) {
     if (this.noteBusy || (action === 'record' && hasNote(this.noteId, this.notePin))) return;
+    this.stopVoice();
     this.noteBusy = true;
     this.noteMessage = action === 'record' ? 'Recording · up to 20 seconds' : 'Playing memo';
     this.render();
@@ -2658,7 +2674,7 @@ return BasePage({
     this.endCourse(); this.cancelAreaLoad();
     if (this.setup) delete this.setup.followCourse;
     this.freezeHang(Date.now());
-    this.closePhone(); stopCue();
+    this.closePhone(); this.stopVoice();
     this.stopReady();
     this.displayRequest = null;
     this.closeCompass();

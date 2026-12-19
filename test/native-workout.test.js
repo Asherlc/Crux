@@ -259,3 +259,105 @@ test('native effect only draws on the active extension data page', () => {
   f.page.alive = false; f.poll.reset(f.page); const count = f.widgets.length;
   assert.equal(f.draw(), false); assert.equal(f.widgets.length, count);
 });
+
+
+function spokenNavigation(mode = 'Outdoor') {
+  const f = navigationFixture(), cues = [];
+  f.page.session.mode = mode; f.page.voiceLanguage = 'en'; f.page.speakAlert = cue => cues.push(cue);
+  let next = 10000;
+  return { ...f, cues, read(patch = {}, at = next) {
+    next = at + 5000; f.time(at); f.info(track({ turnDistance: 20, ...patch })); f.poll(f.page);
+    return f.page.nativeNavigation;
+  } };
+}
+
+test('accepted native turns speak the documented broad direction only with explicit on-course near updates', () => {
+  for (const mode of ['Outdoor', 'Boulder']) {
+    for (let turnType = 1; turnType <= 9; turnType++) {
+      const f = spokenNavigation(mode), cue = turnType <= 3 ? 'turn-right' : turnType <= 6 ? 'turn-around' : 'turn-left';
+      const navigation = f.read({ turnType, turnDistance: turnType % 2 ? 0 : 40, isYaw: turnType % 2 ? false : 0, update: turnType % 2 ? true : 1 });
+      assert.deepEqual(f.cues, [cue]); assert.ok(navigation.turn.includes(' in '));
+      f.read({ turnType, turnDistance: 0 }); assert.deepEqual(f.cues, [cue]);
+      assert.equal(f.count(), 2); assert.equal(f.calls.length, 16);
+    }
+  }
+});
+
+test('native turn hysteresis is broad-direction based and rearms only on fresh valid on-course far turns', () => {
+  const f = spokenNavigation();
+  f.read({ turnType: 1 }); f.read({ turnType: 2 }); f.read({ turnType: 3, turnDistance: 40 });
+  assert.deepEqual(f.cues, ['turn-right']);
+  f.read({ turnDistance: 59.999 }); f.read({ turnDistance: 0 });
+  assert.deepEqual(f.cues, ['turn-right']);
+  f.read({ turnDistance: 60, update: false }); f.read({ turnDistance: 20 });
+  f.read({ turnDistance: 60, isYaw: true }); f.read({ turnDistance: 20 });
+  f.read({ turnDistance: 60, turnType: 0 }); f.read({ turnDistance: 20 });
+  assert.deepEqual(f.cues, ['turn-right']);
+  f.read({ turnDistance: 60 }); f.read({ turnType: 3, turnDistance: 40 });
+  f.read({ turnType: 4 }); f.read({ turnType: 6 }); f.read({ turnType: 7 }); f.read({ turnType: 9 }); f.read({ turnType: 1 });
+  assert.deepEqual(f.cues, ['turn-right', 'turn-right', 'turn-around', 'turn-left', 'turn-right']);
+});
+
+test('invalid partial stale and off-course native data never speaks or changes native polling', () => {
+  const invalid = [{ update: false }, { update: 0 }, { update: '1' }, { update: 2 },
+    { isYaw: true }, { isYaw: 1 }, { isYaw: undefined }, { isYaw: null }, { isYaw: 'false' },
+    { turnType: 0 }, { turnType: 10 }, { turnType: 2.5 }, { turnType: '2' }, { turnType: undefined },
+    { turnDistance: -1 }, { turnDistance: 40.001 }, { turnDistance: '20' }, { turnDistance: null },
+    { turnDistance: undefined }, { turnDistance: Infinity }, { turnDistance: NaN }];
+  for (const patch of invalid) {
+    const f = spokenNavigation(); f.read(patch);
+    assert.deepEqual(f.cues, []); assert.equal(f.count(), 1); assert.equal(f.calls.length, 8);
+  }
+  const f = spokenNavigation();
+  f.info({ update: 1, isYaw: false, remainDistance: 100 }); f.poll(f.page); assert.deepEqual(f.cues, []);
+  f.info(new Error('Unsupported')); f.time(15000); f.poll(f.page);
+  assert.deepEqual(f.cues, []); assert.equal(f.calls.length, 16);
+  for (const mode of ['Indoor', 'Hangboard', undefined]) {
+    const unsupported = spokenNavigation(mode); unsupported.page.session.mode = mode;
+    unsupported.read(); assert.deepEqual(unsupported.cues, []);
+  }
+});
+
+test('muted and locally suppressed near turns are consumed so toggles cannot replay them', () => {
+  const gates = [
+    [p => { p.voiceLanguage = ''; }, p => { p.voiceLanguage = 'es'; }],
+    [p => { p.mapFollowing = 'approach'; }, p => { p.mapFollowing = null; }],
+    [p => { p.mapTarget = { point: { lat: 40, lon: 10 } }; }, p => { p.mapTarget = null; }],
+    [p => { p.backgroundRequest = {}; }, p => { p.backgroundRequest = null; }],
+    [p => { p.backgroundLeaving = true; }, p => { p.backgroundLeaving = false; }],
+    [p => { p.session.backgroundAt = 0; }, p => { delete p.session.backgroundAt; }],
+  ];
+  for (const [block, unblock] of gates) {
+    const f = spokenNavigation(); block(f.page); f.read(); assert.deepEqual(f.cues, []);
+    unblock(f.page); f.read(); assert.deepEqual(f.cues, []);
+    f.read({ turnDistance: 60 }); f.read(); assert.deepEqual(f.cues, ['turn-right']);
+  }
+});
+
+test('native speech reset follows pause session ownership and existing navigation expiry', () => {
+  const f = spokenNavigation(); f.read();
+  f.read({ update: false }, 15000); f.read({ update: false }, 20000);
+  f.time(24999); f.poll(f.page); assert.deepEqual(f.cues, ['turn-right']);
+  f.read({ update: false }, 25000); assert.equal(f.page.nativeNavigation, null);
+  f.read({}, 30000); assert.deepEqual(f.cues, ['turn-right', 'turn-right']);
+  f.page.session.phase = 'paused'; f.read({}, 35000); assert.equal(f.page.nativeNavigation, null);
+  f.page.session.phase = 'rest'; f.read({}, 40000); assert.equal(f.cues.length, 3);
+  f.page.session = { phase: 'rest', mode: 'Outdoor' }; f.read({}, 45000); assert.equal(f.cues.length, 4);
+  f.poll.reset(f.page); f.read({}, 50000); assert.equal(f.cues.length, 5);
+  f.time(54999); f.poll(f.page); assert.equal(f.count(), 8); // Paused ticks never poll.
+  const otherPage = { ...f.page, session: { phase: 'rest', mode: 'Outdoor' } };
+  f.time(55000); f.info(track({ turnDistance: 20 })); f.poll(otherPage);
+  assert.equal(f.count(), 9); assert.equal(f.cues.length, 6);
+});
+
+test('speech callbacks are optional isolated and cannot affect formatted data or introduce stored turn state', () => {
+  const f = spokenNavigation(); delete f.page.speakAlert;
+  const first = f.read(); assert.ok(first); assert.deepEqual(f.cues, []);
+  f.page.speakAlert = cue => f.cues.push(cue); f.read(); assert.deepEqual(f.cues, []);
+  f.read({ turnDistance: 60 }); let calls = 0;
+  f.page.speakAlert = () => { calls++; throw Error('Audio unavailable'); };
+  assert.doesNotThrow(() => f.read()); assert.equal(calls, 1);
+  f.read(); assert.equal(calls, 1); assert.deepEqual(f.page.nativeNavigation, first);
+  assert.deepEqual(Object.keys(f.page.session).sort(), ['mode', 'nativeWorkout', 'phase']);
+  reply(f.calls.at(-8), '01:20'); assert.equal(f.page.session.nativeWorkout.duration, '01:20');
+});

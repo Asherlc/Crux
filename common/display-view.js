@@ -240,8 +240,13 @@ export const displayViews = {
     rows.forEach((setting, index) => this.button(`${setting[1].split(' (')[0]}: ${shown(setting === nutrition && this.session && this.session.mode === 'Outdoor'
       ? this.session.nutritionMinutes : this.activityProfile && this.activityProfile.alerts[setting[0]])}`,
       79 + Math.floor(index / 2) * 76, () => { this.displaySetting = setting; this.show('displayEdit'); }, false, index % 2 ? 245 : 65, 170, 16));
+    const session = this.session, setup = this.setup, mode = (session || setup).mode;
+    this.button('Voice', 303, () => {
+      if (this.alive && this.foreground() && this.view === 'displayAlerts' && this.session === session && this.setup === setup
+          && (this.session || this.setup).mode === mode) this.show('voice');
+    }, false, this.displayMode === 'Outdoor' ? 245 : 140, this.displayMode === 'Outdoor' ? 155 : 200, 20);
     if (this.displayMode === 'Outdoor') {
-      this.button('Mountain', 303, () => { this.mountainClear = null; this.show('mountainAlerts'); }, false, 140, 200, 20);
+      this.button('Mountain', 303, () => { this.mountainClear = null; this.show('mountainAlerts'); }, false, 80, 155, 20);
       this.text('Nutrition uses active time · 0 is Off', 355, 14);
     }
     this.button('Back', this.displayMode === 'Outdoor' ? 390 : 379, () => this.show('display'), false, 140, 200);

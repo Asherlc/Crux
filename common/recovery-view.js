@@ -23,6 +23,8 @@ export const recoveryViews = {
   pauseTracking(at = Date.now()) {
     const s = this.session;
     if (!s || ['paused', 'finished'].includes(s.phase)) return;
+    // Hangboard freezes immediately after playing its final cue.
+    if (s.mode !== 'Hangboard') this.stopVoice();
     pauseSession(s, at);
     this.beginTrackingRecovery(s, s.pausedAt);
   },

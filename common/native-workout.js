@@ -7,16 +7,15 @@ const flag = value => value === true || value === false || value === 0 || value 
 const validDistance = value => Number.isFinite(value) && value >= 0 && value <= 40075000;
 const metres = value => value < 1000 ? Math.round(value) + ' m' : (value / 1000).toFixed(1) + ' km';
 
-function navigation(info) {
-  const hasTurn = Number.isInteger(info.turnType) && info.turnType >= 1 && info.turnType <= turns.length && validDistance(info.turnDistance);
+function navigation(info, hasTurn, onCourse) {
   const hasRemaining = validDistance(info.remainDistance);
   const hasYaw = validDistance(info.yawDistance);
   const offCourse = info.isYaw === true || info.isYaw === 1;
-  const onCourse = (info.isYaw === false || info.isYaw === 0) && (hasTurn || hasRemaining || hasYaw);
+  const locatedOnCourse = onCourse && (hasTurn || hasRemaining || hasYaw);
   const result = {
     turn: hasTurn ? turns[info.turnType - 1] + ' in ' + metres(info.turnDistance) : '—',
     remaining: hasRemaining ? metres(info.remainDistance) + ' remaining' : '—',
-    course: offCourse ? 'Off course' + (hasYaw ? ' ' + metres(info.yawDistance) : '') : onCourse ? 'On course' : '—'
+    course: offCourse ? 'Off course' + (hasYaw ? ' ' + metres(info.yawDistance) : '') : locatedOnCourse ? 'On course' : '—'
   };
   return result.turn === '—' && result.remaining === '—' && result.course === '—' ? null : result;
 }
@@ -43,12 +42,14 @@ export function createNativeWorkout(getSportData, now = Date.now) {
   let generation = 0;
   let lastPoll = null;
   let navigationAt = null;
+  let turnCue = null;
   function reset(page) {
     generation += 1;
     if (session) delete session.nativeWorkout;
     if (owner) owner.nativeNavigation = null;
     if (page) page.nativeNavigation = null;
     navigationAt = null;
+    turnCue = null;
     owner = null;
     session = null;
     // Keep the throttle across lifecycle changes: at most one batch per 5s.
@@ -66,10 +67,11 @@ export function createNativeWorkout(getSportData, now = Date.now) {
       delete session.nativeWorkout;
     }
     const at = now();
-    if (!Number.isFinite(at)) { page.nativeNavigation = null; navigationAt = null; return; }
+    if (!Number.isFinite(at)) { page.nativeNavigation = null; navigationAt = null; turnCue = null; return; }
     if (navigationAt !== null && (at < navigationAt || at - navigationAt >= navigationLifetime)) {
       page.nativeNavigation = null;
       navigationAt = null;
+      turnCue = null;
     }
     if (lastPoll !== null && at >= lastPoll && at - lastPoll < interval) return;
     lastPoll = at;
@@ -85,8 +87,24 @@ export function createNativeWorkout(getSportData, now = Date.now) {
           page.nativeNavigation = null;
           navigationAt = null;
         } else if (info.update) {
-          page.nativeNavigation = navigation(info);
+          const hasTurn = Number.isInteger(info.turnType) && info.turnType >= 1 && info.turnType <= turns.length && validDistance(info.turnDistance);
+          const onCourse = info.isYaw === false || info.isYaw === 0;
+          page.nativeNavigation = navigation(info, hasTurn, onCourse);
           navigationAt = page.nativeNavigation ? at : null;
+          if (hasTurn && onCourse) {
+            if (info.turnDistance >= 60) turnCue = null;
+            else if (info.turnDistance <= 40) {
+              const cue = info.turnType <= 3 ? 'turn-right' : info.turnType <= 6 ? 'turn-around' : 'turn-left';
+              const changed = cue !== turnCue;
+              // Muted or locally suppressed turns are still consumed, never replayed.
+              turnCue = cue;
+              if (changed && ['Outdoor', 'Boulder'].includes(current.mode) && page.voiceLanguage &&
+                  !page.mapFollowing && !page.mapTarget && !page.backgroundRequest && !page.backgroundLeaving &&
+                  !Number.isFinite(current.backgroundAt) && typeof page.speakAlert === 'function') {
+                try { page.speakAlert(cue); } catch (_) {}
+              }
+            }
+          }
         }
       }
     } catch (_) { page.nativeNavigation = null; navigationAt = null; }

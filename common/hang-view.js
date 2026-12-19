@@ -116,8 +116,11 @@ export const hangViews = {
     if (s.phase === 'rest' && this.hangCue !== null && this.hangCue !== cue &&
         Number.isFinite(this.hangTickAt) && now >= this.hangTickAt && now - this.hangTickAt <= 2500) {
       try { if (this.vibrator) { this.vibrator.stop(); this.vibrator.start(); } } catch (_) {}
-      if (s.hangSound && ['Hang', 'Rest', 'Complete'].includes(progress.stage)) {
-        try { playCue(progress.stage); } catch (_) {}
+      if (['Hang', 'Rest', 'Complete'].includes(progress.stage)) {
+        try {
+          if (this.voiceLanguage) this.speakAlert(progress.stage.toLowerCase());
+          else if (s.hangSound) playCue(progress.stage);
+        } catch (_) {}
       }
     }
     this.hangCue = cue; this.hangTickAt = s.phase === 'rest' ? now : null;
@@ -170,7 +173,7 @@ export const hangViews = {
     Object.keys(labels).forEach(key => { if (this.dynamic[key]) this.dynamic[key].setProperty(this.dataTextProperty, labels[key]); });
   },
   hangControls() {
-    const s = this.session;
+    const s = this.session, setup = this.setup;
     this.text('HANGBOARD', 58, 26);
     this.button(`Live phone: ${(s ? this.livePhone : this.hangPhone) ? 'On' : 'Off'}`, 130, () => this.show('phone'));
     this.button(`Sound: ${(s ? s.hangSound : this.hangSound) ? 'On' : 'Off'}`, 195, () => {
@@ -178,7 +181,11 @@ export const hangViews = {
       else this.hangSound = !this.hangSound;
       if (!(s ? s.hangSound : this.hangSound)) stopCue();
       this.render();
-    });
+    }, false, 80, 155, 20);
+    this.button('Voice', 195, () => {
+      if (this.alive && this.foreground() && this.view === 'hangControls' && this.session === s && this.setup === setup
+          && (s || setup).mode === 'Hangboard') this.show('voice');
+    }, false, 245, 155, 20);
     if (s) this.button('Save & finish', 260, () => this.show('finish'));
     this.button('Back', 335, () => this.show(s ? 'live' : 'hangSetup'), true);
   },

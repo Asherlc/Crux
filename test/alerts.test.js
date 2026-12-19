@@ -244,3 +244,60 @@ test('HR messages show triggering sample rather than threshold or first sample',
   tick(s, 6000, 100); tick(s, 7000, 50);
   assert.equal(tick(s, 12000, 54), 'Low HR 54 bpm');
 });
+
+
+test('activity cues identify each real winning decision once without changing displayed strings', () => {
+  for (const [hr, id, expected] of [[50, 'hr-low', 'Low HR 50 bpm'], [170, 'hr-high', 'High HR 170 bpm']]) {
+    const s = session(), cues = [], emit = cue => cues.push(cue);
+    assert.equal(activityAlert(s, 0, hrLimits, hr, 0, emit), null);
+    assert.equal(activityAlert(s, 5000, hrLimits, hr, 5000, emit), expected);
+    assert.equal(activityAlert(s, 5001, hrLimits, hr, 5000, emit), null);
+    assert.deepEqual(cues, [id]);
+  }
+  for (const [alerts, id, expected] of [[{ timeMinutes: 1 }, 'time', 'Active 1 min'],
+    [{ distanceM: 50 }, 'distance', 'Distance 50 m'], [{ ascentM: 10 }, 'ascent', 'Ascent 10 m']]) {
+    const s = session(), cues = [], emit = cue => cues.push(cue);
+    activityAlert(s, 0, alerts, undefined, undefined, emit);
+    if (alerts.distanceM) {
+      recordTrace(s, 0, { point: { lat: 40, lon: 10 } });
+      recordTrace(s, 5000, { point: { lat: 40.0005, lon: 10 } });
+    }
+    if (alerts.ascentM) {
+      startAttempt(s, 1000); recordSample(s, { altitude: 100 }); recordSample(s, { altitude: 110 });
+    }
+    assert.equal(activityAlert(s, 60000, alerts, undefined, undefined, emit), expected);
+    assert.equal(activityAlert(s, 60001, alerts, undefined, undefined, emit), null);
+    assert.deepEqual(cues, [id]);
+  }
+});
+
+test('activity cue priority advances suppressed counters and never queues speech or stores callbacks', () => {
+  const run = onCue => {
+    const s = session(), alerts = { ...hrLimits, timeMinutes: 1, distanceM: 50, ascentM: 10 };
+    activityAlert(s, 0, alerts, undefined, undefined, onCue);
+    startAttempt(s, 1000); recordSample(s, { altitude: 100 }); recordSample(s, { altitude: 110 });
+    activityAlert(s, 55000, alerts, 170, 55000, onCue);
+    s.phaseStats.climb.distanceM = 50;
+    assert.equal(activityAlert(s, 60000, alerts, 170, 60000, onCue), 'High HR 170 bpm');
+    assert.equal(activityAlert(s, 60001, alerts, 170, 60000, onCue), null);
+    return s;
+  };
+  const cues = [], plain = run(), spoken = run(cue => cues.push(cue));
+  assert.deepEqual(cues, ['ascent', 'hr-high']); // Ascent crosses at the earlier 55-second tick.
+  assert.deepEqual(spoken, plain);
+  assert.equal(spoken.activityAlerts.intervals.distanceM.index, 1);
+  assert.equal(spoken.activityAlerts.intervals.timeMinutes.index, 1);
+});
+
+test('activity null paths never emit and an unavailable callback cannot break an alert', () => {
+  const cues = [], emit = cue => cues.push(cue), s = session();
+  activityAlert(s, 0, {}, 170, 0, emit);
+  activityAlert(s, NaN, hrLimits, 170, 0, emit);
+  activityAlert(s, 1000, hrLimits, 170, 1001, emit);
+  pauseSession(s, 2000); activityAlert(s, 3000, hrLimits, 170, 3000, emit);
+  assert.deepEqual(cues, []);
+  const timed = session(); activityAlert(timed, 0, { timeMinutes: 1 });
+  assert.equal(activityAlert(timed, 60000, { timeMinutes: 1 }, null, null, () => { throw Error('Audio unavailable'); }), 'Active 1 min');
+  assert.equal(activityAlert(timed, 60001, { timeMinutes: 1 }, null, null, emit), null);
+  assert.deepEqual(cues, []);
+});

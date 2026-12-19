@@ -39,14 +39,14 @@ function heartAlert(session, state, now, low, high, hr, hrAt) {
   sample.at = hrAt;
   if (!sample.fired && hrAt - sample.since >= 5000) {
     sample.fired = true;
-    return `${side === 'low' ? 'Low' : 'High'} HR ${Math.round(hr)} bpm`;
+    return { message: `${side === 'low' ? 'Low' : 'High'} HR ${Math.round(hr)} bpm`, cue: side === 'low' ? 'hr-low' : 'hr-high' };
   }
   return null;
 }
 
 // Called on foreground ticks with a canonical activity profile's alerts object.
 // Counters advance even when another simultaneous crossing wins the display.
-export function activityAlert(session, now, alerts = {}, hr, hrAt) {
+export function activityAlert(session, now, alerts = {}, hr, hrAt, onCue) {
   if (!session || !Number.isFinite(now) || now < session.startedAt) return null;
   const config = alerts || {};
   const low = setting(config.lowHr, 30, 240);
@@ -71,7 +71,8 @@ export function activityAlert(session, now, alerts = {}, hr, hrAt) {
   state.now = now;
   state.pausedMs = session.pausedMs;
   state.backgroundSeenAt = session.backgroundSeenAt || 0;
-  let message = heartAlert(session, state, now, low, high, hr, hrAt);
+  const heart = heartAlert(session, state, now, low, high, hr, hrAt);
+  let message = heart ? heart.message : null, cue = heart ? heart.cue : null;
   const time = positive(now - session.startedAt - (session.pausedMs || 0)) / 60000;
   const distance = Object.keys(session.phaseStats || {}).reduce((total, phase) =>
     total + positive(session.phaseStats[phase].distanceM), 0);
@@ -84,11 +85,11 @@ export function activityAlert(session, now, alerts = {}, hr, hrAt) {
     }
   }
   const values = [
-    ['timeMinutes', timeInterval, time, 'Active'],
-    ['distanceM', distanceInterval, distance, 'Distance'],
-    ['ascentM', ascentInterval, ascent, 'Ascent']
+    ['timeMinutes', timeInterval, time, 'Active', 'time'],
+    ['distanceM', distanceInterval, distance, 'Distance', 'distance'],
+    ['ascentM', ascentInterval, ascent, 'Ascent', 'ascent']
   ];
-  for (const [key, interval, value, label] of values) {
+  for (const [key, interval, value, label, id] of values) {
     const index = interval ? Math.floor(value / interval) : 0;
     const previous = state.intervals[key];
     if (!previous || previous.setting !== interval) {
@@ -106,8 +107,10 @@ export function activityAlert(session, now, alerts = {}, hr, hrAt) {
         const amount = key === 'timeMinutes' ? `${milestone} min` :
           milestone >= 1000 ? `${Math.floor(milestone / 100) / 10} km` : `${milestone} m`;
         message = `${label} ${amount}`;
+        cue = id;
       }
     }
   }
+  if (message && typeof onCue === 'function') { try { onCue(cue); } catch (_) {} }
   return message;
 }

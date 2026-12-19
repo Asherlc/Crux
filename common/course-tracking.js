@@ -36,35 +36,38 @@ export const courseTracking = {
     if (this.session.mode !== 'Outdoor' || !['approach', 'return'].includes(this.mapFollowing) || model.mode !== this.mapFollowing ||
         this.mapManualFix || model.offTrack || model.outsideMap || !model.projection ||
         !Number.isFinite(model.projection.along) || now < this.fixAt || now - this.fixAt > 5000) {
-      clearHill(this); return '';
+      clearHill(this); return null;
     }
     if (state.hills === null) state.hills = courseHills(model.path, model.cumulative).hills;
     const along = model.projection.along, previousAt = state.hillFixAt;
-    if (previousAt === this.fixAt) return '';
+    if (previousAt === this.fixAt) return null;
     const elapsed = previousAt === null ? null : this.fixAt - previousAt;
     const delta = state.hillAlong === null ? null : along - state.hillAlong;
     if (elapsed !== null && (elapsed <= 0 || delta < 0 || delta > 100 || (elapsed <= 5000 && delta > elapsed * 0.02))) {
       clearHill(this);
       state.hillFixAt = this.fixAt; state.hillAlong = along;
-      return '';
+      return null;
     }
     const continuous = elapsed !== null && elapsed <= 5000;
     const current = hillAt(model, state.hills);
-    let completed = '', started = '';
+    let completed = '', started = '', cue = null;
     const previous = continuous && state.hillIndex !== null ? state.hills[state.hillIndex] : null;
     if (previous && state.hillStarted === state.hillIndex && state.hillFrontier < previous.end &&
         state.hillAlong < previous.end && along >= previous.end) {
       completed = previous.change > 0 ? 'Climb complete' : 'Descent complete';
+      cue = 'hill-done';
     }
     if (current && current.index > state.hillStarted && (state.hillFrontier === null || current.hill.end > state.hillFrontier)) {
       state.hillStarted = current.index;
       started = hillLabel(current.hill, Boolean(completed));
+      cue = current.hill.change > 0 ? 'uphill' : 'downhill';
     }
     this.mapHill = current;
     state.hillFixAt = this.fixAt; state.hillAlong = along; state.hillIndex = current ? current.index : null;
     state.hillFrontier = state.hillFrontier === null ? along : Math.max(state.hillFrontier, along);
-    if (this.hillAlerts === false) return '';
-    return completed && started ? `Done · ${started}` : started || completed;
+    if (this.hillAlerts === false) return null;
+    const message = completed && started ? `Done · ${started}` : started || completed;
+    return message ? { message, cue } : null;
   },
   courseReading(model, now) {
     const s = this.session;
@@ -95,28 +98,29 @@ export const courseTracking = {
     this.mapNextWaypoint = model.nextWaypoint || null;
     state.lastAt = now;
     let priority = false;
-    const alert = message => {
+    const alert = (message, cue) => {
       this.courseNotice = message; this.courseNoticeUntil = now + 5000;
       try { if (this.vibrator) { this.vibrator.stop(); this.vibrator.start(); } } catch (_) {}
+      if (typeof this.speakAlert === 'function') { try { this.speakAlert(cue); } catch (_) {} }
     };
     if (!model.offTrack || !this.mapDeviateAlert) state.offSince = null;
     else {
       if (state.offSince === null) state.offSince = now;
       if (now - state.offSince > 10000 && (state.offAlertAt === null || now - state.offAlertAt >= 60000)) {
-        state.offAlertAt = now; priority = true; alert('Off course · check map');
+        state.offAlertAt = now; priority = true; alert('Off course · check map', 'off-course');
       }
     }
     const hillNotice = this.readCourseHill(model, now);
     const waypoint = !model.offTrack && model.atWaypoint;
     if (!waypoint) {
       state.visit = null; state.waypoint = null;
-      if (hillNotice && !priority) alert(hillNotice);
+      if (hillNotice && !priority) alert(hillNotice.message, hillNotice.cue);
       return;
     }
     if (state.visit && state.waypoint === waypoint.index) {
       state.visit.durationMs += gap === null || gap > 2500 || gap < 0 ? 0 : gap;
       this.dirty = true;
-      if (hillNotice && !priority) alert(hillNotice);
+      if (hillNotice && !priority) alert(hillNotice.message, hillNotice.cue);
       return;
     }
     const visit = { course, name: waypoint.name, at: now, durationMs: 0 };
@@ -128,8 +132,8 @@ export const courseTracking = {
     this.dirty = true;
     if (!state.seen[waypoint.index]) {
       state.seen[waypoint.index] = true;
-      if (waypoint.alert) { priority = true; alert(`At ${waypoint.name.slice(0, 18)}`); }
+      if (waypoint.alert) { priority = true; alert(`At ${waypoint.name.slice(0, 18)}`, 'waypoint'); }
     }
-    if (hillNotice && !priority) alert(hillNotice);
+    if (hillNotice && !priority) alert(hillNotice.message, hillNotice.cue);
   }
 };

@@ -266,3 +266,44 @@ test('single ascent ends with natural completion once and a shared valley announ
   assert.equal(valley.alerts.at(-1), 'Done · Up 222m +16m 7%');
   assert.ok(valley.alerts.at(-1).length <= 30);
 });
+
+
+test('real hill events speak new direction at a shared apex and finish only for a standalone end', () => {
+  const h = hillsPage(), cues = [];
+  h.p.speakAlert = cue => cues.push(cue);
+  for (let i = 0; i <= 8; i++) h.read(i, i * 5000);
+  assert.deepEqual(cues, ['uphill', 'downhill', 'hill-done']);
+  assert.equal(h.alerts.length, 3);
+  h.read(8, 41000); assert.deepEqual(cues, ['uphill', 'downhill', 'hill-done']);
+  const valley = hillsPage({ path: ridge.approach.map(([lon, lat, altitude]) => [lon, lat, 200 - altitude]), waypoints: [] });
+  const reverseCues = []; valley.p.speakAlert = cue => reverseCues.push(cue);
+  for (let i = 0; i <= 8; i++) valley.read(i, i * 5000);
+  assert.deepEqual(reverseCues, ['downhill', 'uphill', 'hill-done']);
+});
+
+test('course speech follows waypoint and off-course winners without a suppressed hill replay', () => {
+  const h = hillsPage({ waypoints: [{ index: 4, name: 'Summit', alert: true }] }), cues = [];
+  h.p.speakAlert = cue => cues.push(cue);
+  for (let i = 0; i <= 8; i++) h.read(i, i * 5000);
+  assert.deepEqual(cues, ['uphill', 'waypoint', 'hill-done']);
+  assert.equal(h.alerts[1], 'At Summit');
+  const deviation = page(), offCues = []; deviation.p.speakAlert = cue => offCues.push(cue);
+  for (let now = 0; now <= 12000; now += 1000) deviation.read(now, { offTrack: true });
+  assert.deepEqual(offCues, ['off-course']);
+  deviation.p.focusLost = true; deviation.read(72000, { offTrack: true });
+  assert.deepEqual(offCues, ['off-course']);
+});
+
+test('silent and stale hill readings never speak and optional speech changes no event state', () => {
+  const silent = hillsPage(), cues = []; silent.p.speakAlert = cue => cues.push(cue); silent.p.hillAlerts = false;
+  for (let i = 0; i <= 8; i++) silent.read(i, i * 5000);
+  assert.deepEqual(cues, []); silent.p.hillAlerts = true; silent.read(8, 41000); assert.deepEqual(cues, []);
+  const stale = hillsPage(); stale.p.speakAlert = cue => cues.push(cue);
+  stale.read(3.9, 10000, { fixAt: 4999 }); assert.deepEqual(cues, []);
+  const plain = hillsPage(), spoken = hillsPage();
+  spoken.p.speakAlert = () => { throw Error('Speaker unavailable'); };
+  for (let i = 0; i <= 8; i++) { plain.read(i, i * 5000); spoken.read(i, i * 5000); }
+  assert.deepEqual(spoken.alerts, plain.alerts);
+  assert.deepEqual(spoken.p.courseState, plain.p.courseState);
+  assert.deepEqual(spoken.p.session, plain.p.session);
+});

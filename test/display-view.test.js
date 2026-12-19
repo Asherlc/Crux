@@ -714,3 +714,35 @@ test('Mountain initial seed, explicit phone loads and Clear preserve Approach or
     }
   }
 });
+
+
+test('Display Alerts launches Voice centered or beside Mountain with existing Back and nutrition intact', () => {
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
+    const h = harness(); h.p.setup.mode = mode; h.p.openDisplay(); h.p.show('displayAlerts');
+    const voice = h.buttons.find(button => button.text === 'Voice');
+    assert.ok(voice); assert.equal(voice.y, 303);
+    assert.deepEqual([voice.x, voice.w], mode === 'Outdoor' ? [245, 155] : [140, 200]);
+    const mountain = h.buttons.find(button => button.text === 'Mountain');
+    if (mode === 'Outdoor') {
+      assert.deepEqual([mountain.x, mountain.w, mountain.y], [80, 155, 303]);
+      assert.ok(mountain.x + mountain.w <= voice.x);
+      assert.ok(h.texts.some(text => text.text === 'Nutrition uses active time · 0 is Off'));
+    } else assert.equal(mountain, undefined);
+    assert.ok(h.buttons.some(button => button.text === 'Back'));
+    h.click('Voice'); assert.equal(h.p.view, 'voice'); assert.equal(h.records.has('climb-voice'), false);
+  }
+});
+
+test('Voice launch ignores changed Display session setup mode and foreground ownership', () => {
+  for (const change of ['session', 'setup', 'mode', 'view', 'foreground', 'dead']) {
+    const h = harness(); h.p.openDisplay(); h.p.show('displayAlerts');
+    const action = h.buttons.find(button => button.text === 'Voice').action;
+    if (change === 'session') h.p.session = { mode: 'Indoor' };
+    if (change === 'setup') h.p.setup = { mode: 'Indoor' };
+    if (change === 'mode') h.p.setup.mode = 'Outdoor';
+    if (change === 'view') h.p.view = 'display';
+    if (change === 'foreground') h.p.focusLost = true;
+    if (change === 'dead') h.p.alive = false;
+    const before = h.p.view; action(); assert.equal(h.p.view, before, change);
+  }
+});
