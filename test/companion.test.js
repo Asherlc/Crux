@@ -5,6 +5,7 @@ import { saveMemo, readMemo, clearMemo, memoKey } from '../common/companion.js';
 import { setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity, hasRecorded, historyKey, setSessionNotes } from '../common/companion.js';
 import { attemptKey, editAttempt, editPin, resetAttempt, getTotals, cropEntry } from '../common/companion.js';
 import { routeCatalog } from '../common/outdoor.js';
+import { gradeBreakdown } from '../common/breakdown.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase, recordSample, recordTrace } from '../common/session.js';
 import { cropSession, cropBounds } from '../common/crop.js';
 import { saveClimb, readHistory, nameRoute, setEffort, sessionLoad, routeHardest, aggregate, validatePlan, readPlan, planKey, historyLimit } from '../common/companion.js';
@@ -209,6 +210,30 @@ test('storage failures and sessions outside retention cannot acknowledge a succe
   assert.throws(() => saveClimb(store, session(1)), /retention/);
   assert.equal(readHistory(store)[0].session.startedAt, historyLimit + 1);
   assert.throws(() => saveClimb(store, { startedAt: 1 }), /finished/);
+});
+
+test('aggregate excludes missing and unknown legacy styles from sends and hardest grades', () => {
+  const now = new Date(2026, 11, 18, 23, 45).getTime();
+  const start = new Date(2026, 11, 18, 12).getTime();
+  const values = ['Onsight', 'Flash', 'Redpoint', 'Repeat', 'Attempt', undefined, 'Legacy send'].map((style, index) => {
+    const value = session(start + index * 3000, 'Indoor', index >= 4 ? '5.15d' : '5.10a');
+    if (style === undefined) delete value.attempts[0].style;
+    else value.attempts[0].style = style;
+    return value;
+  });
+  const history = values.map(value => ({ session: value }));
+  const stats = aggregate(history, 'week', 'Indoor', now);
+  const breakdown = gradeBreakdown(values.flatMap(value => value.attempts));
+  assert.equal(stats.entries.length, 7);
+  assert.equal(stats.attempts, 7);
+  assert.equal(stats.indoorAttempts, 7);
+  assert.equal(stats.sends, 4);
+  assert.equal(stats.sends, breakdown.reduce((sum, row) => sum + row.sends, 0));
+  assert.equal(stats.hardest.YDS, '5.10a');
+  assert.equal(stats.grades['YDS 5.15d'], 3);
+  assert.equal(stats.trend['2026-12-18'].attempts, 7);
+  assert.equal(stats.trend['2026-12-18'].sends, 4);
+  assert.equal(breakdown.find(row => row.grade === '5.15d').sends, 0);
 });
 
 test('calendar and mode filters, distributions and hardest sent respect watch styles', () => {

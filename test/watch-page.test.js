@@ -15,6 +15,8 @@ import { detect } from '../common/detection.js';
 import { recordPressure } from '../common/pressure.js';
 import { activityFields, validateActivity, activityKey, readActivity, shortcutActions, backActions, controlDefaults } from '../common/activity.js';
 import { createButtonFocus } from '../common/button-focus.js';
+import { gradeBreakdown } from '../common/breakdown.js';
+import { phaseSections } from '../common/analytics.js';
 import { activityAlert, resetAlertContinuity } from '../common/alerts.js';
 import { dataViews } from '../common/data-view.js';
 import { formatDistance } from '../common/navigation.js';
@@ -257,9 +259,9 @@ function page(audio = {}) {
       startRecovery, appendRecovery, recoverySummary, loadSaved, saveHistory);
   const ui = { prop: { TEXT: 'text', MORE: 'more' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, align: {}, deleteWidget() {},
     createWidget: audio.createWidget || (() => ({ setProperty() {}, clear() {}, setPaint() {}, drawLine() {}, drawText() {} })) };
-  const historyViews = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats',
+  const historyViews = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections',
     historySource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn historyViews;')(
-      ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, validZoneStats);
+      ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections);
   const compassViews = new Function('Compass', 'ui', 'validFix', 'rangeTo', 'formatDistance', compassSource.replace(/^import .*;\n/gm, '').replace('export const compassViews', 'const compassViews') + '\nreturn compassViews;')(
     audio.Compass || class { start() {} stop() {} getStatus() { return true; } getDirectionAngle() { return 45; } }, ui, validFix, rangeTo, formatDistance);
   const storage = { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
@@ -2304,12 +2306,58 @@ test('Hangboard retains unfocused SELECT pause/resume and focused control action
   assert.equal(p.buttonFocus.active(), false); p.onDestroy();
 });
 
-test('0.17.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('saved grade/style/trip pages paginate through real standalone keys and Workout touch within round bounds', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
+    const h = inputDevice({ extension }), p = h.p;
+    click(p, mode === 'Boulder' ? 'Bouldering' : mode); click(p, 'Begin session');
+    const boulder = mode === 'Boulder', system = boulder ? 'V' : 'YDS';
+    const discipline = boulder ? 'boulder' : mode === 'Outdoor' ? 'rock' : 'lead';
+    const grades = boulder ? ['V3', 'V3', 'V0', 'V1', 'V2', 'V5', null] : ['5.10a/b', '5.10a/b', '5.8', '5.9', '5.10a', '5.11a', null];
+    const results = ['Attempt', 'Flash', 'Onsight', 'Redpoint', 'Repeat', 'Attempt', 'Attempt'];
+    grades.forEach((grade, index) => {
+      now += 1000; startAttempt(p.session, now, { discipline, system, grade, pitchCount: index === 1 ? 4 : 1 });
+      if (index === 1) p.session.current.guidePitches = Array.from({ length: 4 }, () => ({ discipline, system, grade }));
+      now += 1000; finishAttempt(p.session, now, { style: results[index] });
+    });
+    if (mode === 'Outdoor') p.session.phaseStats = { rest: { altCount: 2, gainM: 3, lossM: 1, gpsCount: 2, distanceM: 30 } };
+    p.show('finish'); click(p, 'Save & finish');
+    if (extension) click(p, 'Stats'); else { focusLabel(h, 'Stats'); h.key('HOME'); }
+    assert.equal(p.view, 'historyStats'); assert.equal(p.historyStatsPage, 0);
+    const seen = new Set(), gradeRows = [], styleRows = [], tripRows = [];
+    for (let limit = 0; limit < 40; limit++) {
+      const heading = p.widgets.find(w => w.type === 'text' && w.spec.y === 83).spec.text;
+      assert.equal(seen.has(heading), false); seen.add(heading);
+      const body = p.widgets.filter(w => w.type === 'text' && w.spec.y >= 116 && w.spec.y < 330).map(w => w.spec.text);
+      if (heading.startsWith('Sends by grade')) gradeRows.push(...body);
+      assert.doesNotMatch(heading, /^(Sent grades|Grade attempts\/sends)/);
+      if (heading.startsWith('Style counts')) styleRows.push(...body);
+      if (heading.startsWith('Outdoor trip')) tripRows.push(...body);
+      const boxes = p.widgets.filter(w => ['text', 'button'].includes(w.type)).map(w => w.spec);
+      for (const b of boxes.filter(b => b.click_func)) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.text);
+      for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i], b = boxes[j];
+        assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.text}/${b.text}`);
+      }
+      if (extension) click(p, 'Next'); else { focusLabel(h, 'Next'); h.key('SELECT'); }
+      if (p.historyStatsPage === 0) break;
+      assert.ok(limit < 39, 'Stats paging wraps');
+    }
+    assert.equal(gradeRows.length, 6); assert.ok(gradeRows.includes(`${grades[0]}${boulder ? '' : ' ' + system} · 1 of 2 sent`));
+    assert.ok(gradeRows.includes(`Ungraded ${system} · 0 of 1 sent`));
+    assert.deepEqual(styleRows, ['Onsight: 1', 'Flash: 1', 'Redpoint: 1', 'Repeat: 1', 'Attempt: 3']);
+    assert.deepEqual(tripRows, mode === 'Outdoor' ? ['GPS distance: 30 m', 'Total gain: 3 m', 'Total loss: 1 m', 'All phases · measured only'] : []);
+    p.onDestroy(); now += 1000;
+  }
+});
+
+test('0.18.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.17.0');
+  assert.equal(pkg.version, '0.18.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 17, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 18, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }

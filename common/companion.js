@@ -442,7 +442,7 @@ export function aggregate(history, period = 'all', mode = 'all', now = Date.now(
     const bucket = result.trend[day] || (result.trend[day] = { attempts: 0, indoorAttempts: 0, outdoorPitches: 0, climbMs: 0, ascentM: 0, ascentCount: 0, sends: 0, grades: {}, styles: {} });
     session.attempts.forEach(a => {
       result.attempts++; bucket.attempts++;
-      const sent = a.style !== 'Attempt';
+      const sent = styles.includes(a.style) && a.style !== 'Attempt';
       if (sent) { result.sends++; bucket.sends++; }
       const key = `${a.system || 'Unspecified'} ${a.grade || 'Ungraded'}`;
       [result, bucket].forEach(target => {

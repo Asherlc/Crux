@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createSession, startAttempt, finishAttempt, finishSession, setPhase, recordSample, getTotals } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, setPhase, recordSample, getTotals, styles } from '../common/session.js';
+import { gradeBreakdown } from '../common/breakdown.js';
+import { phaseSections } from '../common/analytics.js';
 import { hangProgress } from '../common/hangboard.js';
 import { validatePlan } from '../common/workouts.js';
 import { validZoneStats } from '../common/load.js';
@@ -19,9 +21,9 @@ function harness() {
     '\nreturn {loadIndex,loadSaved,saveHistory,saveCurrent,deleteSaved};')(
       LocalStorage, (id, pin) => { calls.push(['memo', id, pin]); if (fail.memo === pin) return false; memos.delete(`${id}/${pin}`); return true; });
   const ui = { widget: { TEXT: 'text', CANVAS: 'canvas' }, align: {} };
-  const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats',
+  const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections',
     source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
-      ui, getTotals, hangProgress, store.loadIndex, store.loadSaved, store.deleteSaved, validZoneStats);
+      ui, getTotals, hangProgress, store.loadIndex, store.loadSaved, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections);
   const p = Object.assign({ alive: true, view: 'summary', fields: [], buttons: [],
     foreground() { return !this.focusLost; },
     text(text, y, size = 26) { this.fields.push({ text, y, size }); },
@@ -54,7 +56,7 @@ test('saved metric pages use actual time, measured/partial ascent, sends, grades
   s.hrZones = { range: [80, 100, 120, 140, 160, 180], ms: [1000, 2000, 3000, 4000, 5000] };
   const pages = h.historyPages(s); const rows = pages.flatMap(p => p.rows);
   for (const row of ['Active: 0:10', 'Climbing: 0:03', 'Rest: 0:04', 'Climbs: 2', 'Sends: 1', 'Ascent: ≥4 m',
-    'Routes: 1', 'Pitches: 3', 'Approach: 0:01', 'Preparation: 0:01', 'Descent: 0:01', '5.9 YDS: 1 sent',
+    'Routes: 1', 'Pitches: 3', 'Approach: 0:01', 'Preparation: 0:01', 'Descent: 0:01', '5.9 YDS · 1 of 1 sent',
     'Average: 110 bpm', 'Maximum: 120 bpm', 'HR coverage: 2:00', 'Calories: 5.5 kcal', 'Zone 5: 0:05']) assert.ok(rows.includes(row), row);
   assert.ok(pages.every(p => p.rows.length <= 5));
 });
@@ -67,6 +69,96 @@ test('Hangboard saved review uses real holds/timing and missing HR remains unava
   for (const row of ['Duration: 0:10', 'Hanging: 0:04', 'Holds: 2/2', 'Rounds: 1', 'Steps: 1', 'Average: —', 'Maximum: —']) assert.ok(rows.includes(row), row);
   assert.equal(rows.some(row => /^Climbs:|^Sends:|^Pitches:/.test(row)), false);
   assert.equal(rows.some(row => row.includes('0 bpm')), false);
+  assert.equal(h.historyPages(s).some(page => ['Sends by grade', 'Style counts', 'Outdoor trip'].includes(page.title)), false);
+});
+
+test('grade pages include failed tries, split grades, explicit scales and groups once, with session style counts', () => {
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
+    const h = harness(), boulder = mode === 'Boulder';
+    const system = boulder ? 'V' : 'YDS', other = boulder ? 'Font' : 'French';
+    const discipline = boulder ? 'boulder' : mode === 'Outdoor' ? 'rock' : 'lead';
+    const s = createSession(mode, 1000, { discipline, system });
+    const values = boulder ? ['V5', 'V1', 'V3', '6A', '5'] : ['5.11a', '5.8', '5.10a/b', '6a', '5a'];
+    const entries = [
+      [system, values[0], 'Attempt'], [system, values[1], 'Flash'], [system, values[2], 'Attempt'],
+      [system, values[2], 'Redpoint'], [system, null, 'Attempt'], [other, values[3], 'Onsight'], [other, values[4], 'Repeat']
+    ];
+    entries.forEach(([scale, grade, style], index) => {
+      startAttempt(s, 2000 + index * 2000, { discipline, system: scale, grade, pitchCount: index === 3 ? 3 : 1 });
+      if (index === 3) s.current.guidePitches = [values[1], values[1], values[2]].map(grade => ({ discipline, system: scale, grade }));
+      finishAttempt(s, 3000 + index * 2000, { style });
+    });
+    finishSession(s, 18000); const before = JSON.stringify(s), pages = h.historyPages(s);
+    const gradePages = pages.filter(page => page.title === 'Sends by grade');
+    assert.equal(gradePages.length, 2); assert.ok(gradePages.every(page => page.rows.length <= 5));
+    assert.deepEqual(gradePages.flatMap(page => page.rows), [
+      `${values[1]}${boulder ? '' : ' ' + system} · 1 of 1 sent`, `${values[2]}${boulder ? '' : ' ' + system} · 1 of 2 sent`,
+      `${values[0]}${boulder ? '' : ' ' + system} · 0 of 1 sent`, `Ungraded ${system} · 0 of 1 sent`,
+      `${values[4]} ${other} · 1 of 1 sent`, `${values[3]} ${other} · 1 of 1 sent`
+    ]);
+    assert.deepEqual(pages.find(page => page.title === 'Style counts').rows,
+      ['Onsight: 1', 'Flash: 1', 'Redpoint: 1', 'Repeat: 1', 'Attempt: 3']);
+    assert.equal(pages.some(page => ['Sent grades', 'Grade attempts/sends'].includes(page.title)), false);
+    assert.equal(gradeBreakdown(s.attempts).reduce((sum, row) => sum + row.attempts, 0), 7);
+    assert.equal(JSON.stringify(s), before);
+  }
+});
+
+test('Sends by grade labels numerator and denominator and removes only the redundant V scale', () => {
+  const h = harness(), s = createSession('Indoor', 1000, { discipline: 'boulder', system: 'V' });
+  const entries = [['V', 'V2', 'Attempt'], ['V', 'V2', 'Flash'], ['V', null, 'Attempt'],
+    ['V', '2', 'Attempt'], ['UIAA', 'V', 'Onsight'], ['Font', '6A', 'Repeat'],
+    ['YDS', '5.10b/c', 'Attempt'], ['YDS', '5.9', 'Redpoint']];
+  entries.forEach(([system, grade, style], index) => {
+    startAttempt(s, 2000 + index * 2000, { discipline: system === 'YDS' ? 'lead' : 'boulder', system, grade });
+    finishAttempt(s, 3000 + index * 2000, { style });
+  });
+  finishSession(s, 19000);
+  const pages = h.historyPages(s), rows = pages.filter(page => page.title === 'Sends by grade').flatMap(page => page.rows);
+  assert.equal(rows.length, 7);
+  for (const label of ['V2 · 1 of 2 sent', 'Ungraded V · 0 of 1 sent', '2 V · 0 of 1 sent', 'V UIAA · 1 of 1 sent',
+    '6A Font · 1 of 1 sent', '5.10b/c YDS · 0 of 1 sent', '5.9 YDS · 1 of 1 sent']) assert.ok(rows.includes(label), label);
+  assert.equal(pages.some(page => ['Sent grades', 'Grade attempts/sends'].includes(page.title)), false);
+  const breakdown = gradeBreakdown(s.attempts);
+  assert.equal(breakdown.reduce((sum, row) => sum + row.attempts, 0), 8);
+  assert.equal(breakdown.reduce((sum, row) => sum + row.sends, 0), 4);
+});
+
+test('empty climbing sessions show no invented grade and all style counts as zero', () => {
+  const h = harness();
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
+    const s = createSession(mode, 1000); finishSession(s, 1000);
+    const pages = h.historyPages(s);
+    assert.deepEqual(pages.find(page => page.title === 'Sends by grade').rows, ['No climbs recorded']);
+    assert.deepEqual(pages.find(page => page.title === 'Style counts').rows, styles.map(style => `${style}: 0`));
+    assert.equal(pages.some(page => ['Sent grades', 'Grade attempts/sends'].includes(page.title)), false);
+  }
+});
+
+test('Outdoor trip sums sampled GPS/gain/loss across every phase separately from entered climb height', () => {
+  const h = harness(); const s = createSession('Outdoor', 1000, { discipline: 'rock', system: 'YDS' });
+  startAttempt(s, 2000, { grade: '5.8' }); finishAttempt(s, 3000, { ascentM: 999 }); finishSession(s, 4000);
+  s.phaseStats = {
+    approach: { altCount: 2, gainM: 4, lossM: 1, gpsCount: 2, distanceM: 11.4 },
+    prep: { altCount: 1, gainM: 0, lossM: 0, gpsCount: 0, distanceM: 999 },
+    rest: { altCount: 0, gainM: 999, lossM: 999, gpsCount: 1, distanceM: 0 },
+    climb: { altCount: 3, gainM: 20, lossM: 5, gpsCount: 2, distanceM: 3.6 },
+    descent: { altCount: 2, gainM: 2, lossM: 30, gpsCount: 4, distanceM: 60 }
+  };
+  const before = JSON.stringify(s), pages = h.historyPages(s);
+  assert.deepEqual(pages.find(page => page.title === 'Outdoor trip').rows,
+    ['GPS distance: 75 m', 'Total gain: 26 m', 'Total loss: 36 m', 'All phases · measured only']);
+  assert.ok(pages.find(page => page.title === 'Climbing totals').rows.includes('Ascent: 999 m'));
+  assert.equal(JSON.stringify(s), before);
+  for (const phaseStats of [{}, { rest: { altCount: 0, gpsCount: 0, gainM: 100, lossM: 100, distanceM: 100 } },
+    { climb: { altCount: 1, gpsCount: 1, gainM: NaN, lossM: Infinity, distanceM: NaN } }]) {
+    s.phaseStats = phaseStats;
+    assert.deepEqual(h.historyPages(s).find(page => page.title === 'Outdoor trip').rows.slice(0, 3),
+      ['GPS distance: —', 'Total gain: —', 'Total loss: —']);
+  }
+  s.phaseStats = { approach: { altCount: 1, gpsCount: 1, gainM: 0, lossM: 0, distanceM: 0 } };
+  assert.deepEqual(h.historyPages(s).find(page => page.title === 'Outdoor trip').rows.slice(0, 3),
+    ['GPS distance: 0 m', 'Total gain: 0 m', 'Total loss: 0 m']);
 });
 
 test('deletion commits index first, removes data and all thirteen memo slots, and leaves other records untouched', () => {

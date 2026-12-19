@@ -1,6 +1,9 @@
 import { validFix, rangeTo } from '../common/outdoor.js';
+import { locatedPauses } from '../common/navigation.js';
 
-const PHASES = { approach: '#72dce8', prep: '#c7a5ff', rest: '#90a4b7', climb: '#b9f36b', descent: '#ff887a' };
+const PHASES = { approach: '#72dce8', prep: '#c7a5ff', climb: '#b9f36b', rest: '#90a4b7', descent: '#ff887a' };
+const TRACK_PHASES = Object.keys(PHASES);
+const knownPhase = phase => Object.prototype.hasOwnProperty.call(PHASES, phase);
 const NEUTRAL = '#9aaaba';
 const phaseColor = phase => PHASES[phase] || NEUTRAL;
 const wrap = degrees => ((degrees + 540) % 360) - 180;
@@ -20,8 +23,9 @@ function localProjector(locations) {
   };
 }
 
-export function trackModel(session) {
+function recordedRows(session) {
   if (!session || !['Outdoor', 'Boulder'].includes(session.mode)) return null;
+  const pauseLocationsKnown = locatedPauses(session);
   const raw = Array.isArray(session.trace) ? session.trace.slice(0, 240) : [];
   const seconds = Number.isFinite(session.finishedAt) && Number.isFinite(session.startedAt)
     ? Math.max(0, (session.finishedAt - session.startedAt) / 1000)
@@ -33,18 +37,29 @@ export function trackModel(session) {
     if (!Array.isArray(p) || !Number.isFinite(p[0]) || p[0] < 0 || p[0] > seconds || p[0] <= previousTime) return null;
     previousTime = p[0];
     if (pauses.some(pause => p[0] >= pause[0] && p[0] < pause[1])) return null;
+    const recordedPhase = knownPhase((session.tracePhases || [])[index]) ? session.tracePhases[index] : 'recorded';
     const geo = { lat: p[3], lon: p[4] };
     return { time: p[0], geo: validFix(geo) ? geo : null, altitude: Number.isFinite(p[2]) ? p[2] : null,
-      phase: PHASES[(session.tracePhases || [])[index]] ? session.tracePhases[index] : 'recorded' };
+      phase: recordedPhase };
   });
+  return { seconds, pauses, rows, pauseLocationsKnown };
+}
+
+export function trackModel(session, phase = null) {
+  if (phase !== null && !knownPhase(phase)) return null;
+  const recorded = recordedRows(session);
+  if (!recorded) return null;
+  const isolated = phase !== null;
+  const { seconds, pauses, pauseLocationsKnown } = recorded;
+  const rows = isolated ? recorded.rows.map(row => row && row.phase === phase ? row : null) : recorded.rows;
   const interval = Number.isFinite(session.traceInterval) && session.traceInterval > 0 ? session.traceInterval : 5;
-  const continuous = (a, b) => a && b && b.time - a.time <= interval * 1.5
+  const continuous = (a, b) => pauseLocationsKnown && a && b && b.time - a.time <= interval * 1.5
     && !pauses.some(p => a.time < p[1] && b.time > p[0]);
   const gps = rows.filter(p => p && p.geo);
   const heights = rows.filter(p => p && p.altitude !== null);
-  const pins = (session.gps && Array.isArray(session.gps.pins) ? session.gps.pins : []).filter(validFix).slice(0, 12);
+  const pins = (!isolated && session.gps && Array.isArray(session.gps.pins) ? session.gps.pins : []).filter(validFix).slice(0, 12);
   const routes = [];
-  (Array.isArray(session.attempts) ? session.attempts : []).forEach(a => {
+  (!isolated && Array.isArray(session.attempts) ? session.attempts : []).forEach(a => {
     if (!a || !Number.isFinite(a.startedAt) || !Number.isFinite(a.finishedAt) || a.finishedAt < a.startedAt) return;
     const start = (a.startedAt - session.startedAt) / 1000, finish = (a.finishedAt - session.startedAt) / 1000;
     if (!Number.isFinite(start) || start < 0 || finish > seconds) return;
@@ -58,7 +73,7 @@ export function trackModel(session) {
   });
   const routeCount = routes.length;
   const shownRoutes = routes.slice(0, 24);
-  const trailhead = session.gps && validFix(session.gps.start) ? session.gps.start : null;
+  const trailhead = !isolated && session.gps && validFix(session.gps.start) ? session.gps.start : null;
   const locations = gps.map(p => p.geo).concat(pins, shownRoutes.filter(r => r.geo).map(r => r.geo), trailhead ? [trailhead] : []);
   if (!locations.length && !heights.length) return null;
   const project = localProjector(locations);
@@ -85,8 +100,8 @@ export function trackModel(session) {
     }
   });
   return { seconds, rows, gps, pins, routes: shownRoutes, routeCount, trailhead, project, mapPoints, mapSegments,
-    heights, min, max, profilePoint, profileSegments, metres, ascent, descent,
-    phases: Object.keys(PHASES).concat('recorded').filter(phase => rows.some(p => p && p.phase === phase)) };
+    heights, min, max, profilePoint, profileSegments, metres, ascent, descent, pauseLocationsKnown,
+    phases: TRACK_PHASES.concat('recorded').filter(phase => rows.some(p => p && p.phase === phase)) };
 }
 
 const text = (value, color = '#dce5ef', style = {}) => Text({ style: { color, fontSize: '13px', lineHeight: '1.6', ...style } }, [String(value)]);
@@ -103,11 +118,17 @@ function segment(a, b, color) {
 }
 const fixDot = point => View({ style: { position: 'absolute', left: `${point.x}%`, top: `${point.y}%`, width: '2.4%', height: '2.4%', transform: 'translate(-50%, -50%)', backgroundColor: '#b9f36b', border: '1px solid #ffffff', borderRadius: '50%' } }, []);
 
-export function trackView(session) {
-  const m = trackModel(session);
+export function trackPhases(session) {
+  const recorded = recordedRows(session);
+  return recorded ? TRACK_PHASES.filter(phase => recorded.rows.some(row => row && row.phase === phase && (row.geo || row.altitude !== null))) : [];
+}
+
+export function trackView(session, phase = null) {
+  const m = trackModel(session, phase);
   if (!m) return null;
   const legend = m.phases.map(phase => text(`● ${phase === 'recorded' ? 'Recorded (phase unknown)' : phase}`, phaseColor(phase), { marginRight: '12px' }));
-  const children = [text('Session terrain', '#b9f36b', { fontSize: '20px', fontWeight: 'bold' }), text('Offline · GPS north-up · no online map')];
+  const name = phase === 'prep' ? 'Preparation' : phase ? phase[0].toUpperCase() + phase.slice(1) : 'Session';
+  const children = [text(`${name} terrain`, '#b9f36b', { fontSize: '20px', fontWeight: 'bold' }), text('Offline · GPS north-up · no online map')];
   if (m.project) {
     const map = m.mapSegments.map(s => segment(s.a, s.b, s.color));
     m.mapPoints.filter(p => !m.mapSegments.some(s => s.before === p.row || s.after === p.row)).forEach(p => map.push(dot(p, p.color)));
@@ -120,10 +141,10 @@ export function trackView(session) {
       else { map.push(marker(m.project(first), 'S', '#b9f36b')); map.push(marker(m.project(last), 'E', '#ff887a')); }
     }
     map.push(text('N ↑', '#9aaaba', { position: 'absolute', left: '4%', top: '1%' }));
-    children.push(panel(240, map, true), text(`${m.gps.length} recorded locations · ${Math.round(m.metres)} m connected track`), text('S start · E end · T trailhead · coral route · purple pin'));
-  } else children.push(text('No recorded GPS positions or pins.'));
+    children.push(panel(240, map, true), text(`${m.gps.length} recorded ${m.gps.length === 1 ? 'location' : 'locations'} · ${Math.round(m.metres)} m connected track`), text(phase === null ? 'S start · E end · T trailhead · coral route · purple pin' : 'S first shown fix · E last shown fix'));
+  } else children.push(text(phase === null ? 'No recorded GPS positions or pins.' : 'No recorded GPS positions in this phase.'));
   children.push(View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap' } }, legend));
-  children.push(text('Full-session elevation', '#b9f36b', { fontSize: '17px', fontWeight: 'bold', marginTop: '14px' }));
+  children.push(text(phase === null ? 'Full-session elevation' : `${name} elevation · full wall time`, '#b9f36b', { fontSize: '17px', fontWeight: 'bold', marginTop: '14px' }));
   if (m.heights.length) {
     const graph = m.profileSegments.map(s => segment(s.a, s.b, s.color));
     m.heights.filter(p => !m.profileSegments.some(s => s.before === p || s.after === p)).forEach(p => graph.push(dot(m.profilePoint(p), phaseColor(p.phase))));
@@ -132,10 +153,11 @@ export function trackView(session) {
     });
     children.push(text(`${Math.round(m.min)}–${Math.round(m.max)} m · ↑${Math.round(m.ascent)} ↓${Math.round(m.descent)} m measured`), panel(180, graph),
       View({ style: { display: 'flex', justifyContent: 'space-between' } }, [text('0m 0s'), text(minutes(m.seconds))]),
-      text('Wall time includes pauses. Gaps stay open. Cyan route start · coral route finish.'));
+      text(phase === null ? 'Wall time includes pauses. Gaps stay open. Cyan route start · coral route finish.' : 'Full-session wall time. Only matching recorded phase samples are shown. Gaps stay open.'));
   } else children.push(text('No recorded elevation samples.'));
+  if (!m.pauseLocationsKnown) children.push(text('Pause timing unavailable. Recorded points are shown without connections.'));
   if (m.routeCount > m.routes.length) children.push(text(`First ${m.routes.length} of ${m.routeCount} route markers shown.`));
-  if (Array.isArray(session.trace) && session.trace.length > 240) children.push(text('Overview uses the first 240 trace rows.'));
+  if (Array.isArray(session.trace) && session.trace.length > 240) children.push(text(phase === null ? 'Overview uses the first 240 trace rows.' : 'Phase view uses the first 240 trace rows.'));
   return View({ style: { backgroundColor: '#172330', borderRadius: '16px', padding: '18px', marginBottom: '14px' } }, children);
 }
 

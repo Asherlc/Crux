@@ -2,7 +2,9 @@ import { grades, outdoorGrades, systemsByDiscipline } from '../common/grades.js'
 import { heartBuckets, analyze, localDay, phaseSections, difficultyRows } from '../common/analytics.js';
 import { attemptKeys, editAttempt, resetAttempt } from '../common/companion.js';
 import { styles } from '../common/session.js';
-import { trackView } from './track.js';
+import { trackView, trackPhases } from './track.js';
+import { gradeBreakdown } from '../common/breakdown.js';
+import { periodsView } from './periods.js';
 import { attemptView } from './attempt.js';
 import { activityView } from './activity.js';
 import { liveView } from './live.js';
@@ -119,6 +121,7 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
+      if (view.tab !== 'Trends' || !view.periods) periodsView(storage, null);
       if (view.tab !== 'Areas') routeEditor(storage, null);
       if (view.tab !== 'Workout' || view.workoutSection !== 'Programs') programView(storage, null);
       if (view.tab !== 'Workout' || view.workoutSection !== 'Schedule') scheduleView(storage);
@@ -578,86 +581,111 @@ AppSettingsPage({
           text('On the watch, open Workout and tap Load workout for today’s phone target, or load a named workout from its library. Schedule lists dated and program days. Open days use the saved default when available.'),
         ]);
       } else if (view.tab === 'Trends') {
-        let range = null;
-        let rangeError = '';
-        try { range = validateRange(view.dateRange); } catch (error) { rangeError = error.message; }
-        const stats = aggregate(history, view.period || 'all', view.mode || 'all', Date.now(), range);
-        const hanging = hangTotals(stats.entries);
-        const hangOnly = view.mode === 'Hangboard';
-        const days = paginate(Object.keys(stats.trend).sort().reverse(), 'trendPage');
-        const analysis = analyze(stats.entries);
-        const systems = Object.keys(analysis.pyramids);
-        const scale = systems.includes(view.analysisScale) ? view.analysisScale : systems[0];
-        const pyramid = paginate(analysis.pyramids[scale] || [], 'pyramidPage');
-        const progression = paginate(analysis.progression[scale] || [], 'progressPage');
-        const pyramidCounts = {};
-        (analysis.pyramids[scale] || []).forEach(item => { pyramidCounts[item.grade] = item.count; });
-        const record = (label, value, unit) => text(value ? `${label}: ${unit === 'time' ? duration(value.value) : `${value.value} ${unit}`} · ${value.day || localDay(value.at)}` : `${label}: No data`);
+        const mode = view.mode || 'all';
+        const changeTrend = changes => {
+          const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+          if (latest.tab !== 'Trends' || (latest.mode || 'all') !== mode || Boolean(latest.periods) !== Boolean(view.periods) || Boolean(latest.rollingTraining) !== Boolean(view.rollingTraining)) return;
+          storage.setItem(viewKey, JSON.stringify({ ...latest, ...changes }));
+        };
         const trendControls = [
           heading('Trends'),
           text('Activities excluded from training keep their activity counts and skip training totals.'),
-          chips(['all', 'Indoor', 'Boulder', 'Outdoor', 'Hangboard'], view.mode || 'all', mode => setView({ mode, trendPage: 0 })),
-          button(view.rollingTraining ? 'Back to activity trends' : 'Show rolling training', () => setView({ rollingTraining: !view.rollingTraining })),
+          chips(['all', 'Indoor', 'Boulder', 'Outdoor', 'Hangboard'], mode, mode => changeTrend({ mode, trendPage: 0 })),
+          ...(view.periods || view.rollingTraining ? [button('Back to activity trends', () => changeTrend({ periods: false, rollingTraining: false }))] : []),
+          ...(!view.periods ? [button('Compare periods', () => changeTrend({ periods: true, rollingTraining: false }))] : []),
+          ...(!view.rollingTraining ? [button('Show rolling training', () => changeTrend({ periods: false, rollingTraining: true }))] : []),
         ];
-        const rolling = view.rollingTraining ? trainingView(history, view.mode || 'all', Date.now()) : null;
-        content = view.rollingTraining ? card([
-          ...trendControls,
-          text('Rolling training · 7 and 42 days ending today, scoped to the selected mode. Calendar periods and custom date ranges do not apply. Separate from effort × time session load (sRPE).'),
-          ...(rolling ? [rolling] : []),
-        ]) : card([
-          ...trendControls,
-          chips(['week', 'month', 'year', 'all'], view.period || 'all', period => setView({ period, trendPage: 0 })),
-          TextInput({ label: 'From local date (YYYY-MM-DD, optional)', value: view.rangeFrom || '', onChange: rangeFrom => setView({ rangeFrom }) }),
-          TextInput({ label: 'To local date (YYYY-MM-DD, optional)', value: view.rangeTo || '', onChange: rangeTo => setView({ rangeTo }) }),
-          row([
-            button('Apply date range', () => act(() => setView({ dateRange: validateRange({ from: (view.rangeFrom || '').trim(), to: (view.rangeTo || '').trim() }), trendPage: 0, pyramidPage: 0, progressPage: 0 }))),
-            button('Clear date range', () => setView({ dateRange: null, rangeFrom: '', rangeTo: '', trendPage: 0, pyramidPage: 0, progressPage: 0 })),
-          ]),
-          text(rangeError ? `Invalid saved date range ignored: ${rangeError}. Clear or reapply it.` : range ? `Inclusive local range: ${range.from || 'earliest'} through ${range.to || 'latest'}, intersected with the selected calendar period.` : 'No custom date range. Blank bounds are unlimited.'),
-          text(hangOnly ? `${stats.entries.length} Hangboard sessions` : `${stats.entries.length} sessions · ${stats.sends} sends · ${sendRate(stats)} send rate`),
-          ...(!hangOnly ? [text(volume(stats)), text(`${duration(stats.climbMs)} climbing · ${ascent(stats.ascentM, stats.ascentCount, stats.attempts)} ascent`)] : []),
-          ...(hanging.sessions || hangOnly ? [text(hangLabel(hanging)), text('Counts and hanging time follow each saved plan’s fixed timeline, excluding pauses and including partial holds in hanging time.')] : []),
-          text(`Session load: ${loadText(stats.sessionLoad)} · ${stats.ratedSessions} rated sessions`),
-          text(loadExplanation),
-          ...(!hangOnly ? [
-          text('Send rate is sends per recorded attempt or pitch entry. Weeks begin Monday; dates use local time.'),
-          text(`Onsights: ${analysis.attempts ? Math.round(analysis.onsights / analysis.attempts * 100) + '%' : '—'} · ${analysis.onsights} of ${analysis.attempts} recorded attempts/pitch entries`),
-          text('Records and pyramids cover retained sessions within the selected period and mode. Each recorded entry counts once, including a linked-pitch entry.'),
-          heading('Send-only grade pyramid'),
-          chips(systems, scale, analysisScale => setView({ analysisScale, pyramidPage: 0, progressPage: 0 })),
-          text(scale || 'No graded sends in this selection.'),
-          text(analysis.mostSent[scale] ? `Most sent (${scale}): ${analysis.mostSent[scale].map(item => `${item.grade} · ${item.count}`).join(' / ')}` : 'No most-sent grade.'),
-          ...bars(pyramidCounts, pyramid.items.map(item => item.grade)), pyramid.controls,
-          heading('Redpoint personal bests'),
-          text('Chronological improvements within this selection and scale.'),
-          ...progression.items.map(item => text(`${localDay(item.at)} · ${scale} ${item.grade}`)),
-          ...(!progression.items.length ? [text('No Redpoints in this scale.')] : []), progression.controls,
-          heading('Personal records · selected scope'),
-          record('Most sends in a local day', analysis.maxDailySends, 'sends'),
-          record('Longest climb', analysis.longestClimb, 'time'),
-          record('Greatest single-entry ascent', analysis.greatestAscent, 'm'),
-          text(analysis.hardestFlash[scale] ? `Hardest Flash: ${scale} ${analysis.hardestFlash[scale].grade} · ${localDay(analysis.hardestFlash[scale].at)}` : 'No Flash in this scale.'),
-          text(analysis.hardestOnsight[scale] ? `Hardest Onsight: ${scale} ${analysis.hardestOnsight[scale].grade} · ${localDay(analysis.hardestOnsight[scale].at)}` : 'No Onsight in this scale.'),
-          heading('Hardest sent'),
-          ...(Object.keys(stats.hardest).length ? Object.keys(stats.hardest).map(system => text(`${system} ${stats.hardest[system]}`)) : [text('No sends in this period.')]),
-          heading('Grades · all attempts'), ...bars(stats.grades),
-          heading('Styles'), ...bars(stats.styles),
-          ] : []),
-          heading('Daily activity'),
-          ...days.items.map(day => {
-            const daily = stats.trend[day];
-            const dailyHang = hangTotals(stats.entries.filter(({ session }) => localDay(session.startedAt) === day));
-            return View({ style: { marginBottom: '12px' } }, [text(day),
-              ...(!hangOnly ? [text(`${volume(daily)} · ${daily.sends} sends · ${sendRate(daily)}`), text(`${duration(daily.climbMs)} climbing · ${ascent(daily.ascentM, daily.ascentCount, daily.attempts)} ascent`)] : []),
-              ...(dailyHang.sessions ? [text(hangLabel(dailyHang))] : []),
-            ]);
-          }),
-          days.controls,
-        ]);
+        if (view.periods) {
+          const comparison = periodsView(storage, history, mode, () => {
+            changeTrend({ periodsRedraw: !JSON.parse(storage.getItem(viewKey) || '{}').periodsRedraw });
+          });
+          content = card([...trendControls, ...(comparison ? [comparison] : [])]);
+        } else if (view.rollingTraining) {
+          const rolling = trainingView(history, mode, Date.now());
+          content = card([
+            ...trendControls,
+            text('Rolling training · 7 and 42 days ending today, scoped to the selected mode. Calendar periods and custom date ranges do not apply. Separate from effort × time session load (sRPE).'),
+            ...(rolling ? [rolling] : []),
+          ]);
+        } else {
+          let range = null;
+          let rangeError = '';
+          try { range = validateRange(view.dateRange); } catch (error) { rangeError = error.message; }
+          const stats = aggregate(history, view.period || 'all', view.mode || 'all', Date.now(), range);
+          const hanging = hangTotals(stats.entries);
+          const hangOnly = view.mode === 'Hangboard';
+          const days = paginate(Object.keys(stats.trend).sort().reverse(), 'trendPage');
+          const analysis = analyze(stats.entries);
+          const systems = Object.keys(analysis.pyramids);
+          const scale = systems.includes(view.analysisScale) ? view.analysisScale : systems[0];
+          const pyramid = paginate(analysis.pyramids[scale] || [], 'pyramidPage');
+          const progression = paginate(analysis.progression[scale] || [], 'progressPage');
+          const pyramidCounts = {};
+          (analysis.pyramids[scale] || []).forEach(item => { pyramidCounts[item.grade] = item.count; });
+          const record = (label, value, unit) => text(value ? `${label}: ${unit === 'time' ? duration(value.value) : `${value.value} ${unit}`} · ${value.day || localDay(value.at)}` : `${label}: No data`);
+          content = card([
+            ...trendControls,
+            chips(['week', 'month', 'year', 'all'], view.period || 'all', period => setView({ period, trendPage: 0 })),
+            TextInput({ label: 'From local date (YYYY-MM-DD, optional)', value: view.rangeFrom || '', onChange: rangeFrom => setView({ rangeFrom }) }),
+            TextInput({ label: 'To local date (YYYY-MM-DD, optional)', value: view.rangeTo || '', onChange: rangeTo => setView({ rangeTo }) }),
+            row([
+              button('Apply date range', () => act(() => setView({ dateRange: validateRange({ from: (view.rangeFrom || '').trim(), to: (view.rangeTo || '').trim() }), trendPage: 0, pyramidPage: 0, progressPage: 0 }))),
+              button('Clear date range', () => setView({ dateRange: null, rangeFrom: '', rangeTo: '', trendPage: 0, pyramidPage: 0, progressPage: 0 })),
+            ]),
+            text(rangeError ? `Invalid saved date range ignored: ${rangeError}. Clear or reapply it.` : range ? `Inclusive local range: ${range.from || 'earliest'} through ${range.to || 'latest'}, intersected with the selected calendar period.` : 'No custom date range. Blank bounds are unlimited.'),
+            text(hangOnly ? `${stats.entries.length} Hangboard sessions` : `${stats.entries.length} sessions · ${stats.sends} sends · ${sendRate(stats)} send rate`),
+            ...(!hangOnly ? [text(volume(stats)), text(`${duration(stats.climbMs)} climbing · ${ascent(stats.ascentM, stats.ascentCount, stats.attempts)} ascent`)] : []),
+            ...(hanging.sessions || hangOnly ? [text(hangLabel(hanging)), text('Counts and hanging time follow each saved plan’s fixed timeline, excluding pauses and including partial holds in hanging time.')] : []),
+            text(`Session load: ${loadText(stats.sessionLoad)} · ${stats.ratedSessions} rated sessions`),
+            text(loadExplanation),
+            ...(!hangOnly ? [
+            text('Send rate is sends per recorded attempt or pitch entry. Weeks begin Monday; dates use local time.'),
+            text(`Onsights: ${analysis.attempts ? Math.round(analysis.onsights / analysis.attempts * 100) + '%' : '—'} · ${analysis.onsights} of ${analysis.attempts} recorded attempts/pitch entries`),
+            text('Records and pyramids cover retained sessions within the selected period and mode. Each recorded entry counts once, including a linked-pitch entry.'),
+            heading('Send-only grade pyramid'),
+            chips(systems, scale, analysisScale => setView({ analysisScale, pyramidPage: 0, progressPage: 0 })),
+            text(scale || 'No graded sends in this selection.'),
+            text(analysis.mostSent[scale] ? `Most sent (${scale}): ${analysis.mostSent[scale].map(item => `${item.grade} · ${item.count}`).join(' / ')}` : 'No most-sent grade.'),
+            ...bars(pyramidCounts, pyramid.items.map(item => item.grade)), pyramid.controls,
+            heading('Redpoint personal bests'),
+            text('Chronological improvements within this selection and scale.'),
+            ...progression.items.map(item => text(`${localDay(item.at)} · ${scale} ${item.grade}`)),
+            ...(!progression.items.length ? [text('No Redpoints in this scale.')] : []), progression.controls,
+            heading('Personal records · selected scope'),
+            record('Most sends in a local day', analysis.maxDailySends, 'sends'),
+            record('Longest climb', analysis.longestClimb, 'time'),
+            record('Greatest single-entry ascent', analysis.greatestAscent, 'm'),
+            text(analysis.hardestFlash[scale] ? `Hardest Flash: ${scale} ${analysis.hardestFlash[scale].grade} · ${localDay(analysis.hardestFlash[scale].at)}` : 'No Flash in this scale.'),
+            text(analysis.hardestOnsight[scale] ? `Hardest Onsight: ${scale} ${analysis.hardestOnsight[scale].grade} · ${localDay(analysis.hardestOnsight[scale].at)}` : 'No Onsight in this scale.'),
+            heading('Hardest sent'),
+            ...(Object.keys(stats.hardest).length ? Object.keys(stats.hardest).map(system => text(`${system} ${stats.hardest[system]}`)) : [text('No sends in this period.')]),
+            heading('Grades · all attempts'), ...bars(stats.grades),
+            heading('Styles'), ...bars(stats.styles),
+            ] : []),
+            heading('Daily activity'),
+            ...days.items.map(day => {
+              const daily = stats.trend[day];
+              const dailyHang = hangTotals(stats.entries.filter(({ session }) => localDay(session.startedAt) === day));
+              return View({ style: { marginBottom: '12px' } }, [text(day),
+                ...(!hangOnly ? [text(`${volume(daily)} · ${daily.sends} sends · ${sendRate(daily)}`), text(`${duration(daily.climbMs)} climbing · ${ascent(daily.ascentM, daily.ascentCount, daily.attempts)} ascent`)] : []),
+                ...(dailyHang.sessions ? [text(hangLabel(dailyHang))] : []),
+              ]);
+            }),
+            days.controls,
+          ]);
+        }
       } else {
         const selected = history.find(entry => entry.session.startedAt === view.selected);
         if (selected) {
           const session = selected.session;
+          const detail = detailTools, detailRevision = (detail.revision || 0) + 1;
+          detail.revision = detailRevision;
+          const changeDetail = changes => {
+            const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+            if (detailTools !== detail || detail.revision !== detailRevision || (latest.tab && latest.tab !== 'Logbook') || latest.selected !== session.startedAt) return;
+            Object.assign(detail, changes);
+            refreshLogbook(session.startedAt)();
+          };
           const hangboard = session.mode === 'Hangboard';
           const hang = hangboard ? hangProgress(session, session.finishedAt ?? Date.now()) : null;
           const holds = paginate(hang ? hangIntervals(session.plan).filter(interval => interval.startMs < hang.elapsedMs) : [], 'holdPage');
@@ -687,7 +715,11 @@ AppSettingsPage({
           const reviewIndex = view.reviewAttemptKey == null ? -1 : reviewKeys.indexOf(view.reviewAttemptKey);
           const profileIndex = reviewIndex >= 0 ? attempts.offset + reviewIndex : editedIndex >= 0 ? attempts.offset + editedIndex : attempts.offset;
           const profile = session.mode === 'Outdoor' && session.attempts.length ? pitchProfile(session, difficulty, profileIndex) : null;
-          const terrain = trackView(session);
+          const phases = session.mode === 'Outdoor' ? trackPhases(session) : [];
+          if (!phases.includes(detail.phase)) detail.phase = null;
+          const terrain = trackView(session, detail.phase);
+          const breakdown = !hangboard && detail.breakdown ? gradeBreakdown(session.attempts) : [];
+          const breakdownPage = Math.max(0, Math.min(detail.breakdownPage || 0, Math.ceil(breakdown.length / 5) - 1));
           const longest = Math.max(1, ...session.attempts.map(a => a.duration || 0));
           const routePage = paginate(Object.keys(selected.routes).concat(session.attempts.map(a => String(a.routeIndex))).filter((key, index, keys) => keys.indexOf(key) === index), 'routePage');
           const waypointVisits = paginate((Array.isArray(session.waypointVisits) ? session.waypointVisits : []).filter(visit => visit && typeof visit.course === 'string' && typeof visit.name === 'string' && Number.isSafeInteger(visit.at) && visit.at >= 0 && Number.isFinite(visit.durationMs) && visit.durationMs >= 0), 'waypointVisitPage');
@@ -716,6 +748,12 @@ AppSettingsPage({
               text(`HR average ${measure(section.avgHR, 'bpm')} · max ${measure(section.maxHR, 'bpm')}`),
             ]))] : []),
             heartGraph(session),
+            ...(phases.length ? [
+              heading('Recorded track phase'),
+              text('Choose recorded phase samples or the overall track. Missing phase labels are excluded from phase views.'),
+              row([button(`${detail.phase === null ? '✓ ' : ''}Track · Overall`, () => changeDetail({ phase: null })),
+                ...phases.map(phase => button(`${detail.phase === phase ? '✓ ' : ''}Track · ${phase === 'prep' ? 'Preparation' : phase[0].toUpperCase() + phase.slice(1)}`, () => changeDetail({ phase })))]),
+            ] : []),
             ...(terrain ? [terrain] : []),
             ...(cropControls ? [cropControls] : []),
             ...(['Outdoor', 'Boulder'].includes(session.mode) ? [courseView(storage, { history, session }, () => refreshJournal({}))] : []),
@@ -746,6 +784,18 @@ AppSettingsPage({
             ] : [
             heading('Grades · all attempts'), ...bars(stats.grades),
             heading('Styles'), ...bars(stats.styles),
+            button(detail.breakdown ? 'Hide grade and style counts' : 'Show grade and style counts', () => changeDetail({ breakdown: !detail.breakdown, breakdownPage: 0 })),
+            ...(detail.breakdown ? [
+              text('Effective recorded entries by grade and style. A grouped pitch effort counts once.'),
+              ...breakdown.slice(breakdownPage * 5, breakdownPage * 5 + 5).map(item => View({ style: { marginBottom: '10px' } }, [
+                text(`${item.system === 'V' ? '' : item.system + ' '}${item.grade} · ${item.attempts} ${item.attempts === 1 ? 'entry' : 'entries'} · ${item.sends} ${item.sends === 1 ? 'send' : 'sends'}`),
+                text(styles.map(style => `${style} ${item.styles[style] || 0}`).join(' · ')),
+              ])),
+              ...(!breakdown.length ? [text('No included climbing entries.')] : []),
+              text(`Grades page ${breakdownPage + 1} of ${Math.max(1, Math.ceil(breakdown.length / 5))}`),
+              row([...(breakdownPage ? [button('Previous grades', () => changeDetail({ breakdownPage: breakdownPage - 1 }))] : []),
+                ...((breakdownPage + 1) * 5 < breakdown.length ? [button('Next grades', () => changeDetail({ breakdownPage: breakdownPage + 1 }))] : [])]),
+            ] : []),
             text('Pitch edits here are phone-only. They update this logbook, trends, route suggestions and exported JSON. Watch originals are preserved. Reset to watch version removes an entry’s phone edits.'),
             text('Not a climb hides an entry from phone totals and exported attempts. The raw trace, watch data and route notes are kept. Restore it below to retain its prior phone edits.'),
             ...(['Outdoor', 'Boulder'].includes(session.mode) ? [

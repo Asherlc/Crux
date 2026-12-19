@@ -1,12 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { validFix, rangeTo } from '../common/outdoor.js';
+import { trackModel, trackView, trackPhases, liveTrackView } from '../setting/track.js';
 
-const source = readFileSync(new URL('../setting/track.js', import.meta.url), 'utf8');
-const { trackModel, trackView, liveTrackView } = new Function('View', 'Text', 'validFix', 'rangeTo',
-  source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {trackModel, trackView, liveTrackView};')(
-  (props, children) => ({type:'View',props,children}), (props, children) => ({type:'Text',props,children}), validFix, rangeTo);
+for (const type of ['View', 'Text']) globalThis[type] = (props, children = []) => ({ type, props, children });
 const base = {mode:'Outdoor',startedAt:1000,finishedAt:31000,traceInterval:10,
   trace:[[0,null,100,40,10],[10,null,120,40,10.0001],[20,null,110,40.0001,10.0001],[30,null,130,40.0001,10.0002]],
   tracePhases:['approach','prep','climb','descent'],
@@ -182,4 +178,114 @@ test('live overlay and native node count stay bounded for long inputs', () => {
   assert.ok(texts(tree).some(value=>value.includes('last sampled positions')));
   assert.ok(texts(tree).some(value=>value.includes('Showing 8 of')));
   assert.ok(texts(tree).some(value=>value.includes('omitted outside approximately 2 km')));
+});
+
+
+test('phase views retain original slots and times, reframe isolated points and omit contextual markers', () => {
+  const session = { ...base, trace: [...base.trace, [40,null,200,41,11]], finishedAt: 51000,
+    tracePhases: ['climb','climb','rest','climb','descent'] };
+  const before = JSON.stringify(session), model = trackModel(session, 'climb');
+  assert.equal(model.rows.length, 5); assert.equal(model.rows[2], null); assert.equal(model.rows[4], null);
+  assert.deepEqual(model.gps.map(row => row.time), [0,10,30]);
+  assert.equal(model.mapSegments.length, 1); assert.equal(model.profileSegments.length, 1);
+  assert.equal(model.mapSegments[0].before, model.rows[0]); assert.equal(model.mapSegments[0].after, model.rows[1]);
+  assert.deepEqual(model.pins, []); assert.deepEqual(model.routes, []); assert.equal(model.trailhead, null);
+  const all = trackModel(session);
+  assert.ok(Math.abs(all.mapPoints[0].x - all.mapPoints[1].x) < 0.1);
+  assert.ok(Math.abs(model.mapPoints[0].x - model.mapPoints[1].x) > 30);
+  const tree = trackView(session, 'climb'), labels = texts(tree);
+  assert.ok(labels.includes('Climb terrain')); assert.ok(labels.includes('Climb elevation · full wall time'));
+  assert.ok(labels.includes('0m 50s')); assert.equal(labels.includes('T'), false);
+  assert.equal(labels.some(label => label.includes('coral route') || label.includes('purple pin')), false);
+  assert.equal(nodes(tree).some(n => n.props.style.opacity === 0.65), false);
+  assert.equal(JSON.stringify(session), before);
+});
+
+test('available phases are canonical and require actual measured observations without time guessing', () => {
+  const s = { ...base, tracePhases: ['descent','rest','prep','approach'] };
+  assert.deepEqual(trackPhases(s), ['approach','prep','rest','descent']);
+  s.tracePhases = ['descent','rest','climb','prep'];
+  assert.deepEqual(trackPhases(s), ['prep','climb','rest','descent']);
+  for (const tracePhases of [undefined, [], ['recorded','unknown','toString','']]) {
+    const legacy = { ...base, tracePhases }; assert.deepEqual(trackPhases(legacy), []);
+    assert.equal(trackView(legacy, 'climb'), null); assert.ok(trackView(legacy));
+  }
+  assert.deepEqual(trackPhases({ ...base, trace: [[0,null,null,null,null]], tracePhases: ['climb'] }), []);
+  assert.equal(trackView(base, 'unknown'), null); assert.equal(trackView(base, 'toString'), null);
+  assert.equal(trackView({ ...base, mode:'Indoor' }, 'climb'), null); assert.deepEqual(trackPhases(null), []);
+});
+
+test('repeated phases never bridge another phase, invalid row, missing channel, pause, or implausible GPS jump', () => {
+  const session = { mode:'Outdoor', startedAt:0, finishedAt:40000, traceInterval:5,
+    pauses:[[26000,29000]], pausedMs:3000,
+    trace:[[0,null,0,40,10],[5,null,1,40,10.0001],[10,null,2,40,10.0002],
+      [15,null,3,40,10.0003],null,[25,null,4,40,10.0004],[30,null,5,40,10.0005],[35,null,6,45,11]],
+    tracePhases:['climb','climb','rest','climb','climb','climb','climb','climb'] };
+  const m = trackModel(session, 'climb');
+  assert.deepEqual(m.mapSegments.map(edge => [edge.before.time, edge.after.time]), [[0,5]]);
+  // A GPS jump blocks the map edge while independent measured altitude is retained.
+  assert.deepEqual(m.profileSegments.map(edge => [edge.before.time, edge.after.time]), [[0,5],[30,35]]);
+  const missing = { ...session, pauses:[], pausedMs:0, trace:[[0,null,0,40,10],[5,null,null,null,null],[10,null,10,40,10.0002]], tracePhases:['climb','climb','climb'] };
+  assert.equal(trackModel(missing, 'climb').mapSegments.length, 0); assert.equal(trackModel(missing, 'climb').profileSegments.length, 0);
+});
+
+test('phase altitude can stand alone with zero and signed values on the full wall axis', () => {
+  const s = { mode:'Outdoor', startedAt:0, finishedAt:100000, traceInterval:10,
+    trace:[[10,null,-10,null,null],[20,null,0,null,null],[30,null,100,null,null]], tracePhases:['prep','prep','rest'] };
+  const m = trackModel(s, 'prep'); assert.equal(m.project, null); assert.equal(m.min,-10); assert.equal(m.max,0);
+  assert.equal(m.profileSegments.length,1); assert.deepEqual(m.heights.map(point => m.profilePoint(point).x), [14.8,23.6]);
+  const labels = texts(trackView(s,'prep')); assert.ok(labels.includes('1m 40s')); assert.ok(labels.includes('No recorded GPS positions in this phase.'));
+  assert.ok(labels.includes('-10–0 m · ↑10 ↓0 m measured')); assert.deepEqual(trackPhases(s), ['prep','rest']);
+});
+
+test('unknown pause locations leave isolated phase readings without any connected edges', () => {
+  const s = { ...base, pausedMs:5000, tracePhases:['climb','climb','climb','climb'] };
+  const m = trackModel(s,'climb'); assert.equal(m.gps.length,4); assert.equal(m.heights.length,4);
+  assert.equal(m.mapSegments.length,0); assert.equal(m.profileSegments.length,0);
+  assert.ok(texts(trackView(s,'climb')).some(label => label.includes('Pause timing unavailable')));
+});
+
+test('phase filtering respects the original 240-row window and recorded thinning interval', () => {
+  const s = { mode:'Outdoor', startedAt:0, finishedAt:3000000, traceInterval:10,
+    trace:Array.from({length:260},(_,i)=>[i*10,null,i,40+i/100000,10]),
+    tracePhases:Array.from({length:260},(_,i)=>i===240?'descent':i===2?'rest':'climb') };
+  const m = trackModel(s,'climb'); assert.equal(m.rows.length,240); assert.equal(m.rows[2],null);
+  assert.equal(m.gps.length,239); assert.equal(m.mapSegments.length,237);
+  assert.deepEqual(trackPhases(s),['climb','rest']); assert.equal(trackView(s,'descent'),null);
+  assert.ok(texts(trackView(s,'climb')).includes('Phase view uses the first 240 trace rows.'));
+  const short = { ...s, trace:s.trace.slice(0,2), tracePhases:['climb','climb'], traceInterval:5 };
+  assert.equal(trackModel(short,'climb').mapSegments.length,0); short.traceInterval=10;
+  assert.equal(trackModel(short,'climb').mapSegments.length,1);
+});
+
+test('phase map bounds and north-up dateline projection use only selected real locations', () => {
+  const s = { mode:'Outdoor',startedAt:0,finishedAt:20000,traceInterval:5,
+    trace:[[0,null,null,0,179.9999],[5,null,null,0,-179.9999],[10,null,null,40,10]],tracePhases:['approach','approach','climb'],
+    gps:{start:{lat:20,lon:10},pins:[{lat:20,lon:10}]} };
+  const m=trackModel(s,'approach'); assert.ok(m.mapPoints[1].x>m.mapPoints[0].x);
+  for(const p of m.mapPoints) assert.ok(p.x>=8&&p.x<=92.001&&p.y>=8&&p.y<=92.001);
+  assert.ok(texts(trackView(s,'approach')).includes('No recorded elevation samples.'));
+});
+
+
+test('Overall also leaves unlocated paused time disconnected without losing recorded points', () => {
+  const s = { ...base, pausedMs: 5000 };
+  const model = trackModel(s);
+  assert.equal(model.pauseLocationsKnown, false);
+  assert.equal(model.gps.length, 4); assert.equal(model.heights.length, 4);
+  assert.equal(model.mapSegments.length, 0); assert.equal(model.profileSegments.length, 0);
+  assert.equal(model.metres, 0); assert.equal(model.ascent, 0); assert.equal(model.descent, 0);
+  assert.ok(texts(trackView(s)).some(label => label.includes('Pause timing unavailable')));
+});
+
+test('phase discovery only extracts validated rows without reading projection context or attempts', () => {
+  const s = { ...base, tracePhases: ['rest', 'climb', 'prep', 'approach'] };
+  Object.defineProperty(s, 'gps', { get() { throw Error('Discovery must not project'); } });
+  Object.defineProperty(s, 'attempts', { get() { throw Error('Discovery must not process attempts'); } });
+  assert.deepEqual(trackPhases(s), ['approach', 'prep', 'climb', 'rest']);
+});
+
+test('one recorded location uses singular wording in Overall and selected phase', () => {
+  const s = { mode: 'Outdoor', trace: [[0, null, null, 40, 10]], tracePhases: ['approach'] };
+  for (const phase of [null, 'approach']) assert.ok(texts(trackView(s, phase)).includes('1 recorded location · 0 m connected track'));
 });

@@ -6,7 +6,7 @@ import { cropEntry, readHistory, saveClimb } from '../common/companion.js';
 import { createSession, setPhase, finishSession, recordSample, recordTrace, getTotals } from '../common/session.js';
 import { phaseSections, localDay } from '../common/analytics.js';
 import { zoneLoad } from '../common/load.js';
-import { formatDistance } from '../common/navigation.js';
+import { formatDistance, locatedPauses } from '../common/navigation.js';
 import { validFix, rangeTo } from '../common/outdoor.js';
 
 const source = readFileSync(new URL('../setting/crop-view.js', import.meta.url), 'utf8');
@@ -16,9 +16,9 @@ const View = native('View');
 const Text = native('Text');
 const Button = native('Button');
 const TextInput = native('TextInput');
-const { trackModel, trackView } = new Function('View', 'Text', 'validFix', 'rangeTo',
+const { trackModel, trackView } = new Function('View', 'Text', 'validFix', 'rangeTo', 'locatedPauses',
   trackSource.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {trackModel,trackView};'
-)(View, Text, validFix, rangeTo);
+)(View, Text, validFix, rangeTo, locatedPauses);
 const walk = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...(tree.children || []).flatMap(walk)];
 const texts = tree => walk(tree).filter(n => n.type === 'Text').map(n => n.children.join(''));
 const base = new Date(2026, 5, 10, 12).getTime();

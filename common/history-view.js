@@ -1,5 +1,7 @@
 import * as ui from '@zos/ui';
-import { getTotals } from './session.js';
+import { getTotals, styles } from './session.js';
+import { gradeBreakdown } from './breakdown.js';
+import { phaseSections } from './analytics.js';
 import { hangProgress } from './hangboard.js';
 import { loadIndex, loadSaved, deleteSaved } from './store.js';
 import { validZoneStats } from './load.js';
@@ -45,13 +47,21 @@ export function historyPages(s) {
     const ascent = count && !t.ascentCount ? '—' : `${partial ? '≥' : ''}${partial ? Math.floor(t.ascentM) : Math.round(t.ascentM)} m`;
     pages.push({ title: 'Climbing totals', rows: [`Climbs: ${count}`, `Sends: ${t.sends}`, `Ascent: ${ascent}`,
       `Falls: ${t.falls}`, `Max fall: ${number(t.maxFallM, ' m')}`] });
-    if (s.mode === 'Outdoor') pages.push({ title: 'Outdoor phases', rows: [`Routes: ${t.routes}`, `Pitches: ${t.pitches}`,
-      `Approach: ${clock(t.approach)}`, `Preparation: ${clock(t.prep)}`, `Descent: ${clock(t.descent)}`] });
-    const grades = Object.keys(t.grades).map(key => {
-      const at = key.indexOf(':'); return `${key.slice(at + 1)} ${key.slice(0, at)}: ${t.grades[key]} sent`;
+    if (s.mode === 'Outdoor') {
+      pages.push({ title: 'Outdoor phases', rows: [`Routes: ${t.routes}`, `Pitches: ${t.pitches}`,
+        `Approach: ${clock(t.approach)}`, `Preparation: ${clock(t.prep)}`, `Descent: ${clock(t.descent)}`] });
+      const trip = phaseSections(s)[0];
+      pages.push({ title: 'Outdoor trip', rows: [`GPS distance: ${number(trip.distanceM, ' m')}`,
+        `Total gain: ${number(trip.gainM, ' m')}`, `Total loss: ${number(trip.lossM, ' m')}`, 'All phases · measured only'] });
+    }
+    const breakdown = gradeBreakdown(s.attempts).map(row => {
+      const grade = row.grade || 'Ungraded';
+      const label = row.system === 'V' && grade.startsWith('V') ? grade : `${grade} ${row.system || '(no scale)'}`;
+      return `${label} · ${row.sends} of ${row.attempts} sent`;
     });
-    if (!grades.length) grades.push('No sent grades');
-    for (let i = 0; i < grades.length; i += 5) pages.push({ title: 'Sent grades', rows: grades.slice(i, i + 5) });
+    if (!breakdown.length) breakdown.push('No climbs recorded');
+    for (let i = 0; i < breakdown.length; i += 5) pages.push({ title: 'Sends by grade', rows: breakdown.slice(i, i + 5) });
+    pages.push({ title: 'Style counts', rows: styles.map(style => `${style}: ${t.styles[style] || 0}`) });
   }
   pages.push({ title: 'Heart rate & energy', rows: [`Average: ${number(t.heartRateAvg, ' bpm')}`, `Maximum: ${number(t.heartRateMax, ' bpm')}`,
     `HR samples: ${number(s.hrCount)}`, `HR coverage: ${clock(s.hrCoverageMs)}`, `Calories: ${number(s.calorieDelta, ' kcal')}`] });

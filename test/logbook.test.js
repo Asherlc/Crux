@@ -23,13 +23,15 @@ import { savePaused, clearPaused } from '../setting/in-progress.js';
 import * as programData from '../common/program.js';
 import * as programStorage from '../common/programs.js';
 import * as watchData from '../common/watch.js';
+import * as breakdownData from '../common/breakdown.js';
+import * as periodData from '../common/periods.js';
 
 function storage() {
   const values = new Map();
   return { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
 }
 
-function page(storage, trackView = () => null, attemptView = null, extensions = {}) {
+function page(storage, trackView = null, attemptView = null, extensions = {}) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
   if (!attemptView) {
@@ -42,13 +44,15 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
     return new Function(...Object.keys(dependencies), source + `\nreturn ${name};`)(...Object.values(dependencies));
   };
   const livePinView = load('../setting/pins.js', { ...native, ...liveMap, ...outdoor }, 'livePinView');
-  const track = load('../setting/track.js', { ...native, ...outdoor }, '({liveTrackView, trackView, trackModel})');
+  const track = load('../setting/track.js', { ...native, ...outdoor, locatedPauses }, '({liveTrackView, trackView, trackModel, trackPhases})');
+  if (!trackView) trackView = track.trackView;
   const { liveTrackView } = track;
   const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
   const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...liveMap, ...outdoor, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
   const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers }, 'courseView');
   const routeEditor = load('../setting/route-editor.js', { ...native, ...areaSettings, ...areas, ...grades, ...session, ...outdoor }, 'routeEditor');
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...recoveryData }, '({sessionPerformance, trainingView})');
+  const periodsView = load('../setting/periods.js', { ...native, ...periodData, ...workouts, ...programData, ...analytics, ...breakdownData, ...session, ...grades }, 'periodsView');
   const cropView = load('../setting/crop-view.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...cropData, ...track, formatDistance }, 'cropView');
   const inProgressView = load('../setting/in-progress.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...pauseData, ...outdoor, ...track, attemptView, locatedPauses }, 'inProgressView');
   const logbook = load('../setting/logbook.js', { ...native, ...companion, ...analytics, ...outdoor, ...hangboard, bytes: areas.bytes }, '({logbookView, activityDetails})');
@@ -57,7 +61,7 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
   const programView = load('../setting/programs.js', { ...native, ...programData, ...programStorage, ...training }, 'programView');
   const scheduleView = load('../setting/schedule.js', { ...native, ...programData, ...programStorage, ...companion, ...watchData, ...hangboard, ...workouts }, 'scheduleView');
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, lapsView, inspectorView, compareView, programView, scheduleView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, inspectorView, compareView, programView, scheduleView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -247,6 +251,158 @@ function groupedOutdoor() {
   session.finishSession(climb, 20000);
   return climb;
 }
+
+test('grade/style breakdown is optional, paged, scale-specific and uses effective grouped entries once', () => {
+  const store = storage(), climb = session.createSession('Outdoor', 1000, { discipline: 'rock', system: 'YDS' });
+  const source = [['YDS', '5.9', 'Attempt'], ['YDS', '5.9', 'Flash'], ['French', '6a', 'Redpoint'],
+    ['YDS', '5.10a', 'Redpoint'], ['YDS', '5.11a', 'Onsight'], ['YDS', null, 'Attempt'], ['French', '6b', 'Flash'], ['French', '6c', 'Attempt']];
+  source.forEach(([system, grade, style], index) => {
+    session.startAttempt(climb, 2000 + index * 2000, { discipline: 'rock', system, grade, style, pitchCount: index ? 1 : 16 });
+    session.finishAttempt(climb, 3000 + index * 2000);
+  });
+  session.finishSession(climb, 20000); companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  let calls = 0;
+  const ui = page(store, null, null, { gradeBreakdown: attempts => { calls++; return breakdownData.gradeBreakdown(attempts); } });
+  ui.render(); assert.equal(calls, 0);
+  ui.click('Show grade and style counts');
+  assert.ok(texts(ui).includes('YDS 5.9 · 2 entries · 1 send'));
+  assert.ok(texts(ui).some(value => value.includes('Attempt 1') && value.includes('Flash 1') && value.includes('Onsight 0')));
+  assert.ok(texts(ui).includes('Grades page 1 of 2'));
+  ui.click('Next grades');
+  assert.ok(texts(ui).includes('French 6b · 1 entry · 1 send'));
+  assert.ok(texts(ui).includes('French 6c · 1 entry · 0 sends'));
+  const entry = companion.readHistory(store)[0], keys = companion.attemptKeys(entry.session);
+  for (const key of keys.slice(2)) companion.editAttempt(store, 1000, key, { excluded: true });
+  assert.ok(texts(ui).includes('Grades page 1 of 1'));
+  assert.ok(texts(ui).includes('YDS 5.9 · 2 entries · 1 send'));
+  const staleClose = ui.render().find(node => node.props.label === 'Hide grade and style counts').props.onClick;
+  ui.click('Back to logbook'); ui.render(); staleClose();
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  assert.ok(ui.render().some(node => node.props.label === 'Show grade and style counts'));
+  assert.ok(!store.getItem('crux.view').includes('breakdown'));
+});
+
+function phaseActivity(startedAt = 1000, mode = 'Outdoor') {
+  const climb = smallActivity(startedAt, mode);
+  climb.trace = [[0, 100, 100, 37, -122], [5, 110, 110, 37.001, -122], [10, null, null, null, null],
+    [15, 120, 90, 37.002, -122], [20, 125, 95, 37.0025, -122]];
+  climb.tracePhases = ['approach', 'climb', null, 'descent', 'descent'];
+  climb.finishedAt = startedAt + 21000;
+  return climb;
+}
+
+test('Outdoor phase selector computes choices only there and resets on changed samples, session and tab', () => {
+  const store = storage(), first = phaseActivity(), second = phaseActivity(50000);
+  companion.saveClimb(store, first); companion.saveClimb(store, second);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const calls = [];
+  const ui = page(store, (value, phase) => { calls.push([value.startedAt, phase]); return null; });
+  ui.render(); assert.deepEqual(calls.at(-1), [1000, null]);
+  ui.click('Track · Descent'); ui.render(); assert.deepEqual(calls.at(-1), [1000, 'descent']);
+  const stale = ui.render().find(node => node.props.label === 'Track · Approach').props.onClick;
+  store.setItem('crux.view', JSON.stringify({ selected: 50000 })); ui.render(); stale(); ui.render();
+  assert.deepEqual(calls.at(-1), [50000, null]);
+  ui.click('Track · Descent');
+  second.tracePhases = Array(5).fill('climb'); companion.saveClimb(store, second);
+  ui.render(); assert.deepEqual(calls.at(-1), [50000, null]);
+  const before = store.getItem('crux.view'); ui.click('Trends'); ui.render(); stale();
+  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Trends');
+  assert.ok(!before.includes('descent'));
+  const indoor = phaseActivity(90000, 'Indoor'); companion.saveClimb(store, indoor);
+  store.setItem('crux.view', JSON.stringify({ selected: 90000 }));
+  const indoorUI = page(store, () => null, null, { trackPhases: () => { throw Error('Only Outdoor needs phase choices'); } });
+  assert.ok(!indoorUI.render().some(node => node.props.label?.startsWith('Track ·')));
+});
+
+test('phase track renders real recorded phase data once, handles gaps and leaves legacy overview available', () => {
+  const store = storage(), climb = phaseActivity();
+  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store);
+  assert.ok(ui.render().some(node => node.props.label === 'Track · Descent'));
+  ui.click('Track · Descent');
+  assert.ok(ui.render().some(node => node.props.label === '✓ Track · Descent'));
+  assert.equal(texts(ui).filter(value => value === 'Descent terrain').length, 1);
+  assert.equal(texts(ui).filter(value => value === 'Descent elevation · full wall time').length, 1);
+  assert.ok(texts(ui).includes('2 recorded locations · 56 m connected track'));
+  assert.ok(!texts(ui).includes('Full-session elevation'));
+  delete climb.tracePhases; companion.saveClimb(store, climb);
+  assert.ok(!ui.render().some(node => node.props.label?.startsWith('Track ·')));
+  assert.ok(texts(ui).some(value => /track|elevation/i.test(value)));
+});
+
+test('Trends computes only its selected tool and preserves activity filters across switches', () => {
+  const store = storage(); companion.saveClimb(store, smallActivity(1000));
+  const dateRange = { from: '2026-01-01', to: '2026-12-31' };
+  store.setItem('crux.view', JSON.stringify({ tab: 'Trends', mode: 'Indoor', period: 'month', dateRange, periods: true }));
+  const calls = { aggregate: 0, analysis: 0, rolling: 0, periods: 0 };
+  const ui = page(store, null, null, {
+    aggregate: (...args) => { calls.aggregate++; return companion.aggregate(...args); },
+    analyze: (...args) => { calls.analysis++; return analytics.analyze(...args); },
+    trainingView: () => { calls.rolling++; return null; },
+    periodsView: (storage, history, mode, refresh) => {
+      if (history === null) return null;
+      assert.deepEqual(history, companion.readHistory(store)); assert.equal(mode, 'Indoor'); assert.equal(typeof refresh, 'function');
+      calls.periods++; return null;
+    },
+  });
+  ui.render(); assert.deepEqual(calls, { aggregate: 0, analysis: 0, rolling: 0, periods: 1 });
+  const staleBack = ui.render().find(node => node.props.label === 'Back to activity trends').props.onClick;
+  ui.click('Show rolling training'); ui.render();
+  assert.equal(calls.aggregate, 0); assert.equal(calls.analysis, 0); assert.ok(calls.rolling > 0);
+  ui.click('Back to activity trends'); ui.render();
+  assert.ok(calls.aggregate > 0); assert.ok(calls.analysis > 0);
+  const saved = JSON.parse(store.getItem('crux.view'));
+  assert.equal(saved.period, 'month'); assert.deepEqual(saved.dateRange, dateRange);
+  ui.click('Logbook'); ui.render(); staleBack();
+  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Logbook');
+});
+
+test('real period comparison uses fresh mode-scoped history, independent dates and guards callbacks on leave and re-entry', () => {
+  const store = storage(), today = workouts.localDate(), yesterday = programData.shiftDay(today, -1);
+  const at = new Date(yesterday + 'T12:00:00').getTime();
+  companion.saveClimb(store, smallActivity(at)); companion.saveClimb(store, smallActivity(at + 10000, 'Outdoor'));
+  const oldRange = { from: '2001-01-01', to: '2001-01-01' };
+  store.setItem('crux.view', JSON.stringify({ tab: 'Trends', period: 'year', dateRange: oldRange }));
+  const ui = page(store);
+  ui.click('Compare periods');
+  assert.ok(texts(ui).includes('Activity periods'));
+  ui.click('Custom ranges');
+  for (const [label, value] of [['A from', yesterday], ['A through', yesterday], ['B from', today], ['B through', today]]) ui.input(label, value);
+  ui.click('Apply ranges');
+  assert.ok(texts(ui).some(value => value.startsWith('Sessions · A 2 / B 0')));
+  const staleMonth = ui.render().find(node => node.props.label === 'Monthly').props.onClick;
+  ui.click('Indoor climbing'); ui.render(); staleMonth();
+  assert.ok(ui.render().some(node => node.props.label === 'Weekly' && node.props.color === 'primary'));
+  ui.click('Custom ranges');
+  for (const [label, value] of [['A from', yesterday], ['A through', yesterday], ['B from', today], ['B through', today]]) ui.input(label, value);
+  ui.click('Apply ranges');
+  assert.ok(texts(ui).some(value => value.startsWith('Sessions · A 1 / B 0')));
+  const todayAt = new Date(today + 'T00:00:00').getTime();
+  companion.saveClimb(store, smallActivity(todayAt));
+  assert.ok(texts(ui).some(value => value.startsWith('Sessions · A 1 / B 1')));
+  const staleEarlier = ui.render().find(node => node.props.label === 'Earlier periods').props.onClick;
+  ui.click('Logbook'); ui.render(); staleEarlier();
+  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Logbook');
+  ui.click('Trends'); ui.render();
+  assert.equal(ui.render().find(node => node.props.label === 'Series end · YYYY-MM-DD').props.value, today);
+  assert.ok(!ui.render().some(node => node.props.label === 'A from'));
+  const view = JSON.parse(store.getItem('crux.view'));
+  assert.deepEqual(view.dateRange, oldRange); assert.equal(view.period, 'year');
+  ui.click('Back to activity trends');
+  assert.ok(!texts(ui).includes('Activity periods'));
+});
+
+test('Boulder grade breakdown shows the grade once and Hangboard offers no climbing breakdown', () => {
+  const store = storage(); companion.saveClimb(store, smallActivity(1000, 'Boulder'));
+  companion.saveClimb(store, smallActivity(50000, 'Hangboard'));
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store); ui.click('Show grade and style counts');
+  assert.ok(texts(ui).includes('V1 · 1 entry · 1 send'));
+  assert.ok(!texts(ui).includes('V V1 · 1 entry · 1 send'));
+  store.setItem('crux.view', JSON.stringify({ selected: 50000 }));
+  assert.ok(!ui.render().some(node => /grade and style counts/.test(node.props.label || '')));
+});
 
 test('Outdoor pitch ranges accumulate per route through 31 pitches, reset on a new route and cross entry pages', () => {
   const store = storage(), climb = groupedOutdoor();
