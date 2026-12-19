@@ -1,5 +1,5 @@
 import * as ui from '@zos/ui';
-import { getTotals, styles, recordedLaps } from './session.js';
+import { getTotals, styles, recordedLaps, detectedFalls } from './session.js';
 import { gradeBreakdown } from './breakdown.js';
 import { phaseSections, travelDistanceSummary } from './analytics.js';
 import { motionValues } from './mountain.js';
@@ -51,6 +51,17 @@ export function historyPages(s) {
     const ascent = count && !t.ascentCount ? '—' : `${partial ? '≥' : ''}${partial ? Math.floor(t.ascentM) : Math.round(t.ascentM)} m`;
     pages.push({ title: 'Climbing totals', rows: [`Climbs: ${count}`, `Sends: ${t.sends}`, `Ascent: ${ascent}`,
       `Falls: ${t.falls}`, `Max fall: ${number(t.maxFallM, ' m')}`] });
+    const fallRows = [];
+    s.attempts.forEach((attempt, index) => {
+      detectedFalls(s, attempt).forEach(event => {
+        const metres = event.metres < 0.1 ? '<0.1' : number(event.metres);
+        fallRows.push(`Climb ${index + 1} · ${clock(event.at - attempt.startedAt)} · ${metres} m`);
+      });
+    });
+    if (fallRows.length) {
+      for (let i = 0; i < fallRows.length; i += 4) pages.push({ title: 'Fall estimates', rows:
+        ['Min:sec into climb · first 12', ...fallRows.slice(i, i + 4)] });
+    }
     if (s.mode === 'Outdoor') {
       pages.push({ title: 'Outdoor phases', rows: [`Routes: ${t.routes}`, `Pitches: ${t.pitches}`,
         `Approach: ${clock(t.approach)}`, `Preparation: ${clock(t.prep)}`, `Descent: ${clock(t.descent)}`] });

@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recordSample, recordTrace, getTotals, styles, recordedLaps, markTravelLap } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recordSample, recordTrace, getTotals, styles, recordedLaps, detectedFalls, markTravelLap } from '../common/session.js';
+import { autoSample } from '../common/watch.js';
+import { detect } from '../common/detection.js';
 import { gradeBreakdown } from '../common/breakdown.js';
 import { phaseSections, travelDistanceSummary } from '../common/analytics.js';
 import { motionValues, sampleMountain } from '../common/mountain.js';
@@ -46,8 +48,8 @@ function harness() {
       LocalStorage, (id, pin) => { calls.push(['memo', id, pin]); if (fail.memo === pin) return false; memos.delete(`${id}/${pin}`); return true; });
   const ui = { widget: { TEXT: 'text', CANVAS: 'canvas' }, align: {} };
   const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
-    'motionValues', 'travelDistanceSummary', 'zonePercent', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
-      ui, getTotals, hangProgress, onError => { reads.index++; return store.loadIndex(onError); }, id => { reads.saved.push(id); return store.loadSaved(id); }, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary, zonePercent);
+    'motionValues', 'travelDistanceSummary', 'zonePercent', 'detectedFalls', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
+      ui, getTotals, hangProgress, onError => { reads.index++; return store.loadIndex(onError); }, id => { reads.saved.push(id); return store.loadSaved(id); }, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary, zonePercent, detectedFalls);
   const p = Object.assign({ alive: true, view: 'summary', fields: [], buttons: [],
     foreground() { return !this.focusLost; },
     text(text, y, size = 26) { this.fields.push({ text, y, size }); },
@@ -764,4 +766,117 @@ test('Mountain saved pace rounds seconds and step length retains hundredths', ()
   const rows = h.historyPages(s).find(page => page.title === 'Mountain').rows;
   assert.deepEqual(rows, ['Avg speed: 14 km/h', 'Top speed: 14 km/h', 'Pace: 4:17 /km',
     'Cadence: 120 steps/min', 'Step length: 1.95 m']);
+});
+
+
+function estimatedFallSession(mode = 'Indoor') {
+  const discipline = mode === 'Indoor' ? 'lead' : 'rock';
+  const s = createSession(mode, 1000, { discipline, system: 'YDS' });
+  s.auto = false; s.leadFalls = true;
+  const start = 11000, state = {};
+  startAttempt(s, start, { discipline, system: 'YDS', grade: '5.9' });
+  const sample = (offset, altitude) => {
+    recordSample(s, { altitude });
+    autoSample(s, state, start + offset, altitude, detect);
+  };
+  for (const [at, altitude] of [[0, 0], [1000, 1], [2000, 3.2], [3000, 3.5], [4000, 6], [5000, 3], [6000, 4.6]]) sample(at, altitude);
+  pauseSession(s, start + 7000); resumeSession(s, start + 12000);
+  for (const [at, altitude] of [[13000, 4.6], [14000, 6], [15000, 3], [16000, 4.6]]) sample(at, altitude);
+  finishAttempt(s, start + 20000, { style: 'Attempt' });
+  finishSession(s, start + 21000);
+  return s;
+}
+const fallPages = (h, s) => h.historyPages(s).filter(page => page.title === 'Fall estimates');
+
+test('real Indoor lead and Outdoor rock detections appear immediately after climbing totals at confirmation wall offsets', () => {
+  for (const mode of ['Indoor', 'Outdoor']) {
+    const h = harness(), s = estimatedFallSession(mode), before = JSON.stringify(s);
+    assert.equal(s.hrCount, 0, 'detector fixture does not fabricate HR');
+    assert.equal(s.attempts[0].falls, 2);
+    const pages = h.historyPages(s), index = pages.findIndex(page => page.title === 'Climbing totals');
+    assert.deepEqual(pages[index + 1], { title: 'Fall estimates', rows: [
+      'Min:sec into climb · first 12', 'Climb 1 · 0:06 · 3 m', 'Climb 1 · 0:16 · 3 m',
+    ] });
+    assert.equal(fallPages(h, s).length, 1, 'no instructions-only page or extra swipe');
+    assert.equal(pages.some(page => page.rows.some(row => row.includes('0:05 · 3 m') || row.includes('0:11 · 3 m'))), false);
+    assert.ok(pages.every(page => page.rows.length <= 5));
+    assert.equal(JSON.stringify(s), before);
+    const legacy = JSON.parse(before); delete legacy.attempts[0].fallEvents;
+    assert.deepEqual(pages.filter(page => page.title !== 'Fall estimates'), h.historyPages(legacy));
+  }
+});
+
+test('edited fall summaries remain independent and grouped attempts never acquire invented inner pitch timings', () => {
+  const h = harness(), s = estimatedFallSession('Outdoor');
+  const expected = fallPages(h, s);
+  s.attempts[0].falls = 0; s.attempts[0].maxFallM = 200;
+  s.attempts[0].pitchCount = 5; s.attempts[0].linkedPitch = true;
+  const before = JSON.stringify(s), pages = h.historyPages(s);
+  assert.deepEqual(fallPages(h, s), expected);
+  const totals = pages.find(page => page.title === 'Climbing totals');
+  assert.ok(totals.rows.includes('Falls: 0')); assert.ok(totals.rows.includes('Max fall: 200 m'));
+  assert.ok(pages.find(page => page.title === 'Outdoor phases').rows.includes('Pitches: 5'));
+  assert.ok(expected.flatMap(page => page.rows.slice(1)).every(row => row.startsWith('Climb 1 ·')));
+  assert.equal(JSON.stringify(s), before);
+});
+
+test('recorded first-twelve caps paginate four detections per page and preserve original climb order', () => {
+  const h = harness(), s = createSession('Outdoor', 1000, { discipline: 'rock', system: 'YDS' });
+  startAttempt(s, 2000, { discipline: 'rock', pitchCount: 4 });
+  for (let i = 1; i <= 13; i++) recordSample(s, { fallM: i / 2, at: 2000 + i * 1000 });
+  finishAttempt(s, 17000);
+  startAttempt(s, 18000, { discipline: 'rock', nextPitch: true, pitchCount: 2 });
+  recordSample(s, { fallM: 2.25, at: 19000 }); recordSample(s, { fallM: 0.01, at: 20000 });
+  finishAttempt(s, 21000); finishSession(s, 22000);
+  const pages = fallPages(h, s);
+  assert.deepEqual(pages.map(page => page.rows.length), [5, 5, 5, 3]);
+  const rows = pages.flatMap(page => page.rows.slice(1));
+  assert.equal(rows.length, 14);
+  assert.equal(rows[0], 'Climb 1 · 0:01 · 0.5 m');
+  assert.equal(rows[11], 'Climb 1 · 0:12 · 6 m');
+  assert.equal(rows[12], 'Climb 2 · 0:01 · 2.3 m');
+  assert.equal(rows[13], 'Climb 2 · 0:02 · <0.1 m');
+  assert.equal(rows.some(row => row.includes('0:13')), false);
+  assert.ok(h.historyPages(s).find(page => page.title === 'Climbing totals').rows.includes('Falls: 15'));
+  h.store.saveHistory(s); h.p.saved = s; h.p.openHistoryStats();
+  h.p.historyStatsPage = h.historyPages(s).findIndex(page => page.title === 'Fall estimates');
+  h.p.render();
+  const fields = h.p.fields.filter(field => field.y >= 116 && field.y <= 276);
+  assert.deepEqual(fields.map(field => field.y), [116, 156, 196, 236, 276]);
+  assert.ok(fields.every(field => field.size === 18 && field.y + field.size + 14 < 330 && field.text.length <= 32));
+  assert.deepEqual(h.p.buttons.map(button => button.text), ['Previous', 'Next', 'Back', 'Delete']);
+});
+
+test('legacy and unsupported climbing modes never infer detector events from fall totals', () => {
+  const h = harness(), original = estimatedFallSession();
+  const legacy = JSON.parse(JSON.stringify(original)); delete legacy.attempts[0].fallEvents;
+  legacy.attempts[0].falls = 10; legacy.attempts[0].maxFallM = 30;
+  assert.deepEqual(fallPages(h, legacy), []);
+  for (const [mode, discipline] of [['Indoor', 'top-rope'], ['Boulder', 'boulder'], ['Hangboard', 'hangboard'],
+    ['Outdoor', 'ice'], ['Outdoor', 'mixed'], ['Outdoor', 'aid'], ['Outdoor', 'alpine']]) {
+    const s = JSON.parse(JSON.stringify(original));
+    s.mode = mode; s.attempts[0].discipline = discipline;
+    assert.deepEqual(detectedFalls(s, s.attempts[0]), []);
+    assert.deepEqual(fallPages(h, s), []);
+  }
+});
+
+test('malformed detector tuples stay hidden through the real helper without duplicating validation or mutating saved inputs', () => {
+  const h = harness();
+  const mutations = [
+    a => { a.fallEvents = null; }, a => { a.fallEvents = {}; }, a => { a.fallEvents[0] = null; },
+    a => { delete a.fallEvents[0]; }, a => { a.fallEvents[0].push('extra'); },
+    a => { a.fallEvents[0][0] = a.startedAt - 1; }, a => { a.fallEvents[0][0] = a.finishedAt + 1; },
+    a => { a.fallEvents[0][0] += 0.5; }, a => { a.fallEvents[1][0] = a.fallEvents[0][0]; },
+    a => { a.fallEvents[0][1] = 0; }, a => { a.fallEvents[0][1] = -1; }, a => { a.fallEvents[0][1] = Infinity; },
+    a => { a.fallEvents[0][0] = a.startedAt + 8000; }, a => { delete a.finishedAt; },
+    a => { a.fallEvents = Array(13).fill(a.fallEvents[0]); },
+  ];
+  for (const corrupt of mutations) {
+    const s = estimatedFallSession(); corrupt(s.attempts[0]);
+    const before = JSON.stringify(s);
+    assert.deepEqual(detectedFalls(s, s.attempts[0]), []);
+    assert.deepEqual(fallPages(h, s), []);
+    assert.equal(JSON.stringify(s), before);
+  }
 });

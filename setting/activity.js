@@ -123,7 +123,7 @@ export function activityView(storage) {
     const fields = mode === 'Outdoor' ? [
       ['autoLock', 'Auto lock'], ['autoPitchFinish', 'Pitch finish'], ['leadFalls', 'Lead falls'],
       ['startPhase', 'Starting phase'], ['backClimb', 'Climbing BACK'], ['backOther', 'Other phases BACK'],
-    ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock']];
+    ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock'], ...(mode === 'Indoor' ? [['leadFalls', 'Lead falls']] : [])];
     const values = field => field.startsWith('back') ? ['Watch default', ...backActions.filter(action => field !== 'backClimb' || action !== 'Lap')] : field === 'startPhase' ? ['Watch default', 'Rest', 'Approach'] : ['Watch default', 'On', 'Off'];
     const label = field => controls[field] === undefined ? 'Watch default' : typeof controls[field] === 'boolean' ? controls[field] ? 'On' : 'Off' : field === 'startPhase' ? controls[field] === 'rest' ? 'Rest' : 'Approach' : controls[field];
     body = [
@@ -135,6 +135,7 @@ export function activityView(storage) {
         text('Lap marks Approach / Descent. Transition advances on a known guide.'),
         text('Record pitch starts the next pitch. Edit last edits the latest completed pitch without changing the current one.'),
       ] : [text('Auto detection uses motion estimates. Review detected climbs and use Manual when needed.')]),
+      ...(mode === 'Indoor' ? [text('Lead climbs only. Watch default follows Auto. On also records fall estimates with manual starts and finishes.')] : []),
       ...fields.flatMap(([field, name]) => [
         button(`${name} · ${label(field)}`, () => setState({ controlField: state.controlField === field ? null : field })),
         ...(state.controlField === field ? [choices(values(field), label(field), value => act(latestState => {

@@ -181,10 +181,10 @@ test('control defaults filter actual session fields by mode and workout while pr
     startPhase: 'approach', backClimb: 'Pin tools', backOther: 'Off', gpsEnabled: true,
     pauseSync: true, pressureAlert: true, livePhone: true, attempts: [], startedAt: 1234 };
   const before = JSON.stringify(values);
-  for (const mode of ['Indoor', 'Boulder']) {
-    assert.deepEqual(controlDefaults(mode, values), { auto: false, autoLock: false });
-    assert.deepEqual(controlDefaults(mode, values, true), { auto: false });
-  }
+  assert.deepEqual(controlDefaults('Indoor', values), { auto: false, autoLock: false, leadFalls: false });
+  assert.deepEqual(controlDefaults('Indoor', values, true), { auto: false, leadFalls: false });
+  assert.deepEqual(controlDefaults('Boulder', values), { auto: false, autoLock: false });
+  assert.deepEqual(controlDefaults('Boulder', values, true), { auto: false });
   assert.deepEqual(controlDefaults('Outdoor', values), { autoLock: false, autoPitchFinish: true, leadFalls: false,
     startPhase: 'approach', backClimb: 'Pin tools', backOther: 'Off' });
   assert.deepEqual(controlDefaults('Outdoor', values, true), { autoPitchFinish: true, leadFalls: false, startPhase: 'approach' });
@@ -330,4 +330,23 @@ test('zone overrides reject malformed shapes, nulls, conflicts and sparse or uno
     assert.throws(() => profileZoneRange(input), Error);
     assert.throws(() => validateActivity(input), Error);
   }
+});
+
+
+test('Indoor leadFalls keeps explicit true or false independent of Auto including Workout without manufacturing absence', () => {
+  for (const workout of [false, true]) {
+    for (const auto of [false, true]) {
+      const missing = controlDefaults('Indoor', { auto }, workout);
+      assert.deepEqual(missing, { auto });
+      for (const leadFalls of [false, true]) {
+        const input = { auto, leadFalls }, before = JSON.stringify(input);
+        const profile = validateActivity({ controls: input });
+        assert.deepEqual(controlDefaults('Indoor', profile.controls, workout), input);
+        assert.equal(JSON.stringify(input), before);
+        assert.deepEqual(controlDefaults('Boulder', profile.controls, workout), { auto });
+      }
+    }
+  }
+  assert.deepEqual(controlDefaults('Indoor', Object.create({ leadFalls: true })), {});
+  assert.deepEqual(controlDefaults('Indoor', { leadFalls: null }), {});
 });

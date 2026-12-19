@@ -8,6 +8,7 @@ import { courseTracking } from '../common/course-tracking.js';
 import { addPin, freshFix } from '../common/watch-gps.js';
 import { validFix } from '../common/outdoor.js';
 import { validateLiveMap, validatePinRequest, validatePinDetails } from '../common/live-map.js';
+import { validateLiveFrame } from '../setting/live.js';
 const source = readFileSync(new URL('../common/live.js', import.meta.url), 'utf8');
 const keys = 'startedAt at mode phase elapsedMs phaseMs heartRate altitude grade discipline attempts pitches sends falls ascentM partial exercise stage remainingMs round rounds step steps rep reps done goal'.split(' ').sort();
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
@@ -90,6 +91,67 @@ test('missing and unsupported HR source values retain legacy frame shape without
     const h = harness(); h.page.hrSource = hrSource; h.page.togglePhone(); await h.tick(0);
     assert.deepEqual(Object.keys(h.frame()).sort(), keys); assert.equal(h.frame().heartRate, 120);
     assert.ok(!JSON.stringify(h.frame()).includes('Private device'));
+  }
+});
+
+test('fall scalars roundtrip measured and edited previous/current maxima without private events', async () => {
+  for (const mode of ['Indoor', 'Outdoor']) {
+    const h = harness(mode), s = h.page.session;
+    startAttempt(s, 0, { discipline: mode === 'Indoor' ? 'lead' : 'rock' });
+    recordSample(s, { fallM: 4.25, at: 500 });
+    finishAttempt(s, 1000);
+    // Saved/manual values, rather than raw event magnitudes, are authoritative.
+    s.attempts[0].maxFallM = 3.5;
+    s.attempts[0].falls = 2;
+    startAttempt(s, 2000);
+    s.current.routeName = 'Private route';
+    recordSample(s, { fallM: 2.25, at: 2500 });
+    s.current.notes = 'Private note';
+    const original = JSON.stringify(s);
+    h.page.togglePhone(); await h.tick(3000);
+    const f = h.frame();
+    assert.deepEqual(validateLiveFrame(f), f);
+    assert.equal(f.falls, 3); assert.equal(f.nowFalls, 1);
+    assert.equal(f.nowMaxFallM, 2.25); assert.equal(f.maxFallM, 3.5);
+    assert.deepEqual(Object.keys(f).sort(), keys.concat('nowFalls', 'nowMaxFallM', 'maxFallM').sort());
+    assert.ok(!JSON.stringify(f).includes('Private')); assert.equal('fallEvents' in f, false);
+    assert.equal(JSON.stringify(s), original); assert.equal(h.page.persisted, 0);
+    pauseSession(s, 4000); await h.tick(5000);
+    assert.equal(h.frame().nowFalls, 1); assert.equal(h.frame().nowMaxFallM, 2.25);
+    assert.deepEqual(validateLiveFrame(h.frame()), h.frame());
+    resumeSession(s, 6000); s.current.maxFallM = 5;
+    await h.tick(7000); assert.equal(h.frame().maxFallM, 5);
+    finishAttempt(s, 8000); await h.tick(9000);
+    assert.equal(h.frame().nowFalls, null); assert.equal(h.frame().nowMaxFallM, null);
+    assert.equal(h.frame().maxFallM, 5); assert.deepEqual(validateLiveFrame(h.frame()), h.frame());
+  }
+});
+
+test('fall scalars preserve zero and unknown values and leave unsupported or unmeasured inactive frames legacy', async () => {
+  for (const mode of ['Indoor', 'Outdoor']) {
+    const h = harness(mode), s = h.page.session;
+    h.page.togglePhone(); await h.tick(0);
+    assert.deepEqual(Object.keys(h.frame()).sort(), keys);
+    startAttempt(s, 1000, { discipline: mode === 'Indoor' ? 'lead' : 'rock' });
+    await h.tick(1000);
+    assert.equal(h.frame().nowFalls, 0); assert.equal(h.frame().nowMaxFallM, null); assert.equal(h.frame().maxFallM, null);
+    s.current.maxFallM = 0; await h.tick(2000);
+    assert.equal(h.frame().nowMaxFallM, 0); assert.equal(h.frame().maxFallM, 0);
+    assert.deepEqual(validateLiveFrame(h.frame()), h.frame());
+    finishAttempt(s, 3000); await h.tick(4000);
+    assert.equal(h.frame().nowFalls, null); assert.equal(h.frame().maxFallM, 0);
+    if (mode === 'Indoor') {
+      startAttempt(s, 5000, { discipline: 'top-rope' }); s.current.falls = 1; s.current.maxFallM = 2;
+      await h.tick(6000); assert.equal(h.frame().nowFalls, null); assert.equal(h.frame().nowMaxFallM, null);
+      assert.equal(h.frame().maxFallM, 2); assert.deepEqual(validateLiveFrame(h.frame()), h.frame());
+    }
+  }
+  const top = harness('Indoor'); startAttempt(top.page.session, 0, { discipline: 'top-rope' });
+  top.page.togglePhone(); await top.tick(0); assert.deepEqual(Object.keys(top.frame()).sort(), keys);
+  for (const mode of ['Boulder', 'Hangboard']) {
+    const h = harness(mode); h.page.session.attempts = [{ pitchCount: 1, falls: 1, maxFallM: 2 }];
+    h.page.togglePhone(); await h.tick(0);
+    assert.equal(Object.hasOwn(h.frame(), 'maxFallM'), false);
   }
 });
 

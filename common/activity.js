@@ -93,7 +93,9 @@ export function controlDefaults(mode, values, workout = false) {
   if (!['Indoor', 'Boulder', 'Outdoor'].includes(mode) || !values || typeof values !== 'object') return {};
   const result = {};
   for (const key of controlKeys) {
-    if (mode === 'Outdoor' ? key === 'auto' : !['auto', 'autoLock'].includes(key)) continue;
+    if (mode === 'Outdoor' && key === 'auto') continue;
+    if (mode === 'Indoor' && !['auto', 'autoLock', 'leadFalls'].includes(key)) continue;
+    if (mode === 'Boulder' && !['auto', 'autoLock'].includes(key)) continue;
     if (workout && ['autoLock', 'backClimb', 'backOther'].includes(key)) continue;
     if (Object.prototype.hasOwnProperty.call(values, key) && validControl(key, values[key])) result[key] = values[key];
   }

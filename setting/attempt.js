@@ -1,4 +1,6 @@
-const C = { ink: '#dce5ef', muted: '#9aaaba', lime: '#b9f36b', cyan: '#72dce8', card: '#172330', plot: '#101a25' };
+import { detectedFalls } from '../common/session.js';
+
+const C = { ink: '#dce5ef', muted: '#9aaaba', lime: '#b9f36b', cyan: '#72dce8', card: '#172330', plot: '#101a25', estimate: '#f6a28c' };
 const finite = value => Number.isFinite(value);
 const heartRate = value => finite(value) && value > 0 && value <= 254;
 const number = value => String(Math.round(value * 10) / 10);
@@ -45,7 +47,7 @@ function attemptModel(session, index) {
 }
 
 const text = (value, color = C.ink, style = {}) => Text({ style: { color, fontSize: '13px', lineHeight: '1.6', ...style } }, [String(value)]);
-function chart(series, name, unit, color, wallMs) {
+function chart(series, name, unit, color, wallMs, estimates = []) {
   const { points, min, max } = series;
   const children = [text(name, color, { fontSize: '15px', fontWeight: 'bold', marginTop: '10px' })];
   if (!points.length) return View({}, [...children, text(`No measured ${name === 'Heart rate' ? 'HR' : 'altitude'} samples in this climb.`, C.muted)]);
@@ -53,9 +55,12 @@ function chart(series, name, unit, color, wallMs) {
   const range = min === max ? value(min) : `${number(min)}–${value(max)}`;
   children.push(text(`${range} · ${points.length} ${points.length === 1 ? 'sample' : 'samples'}`, C.muted));
   children.push(View({ style: { position: 'relative', height: '90px', width: '100%', backgroundColor: C.plot, borderRadius: '10px', margin: '6px 0', overflow: 'hidden' } },
-    points.map(p => View({ style: { position: 'absolute',
+    [...estimates.map(ms => View({ style: { position: 'absolute', left: `${6 + ms / wallMs * 88}%`,
+      top: '12%', width: '1px', height: '76%', backgroundColor: C.estimate } }, [])),
+    ...points.map(p => View({ style: { position: 'absolute',
       left: `${wallMs ? 6 + p.ms / wallMs * 88 : 50}%`, top: `${max === min ? 50 : 88 - (p.value - min) / (max - min) * 76}%`,
-      width: '4px', height: '4px', borderRadius: '50%', backgroundColor: color, transform: 'translate(-50%, -50%)' } }, []))));
+      width: '4px', height: '4px', borderRadius: '50%', backgroundColor: color, transform: 'translate(-50%, -50%)' } }, []))]));
+  if (estimates.length) children.push(text('Coral lines · estimated fall confirmations', C.estimate, { fontSize: '12px' }));
   children.push(View({ style: { display: 'flex', justifyContent: 'space-between', gap: '8px' } }, [text('Start · 0m 0s', C.muted), text(`Finish · ${duration(wallMs)}`, C.muted)]));
   const first = points[0], last = points[points.length - 1];
   if (points.length === 1) children.push(text(`Only sample · ${value(first.value)} at ${duration(first.ms)}`, C.muted));
@@ -70,6 +75,7 @@ export function attemptView(session, index) {
   const model = attemptModel(session, index);
   if (!model) return null;
   const a = model.attempt;
+  const events = model.timed ? detectedFalls(session, a) : [];
   const grade = typeof a.grade === 'string' && a.grade.trim() ? `${a.grade.trim().slice(0, 40)}${typeof a.system === 'string' ? ' ' + a.system.slice(0, 20) : ''}` : 'Grade unavailable';
   const style = typeof a.style === 'string' && a.style.trim() ? a.style.trim().slice(0, 40) : 'Style unavailable';
   const falls = Number.isInteger(a.falls) && a.falls >= 0 ? String(a.falls) : 'Unavailable';
@@ -79,7 +85,15 @@ export function attemptView(session, index) {
   if (heartRate(a.avgHeartRate) || heartRate(a.maxHeartRate)) children.push(text(
     `Recorded HR avg ${heartRate(a.avgHeartRate) ? number(a.avgHeartRate) + ' bpm' : 'Unavailable'} · max ${heartRate(a.maxHeartRate) ? number(a.maxHeartRate) + ' bpm' : 'Unavailable'}`));
   if (!model.timed) children.push(text('Climb timestamps unavailable. Recorded summary only.', C.muted));
-  children.push(chart(model.hr, 'Heart rate', 'bpm', C.lime, model.wallMs), chart(model.altitude, 'Altitude', 'm', C.cyan, model.wallMs));
+  if (events.length) {
+    children.push(text('Detected fall estimates', C.estimate, { fontSize: '15px', fontWeight: 'bold', marginTop: '10px' }));
+    events.forEach(event => {
+      const seconds = Math.floor((event.at - a.startedAt) / 1000);
+      children.push(text(`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} · ${event.metres < 0.1 ? '<0.1' : number(event.metres)} m`));
+    });
+    children.push(text('Times show when Crux confirmed a drop, measured from climb start including pauses. Only the first 12 are shown. Editing totals leaves these estimates unchanged.', C.muted, { fontSize: '12px' }));
+  }
+  children.push(chart(model.hr, 'Heart rate', 'bpm', C.lime, model.wallMs), chart(model.altitude, 'Altitude', 'm', C.cyan, model.wallMs, events.length ? events.map(event => event.at - a.startedAt) : undefined));
   if (model.hr.points.length || model.altitude.points.length) children.push(text('Dots are recorded samples on climb wall time. Pauses and gaps stay empty.', C.muted, { fontSize: '12px', marginTop: '8px' }));
   if (model.truncated) children.push(text('First 240 trace rows reviewed.', C.muted));
   return View({ style: { backgroundColor: C.card, borderRadius: '12px', padding: '14px', margin: '10px 0' } }, children);

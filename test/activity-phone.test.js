@@ -268,7 +268,7 @@ test('climbing defaults are optional, preserve explicit false and keep mode draf
   ui.click('Save Indoor');
   assert.equal(Object.hasOwn(activity.readActivity(store, 'Indoor'), 'controls'), false);
   ui.click('Climbing defaults');
-  assert.ok(!ui.render().some(node => node.props.label?.startsWith('Lead falls ·')));
+  assert.ok(ui.render().some(node => node.props.label === 'Lead falls · Watch default'));
   ui.click('Auto detection · Watch default'); ui.click('Off');
   ui.click('Auto lock · Watch default'); ui.click('On');
   assert.equal(Object.hasOwn(activity.readActivity(store, 'Indoor'), 'controls'), false);
@@ -645,4 +645,38 @@ test('Reset and Start new draft invalidate retained zone and mode controls witho
     ui.click('Options'); ui.click('Save Indoor');
     assert.equal(activity.profileZoneRange(activity.readActivity(store, 'Indoor')), null);
   }
+});
+
+
+test('Indoor lead-fall defaults are explicit independent booleans and legacy Watch default remains absent', () => {
+  for (const [auto, falls] of [[false, true], [true, false]]) {
+    const store = storage(), ui = nativePage(store);
+    ui.click('Options'); ui.input(alertLabels.highHr, '170'); ui.click('Climbing defaults');
+    assert.ok(ui.render().some(node => node.children.includes('Lead climbs only. Watch default follows Auto. On also records fall estimates with manual starts and finishes.')));
+    ui.click('Auto detection · Watch default'); ui.click(auto ? 'On' : 'Off');
+    ui.click('Lead falls · Watch default'); ui.click(falls ? 'On' : 'Off');
+    ui.click('Save Indoor');
+    assert.deepEqual(activity.readActivity(store, 'Indoor').controls, { auto, leadFalls: falls });
+    assert.equal(activity.readActivity(store, 'Indoor').alerts.highHr, 170);
+    ui.click('Boulder'); ui.click('Climbing defaults');
+    assert.ok(!ui.render().some(node => node.props.label?.startsWith('Lead falls ·')));
+    ui.click('Indoor'); ui.click('Climbing defaults');
+    ui.click('Lead falls · ' + (falls ? 'On' : 'Off')); ui.click('Watch default'); ui.click('Save Indoor');
+    assert.deepEqual(activity.readActivity(store, 'Indoor').controls, { auto });
+    ui.click('Auto lock · Watch default'); ui.click('On'); ui.click('Save Indoor');
+    assert.equal(Object.hasOwn(activity.readActivity(store, 'Indoor').controls, 'leadFalls'), false);
+    ui.click('Reset Indoor'); ui.click('Confirm reset Indoor');
+    assert.equal(activity.readActivity(store, 'Indoor'), null);
+  }
+});
+
+test('stale Indoor lead-fall choice cannot write another mode or a replacement picker', () => {
+  const store = storage(), ui = nativePage(store);
+  ui.click('Climbing defaults'); ui.click('Lead falls · Watch default');
+  const on = ui.render().find(node => node.props.label === 'On').props.onClick;
+  ui.click('Auto detection · Watch default'); on();
+  assert.equal(store.getItem(draftKey('Indoor')), undefined);
+  ui.click('Boulder'); ui.click('Climbing defaults'); on();
+  assert.equal(store.getItem(draftKey('Boulder')), undefined);
+  assert.equal(activity.readActivity(store, 'Indoor'), null);
 });

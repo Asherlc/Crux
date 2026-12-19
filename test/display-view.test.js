@@ -180,7 +180,7 @@ test('explicit phone load clears old relevant setup controls when absent, withou
     await p.loadPhoneActivity();
     assert.equal(p.setup.auto, profile && profile.controls ? false : undefined);
     assert.equal(Object.hasOwn(p.setup, 'autoLock'), false);
-    assert.equal(p.setup.leadFalls, true, 'unrelated mode keys are preserved');
+    assert.equal(Object.hasOwn(p.setup, 'leadFalls'), false, 'missing Indoor fall preference returns to following Auto');
     assert.equal(p.setup.grade, '5.10a');
     for (const key of ['gpsEnabled', 'livePhone', 'liveMap', 'pressureAlert']) assert.equal(p.setup[key], true);
     assert.equal(p.view, 'display');
@@ -382,7 +382,9 @@ test('unset Defaults rows show effective Off, Rest and Normal without filling se
       h.p.openDisplay(); h.click('Defaults');
       const rows = h.texts.filter(line => line.y >= 116 && line.y <= 302).map(line => line.text);
       assert.ok(rows.length > 0);
-      assert.ok(rows.every(text => /: (Off|Rest|Normal)$/.test(text)), rows.join(', '));
+      assert.ok(rows.every(text => /: (Off|Rest|Normal|Follow Auto)$/.test(text)), rows.join(', '));
+      if (mode === 'Indoor') assert.ok(rows.includes('Lead falls: Follow Auto'));
+      if (mode === 'Boulder') assert.ok(!rows.some(text => text.startsWith('Lead falls:')));
       assert.ok(rows.every(text => !text.includes('Default')));
       if (mode === 'Outdoor') {
         assert.ok(rows.includes('Pitch finish: Off'));
@@ -744,5 +746,57 @@ test('Voice launch ignores changed Display session setup mode and foreground own
     if (change === 'foreground') h.p.focusLost = true;
     if (change === 'dead') h.p.alive = false;
     const before = h.p.view; action(); assert.equal(h.p.view, before, change);
+  }
+});
+
+
+test('Indoor watch seed summary save and clear retain independent lead falls in normal and Workout defaults', () => {
+  for (const workout of [false, true]) for (const [auto, leadFalls] of [[false, true], [true, false], [false, undefined], [true, undefined]]) {
+    const h = harness(), { p } = h;
+    p.isWorkout = workout;
+    const controls = { auto, ...(leadFalls === undefined ? {} : { leadFalls }) };
+    const original = validateActivity(fullProfile(controls));
+    h.records.set(activityKey('Indoor'), JSON.stringify(original));
+    p.setup = { mode: 'Indoor', grade: '5.9' };
+    p.openDisplay(); p.seedControls();
+    assert.equal(p.setup.auto, auto);
+    assert.equal(Object.hasOwn(p.setup, 'leadFalls'), leadFalls !== undefined);
+    assert.equal(p.setup.leadFalls, leadFalls);
+    const before = JSON.stringify(p.setup);
+    h.click('Defaults');
+    assert.ok(h.texts.some(row => row.text === 'Lead falls: ' + (leadFalls === undefined ? 'Follow Auto' : leadFalls ? 'On' : 'Off')));
+    h.click('Save defaults');
+    const saved = readActivity(h.storage, 'Indoor');
+    assert.deepEqual(saved.controls, controls);
+    assert.deepEqual(saved.pages, original.pages); assert.deepEqual(saved.alerts, original.alerts);
+    assert.equal(JSON.stringify(p.setup), before);
+    h.click('Clear defaults');
+    assert.equal(readActivity(h.storage, 'Indoor').controls, undefined);
+    assert.equal(Object.hasOwn(p.setup, 'leadFalls'), false);
+    assert.equal(Object.hasOwn(p.setup, 'auto'), false);
+    assert.equal(p.setup.grade, '5.9');
+  }
+});
+
+test('explicit phone load applies Indoor lead falls or restores missing follow-Auto without altering active sessions', async () => {
+  for (const workout of [false, true]) for (const leadFalls of [undefined, false, true]) {
+    const h = harness(), { p } = h;
+    p.isWorkout = workout;
+    p.setup = { mode: 'Indoor', auto: true, leadFalls: true };
+    p.openDisplay();
+    const profile = fullProfile({ auto: false, ...(leadFalls === undefined ? {} : { leadFalls }) });
+    p.request = async () => ({ profile }); await p.loadPhoneActivity();
+    assert.equal(p.setup.auto, false); assert.equal(p.setup.leadFalls, leadFalls);
+    assert.equal(Object.hasOwn(p.setup, 'leadFalls'), leadFalls !== undefined);
+    p.session = Object.assign(createSession('Indoor', 1000, { discipline: 'lead' }), { auto: true, leadFalls: false });
+    p.openDisplay();
+    const before = JSON.stringify(p.session);
+    p.request = async () => ({ profile: fullProfile({ auto: false, leadFalls: true }) }); await p.loadPhoneActivity();
+    assert.equal(JSON.stringify(p.session), before);
+    h.click('Defaults'); h.click('Save defaults');
+    assert.deepEqual(readActivity(h.storage, 'Indoor').controls, { auto: true, leadFalls: false });
+    h.click('Clear defaults');
+    assert.equal(JSON.stringify(p.session), before);
+    assert.equal(readActivity(h.storage, 'Indoor').controls, undefined);
   }
 });

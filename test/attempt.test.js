@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import * as session from '../common/session.js';
 
 const source = readFileSync(new URL('../setting/attempt.js', import.meta.url), 'utf8');
-const { attemptModel, attemptView } = new Function('View', 'Text', source.replace(/export /g, '') + '\nreturn { attemptModel, attemptView };')(
-  (props, children) => ({ type:'View', props, children }), (props, children) => ({ type:'Text', props, children }));
+const { attemptModel, attemptView } = new Function('View', 'Text', 'detectedFalls', source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn { attemptModel, attemptView };')(
+  (props, children) => ({ type:'View', props, children }), (props, children) => ({ type:'Text', props, children }), session.detectedFalls);
 const base = () => ({ mode:'Outdoor', startedAt:100000, finishedAt:200000, traceInterval:5,
   attempts:[
     { startedAt:110000, finishedAt:130000, duration:18000, grade:'5.10a/b', system:'YDS', style:'Redpoint', ascentM:12, lossM:3, falls:1, maxFallM:2.5, avgHeartRate:135, maxHeartRate:150 },
@@ -107,4 +108,85 @@ test('worst-case 240-row review stays lightweight and oversized traces disclose 
   const m=attemptModel(s,0),tree=attemptView(s,0);assert.equal(m.hr.points.length,240);assert.equal(m.altitude.points.length,240);
   assert.ok(nodes(tree).length<530,nodes(tree).length);assert.equal(nodes(tree).filter(n => n.props.style?.position==='absolute').length,480);
   s.trace.push([1200,200,300]);assert.ok(texts(attemptView(s,0)).includes('First 240 trace rows reviewed.'));
+});
+
+function detectedSession(mode = 'Outdoor') {
+  const s = session.createSession(mode, 100000);
+  session.startAttempt(s, 110000, { discipline: mode === 'Indoor' ? 'lead' : 'rock', system: 'YDS', grade: '5.9' });
+  session.recordSample(s, { at: 115000, fallM: 2.5 });
+  session.pauseSession(s, 120000);
+  session.resumeSession(s, 150000);
+  session.recordSample(s, { at: 175000, fallM: 4 });
+  session.finishAttempt(s, 180000);
+  session.finishSession(s, 190000);
+  s.trace = [[10, 120, 0], [15, 130, 5], [75, 140, 10], [80, 125, 12]];
+  return s;
+}
+
+test('real detected estimates use confirmation wall time including pauses behind altitude dots only', () => {
+  for (const mode of ['Indoor', 'Outdoor']) {
+    const s = detectedSession(mode);
+    const original = structuredClone(s);
+    const events = session.detectedFalls(s, s.attempts[0]);
+    assert.deepEqual(events, [{ at: 115000, metres: 2.5 }, { at: 175000, metres: 4 }]);
+    events[0].metres = 99;
+    const tree = attemptView(s, 0);
+    const labels = texts(tree);
+    assert.ok(labels.includes('0:05 · 2.5 m'));
+    assert.ok(labels.includes('1:05 · 4 m'));
+    assert.ok(labels.some(label => label.includes('measured from climb start including pauses')));
+    assert.ok(labels.some(label => label.includes('Only the first 12 are shown. Editing totals leaves these estimates unchanged.')));
+    const [hr, alt] = panels(tree);
+    assert.equal(hr.children.length, 4);
+    assert.equal(alt.children.length, 6);
+    assert.deepEqual(alt.children.slice(0, 2).map(n => n.props.style.width), ['1px', '1px']);
+    assert.deepEqual(alt.children.slice(2).map(n => n.props.style.width), ['4px', '4px', '4px', '4px']);
+    assert.equal(parseFloat(alt.children[0].props.style.left), 6 + 5000 / 70000 * 88);
+    assert.ok(labels.includes('Coral lines · estimated fall confirmations'));
+    assert.deepEqual(s, original);
+    s.trace = [];
+    assert.ok(texts(attemptView(s, 0)).includes('1:05 · 4 m'));
+    assert.ok(!texts(attemptView(s, 0)).includes('Coral lines · estimated fall confirmations'));
+  }
+});
+
+test('first twelve detections stay bounded independently of summary totals and invalid or legacy events stay absent', () => {
+  const s = session.createSession('Outdoor', 100000);
+  session.startAttempt(s, 110000, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+  for (let i = 1; i <= 14; i++) session.recordSample(s, { at: 110000 + i * 1000, fallM: i });
+  session.finishAttempt(s, 130000);
+  session.finishSession(s, 140000);
+  assert.equal(s.attempts[0].falls, 14);
+  assert.equal(session.detectedFalls(s, s.attempts[0]).length, 12);
+  assert.equal(texts(attemptView(s, 0)).filter(label => /^0:\d{2} · \d+ m$/.test(label)).length, 12);
+  for (const events of [undefined, [[109999, 2]], [[111000, -1]], [[111000, 1], [111000, 2]], Array.from({ length: 13 }, (_, i) => [111000 + i, 1])]) {
+    s.attempts[0].fallEvents = events;
+    assert.ok(!texts(attemptView(s, 0)).includes('Detected fall estimates'));
+  }
+  for (const [mode, discipline] of [['Indoor', 'top-rope'], ['Boulder', 'boulder'], ['Outdoor', 'lead']]) {
+    s.mode = mode;
+    s.attempts[0].discipline = discipline;
+    s.attempts[0].fallEvents = [[111000, 2]];
+    assert.ok(!texts(attemptView(s, 0)).includes('Detected fall estimates'));
+  }
+});
+
+
+test('tiny positive estimates stay distinct from zero and invalid timing never draws estimate markers', () => {
+  const s = detectedSession();
+  s.attempts[0].fallEvents[0][1] = 0.001;
+  const labels = texts(attemptView(s, 0));
+  assert.ok(labels.includes('0:05 · <0.1 m'));
+  assert.ok(!labels.some(label => /m estimated$/.test(label)));
+  for (const change of [{ startedAt: null }, { startedAt: NaN }, { finishedAt: 105000 }, { finishedAt: 200000 }]) {
+    const invalid = structuredClone(s);
+    Object.assign(invalid.attempts[0], change);
+    const tree = attemptView(invalid, 0);
+    assert.ok(!texts(tree).includes('Detected fall estimates'));
+    assert.ok(!nodes(tree).some(node => node.props.style?.width === '1px'));
+  }
+  delete s.attempts[0].fallEvents;
+  const tree = attemptView(s, 0);
+  assert.ok(!texts(tree).some(label => label.includes('Only the first 12')));
+  assert.ok(!nodes(tree).some(node => node.props.style?.width === '1px'));
 });

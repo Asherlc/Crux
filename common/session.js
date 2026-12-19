@@ -258,6 +258,39 @@ export function finishSession(session, now) {
   return session;
 }
 
+const MAX_FALL_EVENTS = 12;
+function fallEligible(session, attempt) {
+  return session && attempt && ((session.mode === 'Indoor' && attempt.discipline === 'lead') ||
+    (session.mode === 'Outdoor' && attempt.discipline === 'rock'));
+}
+function validFallAt(session, attempt, at, end) {
+  return Number.isSafeInteger(at) && Number.isFinite(attempt.startedAt) && at >= attempt.startedAt && at <= end &&
+    (!Array.isArray(session.pauses) || !session.pauses.some(pause => Array.isArray(pause) &&
+      Number.isFinite(pause[0]) && Number.isFinite(pause[1]) && at > pause[0] && at < pause[1]));
+}
+function validFallEvents(session, attempt, end) {
+  const rows = attempt.fallEvents;
+  if (!Array.isArray(rows) || rows.length > MAX_FALL_EVENTS) return false;
+  let previous = -Infinity;
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    if (!Object.prototype.hasOwnProperty.call(rows, index) || !Array.isArray(row) || row.length !== 2 ||
+        !Object.prototype.hasOwnProperty.call(row, 0) || !Object.prototype.hasOwnProperty.call(row, 1) ||
+        !validFallAt(session, attempt, row[0], end) || row[0] <= previous || !Number.isFinite(row[1]) || row[1] <= 0) return false;
+    previous = row[0];
+  }
+  return true;
+}
+
+// Times are detector confirmations on the wall clock, not individual pitch timings.
+export function detectedFalls(session, attempt) {
+  if (!fallEligible(session, attempt) || !Number.isFinite(session.startedAt) ||
+      !Number.isFinite(attempt.finishedAt) || attempt.startedAt < session.startedAt || attempt.finishedAt <= attempt.startedAt ||
+      (Number.isFinite(session.finishedAt) && attempt.finishedAt > session.finishedAt) ||
+      !validFallEvents(session, attempt, attempt.finishedAt)) return [];
+  return attempt.fallEvents.map(row => ({ at: row[0], metres: row[1] }));
+}
+
 export function recordSample(session, sample) {
   if (session.phase === 'paused' || session.phase === 'finished') return false;
   if (session.current && Number.isFinite(sample.altitude)) {
@@ -282,6 +315,16 @@ export function recordSample(session, sample) {
   if (session.current && Number.isFinite(sample.fallM) && sample.fallM > 0) {
     session.current.falls = (session.current.falls || 0) + 1;
     session.current.maxFallM = Math.max(session.current.maxFallM || 0, sample.fallM);
+    const attempt = session.current;
+    const pauses = session.pauses;
+    const resumedAt = Array.isArray(pauses) && pauses.length ? pauses[pauses.length - 1]?.[1] : null;
+    if (session.phase === 'climb' && fallEligible(session, attempt) && validFallAt(session, attempt, sample.at, Infinity) &&
+        (!Number.isFinite(resumedAt) || sample.at >= resumedAt)) {
+      const rows = attempt.fallEvents;
+      if (rows === undefined) attempt.fallEvents = [[sample.at, sample.fallM]];
+      else if (Array.isArray(rows) && rows.length < MAX_FALL_EVENTS && validFallEvents(session, attempt, sample.at) &&
+          (!rows.length || sample.at > rows[rows.length - 1][0])) rows.push([sample.at, sample.fallM]);
+    }
   }
   const hr = sample.heartRate;
   if (!Number.isFinite(hr) || hr <= 0) return false;

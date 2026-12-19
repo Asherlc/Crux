@@ -42,8 +42,8 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
   if (!attemptView) {
-    const source = readFileSync(new URL('../setting/attempt.js', import.meta.url), 'utf8').replace(/^export /gm, '');
-    attemptView = new Function('View', 'Text', source + '\nreturn attemptView;')(node('View'), node('Text'));
+    const source = readFileSync(new URL('../setting/attempt.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+    attemptView = new Function('View', 'Text', 'detectedFalls', source + '\nreturn attemptView;')(node('View'), node('Text'), session.detectedFalls);
   }
   const native = { View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button'), Image: node('Image') };
   const load = (file, dependencies, name) => {
@@ -2971,4 +2971,32 @@ test('HR zones are available for all activity modes including all-below Hangboar
     assert.ok(texts(ui).includes('Below Z1 · 2m 0s'), mode);
     assert.ok(texts(ui).includes('100%'), mode);
   }
+});
+
+
+test('Review climb keeps real detector estimates separate from edited phone fall summaries', () => {
+  const store = storage();
+  const climb = session.createSession('Outdoor', 1000, { system: 'YDS' });
+  session.startAttempt(climb, 2000, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+  session.recordSample(climb, { at: 7000, fallM: 2.5 });
+  session.finishAttempt(climb, 12000);
+  session.finishSession(climb, 15000);
+  companion.saveClimb(store, climb);
+  const original = structuredClone(climb.attempts[0].fallEvents);
+  store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+  const ui = page(store);
+  ui.click('Review climb');
+  assert.ok(texts(ui).includes('0:05 · 2.5 m'));
+  ui.click('Close review');
+  ui.click('Edit');
+  ui.render().find(node => node.props.label === 'Lead falls').props.onChange('7');
+  ui.render().find(node => node.props.label === 'Longest fall (m, blank if unknown)').props.onChange('9');
+  ui.click('Done');
+  ui.click('Review climb');
+  assert.ok(texts(ui).includes('Falls 7 · longest fall 9 m'));
+  assert.ok(texts(ui).includes('0:05 · 2.5 m'));
+  const effective = companion.readHistory(store)[0].session;
+  assert.deepEqual(effective.attempts[0].fallEvents, original);
+  assert.deepEqual(JSON.parse(store.getItem(companion.historyKey))[0].session.attempts[0].fallEvents, original);
+  assert.deepEqual(session.detectedFalls(effective, effective.attempts[0]), [{ at: 7000, metres: 2.5 }]);
 });

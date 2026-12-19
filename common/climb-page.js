@@ -452,6 +452,7 @@ return BasePage({
     this.endCourse(); this.cancelAreaLoad();
     this.closePhone();
     this.stopTrackingSensors();
+    this.stopMotion(); this.resetDetector();
     this.stopHeart();
     const request = { session };
     this.backgroundRequest = request;
@@ -815,7 +816,7 @@ return BasePage({
     this.altitudeChanged(altitude);
   },
   syncMotion() {
-    const active = Boolean(this.foreground() && this.alive && this.session && autoEnabled(this.session) && ['rest', 'climb'].includes(this.session.phase));
+    const active = Boolean(this.foreground() && this.alive && !this.backgroundRequest && !this.backgroundLeaving && this.session && autoEnabled(this.session) && ['rest', 'climb'].includes(this.session.phase));
     if (active === Boolean(this.motionActive)) return;
     this.stopMotion();
     if (!active) return;
@@ -1380,7 +1381,9 @@ return BasePage({
     if (!this.session) this.button('Signals', 274, () => this.openReady(), false, 282, 120);
     if (this.setup.mode !== 'Outdoor') this.button('Workout', 335, () => this.show('workout'), false, 80, 150);
     this.button('Controls', 335, () => {
-      preferenceKeys.forEach(key => { if (this.setup[key] === undefined && this.session) this.setup[key] = this.session[key]; });
+      preferenceKeys.forEach(key => {
+        if (!Object.prototype.hasOwnProperty.call(this.setup, key) && this.session && this.session[key] !== undefined) this.setup[key] = this.session[key];
+      });
       this.show('setupControls');
     }, false, this.setup.mode === 'Outdoor' ? 80 : 245, this.setup.mode === 'Outdoor' ? 150 : 155);
     if (this.setup.mode === 'Outdoor') this.button('Routes', 335, () => this.openSectors(), false, 245, 155);
@@ -1413,6 +1416,7 @@ return BasePage({
     this.session.system = this.setup.system;
     this.session.grade = this.setup.grade;
     preferenceKeys.forEach(key => { if (this.setup[key] !== undefined) this.session[key] = this.setup[key]; });
+    if (this.setup.mode === 'Indoor' && Object.prototype.hasOwnProperty.call(this.setup, 'leadFalls') && this.setup.leadFalls === undefined) delete this.session.leadFalls;
     this.gpsEnabled = Boolean(this.session.gpsEnabled);
     if (creating && seed) {
       const now = Date.now();
@@ -1430,8 +1434,17 @@ return BasePage({
       this.session.plan = this.setup.plan || null;
       this.session.planStartedAt = Date.now();
     }
-    this.resetDetector();
+    this.stopMotion(); this.resetDetector();
     this.persist(); this.show('live');
+  },
+  cycleLeadFalls(target) {
+    if (!target || target.mode !== 'Indoor' || (target !== this.session && target !== this.setup)) return;
+    if (target.leadFalls === undefined) target.leadFalls = true;
+    else if (target.leadFalls) target.leadFalls = false;
+    else if (target === this.session) delete target.leadFalls;
+    else target.leadFalls = undefined;
+    if (target === this.session) { this.stopMotion(); this.resetDetector(); this.persist(); }
+    this.render();
   },
   setupControls() {
     const s = this.setup;
@@ -1442,6 +1455,7 @@ return BasePage({
     } else this.button(`Auto: ${s.auto ? 'On' : 'Off'}`, 105, () => { s.auto = !s.auto; this.render(); });
     this.text((this.gradeNotice || '').slice(0, 34), s.mode === 'Outdoor' ? 70 : 168, 17, C.muted);
     const prepare = !this.session && ['Outdoor', 'Boulder'].includes(s.mode);
+    if (s.mode === 'Indoor') this.button(`Lead falls: ${s.leadFalls === undefined ? 'Auto' : s.leadFalls ? 'On' : 'Off'}`, 229, () => this.cycleLeadFalls(s));
     if (s.mode !== 'Indoor') this.button(`GPS: ${s.gpsEnabled ? 'On' : 'Off'}`, 229, () => { s.gpsEnabled = !s.gpsEnabled; this.render(); }, false, prepare ? 80 : 78, prepare ? 150 : 324);
     if (prepare) this.button('Maps', 229, () => this.openMaps(), false, 245, 155);
     this.button('Sync grades', 291, () => this.loadGrades(), false, 80, 150);
@@ -1792,8 +1806,15 @@ return BasePage({
     const freshHR = s.phase !== 'paused' && Number.isFinite(this.hrAt) && Date.now() >= this.hrAt && Date.now() - this.hrAt <= 5000 && Number.isFinite(this.hr) && this.hr > 0;
     const heart = s.phase === 'paused' ? '— bpm' : this.heartText(Date.now(), this.hr, freshHR ? this.hrAt : null, this.hrSource);
     const activity = this.detector && this.detector.activity;
+    let detectorLabel = '';
+    if (autoEnabled(s)) {
+      detectorLabel = 'Auto';
+      if (['rest', 'climbing', 'lowering', 'fall'].includes(activity) &&
+          !(s.mode === 'Indoor' && s.leadFalls === false && activity === 'fall')) detectorLabel = activity;
+      if (s.mode === 'Indoor' && !s.auto) detectorLabel = 'Falls';
+    }
     const values = { clock: clock(elapsed), stats: this.selectedStrap() ? `${heart} · ${height}m · ${count}` : `${heart}   ·   ${height} m   ·   ${count}`,
-      detail: this.liveGuideComplete ? this.nextPitch ? `Manual next · ${grade}` : 'Guide complete · New route' : `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${grade}  ${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${autoEnabled(s) ? ' · ' + (['rest', 'climbing', 'lowering', 'fall'].includes(activity) ? activity : 'Auto') : ''}`, falls,
+      detail: this.liveGuideComplete ? this.nextPitch ? `Manual next · ${grade}` : 'Guide complete · New route' : `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${grade}  ${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${detectorLabel ? ' · ' + detectorLabel : ''}`, falls,
       session: this.reminderText() || (s.phase === 'paused' ? this.recoveryLabel(s) : '') || (workout ? 'Finish Crux + native log separately' : '') || (Date.now() < (this.backgroundNoticeUntil || 0) ? this.backgroundNotice : '') || this.sensorNotice || `Session ${clock(totals.totalDuration)}`,
       plan: progress ? progress.complete ? `${progress.done}/${progress.goal} · Complete${progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
         `R${progress.round}/${progress.rounds} S${progress.step} · ${progress.repDone}/${progress.target.reps}${progress.awaiting ? progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ' · Awaiting' : progress.target.open ? ' · Manual' : progress.climbRemaining !== null ? ' · Climb ' + clock(progress.climbRemaining) : progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
@@ -1877,11 +1898,12 @@ return BasePage({
   },
   controls() {
     if (this.session.mode === 'Hangboard') { this.hangControls(); return; }
+    const s = this.session;
     this.text('TRACKING CONTROLS', 44, 24, C.cyan);
     this.button(this.session.mode === 'Outdoor' ? 'Auto pitch / falls' : `Auto: ${this.session.auto ? 'On' : 'Off'}`, 85, () => {
       if (this.session.mode === 'Outdoor') { this.show('pitchControls'); return; }
       this.session.auto = !this.session.auto;
-      this.resetDetector(); this.persist(); this.render();
+      this.stopMotion(); this.resetDetector(); this.persist(); this.render();
     });
     if (!workout) {
       this.button('Lock wrist', 141, () => this.lockWrist('manual'), true);
@@ -1890,7 +1912,9 @@ return BasePage({
     if (!['paused', 'finished'].includes(this.session.phase)) this.button('Compass', 197, () => this.openCompass(), false, workout ? 78 : 245, workout ? 324 : 155);
     if (this.session.mode === 'Boulder') this.button('GPS / pins', 253, () => this.show('gps'), false, 80, 150);
     else if (this.session.mode === 'Outdoor') this.button('Pitch / route', 253, () => this.show('pitchControls'), false, 80, 150);
-    this.button('Live phone', 253, () => this.show('phone'), false, this.session.mode === 'Indoor' ? 78 : 245, this.session.mode === 'Indoor' ? 324 : 155);
+    if (s.mode === 'Indoor') this.button(`Lead falls: ${s.leadFalls === undefined ? 'Auto' : s.leadFalls ? 'On' : 'Off'}`, 253,
+      () => this.cycleLeadFalls(s), false, 80, 150, 18);
+    this.button('Live phone', 253, () => this.show('phone'), false, 245, 155);
     if (this.planAtRest()) this.button('Workout', 309, () => this.show('planControls'), false, 80, 150);
     if (!workout && !['paused', 'finished'].includes(this.session.phase)) this.button('Background', 309, () => {
       this.backgroundMessage = ''; this.show('background');

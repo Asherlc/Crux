@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt, serializeSession, restoreSession } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recordSample, detectedFalls, recordTrace, getTotals, updateAttempt, removeAttempt, serializeSession, restoreSession } from '../common/session.js';
 
 test('ascent totals count completed known heights including zero without counting linked pitches or live climbs', () => {
   const s = createSession('Outdoor', 0);
@@ -1076,4 +1076,69 @@ test('3D capture rejects fresh pre-start, previous-phase and pre-resume sensors 
       assert.equal(s.travelLap, lap); assert.equal((s.travelLaps || []).length, lapCount);
     }
   }
+});
+
+
+test('detected fall confirmations are capped independently from editable totals and survive recovery', () => {
+  for (const [mode, discipline] of [['Indoor', 'lead'], ['Outdoor', 'rock']]) {
+    let s = createSession(mode, 0, { discipline }); startAttempt(s, 1000);
+    recordSample(s, { fallM: 7 }); // Legacy untimed summaries remain independent.
+    for (let index = 0; index < 14; index++) recordSample(s, { at: 2000 + index * 1000, fallM: index + 1 });
+    assert.equal(s.current.falls, 15); assert.equal(s.current.maxFallM, 14);
+    assert.equal(s.current.fallEvents.length, 12);
+    assert.deepEqual(detectedFalls(s, s.current), []);
+    finishAttempt(s, 17000); finishSession(s, 18000);
+    s = restoreSession(serializeSession(s));
+    const before = serializeSession(s), events = detectedFalls(s, s.attempts[0]);
+    assert.equal(events.length, 12);
+    assert.deepEqual(events[0], { at: 2000, metres: 1 });
+    assert.deepEqual(events[11], { at: 13000, metres: 12 });
+    events[0].metres = 99; events.push({ at: 0, metres: 0 });
+    assert.equal(serializeSession(s), before);
+    updateAttempt(s, 0, { falls: 0, maxFallM: null });
+    assert.equal(detectedFalls(s, s.attempts[0]).length, 12);
+    delete s.attempts[0].fallEvents;
+    assert.deepEqual(detectedFalls(s, s.attempts[0]), []);
+  }
+});
+
+test('timed fall recording is limited to lead Indoor and rock Outdoor and active new samples', () => {
+  for (const [mode, discipline] of [['Indoor', 'top-rope'], ['Indoor', 'boulder'], ['Boulder', 'boulder'], ['Outdoor', 'ice']]) {
+    const s = createSession(mode, 0, { discipline }); startAttempt(s, 1000);
+    recordSample(s, { fallM: 3, at: 2000 }); finishAttempt(s, 3000);
+    assert.equal(s.attempts[0].falls, 1);
+    assert.equal(s.attempts[0].fallEvents, undefined);
+    assert.deepEqual(detectedFalls(s, s.attempts[0]), []);
+  }
+  let s = createSession('Indoor', 0, { discipline: 'lead' }); startAttempt(s, 1000);
+  for (const at of [undefined, null, NaN, Infinity, '2000', 2000.5, 999]) recordSample(s, { at, fallM: 3 });
+  assert.equal(s.current.fallEvents, undefined);
+  recordSample(s, { at: 2000, fallM: 3 });
+  recordSample(s, { at: 2000, fallM: 4 });
+  recordSample(s, { at: 1500, fallM: 4 });
+  pauseSession(s, 3000); recordSample(s, { at: 3500, fallM: 9 });
+  s = restoreSession(serializeSession(s)); resumeSession(s, 6000);
+  for (const at of [4000, 3000]) recordSample(s, { at, fallM: 9 });
+  recordSample(s, { at: 7000, fallM: 5 }); finishAttempt(s, 8000);
+  assert.deepEqual(detectedFalls(s, s.attempts[0]), [{ at: 2000, metres: 3 }, { at: 7000, metres: 5 }]);
+  assert.equal(detectedFalls(s, s.attempts[0])[1].at - s.attempts[0].startedAt, 6000);
+});
+
+test('damaged optional fall events and pause rows never break recording or produce a partial list', () => {
+  const s = createSession('Outdoor', 0, { discipline: 'rock' }); startAttempt(s, 1000);
+  for (const rows of [null, {}, 'bad', [null], [[2000]], [[2000, 3, 4]], [[2000, 0]], [[2000, Infinity]],
+    [[NaN, 3]], [[2000.5, 3]], [[999, 3]], [[9000, 3]], [[2000, 3], [2000, 4]],
+    [[3000, 3], [2000, 4]], new Array(1), [[2000, ,]], Array.from({ length: 13 }, (_, i) => [2000 + i, 3])]) {
+    s.current.fallEvents = rows;
+    const attempt = { ...s.current, finishedAt: 8000 };
+    assert.deepEqual(detectedFalls(s, attempt), []);
+    assert.doesNotThrow(() => recordSample(s, { at: 10000, fallM: 3 }));
+  }
+  s.pauses = [null, {}, [], [NaN, 5000], [3000, 6000]];
+  s.current.fallEvents = [[2000, 3], [4000, 4]];
+  assert.deepEqual(detectedFalls(s, { ...s.current, finishedAt: 8000 }), []);
+  s.current.fallEvents = [[2000, 3], [6000, 4]];
+  assert.deepEqual(detectedFalls(s, { ...s.current, finishedAt: 8000 }), [{ at: 2000, metres: 3 }, { at: 6000, metres: 4 }]);
+  assert.deepEqual(detectedFalls(null, null), []);
+  assert.deepEqual(detectedFalls(s, {}), []);
 });

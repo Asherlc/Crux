@@ -129,7 +129,8 @@ export function applyPlan(session, now) {
 // The detector owns its mutable state; session edits always retain their objects.
 export function autoEnabled(session) {
   return session.mode === 'Outdoor' ? Boolean((session.autoPitchFinish === undefined ? session.auto : session.autoPitchFinish) ||
-    (session.leadFalls === undefined ? session.auto : session.leadFalls)) : Boolean(session.auto);
+    (session.leadFalls === undefined ? session.auto : session.leadFalls)) : Boolean(session.auto ||
+      (session.mode === 'Indoor' && session.leadFalls === true && session.phase === 'climb' && session.current && session.current.discipline === 'lead'));
 }
 
 export function autoSample(session, state, now, altitude, detect, motion) {
@@ -142,16 +143,16 @@ export function autoSample(session, state, now, altitude, detect, motion) {
     ['lead', 'rock'].includes(discipline) ? 'lead' : session.mode === 'Outdoor' && ['ice', 'mixed', 'alpine', 'aid'].includes(discipline) ? 'rope' : null;
   if (!kind) return {};
   const result = detect(state, now, altitude, kind, motion, session.current);
-  if (result.start && session.phase === 'rest' && session.mode !== 'Outdoor') {
+  if (result.start && session.auto && session.phase === 'rest' && session.mode !== 'Outdoor') {
     const startedAt = Math.max(session.phaseStartedAt, Math.min(now, result.startedAt));
     const attempt = startAttempt(session, startedAt, { discipline, system: session.system, grade: session.grade });
     attempt.startAltitude = result.base;
     attempt.highestAltitude = altitude;
     attempt.auto = true;
   }
-  const falls = kind === 'lead' && (session.mode !== 'Outdoor' || (session.leadFalls === undefined ? session.auto : session.leadFalls));
-  const finish = session.mode !== 'Outdoor' || (session.autoPitchFinish === undefined ? session.auto : session.autoPitchFinish);
-  if (falls && session.phase === 'climb' && result.fallM) recordSample(session, { fallM: result.fallM });
+  const falls = kind === 'lead' && (session.leadFalls === undefined ? session.auto : session.leadFalls);
+  const finish = session.mode === 'Outdoor' ? (session.autoPitchFinish === undefined ? session.auto : session.autoPitchFinish) : session.auto;
+  if (falls && session.phase === 'climb' && result.fallM) recordSample(session, { fallM: result.fallM, at: now });
   const current = session.current;
   if (finish && result.finish && current && (session.mode !== 'Outdoor' ||
       (current.pitchCount === 1 && !current.linkedPitch))) {

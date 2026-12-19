@@ -16,6 +16,9 @@ const numbers = {
   rep: [1, 10000, true], reps: [1, 10000, true], done: [0, 1000000, true], goal: [0, 1000000, true],
 };
 const strings = { grade: 32, discipline: 24, exercise: 24, stage: 24 };
+const fallNumbers = { nowFalls: [0, 1000000, true], nowMaxFallM: [0, 10000000], maxFallM: [0, 10000000] };
+const fallKeys = Object.keys(fallNumbers);
+const allNumbers = { ...numbers, ...fallNumbers };
 const keys = ['startedAt', 'at', 'mode', 'phase', 'partial', ...Object.keys(numbers), ...Object.keys(strings)];
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
   && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
@@ -30,13 +33,21 @@ export function validateLiveFrame(frame) {
   }
   const hasMap = Object.prototype.hasOwnProperty.call(frame, 'map');
   const hasSource = Object.prototype.hasOwnProperty.call(frame, 'hrSource');
-  if (names.length !== keys.length + (hasMap ? 1 : 0) + (hasSource ? 1 : 0) || !names.every(k => keys.includes(k) || k === 'map' || k === 'hrSource') || typeof frame.partial !== 'boolean'
+  const hasFalls = names.some(k => fallKeys.includes(k));
+  if (names.length !== keys.length + (hasMap ? 1 : 0) + (hasSource ? 1 : 0) + (hasFalls ? fallKeys.length : 0) || !names.every(k => keys.includes(k) || k === 'map' || k === 'hrSource' || fallKeys.includes(k)) || typeof frame.partial !== 'boolean'
       || !['Indoor', 'Boulder', 'Outdoor', 'Hangboard'].includes(frame.mode)
       || !['approach', 'prep', 'rest', 'climb', 'descent', 'paused', 'finished'].includes(frame.phase)) throw Error('Invalid live frame');
-  Object.keys(numbers).forEach(k => {
-    const value = frame[k], [min, max, integer] = numbers[k];
+  const bounds = hasFalls ? allNumbers : numbers;
+  Object.keys(bounds).forEach(k => {
+    const value = frame[k], [min, max, integer] = bounds[k];
     if (value !== null && (!Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value)))) throw Error('Invalid live metric');
   });
+  if (hasFalls) {
+    const current = ['climb', 'paused'].includes(frame.phase) && frame.discipline === (frame.mode === 'Indoor' ? 'lead' : 'rock');
+    if (!['Indoor', 'Outdoor'].includes(frame.mode) || (!current && frame.maxFallM === null) ||
+        (frame.nowFalls !== null && (!current || frame.falls === null || frame.nowFalls > frame.falls)) ||
+        (frame.nowMaxFallM !== null && (frame.nowFalls === null || frame.maxFallM === null || frame.nowMaxFallM > frame.maxFallM))) throw Error('Invalid live fall scope');
+  }
   if (hasSource && (!['watch', 'strap'].includes(frame.hrSource) || frame.heartRate === null)) throw Error('Invalid live HR source');
   Object.keys(strings).forEach(k => {
     const value = frame[k];
@@ -196,7 +207,8 @@ const text = (value, color = C.ink, style = {}) => Text({ style: { color, fontSi
 const button = (label, onClick) => Button({ label, color: 'primary', onClick });
 const row = children => View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' } }, children);
 const clock = ms => { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-const amount = (value, unit = '') => value === null ? 'Unavailable' : `${Math.round(value * 10) / 10}${unit}`;
+const amount = (value, unit = '') => value == null ? 'Unavailable' : `${Math.round(value * 10) / 10}${unit}`;
+const fallMetres = value => value > 0 && value < 0.1 ? '<0.1 m' : amount(value, ' m');
 const metrics = [
   ['elapsedMs', 'Elapsed', v => v === null ? 'Unavailable' : clock(v)], ['phaseMs', 'Phase time', v => v === null ? 'Unavailable' : clock(v)],
   ['altitude', 'Altitude', v => amount(v, ' m')], ['ascentM', 'Ascent', v => amount(v, ' m')],
@@ -204,12 +216,15 @@ const metrics = [
   ['grade', 'Grade', v => v || 'Unavailable'], ['discipline', 'Discipline', v => v || 'Unavailable'],
   ['round', 'Round', amount], ['rounds', 'Rounds', amount], ['step', 'Step', amount], ['steps', 'Steps', amount],
   ['rep', 'Repetition', amount], ['reps', 'Repetitions', amount], ['done', 'Done', amount], ['goal', 'Goal', amount],
+  ['nowFalls', 'Now falls', amount],
+  ['nowMaxFallM', 'Now longest fall', fallMetres], ['maxFallM', 'Longest fall', fallMetres],
 ];
 const modes = ['Indoor', 'Boulder', 'Outdoor', 'Hangboard'];
 const defaults = { Indoor: ['attempts', 'sends', 'ascentM'], Boulder: ['attempts', 'sends', 'falls'],
   Outdoor: ['pitches', 'ascentM', 'falls', 'altitude'], Hangboard: ['done', 'goal'] };
 const hangFields = ['elapsedMs', 'phaseMs', 'round', 'rounds', 'step', 'steps', 'rep', 'reps', 'done', 'goal'];
-const available = mode => metrics.filter(m => mode !== 'Hangboard' || hangFields.includes(m[0]));
+const available = mode => metrics.filter(m => (mode !== 'Hangboard' || hangFields.includes(m[0]))
+  && (!fallKeys.includes(m[0]) || ['Indoor', 'Outdoor'].includes(mode)));
 function fieldChoice(mode, value) {
   const pool = available(mode);
   const valid = record(value) && Array.isArray(value.metrics) && value.metrics.length <= 10

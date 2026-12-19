@@ -55,6 +55,16 @@ function frameFor(page, now) {
     rep: !progress ? null : hang ? number(progress.rep) : reps === null ? null : Math.min(reps, (progress.repDone || 0) + 1),
     reps, done: progress ? number(progress.done) : null, goal: progress ? number(progress.goal) : null
   };
+  if (['Indoor', 'Outdoor'].includes(s.mode)) {
+    const active = current && phase === 'climb' && current.discipline === (s.mode === 'Indoor' ? 'lead' : 'rock');
+    const known = [totals.maxFallM, current && current.maxFallM]
+      .filter(value => Number.isFinite(value) && value >= 0 && value <= 10000000);
+    if (active || known.length) {
+      frame.nowFalls = active && Number.isInteger(current.falls) && current.falls >= 0 && current.falls <= frame.falls ? current.falls : null;
+      frame.nowMaxFallM = frame.nowFalls !== null && Number.isFinite(current.maxFallM) && current.maxFallM >= 0 && current.maxFallM <= 10000000 ? current.maxFallM : null;
+      frame.maxFallM = known.length ? Math.max(...known) : null;
+    }
+  }
   if (frame.heartRate !== null && ['watch', 'strap'].includes(page.hrSource)) frame.hrSource = page.hrSource;
   if (page.liveMap === true && mapEligible(page)) {
     try { frame.map = mapFor(page, now); }

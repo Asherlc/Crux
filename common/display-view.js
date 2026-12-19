@@ -221,7 +221,7 @@ export const displayViews = {
     this.text(`${mode.toUpperCase()} DEFAULTS`, 39, 23);
     this.text((this.displayNotice || (this.session ? 'Session · future starts only' : 'For future starts on this watch')).slice(0, 34), 79, 16);
     rows.forEach(([key, label, fallback], index) => {
-      const value = values[key] === undefined ? fallback : values[key];
+      const value = values[key] === undefined ? (mode === 'Indoor' && key === 'leadFalls' ? 'Follow Auto' : fallback) : values[key];
       let text;
       if (typeof value === 'boolean') text = value ? key === 'autoLock' ? '10s' : 'On' : 'Off';
       else if (value !== undefined) text = key === 'startPhase' ? value === 'approach' ? 'Approach' : 'Rest' : value;

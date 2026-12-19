@@ -10,6 +10,8 @@ import * as areas from '../common/areas.js';
 import * as training from '../common/training.js';
 import { readActivity } from '../common/activity.js';
 import { routeCatalog } from '../common/outdoor.js';
+import { liveViews } from '../common/live.js';
+import { createSession, startAttempt, recordSample, finishAttempt, pauseSession } from '../common/session.js';
 
 // Spy only on renderer boundaries for call ordering. All validation and Live
 // receiver/snapshot logic is real, with an additional full-import UI test below.
@@ -69,6 +71,87 @@ test('actual side receiver stores only a strict Live snapshot with phone arrival
   input.heartRate=999;assert.equal(snapshot(store).frame.heartRate,140);
   for(const tab of ['Logbook','Workout','Areas',undefined]) {store.setItem('crux.view',JSON.stringify({tab}));assert.deepEqual(send(service,frame({at:121000})),{watching:false});assert.equal(store.getItem(live.liveKey),undefined);}
   store.setItem('crux.view','broken');assert.deepEqual(send(service,frame()),{watching:false});
+});
+
+test('optional fall metrics are a strict bounded triple scoped to Indoor lead and Outdoor rock', t => {
+  environment(t); const store = storage(), service = side(store);
+  const falls = { nowFalls: 1, nowMaxFallM: 2.5, maxFallM: 4 };
+  const good = frame({ ...falls, falls: 2 });
+  assert.deepEqual(realLive.validateLiveFrame(good), good);
+  assert.deepEqual(send(service, good), { watching: true });
+  const raw = store.getItem(live.liveKey);
+  const bad = [];
+  for (let mask = 1; mask < 7; mask++) {
+    const partial = {};
+    Object.keys(falls).forEach((key, index) => { if (mask & (1 << index)) partial[key] = falls[key]; });
+    bad.push(frame({ ...partial, falls: 2 }));
+  }
+  for (const [key, values] of Object.entries({ nowFalls: [-1, 0.5, 3, 1000001, undefined, NaN],
+    nowMaxFallM: [-1, 10000001, undefined, Infinity], maxFallM: [-1, 10000001, undefined, NaN] })) {
+    values.forEach(value => bad.push(frame({ ...falls, falls: 2, [key]: value })));
+  }
+  bad.push(frame({ ...falls, falls: 2, maxFallM: 2 }), frame({ ...falls, falls: null }),
+    frame({ ...falls, falls: 2, nowFalls: null }), frame({ ...falls, falls: 2, maxFallM: null }),
+    frame({ ...falls, falls: 2, discipline: 'top-rope' }), frame({ ...falls, falls: 2, mode: 'Outdoor', discipline: 'lead' }),
+    frame({ ...falls, falls: 2, phase: 'rest' }), frame({ ...falls, falls: 2, phase: 'finished', heartRate: null, altitude: null }),
+    frame({ nowFalls: null, nowMaxFallM: null, maxFallM: null, phase: 'rest' }),
+    frame({ ...falls, falls: 2, mode: 'Boulder' }), frame({ ...falls, falls: 2, mode: 'Hangboard', grade: null }),
+    frame({ ...falls, falls: 2, fallEvents: [[110000, 2.5]] }), frame({ ...falls, falls: 2, routeName: 'Private' }),
+    { startedAt: 100000, at: 121000, closed: true, ...falls });
+  for (const input of bad) {
+    assert.throws(() => realLive.validateLiveFrame(input));
+    assert.deepEqual(send(service, input), { watching: false });
+    assert.equal(store.getItem(live.liveKey), raw);
+  }
+  for (const input of [frame(), frame({ nowFalls: 0, nowMaxFallM: 0, maxFallM: 0 }),
+    frame({ nowFalls: 0, nowMaxFallM: null, maxFallM: null }),
+    frame({ ...falls, falls: 2, phase: 'paused', heartRate: null, altitude: null }),
+    frame({ ...falls, falls: 2, mode: 'Outdoor', discipline: 'rock' }),
+    frame({ phase: 'rest', nowFalls: null, nowMaxFallM: null, maxFallM: 0 }),
+    frame({ discipline: 'top-rope', nowFalls: null, nowMaxFallM: null, maxFallM: 4 })]) {
+    assert.deepEqual(realLive.validateLiveFrame(input), input);
+  }
+});
+
+test('real sender and side roundtrip fall scalars with legacy selectable fields and no history or event payloads', async t => {
+  const env = environment(t), store = storage(), service = side(store, value => value, realLive);
+  const s = createSession('Indoor', 100000, { discipline: 'lead' });
+  startAttempt(s, 101000); recordSample(s, { fallM: 4, at: 102000 }); finishAttempt(s, 103000);
+  startAttempt(s, 104000); recordSample(s, { fallM: 0.075, at: 105000 });
+  s.current.routeName = 'Private route'; s.current.notes = 'Private note';
+  const page = Object.assign({}, liveViews, { alive: true, session: s, render() {},
+    request: async request => send(service, request.frame) });
+  page.togglePhone(); await page.updatePhone(120000);
+  const f = snapshot(store).frame;
+  assert.equal(f.falls, 2); assert.equal(f.nowFalls, 1); assert.equal(f.nowMaxFallM, 0.075); assert.equal(f.maxFallM, 4);
+  assert.equal('fallEvents' in f, false); assert.ok(!JSON.stringify(f).includes('Private'));
+  assert.deepEqual(store.writes, ['crux.live']);
+  click(store, 'Customize fields'); click(store, 'More fields'); click(store, 'More fields'); click(store, 'More fields');
+  for (const name of ['Now falls', 'Now longest fall', 'Longest fall']) click(store, 'Add ' + name);
+  click(store, 'Done'); let labels = texts(realLive.liveView(store));
+  assert.ok(labels.includes('Now falls · 1')); assert.ok(labels.includes('Now longest fall · <0.1 m')); assert.ok(labels.includes('Longest fall · 4 m'));
+  assert.equal(labels.some(label => /undefined|NaN/.test(label)), false);
+  s.current.maxFallM = 0; pauseSession(s, 121000); await page.updatePhone(122000);
+  labels = texts(realLive.liveView(store)); assert.ok(labels.includes('Now longest fall · 0 m'));
+  assert.ok(labels.includes('Paused · timer frozen') || labels.some(label => label.includes('Paused')));
+  // Old senders still render selected new fields safely.
+  send(service, frame({ at: 123000 })); labels = texts(realLive.liveView(store));
+  for (const name of ['Now falls', 'Now longest fall', 'Longest fall']) assert.ok(labels.includes(name + ' · Unavailable'));
+  click(store, 'Customize fields');
+  for (const mode of ['Boulder', 'Hangboard']) {
+    click(store, mode + ' fields');
+    for (let i = 0; i < 4; i++) {
+      const nodes = walk(realLive.liveView(store));
+      assert.equal(nodes.some(n => /^(Add|Remove) (Now falls|Now longest fall|Longest fall)$/.test(n.props.label)), false);
+      const more = nodes.find(n => n.props.label === 'More fields'); if (more) more.props.onClick(); else break;
+    }
+  }
+  click(store, 'Outdoor fields');
+  for (let i = 0; i < 3; i++) click(store, 'More fields');
+  assert.ok(walk(realLive.liveView(store)).some(n => n.props.label === 'Add Longest fall'));
+  assert.equal(store.reads.includes('crux.history'), false);
+  env.clock.now += 6000;
+  assert.ok(texts(realLive.liveView(store)).includes('Connection stale'));
 });
 
 test('shape, bounds, unsafe data and paused current readings are rejected without replacing a good frame', t => {

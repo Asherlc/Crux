@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validPlan, planProgress, autoSample, applyPlan, movePlan } from '../common/watch.js';
+import { validPlan, planProgress, autoEnabled, autoSample, applyPlan, movePlan } from '../common/watch.js';
 import { detect } from '../common/detection.js';
-import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession, getTotals, recordSample } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession, getTotals, recordSample, detectedFalls } from '../common/session.js';
 
 const plan = { discipline: 'boulder', system: 'V', grade: 'V2', reps: 2, restSeconds: 10 };
 
@@ -596,5 +596,62 @@ test('single, unknown, mismatched and switched guides retain single-pitch Auto f
     autoSample(s, {}, 1000, 100, () => ({ finish: true }));
     assert.equal(s.phase, 'rest'); assert.equal(s.attempts.length, 1);
     assert.equal(s.attempts[0].singlePitch, true);
+  }
+});
+
+
+test('Indoor lead fall opt-in is independent of Auto and never enables detector transitions alone', () => {
+  for (const auto of [false, true]) for (const leadFalls of [undefined, false, true]) {
+    const s = createSession('Indoor', 0, { discipline: 'lead' }); s.auto = auto;
+    if (leadFalls !== undefined) s.leadFalls = leadFalls;
+    let calls = 0;
+    const event = () => { calls++; return { start: true, startedAt: 1000, base: 100, fallM: 3, finish: true }; };
+    if (!auto) { autoSample(s, {}, 1000, 100, event); assert.equal(calls, 0); assert.equal(s.current, null); }
+    startAttempt(s, 1000);
+    assert.equal(autoEnabled(s), auto || leadFalls === true);
+    autoSample(s, {}, 2000, 100, event);
+    const attempt = s.current || s.attempts[0];
+    assert.equal(attempt.falls, (leadFalls === undefined ? auto : leadFalls) ? 1 : 0);
+    assert.equal(s.phase, auto ? 'rest' : 'climb');
+    if (!auto) finishAttempt(s, 3000);
+    assert.equal(detectedFalls(s, attempt).length, attempt.falls);
+    if (attempt.falls) assert.deepEqual(detectedFalls(s, attempt), [{ at: 2000, metres: 3 }]);
+  }
+});
+
+test('real lead detector records confirmation time in manual fall-only mode without auto finishing', () => {
+  for (const auto of [false, true]) {
+    const s = createSession('Indoor', 0, { discipline: 'lead' }); s.auto = auto; s.leadFalls = true;
+    startAttempt(s, 0); let state = {};
+    const feed = (at, altitude) => { recordSample(s, { altitude }); return autoSample(s, state, at, altitude, detect); };
+    for (const [at, height] of [[0, 100], [1000, 104], [2000, 108], [3000, 112], [4000, 108], [5000, 110]]) feed(at, height);
+    assert.deepEqual(s.current.fallEvents, [[5000, 4]]);
+    pauseSession(s, 6000); assert.deepEqual(feed(7000, 100), {});
+    resumeSession(s, 10000); state = {};
+    feed(10000, 110); feed(11000, 114); feed(12000, 110); feed(13000, 112);
+    assert.deepEqual(s.current.fallEvents, [[5000, 4], [13000, 4]]);
+    feed(14000, 100); feed(15000, 100);
+    assert.equal(s.phase, auto ? 'rest' : 'climb');
+    if (!auto) finishAttempt(s, 16000);
+    assert.deepEqual(detectedFalls(s, s.attempts[0]), [{ at: 5000, metres: 4 }, { at: 13000, metres: 4 }]);
+  }
+});
+
+test('fall-only opt-in does not enable other disciplines and respects open or awaiting plan gates', () => {
+  for (const [mode, discipline] of [['Indoor', 'top-rope'], ['Indoor', 'boulder'], ['Boulder', 'boulder'], ['Outdoor', 'ice']]) {
+    const s = createSession(mode, 0, { discipline }); s.auto = false; s.leadFalls = true;
+    startAttempt(s, 1000);
+    autoSample(s, {}, 2000, 100, () => ({ fallM: 3 }));
+    assert.equal(s.current.falls, 0); assert.equal(s.current.fallEvents, undefined);
+  }
+  for (const open of [false, true]) {
+    const target = { discipline: 'lead', system: 'YDS', grade: '5.9', restSeconds: 0, ...(open ? { open: true } : { reps: 1 }) };
+    const s = createSession('Indoor', 0, target); s.leadFalls = true;
+    s.plan = { exercises: [target] }; s.planManual = !open; s.planStartedAt = 0;
+    if (!open) { startAttempt(s, 1000, target); finishAttempt(s, 2000); }
+    startAttempt(s, 3000, target);
+    let calls = 0;
+    autoSample(s, {}, 4000, 100, () => { calls++; return { fallM: 3, finish: true }; });
+    assert.equal(calls, 0); assert.equal(s.phase, 'climb'); assert.equal(s.current.falls, 0);
   }
 });

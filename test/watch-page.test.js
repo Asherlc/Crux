@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validPlan, planProgress } from '../common/watch.js';
-import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, getTotals, modes, styles, markTravelLap, recordedLaps, setPhase, recordSample, updateAttempt, removeAttempt } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, getTotals, modes, styles, markTravelLap, recordedLaps, setPhase, recordSample, updateAttempt, removeAttempt, detectedFalls } from '../common/session.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline, gradeIndex, gradeRank } from '../common/grades.js';
 import * as watchBackend from '../common/watch.js';
 import { freshFix, rememberFix, addPin, usableRoute, countLabel, nextRoutePitch } from '../common/watch-gps.js';
@@ -1815,8 +1815,8 @@ function page(audio = {}) {
   const ui = { prop: { TEXT: 'text', MORE: 'more' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, event: audio.events || {}, align: {}, deleteWidget: audio.deleteWidget || (() => {}),
     createWidget: audio.createWidget || (() => ({ setProperty() {}, clear() {}, setPaint() {}, drawLine() {}, drawText() {} })) };
   const historyViews = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
-    'motionValues', 'travelDistanceSummary', 'zonePercent', historySource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn historyViews;')(
-      ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary, zonePercent);
+    'motionValues', 'travelDistanceSummary', 'zonePercent', 'detectedFalls', historySource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn historyViews;')(
+      ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary, zonePercent, detectedFalls);
   const compassViews = new Function('Compass', 'ui', 'validFix', 'rangeTo', 'formatDistance', compassSource.replace(/^import .*;\n/gm, '').replace('export const compassViews', 'const compassViews') + '\nreturn compassViews;')(
     audio.Compass || class { start() {} stop() {} getStatus() { return true; } getDirectionAngle() { return 45; } }, ui, validFix, rangeTo, formatDistance);
   const storage = nativeStore ? nativeStore.storage : { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
@@ -3815,7 +3815,7 @@ test('real control profiles seed only relevant future-session settings in standa
     click(p, mode === 'Boulder' ? 'Bouldering' : mode);
     const expected = mode === 'Outdoor' ? { autoPitchFinish: false, leadFalls: true, startPhase: 'approach',
       ...(extension ? {} : { autoLock: true, backClimb: 'Edit last', backOther: 'Off' }) } :
-      { auto: false, ...(extension ? {} : { autoLock: true }) };
+      { auto: false, ...(mode === 'Indoor' ? { leadFalls: true } : {}), ...(extension ? {} : { autoLock: true }) };
     assert.deepEqual(controlDefaults(mode, p.setup, extension), expected);
     for (const key of Object.keys(controls)) if (!(key in expected)) assert.equal(p.setup[key], undefined, `${mode} ${key}`);
     assert.equal(p.gpsEnabled, false); assert.equal(p.livePhone, false);
@@ -4089,12 +4089,229 @@ test('phone HR profiles record frozen thresholds and saved zone shares through r
   }
 });
 
-test('0.37.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('Indoor lead-fall controls preserve Auto absence, defaults, cancellation and round bounds in both variants', () => {
+  for (const extension of [false, true]) {
+    const { p } = inputDevice({ extension });
+    click(p, 'Indoor'); click(p, 'Controls');
+    assert.ok(p.widgets.some(w => w.spec.text === 'Lead falls: Auto' && w.spec.y === 229));
+    click(p, 'Lead falls: Auto'); click(p, 'Lead falls: On'); click(p, 'Lead falls: Off');
+    click(p, 'Back'); click(p, 'Begin session');
+    assert.equal(Object.prototype.hasOwnProperty.call(p.session, 'leadFalls'), false);
+    p.show('controls');
+    const stale = p.widgets.find(w => w.spec.text === 'Lead falls: Auto').spec.click_func;
+    click(p, 'Lead falls: Auto');
+    assert.equal(p.session.leadFalls, true);
+    assert.equal(p.storedCurrent().leadFalls, true);
+    stale(); assert.equal(p.session.leadFalls, true);
+    for (const w of p.widgets.filter(w => w.type === 'button')) {
+      const b = w.spec;
+      for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h])
+        assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.text);
+    }
+    const falls = p.widgets.find(w => w.spec.text === 'Lead falls: On').spec;
+    const phone = p.widgets.find(w => w.spec.text === 'Live phone').spec;
+    assert.equal(falls.y, 253); assert.equal(phone.y, 253);
+    assert.ok(falls.x + falls.w <= phone.x);
+    assert.ok(p.widgets.some(w => w.spec.text === 'Auto: Off'));
+    p.show('menu'); click(p, 'Climb setup'); click(p, 'Controls');
+    click(p, 'Lead falls: On');
+    assert.equal(p.session.leadFalls, true, 'setup edits wait for Save setup');
+    click(p, 'Back'); p.back();
+    assert.equal(p.session.leadFalls, true);
+    p.show('menu'); click(p, 'Climb setup'); click(p, 'Controls');
+    click(p, 'Lead falls: On'); click(p, 'Lead falls: Off');
+    click(p, 'Back'); click(p, 'Controls');
+    assert.ok(p.widgets.some(w => w.spec.text === 'Lead falls: Auto'));
+    click(p, 'Back'); click(p, 'Save setup');
+    assert.equal(Object.prototype.hasOwnProperty.call(p.session, 'leadFalls'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(p.storedCurrent(), 'leadFalls'), false);
+    p.onDestroy();
+    for (const mode of ['Boulder', 'Outdoor']) {
+      const q = inputDevice({ extension }).p;
+      click(q, mode === 'Boulder' ? 'Bouldering' : mode); click(q, 'Controls');
+      assert.equal(q.widgets.some(w => w.spec.text === 'Lead falls: Auto'), false);
+      q.onDestroy();
+    }
+  }
+});
+
+test('manual Indoor lead records only twelve real fall confirmations while totals remain independent in both variants', t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    let altitude = 100, reads = 0, starts = 0, stops = 0;
+    const motionCallbacks = [], altitudeCallbacks = [];
+    class Motion {
+      onChange(callback) { motionCallbacks.push(callback); }
+      getCurrent() { return { x: 0, y: 0, z: 0 }; }
+      start() { starts++; } offChange() {} stop() { stops++; }
+    }
+    const p = inputDevice({ extension, Accelerometer: Motion, Gyroscope: Motion,
+      Barometer: class {
+        onChange(callback) { altitudeCallbacks.push(callback); } offChange() {}
+        getAltitude() { reads++; return altitude; }
+      }, background: { start() {}, stop() {} } }).p;
+    click(p, 'Indoor'); click(p, 'Controls'); click(p, 'Lead falls: Auto');
+    click(p, 'Back'); click(p, 'Begin session');
+    p.tick(); assert.equal(starts, 0); assert.equal(reads, 0);
+    for (const value of [100, 104, 107, 103, 105, 100]) { now += 1000; p.altitudeChanged(value); }
+    assert.equal(p.session.phase, 'rest'); assert.equal(p.session.current, null);
+    assert.deepEqual(p.detector, {});
+    click(p, 'Start climb');
+    const attempt = p.session.current;
+    assert.equal(starts, 2);
+    const sample = value => {
+      now += 1000; altitude = value;
+      const before = reads;
+      altitudeCallbacks.at(-1)(); p.tick();
+      assert.equal(reads, before + 1, 'event and poll share one altitude read');
+    };
+    sample(100);
+    for (let i = 0; i < 13; i++) { sample(107); sample(103); sample(105); }
+    assert.equal(attempt.falls, 13);
+    assert.equal(attempt.maxFallM, 4);
+    assert.equal(attempt.fallEvents.length, 12);
+    assert.ok(attempt.fallEvents.every(row => row.length === 2 && Number.isSafeInteger(row[0]) && row[1] === 4));
+    assert.equal(detectedFalls(p.session, attempt).length, 0, 'only completed attempts are exposed');
+    assert.equal(p.session.auto, undefined);
+    assert.equal(p.session.current, attempt);
+    assert.match(p.dynamic.detail.value, /Falls/); assert.doesNotMatch(p.dynamic.detail.value, /Auto/);
+    sample(100); sample(100);
+    assert.equal(p.session.current, attempt, 'falls-only never auto-finishes');
+    const oldAltitude = altitudeCallbacks.at(-1), oldMotion = motionCallbacks.at(-1);
+    click(p, 'End climb');
+    assert.equal(p.session.phase, 'rest'); assert.equal(stops, 2);
+    const events = detectedFalls(p.session, attempt);
+    assert.equal(events.length, 12);
+    assert.deepEqual(events[0], { at: attempt.startedAt + 4000, metres: 4 });
+    events[0].metres = 999;
+    assert.equal(attempt.fallEvents[0][1], 4);
+    updateAttempt(p.session, 0, { falls: 2, maxFallM: 1 });
+    assert.equal(detectedFalls(p.session, p.session.attempts[0]).length, 12);
+    assert.equal(p.session.attempts[0].falls, 2);
+    const before = reads;
+    now += 1000; p.tick(); oldMotion();
+    assert.equal(reads, before); assert.deepEqual(p.motionWindow, {});
+    p.show('finish'); click(p, 'Save & finish'); click(p, 'Stats');
+    for (let i = 0; i < 20 && !p.widgets.some(w => /^Fall estimates ·/.test(w.spec.text)); i++) click(p, 'Next');
+    assert.ok(p.widgets.some(w => /^Fall estimates ·/.test(w.spec.text)));
+    assert.ok(p.widgets.some(w => w.spec.text === 'Climb 1 · 0:04 · 4 m'));
+    assert.equal(detectedFalls(p.saved, p.saved.attempts[0]).length, 12);
+    assert.equal(p.saved.attempts[0].falls, 2);
+    p.onDestroy(); now += 1000; oldAltitude(); oldMotion();
+    assert.equal(reads, before); assert.deepEqual(p.motionWindow, {});
+  }
+});
+
+test('falls-only detection resets across toggles, pause, blur and background without reviving stale motion', t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    let starts = 0, stops = 0;
+    const callbacks = [];
+    class Motion {
+      start() { starts++; } stop() { stops++; }
+      onChange(callback) { callbacks.push(callback); } offChange() {}
+      getCurrent() { return { x: 0, y: 0, z: 980.665 }; }
+    }
+    const { p } = inputDevice({ extension, Accelerometer: Motion, Gyroscope: Motion, background: { start() {}, stop() {} } });
+    click(p, 'Indoor'); click(p, 'Begin session'); p.show('controls'); click(p, 'Lead falls: Auto');
+    p.show('live'); click(p, 'Start climb');
+    const sample = altitude => { now += 1000; p.altitudeChanged(altitude); };
+    sample(100); sample(107); sample(103);
+    p.show('controls'); click(p, 'Lead falls: On');
+    assert.equal(stops, 2); assert.equal(p.motionActive, false); assert.equal(p.detector.fall, null);
+    const oldMotion = callbacks.at(-1);
+    click(p, 'Lead falls: Off'); assert.equal(p.session.leadFalls, undefined);
+    assert.equal(p.motionActive, false);
+    click(p, 'Lead falls: Auto');
+    assert.equal(p.motionActive, true); oldMotion(); assert.deepEqual(p.motionWindow, {});
+    p.show('live'); sample(105); assert.equal(p.session.current.falls, 0);
+    p.pauseTracking(); p.persist();
+    assert.equal(p.motionActive, false);
+    const checkpoint = JSON.stringify(p.session.current);
+    now += 10000; p.altitudeChanged(100);
+    assert.equal(JSON.stringify(p.session.current), checkpoint);
+    p.toggleClimb(); sample(103); sample(107); sample(103); sample(105);
+    assert.equal(p.session.current.falls, 1);
+    const confirmation = p.session.current.fallEvents[0][0];
+    p.onPause(); assert.equal(p.motionActive, false);
+    now += 10000; oldMotion(); assert.deepEqual(p.motionWindow, {});
+    p.onResume();
+    assert.equal(p.session.current.falls, 1);
+    assert.equal(p.session.current.fallEvents[0][0], confirmation);
+    if (!extension) {
+      sample(107); sample(103);
+      const falls = p.session.current.falls;
+      p.show('background'); p.confirmBackground();
+      assert.equal(p.motionActive, false);
+      assert.deepEqual(p.detector, {});
+      p.tick(); assert.equal(p.motionActive, false);
+      p.cancelBackground(); p.show('live'); assert.equal(p.motionActive, true);
+      sample(105); assert.equal(p.session.current.falls, falls);
+    }
+    p.onDestroy();
+    assert.equal(starts, stops);
+  }
+});
+
+test('Indoor lead-fall policy follows Auto only when absent and never records rope or boulder events', t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) for (const auto of [false, true]) for (const policy of [undefined, true, false])
+    for (const discipline of ['lead', 'top-rope', 'boulder']) {
+      const p = inputDevice({ extension }).p;
+      click(p, 'Indoor'); p.setup.discipline = discipline;
+      p.setup.system = discipline === 'boulder' ? 'V' : 'YDS'; p.defaultGrade();
+      p.setup.auto = auto;
+      if (policy !== undefined) p.setup.leadFalls = policy;
+      click(p, 'Begin session'); p.toggleClimb();
+      const attempt = p.session.current;
+      for (const altitude of [100, 104, 107, 103, 105, 100, 100]) { now += 1000; p.altitudeChanged(altitude); }
+      const expected = discipline === 'lead' && (policy === undefined ? auto : policy) ? 1 : 0;
+      assert.equal(attempt.falls, expected);
+      assert.equal(attempt.fallEvents ? attempt.fallEvents.length : 0, expected);
+      assert.equal(p.session.phase, auto ? 'rest' : 'climb');
+      if (!auto) p.toggleClimb();
+      assert.equal(detectedFalls(p.session, attempt).length, expected);
+      p.onDestroy();
+    }
+});
+
+test('Indoor falls-off hides detector fall activity and stale tracking controls cannot change replacement sessions', t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const p = inputDevice({ extension }).p;
+    click(p, 'Indoor'); p.setup.auto = true; p.setup.leadFalls = false;
+    click(p, 'Begin session');
+    for (const altitude of [100, 100, 103.2, 103.5, 106, 103, 104.6]) { now += 1000; p.altitudeChanged(altitude); }
+    assert.equal(p.session.current.auto, true);
+    assert.equal(p.detector.activity, 'fall');
+    p.updateLive();
+    assert.match(p.dynamic.detail.value, /Auto/);
+    assert.doesNotMatch(p.dynamic.detail.value, /fall/i);
+    assert.equal(p.session.current.falls, 0);
+    assert.equal(p.session.current.fallEvents, undefined);
+    p.show('controls');
+    const old = p.session;
+    const stale = p.widgets.find(w => w.spec.text === 'Lead falls: Off').spec.click_func;
+    p.session = createSession('Indoor', now);
+    const checkpoints = p.checkpoints.length;
+    stale();
+    assert.equal(old.leadFalls, false);
+    assert.equal(Object.prototype.hasOwnProperty.call(p.session, 'leadFalls'), false);
+    assert.equal(p.checkpoints.length, checkpoints);
+    p.onDestroy();
+  }
+});
+
+test('0.38.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.37.0');
+  assert.equal(pkg.version, '0.38.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 37, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 38, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }
