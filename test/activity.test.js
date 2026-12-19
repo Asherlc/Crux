@@ -7,19 +7,19 @@ import { createSession } from '../common/session.js';
 const defaults = () => ({ pages: [], autoScroll: 0, alerts: { lowHr: 0, highHr: 0, timeMinutes: 0, distanceM: 0, ascentM: 0 } });
 
 test('field ids have stable legacy order and labels match the existing data pool', () => {
-  assert.deepEqual(activityFields.map(field => field.id), [
+  assert.deepEqual(activityFields.slice(0, 47).map(field => field.id), [
     'time', 'day', 'active', 'climb', 'rest', 'routes', 'currentRoute', 'lastRoute', 'currentHR', 'lastHR', 'sessionHR', 'ascent',
     'nowAscent', 'falls', 'altitude', 'distance', 'phaseGain', 'phaseLoss', 'phase', 'gpsFixes', 'battery', 'skin', 'skinRange',
     'calories', 'load', 'hr', 'grade', 'elapsed', 'phaseTime', 'pitches', 'sends', 'nowFalls', 'maxFall', 'nowMaxFall',
     'lastAscent', 'lastLoss', 'totalLoss', 'avgHR', 'maxHR', 'zone', 'approach', 'descent', 'vertSpeed', 'nativeDistance', 'speed', 'avgSpeed', 'zoneLoad'
   ]);
-  assert.equal(new Set(activityFields.map(field => field.id)).size, 47);
+  assert.equal(new Set(activityFields.map(field => field.id)).size, 76);
   const data = { ...dataViews, session: createSession('Indoor', 0), dataState: { temperatures: [] } };
   const labels = data.customFieldPool(1000).map(value => value.split(':')[0]);
   assert.deepEqual(activityFields.slice(0, 27).map(field => field.label), labels.slice(0, 27));
   assert.equal(labels.at(-1), 'Zone load');
   assert.ok(activityFields.every(field => typeof field.label === 'string' && field.label.length && typeof field.group === 'string' && field.group.length));
-  assert.ok(new Set(activityFields.map(field => field.group)).size <= 6);
+  assert.ok(new Set(activityFields.slice(0, 47).map(field => field.group)).size <= 6);
 });
 
 test('profiles default all missing properties and return fresh canonical objects', () => {
@@ -226,4 +226,60 @@ test('Lap defaults are accepted only for other Outdoor phases and never climbing
   assert.deepEqual(controlDefaults('Indoor', input), {});
   assert.deepEqual(controlDefaults('Boulder', input), {});
   assert.deepEqual(input, { backOther: 'Lap', backClimb: 'Lap' });
+});
+
+
+test('Mountain fields append in default page order without changing native fields', () => {
+  const pages = [
+    ['travelSpeed', 'travelPace', 'cadence', 'stride', 'slope', 'travelVertical'],
+    ['meanSpeed', 'meanPace', 'meanCadence', 'meanStride', 'meanVertical', 'maxSpeed'],
+    ['lapCount', 'lapTime', 'lapDistance', 'lapHR', 'lapGain', 'lapLoss'],
+    ['lapSpeed', 'lapPace', 'lapCadence', 'lapStride', 'lapVertical'],
+    ['prevTime', 'prevSpeed', 'prevPace', 'prevHR', 'prevGain', 'prevLoss'],
+  ];
+  const fields = activityFields.slice(47);
+  assert.deepEqual(fields.map(field => field.id), pages.flat());
+  assert.ok(fields.every(field => field.group === 'Mountain' && field.label.length <= 15));
+  assert.deepEqual(activityFields.slice(43, 47).map(field => field.id), ['nativeDistance', 'speed', 'avgSpeed', 'zoneLoad']);
+  const profile = validateActivity({ pages });
+  assert.deepEqual(profile.pages, pages);
+  profile.pages[0][0] = 'hr';
+  assert.equal(pages[0][0], 'travelSpeed');
+  const stored = JSON.stringify({ pages });
+  assert.deepEqual(readActivity({ getItem: () => stored }, 'Outdoor').pages, pages);
+});
+
+test('optional Mountain alert bounds are strict and disabled keys remain absent', () => {
+  for (const [key, min, max] of [
+    ['autoLapM', 100, 100000], ['lowSpeed', 1, 60], ['highSpeed', 1, 60],
+    ['lowCadence', 1, 300], ['highCadence', 1, 300],
+  ]) {
+    for (const value of [0, undefined]) assert.deepEqual(validateActivity({ alerts: { [key]: value } }), defaults());
+    for (const value of [min, max]) assert.equal(validateActivity({ alerts: { [key]: value } }).alerts[key], value);
+    for (const value of [-1, min === 1 ? 0.5 : min - 1, max + 1, min + 0.5, String(min), true, null, NaN, Infinity, [], {}]) {
+      assert.throws(() => validateActivity({ alerts: { [key]: value } }), new RegExp(key));
+    }
+  }
+  assert.throws(() => validateActivity({ alerts: { autoLap: 100 } }), /unknown property/);
+  assert.throws(() => validateActivity({ alerts: Object.create({ lowSpeed: 5 }) }), /plain object/);
+  assert.deepEqual(validateActivity({}), defaults());
+});
+
+test('Mountain alert pairs require increasing bounds and preserve independent legacy settings', () => {
+  for (const [low, high] of [['lowSpeed', 'highSpeed'], ['lowCadence', 'highCadence']]) {
+    for (const values of [[10, 10], [11, 10]]) {
+      assert.throws(() => validateActivity({ alerts: { [low]: values[0], [high]: values[1] } }), /below/);
+    }
+    assert.equal(validateActivity({ alerts: { [low]: 10, [high]: 0 } }).alerts[low], 10);
+    assert.equal(validateActivity({ alerts: { [low]: 0, [high]: 10 } }).alerts[high], 10);
+  }
+  const input = { alerts: { autoLapM: 1000, lowSpeed: 1, highSpeed: 60, lowCadence: 1, highCadence: 300,
+    distanceM: 500, ascentM: 100, nutritionMinutes: 15, lowHr: 50, highHr: 180 }, pages: [['travelSpeed', 'lapSpeed']] };
+  const before = JSON.stringify(input);
+  const profile = validateActivity(input);
+  assert.deepEqual(profile.alerts, { ...defaults().alerts, ...input.alerts });
+  assert.deepEqual(readActivity({ getItem: () => JSON.stringify(profile) }, 'Outdoor'), profile);
+  profile.alerts.autoLapM = 2000;
+  assert.equal(JSON.stringify(input), before);
+  assert.equal(validateActivity(input).alerts.autoLapM, 1000);
 });

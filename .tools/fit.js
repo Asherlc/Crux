@@ -156,7 +156,7 @@ function sessionLaps(session, data) {
     const unclassified = data.imported && !attempt && !travel;
     laps.push({ from, to, timer: (to - from - overlap) / 1000,
       ...(unclassified ? { trigger: to === finishedAt ? "sessionEnd" : null } : { intensity: attempt || travel ? "active" : "recovery" }),
-      ...(travel ? { distance: travel.distanceM, trigger: travel.manual ? "manual" : to === finishedAt ? "sessionEnd" : null } : {}),
+      ...(travel ? { distance: travel.distanceM, trigger: travel.trigger === "distance" ? "distance" : travel.manual ? "manual" : to === finishedAt ? "sessionEnd" : null } : {}),
       ascent: hangboard || travel || unclassified ? null : attempt ? (Number.isFinite(attempt.ascentM) ? attempt.ascentM : null) : 0, heart: heartFields(avg, max) });
   };
   recorded.forEach(lap => {

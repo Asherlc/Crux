@@ -124,12 +124,15 @@ export function cropSession(session, until) {
 
   if (Array.isArray(session.travelLaps)) {
     result.travelLaps = session.travelLaps.filter(lap => lap.startedAt < until).map(lap => {
-      if (lap.finishedAt <= until) return { ...lap };
-      return { ...lap, finishedAt: until, duration: until - lap.startedAt - pausedBetween(bounds.pauses, lap.startedAt, until),
+      if (lap.finishedAt <= until) return { ...lap, ...(lap.motion ? { motion: { ...lap.motion } } : {}) };
+      const partial = { ...lap, finishedAt: until, duration: until - lap.startedAt - pausedBetween(bounds.pauses, lap.startedAt, until),
         manual: false, distanceM: null, gainM: null, lossM: null, avgHeartRate: null, maxHeartRate: null };
+      delete partial.motion; delete partial.trigger;
+      return partial;
     }).filter(lap => lap.duration > 0);
   }
   delete result.travelLap;
+  delete result.motion;
 
   const stats = session.phaseStats && session.phaseStats.descent || {};
   result.phaseStats = { ...(session.phaseStats || {}), descent: { ...stats, gainM: checkpoint[4], lossM: checkpoint[5], distanceM: checkpoint[6],

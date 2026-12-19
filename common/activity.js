@@ -46,7 +46,36 @@ export const activityFields = [
   { id: 'nativeDistance', label: 'Native distance', group: 'Terrain' },
   { id: 'speed', label: 'Speed', group: 'Terrain' },
   { id: 'avgSpeed', label: 'Avg speed', group: 'Terrain' },
-  { id: 'zoneLoad', label: 'Zone load', group: 'Heart' }
+  { id: 'zoneLoad', label: 'Zone load', group: 'Heart' },
+  { id: 'travelSpeed', label: 'Trail speed', group: 'Mountain' },
+  { id: 'travelPace', label: 'Pace', group: 'Mountain' },
+  { id: 'cadence', label: 'Cadence', group: 'Mountain' },
+  { id: 'stride', label: 'Step length', group: 'Mountain' },
+  { id: 'slope', label: 'Slope', group: 'Mountain' },
+  { id: 'travelVertical', label: 'Vertical', group: 'Mountain' },
+  { id: 'meanSpeed', label: 'Avg speed', group: 'Mountain' },
+  { id: 'meanPace', label: 'Avg pace', group: 'Mountain' },
+  { id: 'meanCadence', label: 'Avg cadence', group: 'Mountain' },
+  { id: 'meanStride', label: 'Avg step length', group: 'Mountain' },
+  { id: 'meanVertical', label: 'Avg vertical', group: 'Mountain' },
+  { id: 'maxSpeed', label: 'Max speed', group: 'Mountain' },
+  { id: 'lapCount', label: 'Laps', group: 'Mountain' },
+  { id: 'lapTime', label: 'Lap time', group: 'Mountain' },
+  { id: 'lapDistance', label: 'Lap distance', group: 'Mountain' },
+  { id: 'lapHR', label: 'Lap HR', group: 'Mountain' },
+  { id: 'lapGain', label: 'Lap gain', group: 'Mountain' },
+  { id: 'lapLoss', label: 'Lap loss', group: 'Mountain' },
+  { id: 'lapSpeed', label: 'Lap speed', group: 'Mountain' },
+  { id: 'lapPace', label: 'Lap pace', group: 'Mountain' },
+  { id: 'lapCadence', label: 'Lap cadence', group: 'Mountain' },
+  { id: 'lapStride', label: 'Lap step length', group: 'Mountain' },
+  { id: 'lapVertical', label: 'Lap vertical', group: 'Mountain' },
+  { id: 'prevTime', label: 'Last time', group: 'Mountain' },
+  { id: 'prevSpeed', label: 'Last speed', group: 'Mountain' },
+  { id: 'prevPace', label: 'Last pace', group: 'Mountain' },
+  { id: 'prevHR', label: 'Last HR', group: 'Mountain' },
+  { id: 'prevGain', label: 'Last gain', group: 'Mountain' },
+  { id: 'prevLoss', label: 'Last loss', group: 'Mountain' }
 ];
 
 export const shortcutActions = ['Default', 'Data', 'Compass', 'Map', 'Music', 'Off'];
@@ -73,7 +102,9 @@ export function controlDefaults(mode, values, workout = false) {
 
 
 const fieldIds = activityFields.map(field => field.id);
-const alertRanges = { lowHr: [30, 240], highHr: [30, 240], timeMinutes: [1, 1440], distanceM: [1, 100000], ascentM: [1, 100000] };
+const mountainAlerts = ['autoLapM', 'lowSpeed', 'highSpeed', 'lowCadence', 'highCadence'];
+const alertRanges = { lowHr: [30, 240], highHr: [30, 240], timeMinutes: [1, 1440], distanceM: [1, 100000], ascentM: [1, 100000],
+  autoLapM: [100, 100000], lowSpeed: [1, 60], highSpeed: [1, 60], lowCadence: [1, 300], highCadence: [1, 300] };
 
 function shape(value, keys, label) {
   if (!value || typeof value !== 'object' ||
@@ -106,7 +137,7 @@ export function validateActivity(value) {
     const number = inputAlerts[key] === undefined ? 0 : inputAlerts[key];
     const [min, max] = alertRanges[key];
     if (!Number.isInteger(number) || (number !== 0 && (number < min || number > max))) throw new Error(key + ' must be 0 to disable or an integer from ' + min + ' to ' + max);
-    alerts[key] = number;
+    if (number || !mountainAlerts.includes(key)) alerts[key] = number;
   });
   const nutrition = inputAlerts.nutritionMinutes === undefined ? 0 : inputAlerts.nutritionMinutes;
   if (!Number.isInteger(nutrition) || (nutrition !== 0 && nutrition !== 90 && (nutrition < 5 || nutrition > 60))) {
@@ -114,6 +145,9 @@ export function validateActivity(value) {
   }
   if (nutrition) alerts.nutritionMinutes = nutrition;
   if (alerts.lowHr && alerts.highHr && alerts.lowHr >= alerts.highHr) throw new Error('Low HR alert must be below high HR alert');
+  for (const [low, high] of [['lowSpeed', 'highSpeed'], ['lowCadence', 'highCadence']]) {
+    if (alerts[low] && alerts[high] && alerts[low] >= alerts[high]) throw new Error(low + ' must be below ' + high);
+  }
   const profile = { pages: canonicalPages, autoScroll, alerts };
   if (value.maxHr !== undefined) {
     if (!Number.isInteger(value.maxHr) || value.maxHr < 100 || value.maxHr > 240) throw new Error('Maximum HR must be an integer from 100 to 240 bpm');

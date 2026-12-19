@@ -28,6 +28,7 @@ function harness() {
       if (this.view === 'defaults') this.defaultsView();
       if (this.view === 'displayAlerts') this.displayAlertsView();
       if (this.view === 'displayEdit') this.displayEditView();
+      if (this.view === 'mountainAlerts') this.mountainAlertsView();
     },
     show(view) { this.view = view; this.render(); } });
   return { p, records, storage, texts, buttons, click(label) {
@@ -609,6 +610,107 @@ test('nutrition is offered only Outdoor and all alert controls fit round 480 at 
       const view = h.p.view;
       h.p.editNutrition();
       assert.equal(h.p.view, view);
+    }
+  }
+});
+
+
+test('Outdoor Mountain alert navigation edits bounded presets and returns to Mountain without changing legacy alerts', () => {
+  const h = harness(), p = h.p;
+  p.setup = { mode: 'Outdoor', mountain: true, startPhase: 'approach' }; p.openDisplay();
+  p.saveActivity({ pages: [['hr', 'grade']], alerts: { timeMinutes: 5, distanceM: 1000, nutritionMinutes: 30 } });
+  p.render(); h.click('Alerts: 3'); h.click('Mountain');
+  assert.equal(p.view, 'mountainAlerts');
+  h.click('Auto lap: Off'); assert.equal(p.view, 'displayEdit');
+  for (const expected of [100, 250, 500, 1000]) { h.click('+'); assert.equal(p.activityProfile.alerts.autoLapM, expected); }
+  h.click('Back'); assert.equal(p.view, 'mountainAlerts');
+  h.click('Low speed: Off'); h.click('+'); h.click('Back');
+  assert.equal(p.activityProfile.alerts.lowSpeed, 1);
+  h.click('High speed: Off'); h.click('+');
+  assert.equal(p.activityProfile.alerts.highSpeed, 2);
+  h.click('Back'); h.click('Low speed: 1'); h.click('+');
+  assert.equal(p.activityProfile.alerts.lowSpeed, 1);
+  h.click('Off'); assert.equal(Object.hasOwn(p.activityProfile.alerts, 'lowSpeed'), false);
+  h.click('Back'); h.click('Low cadence: Off'); h.click('+'); h.click('Back');
+  h.click('High cadence: Off'); h.click('+');
+  assert.equal(p.activityProfile.alerts.highCadence, 30);
+  h.click('Back'); h.click('Back'); assert.equal(p.view, 'displayAlerts');
+  assert.equal(p.activityProfile.alerts.timeMinutes, 5);
+  assert.equal(p.activityProfile.alerts.distanceM, 1000);
+  assert.equal(p.activityProfile.alerts.nutritionMinutes, 30);
+  assert.deepEqual(p.activityProfile.pages, [['hr', 'grade']]);
+});
+
+test('Mountain alert clear is explicit, selective, cancelable and rejects stale confirmations', () => {
+  const h = harness(), p = h.p;
+  p.setup.mode = 'Outdoor'; p.openDisplay();
+  const profile = { pages: [['time']], autoScroll: 5, shortcut: 'Map', controls: { startPhase: 'approach' }, maxHr: 190,
+    alerts: { autoLapM: 500, lowSpeed: 2, highSpeed: 10, lowCadence: 60, highCadence: 180, lowHr: 90, highHr: 180, distanceM: 1000, nutritionMinutes: 30 } };
+  p.saveActivity(profile); p.show('displayAlerts'); h.click('Mountain');
+  const before = JSON.stringify(p.activityProfile);
+  h.click('Clear alerts'); const stale = h.buttons.find(button => button.text === 'Clear').action;
+  assert.equal(JSON.stringify(p.activityProfile), before);
+  h.click('Cancel'); stale(); assert.equal(JSON.stringify(p.activityProfile), before);
+  h.click('Clear alerts');
+  const lost = h.buttons.find(button => button.text === 'Clear').action;
+  p.focusLost = true; lost(); assert.equal(JSON.stringify(p.activityProfile), before); p.focusLost = false;
+  h.click('Clear');
+  const expected = validateActivity(profile);
+  for (const key of ['autoLapM', 'lowSpeed', 'highSpeed', 'lowCadence', 'highCadence']) delete expected.alerts[key];
+  assert.deepEqual(p.activityProfile, expected);
+  assert.equal(p.mountainClear, null);
+  assert.equal(h.records.get(activityKey('Outdoor')), JSON.stringify(expected));
+});
+
+test('Mountain alert failed writes remain visible and retain settings for retry', () => {
+  const h = harness(), p = h.p;
+  p.setup.mode = 'Outdoor'; p.openDisplay(); p.saveActivity({ alerts: { autoLapM: 500, timeMinutes: 5 } });
+  p.show('displayAlerts'); h.click('Mountain'); h.click('Clear alerts');
+  const original = h.storage.setItem;
+  h.storage.setItem = () => { throw Error('Full'); }; h.click('Clear');
+  assert.equal(p.activityProfile.alerts.autoLapM, 500);
+  assert.ok(h.texts.some(line => line.text === 'Save failed · retry'));
+  h.storage.setItem = original; h.click('Clear');
+  assert.equal(Object.hasOwn(p.activityProfile.alerts, 'autoLapM'), false);
+  assert.equal(p.activityProfile.alerts.timeMinutes, 5);
+});
+
+test('Mountain alert controls and editor titles fit round 480 and remain Outdoor-only', () => {
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
+    const h = harness(), p = h.p; p.setup.mode = mode; p.openDisplay(); p.show('displayAlerts');
+    assert.equal(h.buttons.some(button => button.text === 'Mountain'), mode === 'Outdoor');
+    if (mode !== 'Outdoor') continue;
+    p.saveActivity({ alerts: { autoLapM: 100000, lowSpeed: 59, highSpeed: 60, lowCadence: 299, highCadence: 300 } });
+    h.click('Mountain');
+    for (const button of h.buttons) {
+      assert.ok(button.text.length * button.size * 0.54 <= button.w, button.text);
+      assert.ok(button.y + 52 <= 448);
+      for (const line of h.texts) assert.ok(line.y + line.size + 14 <= button.y || line.y >= button.y + 52, line.text + ' / ' + button.text);
+    }
+    for (let i = 0; i < h.buttons.length; i++) for (const b of h.buttons.slice(i + 1)) {
+      const a = h.buttons[i]; assert.ok(a.y + 52 <= b.y || b.y + 52 <= a.y || a.x + a.w <= b.x || b.x + b.w <= a.x);
+    }
+    h.click('High cadence: 300');
+    assert.ok(h.texts.some(line => line.text === 'HIGH CADENCE (STEPS/MIN)' && line.size === 19));
+    h.click('+'); assert.equal(p.activityProfile.alerts.highCadence, 300);
+  }
+});
+
+
+test('Mountain initial seed, explicit phone loads and Clear preserve Approach or deliberate Rest', async () => {
+  for (const phase of [undefined, 'approach', 'rest']) {
+    for (const reply of [null, { pages: [['hr']], controls: {} }, { controls: { startPhase: 'rest' } }]) {
+      const h = harness(), p = h.p;
+      p.setup = { mode: 'Outdoor', mountain: true, ...(phase ? { startPhase: phase } : {}) };
+      p.activityMode = 'Outdoor'; p.activityProfile = validateActivity({ controls: { startPhase: 'rest' } });
+      p.seedControls(); assert.equal(p.setup.startPhase, phase || 'approach');
+      p.openDisplay(); p.request = async () => ({ profile: reply });
+      await p.loadPhoneActivity();
+      assert.equal(p.setup.startPhase, phase || 'approach');
+      assert.equal(p.setup.mountain, true);
+      p.show('defaults'); p.saveDefaults(true);
+      assert.equal(p.setup.startPhase, phase || 'approach');
+      assert.equal(p.setup.mountain, true);
     }
   }
 });

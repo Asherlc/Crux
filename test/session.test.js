@@ -488,7 +488,7 @@ test('normal source append does not re-read prior row HR and preserves measured 
 });
 
 
-import { markTravelLap, recordedLaps } from '../common/session.js';
+import { markTravelLap, recordedLaps, travelLapStats, markDistanceLap } from '../common/session.js';
 import { rangeTo } from '../common/outdoor.js';
 
 const travelPoint = lon => ({ lat: 40, lon });
@@ -650,4 +650,206 @@ test('legacy missing or unknown modes retain attempts and ignore unrelated trave
   }
   assert.equal(recordedLaps({ mode: 'Outdoor', phase: 'finished', startedAt: 0, finishedAt: 100,
     attempts: [attempt], travelLaps: 'invalid' }), null);
+});
+
+
+test('travelLapStats is a pure current-lap summary with exact measured values and an independent motion snapshot', () => {
+  const s = createSession('Outdoor', 0); setPhase(s, 'approach', 1000);
+  s.motion = { movingMs: 9000, samples: 8 };
+  s.travelLap.motion = { movingMs: 2000, samples: 2 };
+  recordSample(s, { altitude: 100, heartRate: 120 }); recordTrace(s, 1000, { point: travelPoint(-120) });
+  recordSample(s, { altitude: 102, heartRate: 140 }); recordTrace(s, 2000, { point: travelPoint(-119.9999) });
+  const before = serializeSession(s), stats = travelLapStats(s, 3000);
+  assert.equal(serializeSession(s), before);
+  assert.equal(stats.manual, false); assert.equal(stats.duration, 2000); assert.equal(stats.gainM, 2); assert.equal(stats.lossM, 0);
+  assert.equal(stats.avgHeartRate, 130); assert.equal(stats.maxHeartRate, 140);
+  assert.deepEqual(stats.motion, { movingMs: 2000, samples: 2 }); assert.notEqual(stats.motion, s.travelLap.motion);
+  stats.motion.samples = 100; assert.equal(s.travelLap.motion.samples, 2);
+  const marked = markTravelLap(s, 3000);
+  assert.deepEqual(marked.motion, { movingMs: 2000, samples: 2 }); assert.equal(marked.manual, true);
+  assert.deepEqual(s.motion, { movingMs: 9000, samples: 8 }); assert.equal(s.travelLap.motion, undefined);
+  assert.equal(travelLapStats(s, 3000), null);
+  assert.equal(travelLapStats(s, 4000).distanceM, null);
+  pauseSession(s, 5000); const paused = serializeSession(s);
+  assert.equal(travelLapStats(s, 6000), null); assert.equal(serializeSession(s), paused);
+  resumeSession(s, 10000);
+  assert.equal(travelLapStats(s, 11000).duration, 3000);
+  finishSession(s, 12000); assert.equal(travelLapStats(s, 13000), null);
+});
+
+
+function distanceSession(phase = 'approach') {
+  const s = createSession('Outdoor', 0); s.mountain = true; setPhase(s, phase, 5000);
+  return s;
+}
+function distanceTick(s, now, lon, limit = 100) {
+  const previous = s.phaseStats[s.phase]?.distanceM || 0;
+  recordTrace(s, now, { point: travelPoint(lon) });
+  return markDistanceLap(s, now, limit, previous);
+}
+
+test('distance marks follow actual recordTrace threshold crossings, reset baselines and never replay unchanged readings', () => {
+  const s = distanceSession();
+  s.motion = { samples: 10 }; s.travelLap.motion = { samples: 3 };
+  recordSample(s, { altitude: 100, heartRate: 120 });
+  assert.equal(distanceTick(s, 5000, -120), null);
+  assert.equal(distanceTick(s, 10000, -119.9994), null);
+  const previous = s.phaseStats.approach.distanceM;
+  const gpsBefore = s.phaseGpsPoint;
+  const result = distanceTick(s, 15000, -119.9988);
+  assert.equal(result, s.travelLaps[0]); assert.equal(result.manual, false); assert.equal(result.trigger, 'distance');
+  assert.ok(result.distanceM >= 100); assert.ok(result.distanceM < 110);
+  assert.equal(result.duration, 10000); assert.equal(result.avgHeartRate, 120);
+  assert.deepEqual(result.motion, { samples: 3 }); assert.notEqual(result.motion, s.travelLap.motion);
+  assert.equal(s.travelLap.startedAt, 15000); assert.equal(s.travelLap.stats[2], s.phaseStats.approach.distanceM);
+  assert.equal(s.travelLap.motion, undefined); assert.deepEqual(s.motion, { samples: 10 });
+  assert.notEqual(s.phaseGpsPoint, gpsBefore);
+  const before = serializeSession(s);
+  assert.equal(markDistanceLap(s, 15000, 100, previous), null);
+  assert.equal(markDistanceLap(s, 15000, 200, previous), null);
+  assert.equal(markDistanceLap(s, 20000, 100, 0), null);
+  assert.equal(serializeSession(s), before);
+  assert.equal(distanceTick(s, 20000, -119.9988), null);
+  assert.equal(distanceTick(s, 25000, -119.9982), null);
+  assert.ok(distanceTick(s, 30000, -119.9976));
+  assert.equal(s.travelLaps.length, 2);
+});
+
+test('distance marking validates threshold and previous-distance arguments without consuming a valid crossing', () => {
+  const s = distanceSession();
+  distanceTick(s, 5000, -120, 5000); distanceTick(s, 10000, -119.9994, 5000);
+  const previous = s.phaseStats.approach.distanceM;
+  recordTrace(s, 15000, { point: travelPoint(-119.9988) });
+  const before = serializeSession(s);
+  assert.equal(markDistanceLap(s, 20000, 100, previous), null);
+  assert.equal(serializeSession(s), before);
+  for (const limit of [99, 0, -1, 100001, 100.5, '100', null, undefined, NaN, Infinity]) {
+    assert.equal(markDistanceLap(s, 15000, limit, previous), null); assert.equal(serializeSession(s), before);
+  }
+  for (const value of [-1, NaN, Infinity, '0', undefined, s.phaseStats.approach.distanceM]) {
+    assert.equal(markDistanceLap(s, 15000, 100, value), null); assert.equal(serializeSession(s), before);
+  }
+  assert.equal(markDistanceLap(s, 15000, 100000, previous), null);
+  assert.ok(markDistanceLap(s, 15000, 100, previous)); assert.equal(s.travelLaps.length, 1);
+});
+
+test('configuration changes never close an already-passed threshold and phase changes reset distance baselines', () => {
+  const s = distanceSession();
+  distanceTick(s, 5000, -120, 5000); distanceTick(s, 10000, -119.9994, 5000); distanceTick(s, 15000, -119.9988, 5000);
+  assert.equal(markDistanceLap(s, 15000, 100, s.phaseStats.approach.distanceM), null);
+  assert.equal(distanceTick(s, 20000, -119.9982, 100), null);
+  assert.equal(s.travelLaps, undefined);
+  setPhase(s, 'descent', 25000);
+  assert.equal(s.travelLaps.length, 1); assert.equal(s.travelLap.stats[2], 0);
+  assert.equal(distanceTick(s, 25000, -120), null); assert.equal(distanceTick(s, 30000, -119.9994), null);
+  const lap = distanceTick(s, 35000, -119.9988);
+  assert.equal(lap.phase, 'descent'); assert.equal(lap.startedAt, 25000); assert.equal(lap.trigger, 'distance');
+});
+
+test('distance marks require fresh recorded GPS increments and exclude pauses and non-Outdoor modes', () => {
+  const s = distanceSession();
+  distanceTick(s, 5000, -120); distanceTick(s, 10000, -119.9994);
+  pauseSession(s, 12500); const paused = serializeSession(s);
+  assert.equal(markDistanceLap(s, 15000, 100, 0), null); assert.equal(serializeSession(s), paused);
+  resumeSession(s, 50000);
+  assert.equal(distanceTick(s, 50000, -119.9994), null);
+  const result = distanceTick(s, 55000, -119.9988);
+  assert.ok(result); assert.equal(result.duration, 12500); assert.equal(result.finishedAt - result.startedAt, 50000);
+  assert.equal(result.manual, false); assert.equal(result.trigger, 'distance');
+  for (const mode of ['Indoor', 'Boulder', 'Hangboard']) {
+    const other = createSession(mode, 0); setPhase(other, 'approach', 5000);
+    recordTrace(other, 5000, { point: travelPoint(-120) }); recordTrace(other, 10000, { point: travelPoint(-119.9994) });
+    const previous = other.phaseStats.approach.distanceM;
+    recordTrace(other, 15000, { point: travelPoint(-119.9988) }); const before = serializeSession(other);
+    assert.equal(markDistanceLap(other, 15000, 100, previous), null); assert.equal(serializeSession(other), before);
+  }
+});
+
+
+test('ordinary Outdoor cannot auto-mark from stored settings when Mountain flag is missing or false', () => {
+  for (const mountain of [undefined, false]) {
+    const s = distanceSession();
+    if (mountain === undefined) delete s.mountain;
+    else s.mountain = mountain;
+    s.autoLapM = 100;
+    distanceTick(s, 5000, -120); distanceTick(s, 10000, -119.9994);
+    const previous = s.phaseStats.approach.distanceM;
+    recordTrace(s, 15000, { point: travelPoint(-119.9988) });
+    const before = serializeSession(s);
+    assert.ok(s.phaseStats.approach.distanceM >= 100);
+    assert.equal(markDistanceLap(s, 15000, 100, previous), null); assert.equal(serializeSession(s), before);
+    const manual = markTravelLap(s, 15000);
+    assert.ok(manual); assert.equal(manual.manual, true); assert.equal(manual.trigger, undefined);
+    setPhase(s, 'rest', 20000);
+    assert.equal(s.travelLaps.length, 2); assert.equal(s.travelLaps[1].manual, false);
+    assert.equal(s.travelLaps[1].trigger, undefined);
+  }
+});
+
+test('enabling an interval mid-lap waits for the next bucket crossing without replay or backfill', () => {
+  const s = distanceSession();
+  const metresPerDegree = rangeTo(travelPoint(-120), travelPoint(-119.999)).metres / 0.001;
+  const pointAt = metres => -120 + metres / metresPerDegree;
+  distanceTick(s, 5000, pointAt(0), 5000);
+  distanceTick(s, 10000, pointAt(55), 5000);
+  distanceTick(s, 15000, pointAt(110), 5000);
+  assert.ok(s.phaseStats.approach.distanceM > 109 && s.phaseStats.approach.distanceM < 111);
+  assert.equal(markDistanceLap(s, 15000, 100, s.phaseStats.approach.distanceM), null);
+  assert.equal(distanceTick(s, 20000, pointAt(150)), null);
+  const marked = distanceTick(s, 25000, pointAt(201));
+  assert.ok(marked); assert.equal(marked.trigger, 'distance'); assert.equal(marked.manual, false);
+  assert.ok(marked.distanceM > 200); assert.equal(s.travelLaps.length, 1);
+  const baseline = s.travelLap.stats[2]; assert.equal(baseline, s.phaseStats.approach.distanceM);
+  assert.equal(markDistanceLap(s, 25000, 100, 150), null);
+  assert.equal(distanceTick(s, 30000, pointAt(250)), null);
+  assert.ok(distanceTick(s, 35000, pointAt(302)));
+  assert.equal(s.travelLaps.length, 2);
+});
+
+
+function longitudeAtMetres(metres) {
+  return -120 + metres / (rangeTo(travelPoint(-120), travelPoint(-119.999)).metres / 0.001);
+}
+
+test('Mountain rejects a real 60m-per-second out-and-back jump without creating a distance lap and recovers on plausible fixes', () => {
+  for (const phase of ['approach', 'descent']) {
+    const s = distanceSession(phase); s.traceInterval = 1;
+    assert.equal(distanceTick(s, 5000, longitudeAtMetres(0)), null);
+    assert.equal(distanceTick(s, 6000, longitudeAtMetres(60)), null);
+    assert.equal(s.phaseGpsPoint, null); assert.equal(s.phaseGpsAt, null);
+    assert.equal(distanceTick(s, 7000, longitudeAtMetres(0)), null);
+    assert.equal(distanceTick(s, 8000, longitudeAtMetres(60)), null);
+    assert.equal(s.phaseGpsPoint, null); assert.equal(s.phaseGpsAt, null);
+    assert.equal(s.phaseStats[phase].distanceM, 0); assert.equal(s.phaseStats[phase].gpsCount, 0);
+    assert.equal(s.travelLaps, undefined);
+    assert.equal(s.trace.length, 4); assert.equal(s.trace[1][3], 40); assert.equal(s.trace[1].length, 5);
+    assert.equal(distanceTick(s, 9000, longitudeAtMetres(0)), null);
+    assert.equal(distanceTick(s, 14000, longitudeAtMetres(60)), null);
+    assert.ok(distanceTick(s, 19000, longitudeAtMetres(120)));
+    assert.equal(s.travelLaps.length, 1); assert.equal(s.travelLaps[0].trigger, 'distance');
+  }
+});
+
+test('Mountain distance freshness is ten seconds while ordinary Outdoor keeps fifteen and small movements still accumulate', () => {
+  for (const mountain of [true, false]) {
+    const s = distanceSession(); s.mountain = mountain;
+    distanceTick(s, 5000, longitudeAtMetres(0));
+    distanceTick(s, 16000, longitudeAtMetres(50));
+    assert.ok(Math.abs(s.phaseStats.approach.distanceM - (mountain ? 0 : 50)) < 0.001);
+    assert.equal(s.phaseGpsAt, 16000);
+    distanceTick(s, 26000, longitudeAtMetres(100));
+    assert.ok(Math.abs(s.phaseStats.approach.distanceM - (mountain ? 50 : 100)) < 0.001);
+  }
+  const ordinary = distanceSession(); ordinary.mountain = false;
+  distanceTick(ordinary, 5000, longitudeAtMetres(0)); distanceTick(ordinary, 6000, longitudeAtMetres(60));
+  distanceTick(ordinary, 7000, longitudeAtMetres(0));
+  assert.ok(Math.abs(ordinary.phaseStats.approach.distanceM - 120) < 0.001);
+  assert.equal(ordinary.phaseStats.approach.gpsCount, 2);
+  const small = distanceSession(); distanceTick(small, 5000, longitudeAtMetres(0));
+  const anchor = small.phaseGpsPoint;
+  distanceTick(small, 6000, longitudeAtMetres(1)); distanceTick(small, 7000, longitudeAtMetres(2));
+  assert.equal(small.phaseGpsPoint, anchor); assert.equal(small.phaseGpsAt, 5000); assert.equal(small.phaseStats.approach.distanceM, 0);
+  distanceTick(small, 8000, longitudeAtMetres(3.2));
+  assert.ok(Math.abs(small.phaseStats.approach.distanceM - 3.2) < 0.001);
+  assert.equal(small.phaseStats.approach.gpsCount, 1); assert.equal(small.phaseGpsAt, 8000);
 });

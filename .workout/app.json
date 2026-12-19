@@ -5,8 +5,8 @@
     "appName": "Crux Workout",
     "appType": "app",
     "version": {
-      "code": 25,
-      "name": "0.25.0"
+      "code": 26,
+      "name": "0.26.0"
     },
     "icon": "icon.png",
     "vender": "Crux",
@@ -23,7 +23,8 @@
     "device:os.compass",
     "data:user.hd.workout",
     "data:user.hd.calorie",
-    "data:user.hd.body_temp"
+    "data:user.hd.body_temp",
+    "data:user.hd.step"
   ],
   "runtime": {
     "apiVersion": {

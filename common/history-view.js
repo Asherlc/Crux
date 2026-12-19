@@ -2,6 +2,7 @@ import * as ui from '@zos/ui';
 import { getTotals, styles, recordedLaps } from './session.js';
 import { gradeBreakdown } from './breakdown.js';
 import { phaseSections } from './analytics.js';
+import { motionValues } from './mountain.js';
 import { hangProgress } from './hangboard.js';
 import { loadIndex, loadSaved, deleteSaved } from './store.js';
 import { validZoneStats, zoneLoad, loadDays, loadTrends, trainingSources } from './load.js';
@@ -55,10 +56,20 @@ export function historyPages(s) {
       const trip = phaseSections(s)[0];
       pages.push({ title: 'Outdoor trip', rows: [`GPS distance: ${number(trip.distanceM, ' m')}`,
         `Total gain: ${number(trip.gainM, ' m')}`, `Total loss: ${number(trip.lossM, ' m')}`, 'All phases · measured only'] });
+      if (s.mountain === true) {
+        const motion = motionValues(s.motion);
+        if (Object.values(motion).some(Number.isFinite)) pages.push({ title: 'Mountain', rows: [
+          `Avg speed: ${number(motion.speed, ' km/h')}`, `Top speed: ${number(motion.maxSpeed, ' km/h')}`,
+          `Pace: ${Number.isFinite(motion.pace) ? clock(Math.round(motion.pace) * 1000) + ' /km' : '—'}`,
+          `Cadence: ${number(motion.cadence, ' steps/min')}`, `Step length: ${Number.isFinite(motion.stride) ? Math.round(motion.stride * 100) / 100 + ' m' : '—'}`,
+        ] });
+      }
       const laps = recordedLaps(s);
       if (laps && laps.length) {
         let climbNo = 0, approachNo = 0, descentNo = 0;
-        const title = laps.some(lap => lap.travel && lap.travel.manual) ? 'Laps · * manual' : 'Laps';
+        const distance = s.mountain === true && laps.some(lap => lap.travel && lap.travel.trigger === 'distance');
+        const manual = laps.some(lap => lap.travel && lap.travel.manual);
+        const title = distance ? 'Laps · D auto' + (manual ? ' * manual' : '') : manual ? 'Laps · * manual' : 'Laps';
         for (let i = 0; i < laps.length; i += 4) {
           const rows = [];
           for (const lap of laps.slice(i, i + 4)) {
@@ -66,8 +77,9 @@ export function historyPages(s) {
               const phase = lap.travel.phase;
               const no = phase === 'approach' ? ++approachNo : ++descentNo;
               const label = phase[0].toUpperCase() + phase.slice(1);
-              const manual = lap.travel.manual ? '*' : '';
-              rows.push(`${label} ${no}${manual} · ${clock(lap.travel.duration)} · ${number(lap.travel.distanceM, ' m')}`);
+              const marker = lap.travel.manual ? '*' : distance && lap.travel.trigger === 'distance' ? 'D' : '';
+              const dist = number(lap.travel.distanceM, ' m');
+              rows.push(`${label} ${no}${marker} · ${clock(lap.travel.duration)} · ${dist}`);
             } else {
               climbNo += 1;
               const attempt = lap.attempt;

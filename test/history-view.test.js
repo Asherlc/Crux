@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recordSample, recordTrace, getTotals, styles, recordedLaps, markTravelLap } from '../common/session.js';
 import { gradeBreakdown } from '../common/breakdown.js';
 import { phaseSections } from '../common/analytics.js';
+import { motionValues, sampleMountain } from '../common/mountain.js';
+import { markDistanceLap } from '../common/session.js';
 import { hangProgress } from '../common/hangboard.js';
 import { validatePlan } from '../common/workouts.js';
 import { validZoneStats, zoneLoad, loadDays, loadTrends, trainingSources } from '../common/load.js';
@@ -23,8 +25,8 @@ function harness() {
       LocalStorage, (id, pin) => { calls.push(['memo', id, pin]); if (fail.memo === pin) return false; memos.delete(`${id}/${pin}`); return true; });
   const ui = { widget: { TEXT: 'text', CANVAS: 'canvas' }, align: {} };
   const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
-    source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
-      ui, getTotals, hangProgress, onError => { reads.index++; return store.loadIndex(onError); }, id => { reads.saved.push(id); return store.loadSaved(id); }, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources);
+    'motionValues', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
+      ui, getTotals, hangProgress, onError => { reads.index++; return store.loadIndex(onError); }, id => { reads.saved.push(id); return store.loadSaved(id); }, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues);
   const p = Object.assign({ alive: true, view: 'summary', fields: [], buttons: [],
     foreground() { return !this.focusLost; },
     text(text, y, size = 26) { this.fields.push({ text, y, size }); },
@@ -608,4 +610,73 @@ test('missing index remains empty while malformed JSON nonarrays and read failur
   h.p.openHistoryLoad();
   assert.ok(h.p.historyLoad.pages[0].rows.includes('Load unavailable'));
   assert.equal(h.calls.length, 0);
+});
+
+test('Mountain saves real automatic and manual travel laps with measured Mountain Stats', () => {
+  const h = harness();
+  const s = createSession('Outdoor', 1000);
+  s.mountain = true;
+  setPhase(s, 'approach', 1000);
+  const state = {};
+  for (let i = 0; i <= 6; i++) {
+    const now = 1000 + i * 5000;
+    const point = { lat: 37 + i * 0.0002, lon: -122 };
+    const previous = s.phaseStats.approach?.distanceM || 0;
+    recordTrace(s, now, { point });
+    sampleMountain(s, state, now, { point, fixAt: now, steps: i * 10 });
+    markDistanceLap(s, now, 100, previous);
+  }
+  markTravelLap(s, 32000);
+  finishSession(s, 33000);
+  h.store.saveHistory(s);
+  const index = h.store.loadIndex();
+  assert.equal(index.length, 1);
+  assert.equal(index[0].id, String(s.startedAt));
+  assert.equal(index[0].mode, 'Outdoor');
+  assert.equal(index[0].mountain, true);
+  const stored = h.store.loadSaved(String(s.startedAt));
+  const pages = h.historyPages(stored);
+  const laps = pages.filter(page => page.title === 'Laps · D auto * manual');
+  assert.equal(laps.length, 1);
+  assert.ok(laps[0].rows.some(row => row.startsWith('Approach 1D ·')));
+  assert.ok(laps[0].rows.some(row => row.startsWith('Approach 2* ·')));
+  const position = pages.findIndex(page => page.title === 'Outdoor trip');
+  assert.equal(pages[position + 1].title, 'Mountain');
+  assert.equal(pages.filter(page => page.title === 'Mountain').length, 1);
+  assert.equal(pages[position + 1].rows.length, 5);
+  assert.ok(pages[position + 1].rows.includes('Cadence: 120 steps/min'));
+  assert.equal(pages[position + 1].rows.find(row => row.startsWith('Avg speed:')).includes('—'), false);
+  delete stored.motion;
+  assert.equal(h.historyPages(stored).some(page => page.title === 'Mountain'), false);
+  const legacy = createSession('Outdoor', 40000);
+  finishSession(legacy, 41000); h.store.saveHistory(legacy);
+  assert.equal(Object.hasOwn(h.store.loadIndex().find(entry => entry.id === '40000'), 'mountain'), false);
+});
+
+test('Mountain Stats preserve missing values and never appear for ordinary Outdoor motion', () => {
+  const h = harness();
+  const s = createSession('Outdoor', 1000);
+  finishSession(s, 2000); s.mountain = true;
+  for (const motion of [undefined, {}, { speedMs: 0 }]) {
+    s.motion = motion;
+    assert.equal(h.historyPages(s).some(page => page.title === 'Mountain'), false);
+  }
+  s.motion = { cadenceSteps: 0, cadenceMs: 1000 };
+  assert.deepEqual(h.historyPages(s).find(page => page.title === 'Mountain').rows, [
+    'Avg speed: —', 'Top speed: —', 'Pace: —', 'Cadence: 0 steps/min', 'Step length: —',
+  ]);
+  delete s.mountain;
+  assert.equal(h.historyPages(s).some(page => page.title === 'Mountain'), false);
+});
+
+test('Mountain saved pace rounds seconds and step length retains hundredths', () => {
+  const h = harness();
+  const s = createSession('Outdoor', 1000);
+  s.mountain = true;
+  finishSession(s, 11000);
+  s.motion = { distanceM: 38.92, speedMs: 10000, cadenceSteps: 20, cadenceMs: 10000,
+    strideM: 38.92, strideSteps: 20, maxSpeed: 3.892 * 3.6 };
+  const rows = h.historyPages(s).find(page => page.title === 'Mountain').rows;
+  assert.deepEqual(rows, ['Avg speed: 14 km/h', 'Top speed: 14 km/h', 'Pace: 4:17 /km',
+    'Cadence: 120 steps/min', 'Step length: 1.95 m']);
 });

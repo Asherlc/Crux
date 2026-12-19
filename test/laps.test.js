@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { lapsView } from '../setting/laps.js';
 import { hangIntervals } from '../common/hangboard.js';
 import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, recordSample, getTotals, setPhase, markTravelLap, recordTrace } from '../common/session.js';
@@ -28,6 +29,27 @@ function harness(s = fixture()) {
   return { storage, values, click, render, get tree() { return tree; }, get refreshed() { return refreshed; }, replace(s) { entry = { session: s }; render(); } };
 }
 const rows = tree => walk(tree).filter(n => n.type === 'View' && n.props.style?.borderBottom);
+
+test('motion presentation carries pace seconds, bounds precision and distinguishes measured zero from missing', () => {
+  const source = readFileSync(new URL('../setting/laps.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+  const render = new Function('motionValues', source + '\nreturn motionSummary;')(value => value);
+  const labels = value => render(value).map(node => node.children[0]);
+  assert.deepEqual(labels({ speed: 4.5678, pace: 359.6, cadence: 98.7, stride: 0.6789, vertical: -123.6, maxSpeed: 7.876 }), [
+    'Speed 4.6 km/h · Pace 6:00 /km', 'Cadence 99 steps/min · Step length 0.68 m/step', 'Vertical -124 m/h · Max speed 7.9 km/h',
+  ]);
+  assert.deepEqual(labels({ speed: 0, pace: 0, cadence: 0, stride: 0, vertical: 0, maxSpeed: 0 }), [
+    'Speed 0.0 km/h · Pace 0:00 /km', 'Cadence 0 steps/min · Step length 0.00 m/step', 'Vertical 0 m/h · Max speed 0.0 km/h',
+  ]);
+  assert.deepEqual(labels({ speed: 0.001, pace: null, cadence: 0.1, stride: 0.0001, vertical: null, maxSpeed: NaN }), [
+    'Speed <0.1 km/h', 'Cadence <1 steps/min · Step length <0.01 m/step',
+  ]);
+  assert.deepEqual(labels({ speed: null, pace: null, cadence: null, stride: null, vertical: null, maxSpeed: null }), []);
+  assert.deepEqual(labels(null), []);
+  assert.deepEqual(labels({ vertical: -0.1 }), ['Vertical >−1 m/h']);
+  assert.deepEqual(labels({ vertical: 0.1 }), ['Vertical <1 m/h']);
+  assert.deepEqual(labels({ vertical: 0 }), ['Vertical 0 m/h']);
+  assert.deepEqual(labels({ vertical: null }), []);
+});
 
 test('finished lap details stay collapsed until selected and never mutate history', () => {
   const s = fixture(), original = JSON.stringify(s), h = harness(s);
@@ -235,6 +257,42 @@ function travel(from, to, patch = {}) {
   return { phase: 'approach', startedAt: base + from, finishedAt: base + to, duration: to - from, manual: false,
     distanceM: null, gainM: null, lossM: null, avgHeartRate: null, maxHeartRate: null, ...patch };
 }
+
+test('Mountain travel trigger labels distinguish automatic distance, manual and interval without inventing motion', () => {
+  for (const [patch, label] of [[{ trigger: 'distance' }, 'Auto distance'], [{ manual: true }, 'Manual mark'], [{}, 'Interval end']]) {
+    const s = { ...fixture(), mountain: true, attempts: [], pausedMs: 0, pauses: [], travelLaps: [travel(0, 100000, patch)] };
+    const before = JSON.stringify(s), h = harness(s); h.click('Lap details');
+    const detail = texts(rows(h.tree)[0]);
+    assert.ok(detail.includes(label));
+    assert.ok(!detail.some(value => /^(Speed|Pace|Cadence|Step length|Vertical|Max speed) /.test(value)));
+    assert.equal(JSON.stringify(s), before);
+  }
+});
+
+test('real Mountain lap motion renders compact measured units, zeroes and gaps without duplicating travel metrics', () => {
+  const motion = { distanceM: 250, speedMs: 90000, cadenceSteps: 120, cadenceMs: 90000, strideM: 250, strideSteps: 400,
+    verticalM: 10, verticalMs: 90000, maxSpeed: 12.345 };
+  const s = { ...fixture(), mountain: true, attempts: [], pausedMs: 0, pauses: [], travelLaps: [travel(0, 100000, {
+    trigger: 'distance', distanceM: 250, gainM: 10, lossM: 0, avgHeartRate: 120, maxHeartRate: 150, motion,
+  })] };
+  const original = JSON.stringify(s), h = harness(s); h.click('Lap details');
+  const values = texts(rows(h.tree)[0]);
+  for (const value of ['Auto distance', 'Speed 10.0 km/h · Pace 6:00 /km', 'Cadence 80 steps/min · Step length 0.63 m/step',
+    'Vertical 400 m/h · Max speed 12.3 km/h', 'Distance 250 m', 'HR avg 120 bpm · max 150 bpm']) assert.equal(values.filter(v => v === value).length, 1, value);
+  assert.equal(JSON.stringify(s), original);
+  s.travelLaps[0].motion = { distanceM: 0, speedMs: 90000, cadenceSteps: 0, cadenceMs: 90000, strideM: 0, strideSteps: 1,
+    verticalM: 0, verticalMs: 90000, maxSpeed: 0 };
+  h.render();
+  const zeroes = texts(rows(h.tree)[0]);
+  assert.ok(zeroes.includes('Speed 0.0 km/h'));
+  assert.ok(zeroes.includes('Cadence 0 steps/min · Step length 0.00 m/step'));
+  assert.ok(zeroes.includes('Vertical 0 m/h · Max speed 0.0 km/h'));
+  assert.ok(!zeroes.some(value => value.includes('Pace')));
+  s.travelLaps[0].motion = { distanceM: 250, cadenceSteps: 120 };
+  h.render(); assert.ok(!texts(rows(h.tree)[0]).some(value => /^(Speed|Pace|Cadence|Step length|Vertical|Max speed) /.test(value)));
+  s.mountain = false; s.travelLaps[0].motion = motion;
+  h.render(); assert.ok(!texts(rows(h.tree)[0]).some(value => /^Speed /.test(value)));
+});
 
 test('travel-only rows preserve zeroes and independent nullable HR without trace substitution', () => {
   const s = { ...fixture(), attempts: [], pausedMs: 0, pauses: [], travelLaps: [travel(0, 100000, {

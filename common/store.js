@@ -56,7 +56,9 @@ export function saveHistory(session) {
   const id = String(session.startedAt);
   storage.setItem(`session-${id}`, JSON.stringify(session));
   const index = loadIndex().filter(item => item.id !== id);
-  index.unshift({ id, mode: session.mode, count: session.attempts.length });
+  const entry = { id, mode: session.mode, count: session.attempts.length };
+  if (session.mode === 'Outdoor' && session.mountain === true) entry.mountain = true;
+  index.unshift(entry);
   index.slice(LIMIT).forEach(item => {
     storage.removeItem(`session-${item.id}`);
     for (let pin = 0; pin <= 12; pin++) deleteNote(item.id, pin);

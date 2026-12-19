@@ -28,6 +28,7 @@ import * as watchData from '../common/watch.js';
 import * as breakdownData from '../common/breakdown.js';
 import * as periodData from '../common/periods.js';
 import * as calendarData from '../common/calendar.js';
+import * as mountainData from '../common/mountain.js';
 
 function storage() {
   const values = new Map();
@@ -59,7 +60,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const cropView = load('../setting/crop-view.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...cropData, ...track, formatDistance }, 'cropView');
   const inProgressView = load('../setting/in-progress.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...pauseData, ...outdoor, ...track, attemptView, locatedPauses }, 'inProgressView');
   const logbook = load('../setting/logbook.js', { ...native, ...companion, ...analytics, ...outdoor, ...hangboard, bytes: areas.bytes }, '({logbookView, activityDetails})');
-  const lapsView = load('../setting/laps.js', { ...native, ...hangboard, ...session, locatedPauses }, 'lapsView');
+  const { lapsView, motionSummary } = load('../setting/laps.js', { ...native, ...hangboard, ...session, ...mountainData, locatedPauses }, '({lapsView, motionSummary})');
   const inspectorView = load('../setting/inspector.js', { ...native, ...outdoor, locatedPauses }, 'inspectorView');
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
   const programView = load('../setting/programs.js', { ...native, ...programData, ...programStorage, ...training }, 'programView');
@@ -70,7 +71,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const calendarActions = load('../setting/calendar-actions.js', calendarDeps, 'calendarActions');
   const calendarView = load('../setting/calendar.js', { ...calendarDeps, ...notes, calendarActions }, 'calendarView');
   const importView = load('../setting/import.js', { ...native, readImports, ...companion }, 'importView');
-  const dependencies = { importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, inspectorView, compareView, programView, scheduleView, calendarView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
+  const dependencies = { importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, programView, scheduleView, calendarView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -260,6 +261,28 @@ function groupedOutdoor() {
   session.finishSession(climb, 20000);
   return climb;
 }
+
+test('Mountain detail requires the Outdoor variant flag and omits unknown motion values', () => {
+  for (const [mode, mountain, heading] of [['Outdoor', true, 'Mountain'], ['Outdoor', false, 'Outdoor climbing'], ['Indoor', true, 'Indoor climbing']]) {
+    const store = storage(), climb = smallActivity(1000, mode); climb.mountain = mountain;
+    companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+    const ui = page(store), values = texts(ui);
+    assert.ok(values.includes(heading));
+    assert.ok(!values.some(value => /^(Speed|Pace|Cadence|Step length|Vertical|Max speed) /.test(value)));
+  }
+});
+
+test('Mountain detail uses real measured overall motion in three compact rows without precision dumps', () => {
+  const store = storage(), climb = smallActivity(1000, 'Outdoor');
+  climb.mountain = true; climb.finishedAt = 101000;
+  climb.motion = { distanceM: 250, speedMs: 90000, cadenceSteps: 120, cadenceMs: 90000, strideM: 250, strideSteps: 400,
+    verticalM: 10, verticalMs: 90000, maxSpeed: 12.345 };
+  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const values = texts(page(store));
+  for (const value of ['Mountain', 'Speed 10.0 km/h · Pace 6:00 /km', 'Cadence 80 steps/min · Step length 0.63 m/step', 'Vertical 400 m/h · Max speed 12.3 km/h']) {
+    assert.equal(values.filter(text => text === value).length, 1, value);
+  }
+});
 
 test('Calendar context is fresh and navigation preserves a library day with guarded entry return', () => {
   const store = storage(), date = '2026-12-18';

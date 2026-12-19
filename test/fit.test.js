@@ -8,6 +8,8 @@ import { encodeSession, encodeGPX, decodeVoiceMemo } from "../.tools/fit.js";
 import { readFit } from "../.tools/read-fit.js";
 import { readImports } from "../common/import.js";
 
+import { createSession, setPhase, recordTrace, markDistanceLap, finishSession } from "../common/session.js";
+
 const start = Date.UTC(2026, 11, 18, 12);
 const session = () => ({ startedAt: start, finishedAt: start + 60000, phase: "finished", current: null, pausedAt: null, pausedMs: 10000,
   attempts: [{ ascentM: 12 }, { ascentM: 18 }], hrCount: 2, hrSum: 260, hrMax: 140 });
@@ -817,4 +819,37 @@ test("imported summaries never promote paused-only trace HR into activity or sum
   delete s.imported; m = decode(s).messages;
   assert.equal(m.sessionMesgs[0].avgHeartRate, 180);
   assert.equal(m.sessionMesgs[0].maxHeartRate, 180);
+});
+
+
+test("recorded distance marks use stock FIT distance trigger including a final mark without changing automatic or manual boundaries", () => {
+  const s = { ...session(), mode: "Outdoor", pausedMs: 0, pauses: [], attempts: [], travelLaps: [
+    travelLap(0, 15000, { manual: false, trigger: "distance", distanceM: 100.5, motion: { samples: 2 } }),
+    travelLap(15000, 30000, { phase: "descent", manual: false, distanceM: 50 }),
+    travelLap(30000, 45000, { phase: "approach", manual: true, distanceM: 25 }),
+    travelLap(45000, 60000, { phase: "descent", manual: false, trigger: "distance", distanceM: 101 })
+  ] };
+  const before = JSON.stringify(s), m = decode(s).messages;
+  assert.deepEqual(m.lapMesgs.map(lap => lap.lapTrigger), ["distance", undefined, "manual", "distance"]);
+  assert.deepEqual(m.lapMesgs.map(lap => lap.totalDistance), [100.5, 50, 25, 101]);
+  assert.equal(m.sessionMesgs[0].totalAscent, 0);
+  assert.ok(m.lapMesgs.every(lap => lap.totalAscent === undefined));
+  assert.equal(JSON.stringify(s), before);
+});
+
+
+test("real recorded GPS distance crossing exports a final SDK distance lap with valid CRC", () => {
+  const s = createSession("Outdoor", start); s.mountain = true; setPhase(s, "approach", start);
+  let marked = null;
+  for (let i = 0; i < 3; i++) {
+    const previous = s.phaseStats.approach?.distanceM || 0;
+    recordTrace(s, start + i * 5000, { point: { lat: 40, lon: -120 + i * 0.0006 } });
+    marked = markDistanceLap(s, start + i * 5000, 100, previous);
+  }
+  assert.ok(marked); assert.equal(marked.trigger, "distance");
+  finishSession(s, start + 10000);
+  const m = decode(s).messages;
+  assert.equal(m.lapMesgs.length, 1); assert.equal(m.lapMesgs[0].lapTrigger, "distance");
+  assert.ok(Math.abs(m.lapMesgs[0].totalDistance - marked.distanceM) < 0.01);
+  assert.equal(m.lapMesgs[0].totalTimerTime, 10); assert.equal(m.lapMesgs[0].totalAscent, undefined);
 });

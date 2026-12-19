@@ -1,6 +1,7 @@
 import { hangIntervals } from '../common/hangboard.js';
 import { locatedPauses } from '../common/navigation.js';
 import { recordedLaps } from '../common/session.js';
+import { motionValues } from '../common/mountain.js';
 
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6', overflowWrap: 'anywhere' } }, [String(value)]);
 const button = (label, onClick) => Button({ label, color: 'primary', onClick });
@@ -10,6 +11,24 @@ const duration = ms => {
 };
 const bpm = value => Number.isFinite(value) && value >= 1 && value <= 254 ? Math.round(value) : null;
 let current = null;
+
+export function motionSummary(motion) {
+  const values = motionValues(motion);
+  const fixed = (value, digits) => {
+    const rounded = value.toFixed(digits);
+    return Number(rounded) === 0 && value !== 0 ? `${value < 0 ? '>−' : '<'}${10 ** -digits}` : rounded;
+  };
+  const pace = value => {
+    const seconds = Math.round(value);
+    return value > 0 && seconds === 0 ? '<0:01' : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  };
+  return [
+    [['speed', 'Speed', 'km/h', 1], ['pace', 'Pace', '/km', null]],
+    [['cadence', 'Cadence', 'steps/min', 0], ['stride', 'Step length', 'm/step', 2]],
+    [['vertical', 'Vertical', 'm/h', 0], ['maxSpeed', 'Max speed', 'km/h', 1]],
+  ].map(pair => pair.filter(([key]) => Number.isFinite(values?.[key])).map(([key, label, unit, digits]) =>
+    `${label} ${digits === null ? pace(values[key]) : fixed(values[key], digits)} ${unit}`).join(' · ')).filter(Boolean).map(text);
+}
 
 function laps(session) {
   const start = session.startedAt, end = session.finishedAt;
@@ -32,7 +51,7 @@ function laps(session) {
     if (to <= from) return;
     if (travel) {
       rows.push({ from, to, label, activeLap: true, active: travel.duration, travel,
-        detail: travel.manual ? 'Manual mark' : 'Interval end',
+        detail: travel.trigger === 'distance' ? 'Auto distance' : travel.manual ? 'Manual mark' : 'Interval end',
         avg: bpm(travel.avgHeartRate), max: bpm(travel.maxHeartRate), gain: null });
       return;
     }
@@ -132,6 +151,7 @@ export function lapsView(storage, entry, refresh = () => {}) {
           text(row.travel.distanceM === null ? 'Distance unavailable' : `Distance ${Math.round(row.travel.distanceM)} m`),
           text(row.travel.gainM === null ? 'Gain unavailable' : `Gain ${Math.round(row.travel.gainM)} m`),
           text(row.travel.lossM === null ? 'Loss unavailable' : `Loss ${Math.round(row.travel.lossM)} m`),
+          ...(s.mode === 'Outdoor' && s.mountain === true ? motionSummary(row.travel.motion) : []),
         ] : [
           text(`HR ${row.avg === null ? 'unavailable' : `avg ${row.avg} bpm`}${row.max === null ? '' : ` · max ${row.max} bpm`}`),
           text(row.gain === null ? 'Gain unavailable' : `Gain ${Math.round(row.gain)} m`),

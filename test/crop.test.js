@@ -292,3 +292,23 @@ test('crop omits day references with missing checkpoint coverage or zones and ke
   const legacy = outdoor();
   assert.equal(Object.hasOwn(cropSession(legacy, legacy.startedAt + 24000), 'hrDays'), false);
 });
+
+
+test('cropping removes aggregate and partial motion and distance triggers while preserving complete laps independently', () => {
+  const s = outdoor(); s.motion = { movingMs: 30000, samples: 30 };
+  s.travelLaps = [descentLap(10000, 15000, { motion: { movingMs: 4000, samples: 4 }, manual: false, trigger: 'distance' }),
+    descentLap(15000, 40000, { motion: { movingMs: 20000, samples: 20 }, manual: false, trigger: 'distance' })];
+  const before = structuredClone(s), result = cropSession(s, start + 24000);
+  assert.equal(result.motion, undefined); assert.equal(result.travelLap, undefined);
+  assert.deepEqual(result.travelLaps[0], s.travelLaps[0]);
+  assert.notEqual(result.travelLaps[0].motion, s.travelLaps[0].motion);
+  assert.equal(result.travelLaps[0].trigger, 'distance');
+  assert.equal(result.travelLaps[1].motion, undefined); assert.equal(result.travelLaps[1].trigger, undefined);
+  assert.equal(result.travelLaps[1].manual, false); assert.equal(result.travelLaps[1].distanceM, null);
+  result.travelLaps[0].motion.samples = 99;
+  assert.deepEqual(s, before);
+  const decoded = new Decoder(Stream.fromByteArray(encodeSession(result))).read();
+  assert.deepEqual(decoded.errors, []);
+  assert.equal(decoded.messages.lapMesgs.find(lap => lap.totalDistance === 120).lapTrigger, 'distance');
+  assert.equal(decoded.messages.lapMesgs.at(-1).lapTrigger, 'sessionEnd');
+});

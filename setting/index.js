@@ -19,7 +19,7 @@ import { cropView } from './crop-view.js';
 import { inProgressView } from './in-progress.js';
 import { logbookView, activityDetails } from './logbook.js';
 import { compareView } from './compare.js';
-import { lapsView } from './laps.js';
+import { lapsView, motionSummary } from './laps.js';
 import { inspectorView } from './inspector.js';
 import { programView } from './programs.js';
 import { scheduleView } from './schedule.js';
@@ -814,7 +814,8 @@ AppSettingsPage({
               setView({ tab: 'Workout', workoutSection: 'Calendar', calendarDate: back.date, selected: null, savedPins: false, editAttemptKey: null, editRoute: null });
             })] : []),
             ...(selected.title ? [heading(selected.title)] : []),
-            heading(human(session.mode)), text(new Date(session.startedAt).toLocaleString()),
+            heading(session.mode === 'Outdoor' && session.mountain === true ? 'Mountain' : human(session.mode)), text(new Date(session.startedAt).toLocaleString()),
+            ...(session.mode === 'Outdoor' && session.mountain === true ? motionSummary(session.motion) : []),
             ...tools,
             ...(imported ? [
               text(`Imported ${imported.format} activity`),

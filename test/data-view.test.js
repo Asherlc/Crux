@@ -1,7 +1,10 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { dataViews } from '../common/data-view.js';
-import { createSession, startAttempt, finishAttempt, recordSample, pauseSession, resumeSession, finishSession } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, recordSample, pauseSession, resumeSession, finishSession, getTotals, setPhase, markTravelLap, recordTrace } from '../common/session.js';
+import { sampleMountain } from '../common/mountain.js';
+import { validZoneRange, validZoneStats } from '../common/load.js';
 import { loadDays, zoneLoad } from '../common/load.js';
 import { localDay } from '../common/analytics.js';
 import { activityFields } from '../common/activity.js';
@@ -585,4 +588,129 @@ test('day checkpoint cap omits the whole incomplete array and never restarts lat
     daySample(p, start + 366 * 86400000 + 2000);
     assert.equal(p.session.hrDays, undefined); assert.equal(p.session.hrCoverageMs, 368000);
   });
+});
+
+
+const mountainPages = [
+  ['travelSpeed', 'travelPace', 'cadence', 'stride', 'slope', 'travelVertical'],
+  ['meanSpeed', 'meanPace', 'meanCadence', 'meanStride', 'meanVertical', 'maxSpeed'],
+  ['lapCount', 'lapTime', 'lapDistance', 'lapHR', 'lapGain', 'lapLoss'],
+  ['lapSpeed', 'lapPace', 'lapCadence', 'lapStride', 'lapVertical'],
+  ['prevTime', 'prevSpeed', 'prevPace', 'prevHR', 'prevGain', 'prevLoss'],
+];
+function mountainPage(values = {}) {
+  const source = readFileSync(new URL('../common/data-view.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+  let calls = 0;
+  const p = page({ ...createSession('Outdoor', 0), mountain: true });
+  const views = new Function('getTotals', 'activityFields', 'zoneLoad', 'validZoneRange', 'validZoneStats', 'mountainValues', source + '\nreturn dataViews;')(
+    getTotals, activityFields, zoneLoad, validZoneRange, validZoneStats, (session, state, now) => {
+      calls++; assert.equal(session, p.session); assert.equal(state, p.mountainState); assert.ok(Number.isFinite(now)); return values;
+    });
+  Object.assign(p, views); p.mountainState = {}; p.initDataSensors({});
+  return { p, calls: () => calls };
+}
+
+test('Mountain default pages append in agreed order without changing old pages, custom indices or native values', () => {
+  const values = Object.fromEntries(mountainPages.flat().map(id => [id, 1]));
+  const h = mountainPage(values), p = h.p;
+  const pages = p.dataPages(1000);
+  assert.equal(h.calls(), 1); assert.equal(p.standardPageCount(), 10); assert.equal(p.mountainPageCount(), 5);
+  assert.deepEqual(activityFields.filter(field => field.group === 'Mountain').map(field => field.id), mountainPages.flat());
+  for (let i = 0; i < mountainPages.length; i++) {
+    assert.deepEqual(pages[5 + i], mountainPages[i].map(id => p.row(id, p.dataValues[id])));
+  }
+  const oldPool = p.customFieldPool(1000, pages);
+  assert.equal(oldPool.length, 28); assert.equal(oldPool[27], p.row('zoneLoad', '—'));
+  p.session.mountain = false;
+  assert.deepEqual(p.dataPages(1000), pages.slice(0, 5));
+  assert.equal(p.standardPageCount(), 5);
+  assert.equal(h.calls(), 1);
+  assert.equal(p.dataValues.travelSpeed, undefined);
+  p.activityProfile = { pages: [['travelSpeed']] }; p.dataState.page = 0;
+  assert.deepEqual(p.displayedDataFields(1000), ['Trail speed: —']);
+});
+
+test('Mountain formatting keeps units, tiny nonzero measurements, true zero and missing values distinct', () => {
+  const values = { travelSpeed: 0.04, travelPace: 1000, cadence: 120, stride: 0.004, slope: -0.04, travelVertical: 300,
+    meanSpeed: 3.6, meanPace: null, meanCadence: 80, meanStride: 0.5, meanVertical: -100, maxSpeed: 8.88,
+    lapCount: 2, lapTime: 65000, lapDistance: 0, lapHR: 100, lapGain: 0, lapLoss: null,
+    lapSpeed: null, lapPace: 0.25, prevTime: 5000, prevGain: null, prevLoss: 4 };
+  const h = mountainPage(values), before = JSON.stringify(values); h.p.dataPages(1000);
+  for (const [id, expected] of Object.entries({ travelSpeed: '<0.1 km/h', travelPace: '16:40 /km', cadence: '120 steps/min', stride: '<0.01 m', slope: '>−0.1%',
+    travelVertical: '300 m/h', meanSpeed: '3.6 km/h', meanPace: '—', meanStride: '0.5 m', meanVertical: '-100 m/h', maxSpeed: '8.9 km/h',
+    lapCount: '2', lapTime: '1:05', lapDistance: '0 m', lapHR: '100 bpm', lapGain: '0 m', lapLoss: '—', lapPace: '<1 s/km', prevTime: '0:05', prevLoss: '4 m' })) {
+    assert.equal(h.p.dataValues[id], expected, id);
+  }
+  assert.equal(JSON.stringify(values), before);
+});
+
+test('Mountain pages precede zones/course and keep custom and course positions when optional pages change', () => {
+  const { p } = mountainPage();
+  p.mapArea = { name: 'Ridge', waypoints: [{ index: 0, name: 'Summit' }] };
+  p.dataState.page = 10; p.dataView(); assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
+  p.mapFollowing = 'approach'; p.updateData(1000);
+  assert.equal(p.dataState.page, 11);
+  p.dataView(); p.mapFollowing = null; p.updateData(2000);
+  assert.equal(p.dataState.page, 10);
+  p.mapFollowing = 'approach'; p.dataState.page = 10;
+  p.dataSensors.Workout = { getUserHrZoneSettings() { return { range: [100, 120, 140, 160, 180, 200] }; } };
+  p.sampleData(3000); assert.equal(p.dataState.page, 11); assert.equal(p.dataHeading(3000), 'WAYPOINT');
+  const pages = p.dataPages(3000);
+  assert.equal(pages.length, 12); assert.match(pages[10][0], /^Light:/); assert.equal(pages[11][0], 'Ridge');
+});
+
+test('Mountain fields support configured pages and native offsets, bounded six-row rendering and ordinary modes stay unchanged', () => {
+  const { p } = mountainPage({ travelSpeed: 3, lapCount: 1 });
+  p.activityProfile = { pages: [['travelSpeed', 'lapCount']] }; p.workoutForeground = true;
+  p.dataState.page = 0; p.dataPages(1000);
+  assert.deepEqual(p.displayedDataFields(1000), ['Trail speed: 3 km/h', 'Laps: 1']);
+  p.dataState.page = p.phonePageCount();
+  assert.match(p.displayedDataFields(1000)[0], /^Native duration:/);
+  p.dataState.page = p.phonePageCount() + p.nativePageCount() + 5;
+  assert.equal(p.dataHeading(1000), 'MOUNTAIN DATA');
+  p.fields = []; p.buttons = []; p.dataView();
+  const rows = p.fields.filter(field => /^data\d+$/.test(field.key || ''));
+  assert.equal(rows.length, 6); assert.ok(rows.every(row => row.y >= 84 && row.y + 32 < 362));
+  for (const mode of ['Indoor', 'Boulder', 'Hangboard']) {
+    const q = page({ ...createSession(mode, 0), mountain: true }); q.initDataSensors({});
+    assert.equal(q.dataPages(1000).length, 5); assert.equal(q.dataValues.travelSpeed, undefined);
+  }
+});
+
+
+test('real Mountain aligned samples render observed travel, overall, lap and last values without sampling during display', () => {
+  const p = page({ ...createSession('Outdoor', 1000), mountain: true }); p.initDataSensors({});
+  const s = p.session; setPhase(s, 'approach', 1000); p.mountainState = {};
+  for (const [at, steps, altitude, lat, hr] of [[1000, 100, 10, 45, 100], [6000, 110, 11, 45.00005, 110]]) {
+    const point = { lat, lon: -120 };
+    recordSample(s, { altitude, heartRate: hr }); recordTrace(s, at, { altitude, point, heartRate: hr });
+    sampleMountain(s, p.mountainState, at, { steps, altitude, altAt: at, point, fixAt: at });
+  }
+  const before = JSON.stringify(s); p.dataPages(6000);
+  assert.equal(p.dataValues.travelSpeed, '4 km/h');
+  assert.equal(p.dataValues.cadence, '120 steps/min');
+  assert.equal(p.dataValues.stride, '0.56 m');
+  assert.equal(p.dataValues.travelVertical, '720 m/h');
+  assert.equal(p.dataValues.lapTime, '0:05'); assert.equal(p.dataValues.lapHR, '105 bpm');
+  assert.equal(JSON.stringify(s), before);
+  markTravelLap(s, 6000); p.dataPages(6000);
+  assert.equal(p.dataValues.lapCount, '1'); assert.equal(p.dataValues.prevHR, '105 bpm');
+  assert.equal(p.dataValues.prevGain, '1 m'); assert.equal(p.dataValues.prevLoss, '0 m');
+  assert.equal(p.dataValues.prevSpeed, '4 km/h');
+  p.mountainState = {}; p.dataPages(7000);
+  assert.equal(p.dataValues.travelSpeed, '—'); assert.equal(p.dataValues.cadence, '—');
+  assert.equal(p.dataValues.meanSpeed, '4 km/h');
+  pauseSession(s, 7000); p.dataPages(8000);
+  assert.equal(p.dataValues.travelSpeed, '—'); assert.equal(p.dataValues.meanSpeed, '4 km/h');
+});
+
+
+test('Mountain lap notice uses the live session and expiry guard and occupies only the heading', () => {
+  const { p } = mountainPage(); p.dataState.page = 5;
+  p.lapNotice = 'Lap 1:00'; p.lapNoticeSession = p.session; p.lapNoticeUntil = 2000;
+  assert.equal(p.dataHeading(1000), 'Lap 1:00');
+  p.lapNoticeSession = {}; assert.equal(p.dataHeading(1000), 'MOUNTAIN DATA');
+  p.lapNoticeSession = p.session; assert.equal(p.dataHeading(2000), 'MOUNTAIN DATA');
+  p.lapNoticeUntil = 3000; p.session.mountain = false;
+  assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
 });

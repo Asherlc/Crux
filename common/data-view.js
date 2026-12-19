@@ -1,7 +1,36 @@
+import { mountainValues } from './mountain.js';
 import { getTotals } from './session.js';
 import { activityFields } from './activity.js';
 import { zoneLoad, validZoneRange, validZoneStats } from './load.js';
 const PAGE_COUNT = 5;
+const MOUNTAIN_PAGES = [
+  ['travelSpeed', 'travelPace', 'cadence', 'stride', 'slope', 'travelVertical'],
+  ['meanSpeed', 'meanPace', 'meanCadence', 'meanStride', 'meanVertical', 'maxSpeed'],
+  ['lapCount', 'lapTime', 'lapDistance', 'lapHR', 'lapGain', 'lapLoss'],
+  ['lapSpeed', 'lapPace', 'lapCadence', 'lapStride', 'lapVertical'],
+  ['prevTime', 'prevSpeed', 'prevPace', 'prevHR', 'prevGain', 'prevLoss'],
+];
+const MOUNTAIN_UNITS = {
+  travelSpeed: ' km/h', travelPace: 'pace', cadence: ' steps/min', stride: ' m', slope: '%', travelVertical: ' m/h',
+  meanSpeed: ' km/h', meanPace: 'pace', meanCadence: ' steps/min', meanStride: ' m', meanVertical: ' m/h', maxSpeed: ' km/h',
+  lapCount: '', lapTime: 'time', lapDistance: ' m', lapHR: ' bpm', lapGain: ' m', lapLoss: ' m',
+  lapSpeed: ' km/h', lapPace: 'pace', lapCadence: ' steps/min', lapStride: ' m', lapVertical: ' m/h',
+  prevTime: 'time', prevSpeed: ' km/h', prevPace: 'pace', prevHR: ' bpm', prevGain: ' m', prevLoss: ' m',
+};
+function mountainText(id, value) {
+  if (!Number.isFinite(value)) return '—';
+  const unit = MOUNTAIN_UNITS[id];
+  if (unit === 'time') return clock(value);
+  if (unit === 'pace') {
+    if (value > 0 && value < 1) return '<1 s/km';
+    return `${clock(Math.round(value) * 1000)} /km`;
+  }
+  const precision = ['stride', 'meanStride', 'lapStride'].includes(id) ? 100 : 10;
+  const minimum = 1 / precision;
+  const shown = value > 0 && value < minimum ? `<${minimum}` : value < 0 && value > -minimum ? `>−${minimum}` : String(Math.round(value * precision) / precision);
+  return shown + unit;
+}
+
 const CUSTOM_COUNT = 4;
 const CUSTOM_POOL_COUNT = 28;
 const ACTIVITY_BY_ID = activityFields.reduce((result, item) => { result[item.id] = item; return result; }, {});
@@ -143,6 +172,10 @@ export const dataViews = {
       approach: clock(totals.approach), descent: clock(totals.descent), vertSpeed: this.nativeValue('vertical_speed'),
       nativeDistance: this.nativeValue('distance'), speed: this.nativeValue('speed'), avgSpeed: this.nativeValue('avg_speed'),
     };
+    if (this.mountainPageCount()) {
+      const mountain = mountainValues(s, this.mountainState || {}, now);
+      MOUNTAIN_PAGES.forEach(ids => ids.forEach(id => { values[id] = mountainText(id, mountain[id]); }));
+    }
     const pages = [
       ['time', 'day', 'active', 'climb', 'rest'],
       ['routes', 'currentRoute', 'lastRoute', 'currentHR', 'lastHR'],
@@ -150,6 +183,7 @@ export const dataViews = {
       ['distance', 'phaseGain', 'phaseLoss', 'phase', 'gpsFixes'],
       ['battery', 'skin', 'skinRange', 'calories', 'load'],
     ].map(ids => ids.map(id => this.row(id, values[id])));
+    if (this.mountainPageCount()) MOUNTAIN_PAGES.forEach(ids => pages.push(ids.map(id => this.row(id, values[id]))));
     if (validZoneStats(s)) pages.push(['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'].map((name, index) => `${name}: ${clock(s.hrZones.ms[index])}`)
       .concat([this.row('zoneLoad', values.zoneLoad)]));
     if (this.hasCoursePage()) {
@@ -185,7 +219,8 @@ export const dataViews = {
     return Boolean(this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) && this.mapFollowing === 'approach' &&
       this.mapArea && this.mapArea.waypoints && this.mapArea.waypoints.length);
   },
-  standardPageCount() { return PAGE_COUNT + (validZoneStats(this.session) ? 1 : 0) + (this.hasCoursePage() ? 1 : 0); },
+  mountainPageCount() { return this.session && this.session.mode === 'Outdoor' && this.session.mountain === true ? MOUNTAIN_PAGES.length : 0; },
+  standardPageCount() { return PAGE_COUNT + this.mountainPageCount() + (validZoneStats(this.session) ? 1 : 0) + (this.hasCoursePage() ? 1 : 0); },
   displayedDataFields(now = Date.now(), data) {
     const result = data || this.dataPages(now);
     const nativeCount = this.nativePageCount();
@@ -239,12 +274,13 @@ export const dataViews = {
   },
   dataHeading(now) {
     const customPage = this.nativePageCount() + this.phonePageCount() + this.standardPageCount();
-    const notice = this.activityNotice && this.activityNoticeUntil > now ? this.activityNotice :
-      this.courseNotice && this.courseNoticeUntil > now ? this.courseNotice : null;
+    const lapNotice = this.mountainPageCount() && this.session === this.lapNoticeSession && now < (this.lapNoticeUntil || 0) ? this.lapNotice : null;
+    const notice = lapNotice || (this.activityNotice && this.activityNoticeUntil > now ? this.activityNotice :
+      this.courseNotice && this.courseNoticeUntil > now ? this.courseNotice : null);
     const nativeNav = this.workoutForeground === true && this.dataState.page === this.phonePageCount() + 2;
     return notice || (this.dataState.page < this.phonePageCount() ? `PAGE ${this.dataState.page + 1} / ${this.phonePageCount()}`
       : this.dataState.page === customPage ? 'TAP TO CHANGE' : nativeNav ? 'NATIVE NAV'
-        : this.dataEffectPage() ? 'ZEPP EFFECT' : this.hasCoursePage() && this.standardPageIndex() === this.standardPageCount() - 1 ? 'WAYPOINT' : 'LIVE DATA');
+        : this.dataEffectPage() ? 'ZEPP EFFECT' : this.standardPageIndex() >= PAGE_COUNT && this.standardPageIndex() < PAGE_COUNT + this.mountainPageCount() ? 'MOUNTAIN DATA' : this.hasCoursePage() && this.standardPageIndex() === this.standardPageCount() - 1 ? 'WAYPOINT' : 'LIVE DATA');
   },
   dataView() {
     this.dataCourseShown = this.hasCoursePage();
@@ -302,7 +338,7 @@ export const dataViews = {
     if (this.view !== 'data' || !this.dataState) return;
     const course = this.hasCoursePage();
     if (this.dataCourseShown !== undefined && this.dataCourseShown !== course) {
-      const oldCustom = this.nativePageCount() + this.phonePageCount() + PAGE_COUNT + (validZoneStats(this.session) ? 1 : 0) + (this.dataCourseShown ? 1 : 0);
+      const oldCustom = this.nativePageCount() + this.phonePageCount() + PAGE_COUNT + this.mountainPageCount() + (validZoneStats(this.session) ? 1 : 0) + (this.dataCourseShown ? 1 : 0);
       if (this.dataState.page === oldCustom) this.dataState.page += course ? 1 : -1;
       else if (this.dataCourseShown && this.dataState.page === oldCustom - 1) this.dataState.page = 0;
       this.dataCourseShown = course; this.render(); return;

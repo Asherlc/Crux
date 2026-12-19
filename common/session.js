@@ -38,7 +38,7 @@ function openTravelLap(session, now) {
   session.travelLap = { phase: session.phase, startedAt: now, pausedMs: session.pausedMs,
     stats: TRAVEL_STATS.map(key => stats[key] ?? 0), hrMax: null };
 }
-function closeTravelLap(session, now, manual) {
+export function travelLapStats(session, now) {
   const lap = session && session.travelLap;
   const pauses = session && session.pauses;
   const resumedAt = Array.isArray(pauses) && pauses.length ? pauses[pauses.length - 1]?.[1] : null;
@@ -56,11 +56,18 @@ function closeTravelLap(session, now, manual) {
   const stats = session.phaseStats && session.phaseStats[session.phase] || {};
   const delta = TRAVEL_STATS.map((key, index) => (stats[key] ?? 0) - lap.stats[index]);
   if (delta.some(value => !Number.isFinite(value) || value < 0)) return null;
-  const result = { phase: lap.phase, startedAt: lap.startedAt, finishedAt: now, duration, manual,
+  const result = { phase: lap.phase, startedAt: lap.startedAt, finishedAt: now, duration, manual: false,
     distanceM: delta[6] ? delta[2] : null, gainM: delta[5] ? delta[0] : null, lossM: delta[5] ? delta[1] : null,
     avgHeartRate: delta[4] ? delta[3] / delta[4] : null, maxHeartRate: delta[4] ? lap.hrMax : null };
   if (delta[4] && (!Number.isFinite(lap.hrMax) || lap.hrMax < 1 || lap.hrMax > 254 ||
       result.avgHeartRate < 1 || result.avgHeartRate > 254)) return null;
+  if (lap.motion && typeof lap.motion === 'object' && !Array.isArray(lap.motion)) result.motion = { ...lap.motion };
+  return result;
+}
+function closeTravelLap(session, now, manual) {
+  const result = travelLapStats(session, now);
+  if (!result) return null;
+  result.manual = manual;
   if (!session.travelLaps) session.travelLaps = [];
   session.travelLaps.push(result);
   return result;
@@ -69,6 +76,22 @@ export function markTravelLap(session, now) {
   const lap = closeTravelLap(session, now, true);
   if (lap) openTravelLap(session, now);
   return lap;
+}
+
+export function markDistanceLap(session, now, limitM, previousDistanceM) {
+  const lap = session && session.travelLap;
+  const distance = session && session.phaseStats && session.phaseStats[session.phase]?.distanceM;
+  if (!lap || session.mode !== 'Outdoor' || session.mountain !== true || !TRAVEL_PHASES.includes(session.phase) || session.phaseGpsAt !== now ||
+      !Number.isInteger(limitM) || limitM < 100 || limitM > 100000 ||
+      !Number.isFinite(previousDistanceM) || previousDistanceM < 0 || !Number.isFinite(distance) || distance <= previousDistanceM ||
+      !Array.isArray(lap.stats) || !Number.isFinite(lap.stats[2]) || previousDistanceM < lap.stats[2] ||
+      Math.floor((distance - lap.stats[2]) / limitM) <= Math.floor((previousDistanceM - lap.stats[2]) / limitM)) return null;
+  const result = closeTravelLap(session, now, false);
+  if (result) {
+    result.trigger = 'distance';
+    openTravelLap(session, now);
+  }
+  return result;
 }
 
 export function recordedLaps(session) {
@@ -284,10 +307,15 @@ export function recordTrace(session, now, sample = {}) {
   const stats = SECTION_PHASES.includes(phase) ? phaseStat(session, phase) : null;
   if (geo && stats) {
     const previous = session.phaseGpsPoint;
-    const fresh = Number.isFinite(session.phaseGpsAt) && now - session.phaseGpsAt <= 15000;
+    const mountain = session.mode === 'Outdoor' && session.mountain === true && TRAVEL_PHASES.includes(phase);
+    const age = now - session.phaseGpsAt;
+    const fresh = Number.isFinite(session.phaseGpsAt) && age <= (mountain ? 10000 : 15000);
     if (previous && session.phaseGpsPhase === phase && fresh) {
       const range = rangeTo(previous, p);
-      if (range && range.metres >= 3 && range.metres <= 100) {
+      if (range && mountain && (range.metres > 100 || range.metres > age * 0.02)) {
+        session.phaseGpsPoint = null;
+        session.phaseGpsAt = null;
+      } else if (range && range.metres >= 3 && range.metres <= 100) {
         stats.distanceM += range.metres;
         stats.gpsCount += 1;
         session.phaseGpsPoint = { lat: p.lat, lon: p.lon };

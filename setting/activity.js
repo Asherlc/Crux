@@ -3,6 +3,11 @@ import { activityFields, activityKey, readActivity, validateActivity, shortcutAc
 const stateKey = 'crux-activity-editor';
 const modes = ['Indoor', 'Boulder', 'Outdoor'];
 const draftKey = mode => 'crux-activity-draft-' + mode;
+const mountainFields = [
+  ['autoLapM', 'Auto lap (m, 100–100000, 0 off)'],
+  ['lowSpeed', 'Low speed (km/h, 1–60, 0 off)'], ['highSpeed', 'High speed (km/h, 1–60, 0 off)'],
+  ['lowCadence', 'Low cadence (steps/min, 1–300, 0 off)'], ['highCadence', 'High cadence (steps/min, 1–300, 0 off)'],
+];
 const alertFields = [
   ['lowHr', 'Low HR (bpm, 30–240, 0 off)'], ['highHr', 'High HR (bpm, 30–240, 0 off)'],
   ['timeMinutes', 'Time interval (minutes, 1–1440, 0 off)'], ['distanceM', 'Distance interval (m, 1–100000, 0 off)'], ['ascentM', 'Ascent interval (m, 1–100000, 0 off)'],
@@ -115,6 +120,11 @@ export function activityView(storage) {
       text('All alerts are opt-in. Use 0 to turn one off. When both HR thresholds are enabled, low must be less than high.'),
       ...(mode === 'Outdoor' ? [...alertFields, nutritionField] : alertFields).map(([id, label]) => TextInput({ label, value: String(draft.alerts[id] ?? ''), onChange: value => update({ alerts: { ...draft.alerts, [id]: value } }) })),
       ...(mode === 'Outdoor' ? [text('Nutrition reminders use active session time. 0 turns them off. Choose any minute from 5 to 60, or 90.')] : []),
+      ...(mode === 'Outdoor' ? [
+        title('Mountain alerts'),
+        text('Only Mountain Approach and Descent use these settings. Auto lap records distance laps. Speed and cadence alerts require recorded measurements. These are independent of the distance notification above. Use 0 or blank to disable. Enabled low thresholds must be below high thresholds.'),
+        ...mountainFields.map(([id, label]) => TextInput({ label, value: String(draft.alerts[id] ?? ''), onChange: value => update({ alerts: { ...draft.alerts, [id]: value } }) })),
+      ] : []),
       title('Maximum heart rate'),
       TextInput({ label: 'Maximum HR (bpm, 100–240, blank uses watch zones)', value: String(draft.maxHr ?? ''), onChange: maxHr => update({ maxHr }) }),
       text('Optional, supplied by you for this mode. Five HR zones start at 50%, 60%, 70%, 80% and 90% of this maximum. No age estimate is made. Leave blank to use watch zones, which may use HR reserve.'),
@@ -125,10 +135,12 @@ export function activityView(storage) {
       text('Map opens the Maps menu in Outdoor or Bouldering without enabling GPS. Music asks for confirmation before opening the watch Music app and may interrupt tracking.'),
     ];
   } else if (state.section === 'Fields' && fields.length) {
-    const groups = [...new Set(activityFields.map(field => field.group))];
-    const group = groups.includes(state.group) ? state.group : activityFields.find(field => field.id === fields[fieldIndex]).group;
+    const available = activityFields.filter(field => mode === 'Outdoor' || field.group !== 'Mountain');
+    const groups = [...new Set(available.map(field => field.group))];
+    const currentGroup = available.find(field => field.id === fields[fieldIndex])?.group || groups[0];
+    const group = groups.includes(state.group) ? state.group : currentGroup;
     const groupPage = Math.max(0, Math.min(state.groupPage || 0, Math.ceil(groups.length / 6) - 1));
-    const options = activityFields.filter(field => field.group === group);
+    const options = available.filter(field => field.group === group);
     const pickerPage = Math.max(0, Math.min(state.pickerPage || 0, Math.ceil(options.length / 6) - 1));
     body = [
       title(`Page ${pageIndex + 1} · field ${fieldIndex + 1}`), text('Current field · ' + label(fields[fieldIndex])),
@@ -187,7 +199,7 @@ export function activityView(storage) {
     ...body,
     button('Save ' + mode, () => act(() => {
       const alerts = { ...draft.alerts };
-      [...alertFields, nutritionField].forEach(([id, label]) => {
+      [...alertFields, nutritionField, ...mountainFields].forEach(([id, label]) => {
         const raw = alerts[id];
         if (typeof raw === 'string') {
           if (raw !== '' && !/^\d+$/.test(raw)) throw new Error(label + ' requires decimal digits only, or blank for off.');
