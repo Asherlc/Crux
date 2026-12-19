@@ -1,4 +1,4 @@
-import { grades, outdoorGrades, systemsByDiscipline } from '../common/grades.js';
+import { grades, boulderGrades, outdoorGrades, systemsByDiscipline } from '../common/grades.js';
 import { heartBuckets, analyze, localDay, phaseSections, difficultyRows } from '../common/analytics.js';
 import { attemptKeys, editAttempt, resetAttempt } from '../common/companion.js';
 import { styles } from '../common/session.js';
@@ -434,16 +434,17 @@ AppSettingsPage({
           try {
             const preferences = readPreferences(storage);
             const discipline = preferenceDisciplines.includes(view.preferenceDiscipline) ? view.preferenceDiscipline : 'lead';
-            const fallback = { system: systemsByDiscipline[discipline][0], grade: grades[systemsByDiscipline[discipline][0]][0] };
+            const ladders = discipline === 'boulder' ? boulderGrades : grades;
+            const fallback = { system: systemsByDiscipline[discipline][0], grade: ladders[systemsByDiscipline[discipline][0]][0] };
             const selected = view.preferenceDraft && view.preferenceDraft.discipline === discipline ? view.preferenceDraft : preferences[discipline] || fallback;
             const update = changes => setView({ preferenceDraft: { ...selected, ...changes, discipline } });
-            const scale = grades[selected.system];
+            const scale = ladders[selected.system];
             const rank = scale.indexOf(selected.grade);
             body = [
               heading('Preferred scales and onsight grades'),
               chips(preferenceDisciplines, discipline, preferenceDiscipline => setView({ preferenceDiscipline, preferenceDraft: null })),
               text(preferences[discipline] ? `Saved: ${preferences[discipline].system} ${preferences[discipline].grade}` : 'Unset'),
-              chips(systemsByDiscipline[discipline], selected.system, system => update({ system, grade: grades[system][0] })),
+              chips(systemsByDiscipline[discipline], selected.system, system => update({ system, grade: ladders[system][0] })),
               text(`Onsight reference: ${selected.system} ${selected.grade}`),
               row([
                 ...(rank > 0 ? [button('Easier onsight', () => update({ grade: scale[rank - 1] }))] : []),
@@ -501,7 +502,8 @@ AppSettingsPage({
             };
             const saveDraft = action => { if (currentEditor()) act(() => action(draft)); };
             const edit = changes => update({ exercises: draft.exercises.map((value, i) => i === index ? { ...value, ...changes } : value) });
-            const scale = hangEditor ? [] : grades[selected.system];
+            const ladders = selected.discipline === 'boulder' ? boulderGrades : grades;
+            const scale = hangEditor ? [] : ladders[selected.system];
             const rank = hangEditor ? 0 : Math.max(0, scale.indexOf(selected.grade));
             const move = delta => {
               const exercises = draft.exercises.slice();
@@ -548,7 +550,7 @@ AppSettingsPage({
                 open: value === 'Open attempt', anyGrade: value !== 'Grade target', ...(value === 'Open attempt' ? { reps: 1, climbSeconds: 0 } : {}),
               })),
               text(selected.open ? 'Open counts one successful or unsuccessful attempt in this discipline, any grade, with no minimum time.' : selected.anyGrade ? 'Any grade in this discipline counts when repetition/time targets are met.' : 'Attempts match the resolved grade in this scale.'),
-              chips(systemsByDiscipline[selected.discipline], selected.system, system => edit({ system, grade: grades[system][0] })),
+              chips(systemsByDiscipline[selected.discipline], selected.system, system => edit({ system, grade: ladders[system][0] })),
               text(`Starting / reference grade: ${selected.system === 'V' ? selected.grade : `${selected.system} ${selected.grade}`}`),
               row([
                 ...(rank > 0 ? [button('Easier reference', () => edit({ grade: scale[rank - 1] }))] : []),
@@ -908,7 +910,7 @@ AppSettingsPage({
                 const key = pageKeys[index];
                 if (!key) return [text('Phone editing unavailable for ambiguous or missing attempt timestamps.')];
                 if (view.editAttemptKey !== key) return [button('Edit', () => setView({ editAttemptKey: key, editRoute: null }))];
-                const ladder = (session.mode === 'Outdoor' && a.discipline === 'rock' ? outdoorGrades[a.system] : grades[a.system]) || [];
+                const ladder = (a.discipline === 'boulder' ? boulderGrades[a.system] : session.mode === 'Outdoor' && a.discipline === 'rock' ? outdoorGrades[a.system] : grades[a.system]) || [];
                 const rank = ladder.indexOf(a.grade);
                 const edit = changes => act(() => { editAttempt(storage, session.startedAt, key, changes); setView({}); });
                 return [

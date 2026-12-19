@@ -118,3 +118,23 @@ export function mergedRouteMatches(groups, point) {
   });
   return routeMatches(Array.from(unique.values()), point);
 }
+
+
+// Keep the existing nearby membership and grade order inside each priority tier.
+export function preferCrag(rows, target) {
+  if (!Array.isArray(rows)) return [];
+  if (!target || target.kind !== 'Crag' || !validFix(target.point) || typeof target.name !== 'string' ||
+      !target.name.trim() || /[\x00-\x1f\x7f]/.test(target.name)) return rows;
+  const exact = [], crag = [], other = [];
+  const name = target.name.trim().toLowerCase();
+  for (const row of rows) {
+    if (!row || !validFix(row.point)) { other.push(row); continue; }
+    if (row.name === target.name && row.point.lat === target.point.lat && row.point.lon === target.point.lon) {
+      exact.push(row); continue;
+    }
+    const metres = rangeTo(target.point, row.point).metres;
+    const location = typeof row.location === 'string' && row.location.split(',')[0].trim().toLowerCase() === name;
+    (metres <= 30 || (location && metres <= 150) ? crag : other).push(row);
+  }
+  return exact.concat(crag, other);
+}

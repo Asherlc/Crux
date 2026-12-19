@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freshFix, wallFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeMatches, mergedRouteMatches } from '../common/watch-gps.js';
+import { freshFix, wallFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeMatches, mergedRouteMatches, preferCrag } from '../common/watch-gps.js';
 import { createSession, startAttempt, finishAttempt } from '../common/session.js';
 
 const point = { lat: 37.7, lon: -122.4 };
@@ -227,4 +227,67 @@ test('guidebook route eligibility accepts 31 and 64 pitches without changing lin
     assert.equal(nextRoutePitch(s), null);
   }
   assert.equal(usableRoute({ ...route, pitches: Array(65).fill(route.pitches[0]) }), false);
+});
+
+
+test('preferCrag puts exact route before harder crag references while preserving tier order and identities', () => {
+  const target = { kind: 'Crag', name: 'Granite', point };
+  const hard = { ...route, name: 'Harder elsewhere', point: north(120), pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.15d' }] };
+  const cluster = { ...route, name: 'Neighbour', point: north(20) };
+  const named = { ...route, name: 'Book route', point: north(100), location: ' granite , Region' };
+  const exact = { ...route };
+  const tail = { ...route, name: 'Other', point: north(80) };
+  const rows = [hard, cluster, named, exact, tail];
+  const result = preferCrag(rows, target);
+  assert.deepEqual(result, [exact, cluster, named, hard, tail]);
+  assert.equal(result[0], exact); assert.equal(result[1], cluster); assert.equal(result[2], named);
+  assert.deepEqual(rows, [hard, cluster, named, exact, tail]);
+});
+
+test('preferCrag requires exact first book location component and proximity rather than partial or route-name matches', () => {
+  const target = { kind: 'Crag', name: '  Sun Wall  ', point };
+  const partial = { name: 'Partial', location: 'Sun Wall East, Region', point: north(90) };
+  const second = { name: 'Second component', location: 'Region, Sun Wall', point: north(90) };
+  const nameOnly = { name: 'Sun Wall', point: north(90) };
+  const far = { name: 'Distant name', location: 'Sun Wall, Region', point: north(151) };
+  const same = { name: 'Different route name', location: 'SUN WALL, Region', point: north(149) };
+  const cluster = { name: 'Offset coordinates', point: north(29) };
+  const justOutside = { name: 'Outside cluster', point: north(31) };
+  const rows = [partial, second, nameOnly, far, same, cluster, justOutside];
+  assert.deepEqual(preferCrag(rows, target), [same, cluster, partial, second, nameOnly, far, justOutside]);
+});
+
+test('preferCrag ignores invalid non-crag and distant targets without changing membership', () => {
+  const rows = [{ ...route, name: 'First' }, route];
+  for (const target of [null, {}, { kind: 'Water', name: route.name, point }, { kind: 'Crag', name: '', point },
+    { kind: 'Crag', name: '   ', point }, { kind: 'Crag', name: 'Bad' + String.fromCharCode(0), point },
+    { kind: 'Crag', name: route.name, point: { lat: 91, lon: 0 } }, { kind: 'Crag', name: route.name, point: { lat: 0, lon: 0 } },
+    { kind: 'Crag', name: route.name, point: north(1000) }]) {
+    assert.deepEqual(preferCrag(rows, target), rows);
+  }
+  assert.deepEqual(preferCrag([], { kind: 'Crag', name: 'Granite', point }), []);
+});
+
+test('preferCrag preserves duplicate rows and frozen input without serializing or writing targets', () => {
+  const target = Object.freeze({ kind: 'Crag', name: 'Granite', point: Object.freeze({ ...point }), toJSON() { throw Error('Never serialize'); } });
+  const exact = Object.freeze({ ...route });
+  const nearby = Object.freeze({ name: 'Crag sibling', point: north(10) });
+  const far = Object.freeze({ name: 'Other', point: north(100) });
+  const rows = Object.freeze([far, nearby, exact, far, exact, nearby]);
+  const result = preferCrag(rows, target);
+  assert.deepEqual(result, [exact, exact, nearby, nearby, far, far]);
+  for (const row of new Set(rows)) assert.equal(result.filter(item => item === row).length, rows.filter(item => item === row).length);
+});
+
+test('preferCrag uses physical distances across the dateline and leaves nearby discovery sorting unchanged', () => {
+  const target = { kind: 'Crag', name: 'Date wall', point: { lat: 40, lon: 179.9999 } };
+  const elsewhere = { name: 'Other', point: { lat: 40, lon: 179.998 } };
+  const across = { name: 'Across', point: { lat: 40, lon: -179.9999 } };
+  const sameLocation = { name: 'Across farther', location: 'Date wall, Region', point: { lat: 40, lon: -179.999 } };
+  assert.deepEqual(preferCrag([elsewhere, across, sameLocation], target), [across, sameLocation, elsewhere]);
+  const easy = { ...route, name: 'Easy', pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.8' }] };
+  const harder = { ...route, name: 'Hard', pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.12a' }] };
+  assert.deepEqual(routeMatches([easy, harder], point), [harder, easy]);
+  assert.deepEqual(mergedRouteMatches([[easy], [harder, easy]], point), [harder, easy]);
+  assert.deepEqual(preferCrag(mergedRouteMatches([[easy], [harder, easy]], point), { kind: 'Crag', name: 'Easy', point }), [easy, harder]);
 });

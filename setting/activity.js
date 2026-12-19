@@ -7,6 +7,7 @@ const alertFields = [
   ['lowHr', 'Low HR (bpm, 30–240, 0 off)'], ['highHr', 'High HR (bpm, 30–240, 0 off)'],
   ['timeMinutes', 'Time interval (minutes, 1–1440, 0 off)'], ['distanceM', 'Distance interval (m, 1–100000, 0 off)'], ['ascentM', 'Ascent interval (m, 1–100000, 0 off)'],
 ];
+const nutritionField = ['nutritionMinutes', 'Nutrition interval (minutes, 5–60 or 90, 0 off)'];
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
 const title = value => Text({ style: { color: '#b9f36b', fontSize: '20px', marginBottom: '12px' } }, [value]);
 const row = children => View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' } }, children);
@@ -44,7 +45,7 @@ export function activityView(storage) {
   const header = [
     title('Watch display'),
     choices(modes, mode, mode => setState({ mode, page: 0, field: 0, section: 'Pages', controlField: null, confirmReset: false, message: '' })),
-    text('Drafts stay separate for each mode. Save explicitly, then on the watch open Display > Load phone. No session data is changed.'),
+    text('Drafts stay separate for each mode. Save explicitly, then on the watch open Display > Load phone. Outdoor nutrition also updates the current session.'),
     text(state.message || ''),
   ];
   let draft;
@@ -83,7 +84,7 @@ export function activityView(storage) {
       ['autoLock', 'Auto lock'], ['autoPitchFinish', 'Pitch finish'], ['leadFalls', 'Lead falls'],
       ['startPhase', 'Starting phase'], ['backClimb', 'Climbing BACK'], ['backOther', 'Other phases BACK'],
     ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock']];
-    const values = field => field.startsWith('back') ? ['Watch default', ...backActions] : field === 'startPhase' ? ['Watch default', 'Rest', 'Approach'] : ['Watch default', 'On', 'Off'];
+    const values = field => field.startsWith('back') ? ['Watch default', ...backActions.filter(action => field !== 'backClimb' || action !== 'Lap')] : field === 'startPhase' ? ['Watch default', 'Rest', 'Approach'] : ['Watch default', 'On', 'Off'];
     const label = field => controls[field] === undefined ? 'Watch default' : typeof controls[field] === 'boolean' ? controls[field] ? 'On' : 'Off' : field === 'startPhase' ? controls[field] === 'rest' ? 'Rest' : 'Approach' : controls[field];
     body = [
       title('Climbing defaults'),
@@ -91,6 +92,7 @@ export function activityView(storage) {
       text('Auto lock engages after 10 seconds. Auto lock and BACK choices apply to standalone sessions only.'),
       ...(mode === 'Outdoor' ? [
         text('Normal passes BACK to the system. Off disables the shortcut. GPS pin drops a pin directly and Pin tools opens its picker.'),
+        text('Lap marks Approach / Descent. Transition advances on a known guide.'),
         text('Record pitch starts the next pitch. Edit last edits the latest completed pitch without changing the current one.'),
       ] : [text('Auto detection uses motion estimates. Review detected climbs and use Manual when needed.')]),
       ...fields.flatMap(([field, name]) => [
@@ -111,7 +113,8 @@ export function activityView(storage) {
       text('Auto-scroll interval in seconds. 0 keeps pages manual.'),
       choices(['0', '3', '5', '10', '15', '30'], String(draft.autoScroll), value => update({ autoScroll: Number(value) })),
       text('All alerts are opt-in. Use 0 to turn one off. When both HR thresholds are enabled, low must be less than high.'),
-      ...alertFields.map(([id, label]) => TextInput({ label, value: String(draft.alerts[id] ?? ''), onChange: value => update({ alerts: { ...draft.alerts, [id]: value } }) })),
+      ...(mode === 'Outdoor' ? [...alertFields, nutritionField] : alertFields).map(([id, label]) => TextInput({ label, value: String(draft.alerts[id] ?? ''), onChange: value => update({ alerts: { ...draft.alerts, [id]: value } }) })),
+      ...(mode === 'Outdoor' ? [text('Nutrition reminders use active session time. 0 turns them off. Choose any minute from 5 to 60, or 90.')] : []),
       title('Maximum heart rate'),
       TextInput({ label: 'Maximum HR (bpm, 100–240, blank uses watch zones)', value: String(draft.maxHr ?? ''), onChange: maxHr => update({ maxHr }) }),
       text('Optional, supplied by you for this mode. Five HR zones start at 50%, 60%, 70%, 80% and 90% of this maximum. No age estimate is made. Leave blank to use watch zones, which may use HR reserve.'),
@@ -184,7 +187,7 @@ export function activityView(storage) {
     ...body,
     button('Save ' + mode, () => act(() => {
       const alerts = { ...draft.alerts };
-      alertFields.forEach(([id, label]) => {
+      [...alertFields, nutritionField].forEach(([id, label]) => {
         const raw = alerts[id];
         if (typeof raw === 'string') {
           if (raw !== '' && !/^\d+$/.test(raw)) throw new Error(label + ' requires decimal digits only, or blank for off.');

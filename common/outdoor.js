@@ -5,7 +5,7 @@ export const outdoorDisciplines = ['rock', 'ice', 'mixed', 'alpine', 'aid'];
 
 export function validOutdoorPitch(pitch) {
   return Boolean(pitch && outdoorDisciplines.includes(pitch.discipline) &&
-    systemsByDiscipline[pitch.discipline].includes(pitch.system) && gradeRank(pitch.system, pitch.grade) >= 0);
+    systemsByDiscipline[pitch.discipline].includes(pitch.system) && gradeRank(pitch.system, pitch.grade, pitch.discipline) >= 0);
 }
 
 const EARTH_RADIUS_METRES = 6371000;

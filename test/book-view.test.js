@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validFix, rangeTo } from '../common/outdoor.js';
 import { gradeRank } from '../common/grades.js';
+import { preferCrag } from '../common/watch-gps.js';
 
 const source = readFileSync(new URL('../common/book-view.js', import.meta.url), 'utf8');
 const readerSource = readFileSync(new URL('../common/route-book.js', import.meta.url), 'utf8');
@@ -44,9 +45,9 @@ function harness(rows = [reference()], options = {}) {
         new Uint8Array(buffer).set(bytes.subarray(options.position, options.position + length), options.offset);
         return length;
       }, ({ fd }) => { assert.equal(fd, handle); calls.closes++; return 0; }, 0, validFix, rangeTo, gradeRank);
-  const views = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank',
+  const views = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag',
     source.replace(/^import .*;\n/gm, '').replace('export const bookViews', 'const bookViews') + '\nreturn bookViews;')(
-      point => { calls.lookups.push({ ...point }); return nearbyBook(point); }, validFix, (a, b) => { calls.ranges++; return rangeTo(a, b); }, gradeRank);
+      point => { calls.lookups.push({ ...point }); return nearbyBook(point); }, validFix, (a, b) => { calls.ranges++; return rangeTo(a, b); }, gradeRank, preferCrag);
   const p = Object.assign({}, views, {
     alive: true, view: 'sectors', session: null, setup: { mode: 'Outdoor' }, gpsEnabled: false, fix: null,
     mapArea: { name: 'Saved crag', routes: [{ point: { ...origin } }], approach: [] }, mapTarget: null,
@@ -454,4 +455,58 @@ test('truncated list labels never leave whitespace before the ellipsis', () => {
   h.pick();
   assert.equal(h.p.texts.filter(text => text.y >= 80 && text.y < 224).map(text => text.value).join(''), name);
   layout(h.p);
+});
+
+
+const cragRows = () => [
+  reference('Unrelated hard route', '5.13a', -105.0012, 'Other wall, Colorado'),
+  reference('Cluster route', '5.11a', -105.0002, 'Other wall, Colorado'),
+  reference('Lower line', '5.10a', -105.001, ' SUN WALL , Colorado'),
+  reference('Sun Wall', '5.7', -105, 'Sun Wall, Colorado'),
+  reference('Sun Wall', '5.7', -105, 'Sun Wall, Colorado')
+];
+
+test('manual book lookup prioritizes the target while preserving duplicates and exact name/grade filters', () => {
+  const target = Object.freeze({ kind: 'Crag', name: 'Sun Wall', point: Object.freeze({ ...origin }), toJSON() { throw Error('Never serialize target'); } });
+  const h = harness(cragRows(), { mapTarget: target });
+  h.p.openBook(); h.click('Target · Sun Wall');
+  assert.deepEqual(h.p.bookPicker.rows.map(row => row.name), ['Sun Wall', 'Sun Wall', 'Cluster route', 'Lower line', 'Unrelated hard route']);
+  assert.equal(h.p.bookPicker.rows.length, 5);
+  h.click('Grade'); h.click('5.10a');
+  h.click('Name'); h.click('GHIJKL'); h.click('L'); h.click('MNOPQR'); h.click('O'); h.click('Done');
+  assert.equal(h.p.bookPicker.filter, 'LO');
+  const shown = h.p.buttons.filter(button => [157, 215, 273].includes(button.y));
+  assert.equal(shown.length, 1); assert.ok(shown[0].label.includes('Lower line'));
+  assert.deepEqual(h.p.bookPicker.rows.map(row => row.name), ['Sun Wall', 'Sun Wall', 'Cluster route', 'Lower line', 'Unrelated hard route']);
+  h.pick(); h.click('Prepare route');
+  assert.equal(h.calls.prepared[0].name, 'Lower line');
+  assert.equal(h.calls.prepared[0].pitches[0].grade, '5.10a');
+  assert.equal(h.p.mapTarget, target);
+});
+
+test('automatic book preference still requires a fresh nearby GPS fix on confirmation', () => {
+  const target = Object.freeze({ kind: 'Crag', name: 'Sun Wall', point: Object.freeze({ ...origin }) });
+  const h = harness(cragRows(), { mapTarget: target });
+  assert.equal(h.auto(true), true);
+  assert.deepEqual(h.p.bookPicker.rows.map(row => row.name), ['Sun Wall', 'Sun Wall', 'Cluster route', 'Lower line', 'Unrelated hard route']);
+  assert.equal(h.calls.committed.length, 0);
+  h.pick(); h.p.fix = { lat: 40.01, lon: -105 }; h.click('Start route');
+  assert.equal(h.calls.committed.length, 0); assert.match(h.text(), /beyond 150 m/);
+  h.p.fix = null; h.click('Start route');
+  assert.equal(h.calls.committed.length, 0); assert.match(h.text(), /Fresh GPS/);
+  h.p.fix = { ...origin }; h.click('Start route');
+  assert.equal(h.calls.committed[0].route.name, 'Sun Wall');
+  assert.equal(h.calls.committed[0].route.pitches[0].grade, '5.7');
+  assert.equal(h.p.mapTarget, target);
+});
+
+test('automatic book ignores non-crag and far targets and never adds a distant matching asset row', () => {
+  const rows = [...cragRows(), reference('Far target', '5.15d', -105.01, 'Far wall, Colorado')];
+  for (const target of [null, { kind: 'Water', name: 'Sun Wall', point: origin }, { kind: 'Crag', name: 'Far target', point: { lat: 40, lon: -105.01 } }]) {
+    const h = harness(rows, { mapTarget: target }); h.auto();
+    assert.deepEqual(h.p.bookPicker.rows.map(row => row.name), ['Unrelated hard route', 'Cluster route', 'Lower line', 'Sun Wall', 'Sun Wall']);
+    assert.ok(h.p.bookPicker.rows.every(row => rangeTo(origin, row.point).metres <= 150));
+    assert.equal(h.calls.opens, 1);
+    assert.equal(h.calls.committed.length, 0);
+  }
 });

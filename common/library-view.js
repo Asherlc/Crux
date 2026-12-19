@@ -26,7 +26,7 @@ function preferences(value) {
   const result = {};
   Object.keys(systemsByDiscipline).forEach(discipline => {
     const entry = value[discipline];
-    if (entry && systemsByDiscipline[discipline].includes(entry.system) && gradeIndex(entry.system, entry.grade) >= 0) {
+    if (entry && systemsByDiscipline[discipline].includes(entry.system) && gradeIndex(entry.system, entry.grade, discipline) >= 0) {
       result[discipline] = { system: entry.system, grade: entry.grade };
     }
   });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createSession, startAttempt, finishAttempt, finishSession, setPhase, recordSample, getTotals, styles } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recordSample, recordTrace, getTotals, styles, recordedLaps, markTravelLap } from '../common/session.js';
 import { gradeBreakdown } from '../common/breakdown.js';
 import { phaseSections } from '../common/analytics.js';
 import { hangProgress } from '../common/hangboard.js';
@@ -21,9 +21,9 @@ function harness() {
     '\nreturn {loadIndex,loadSaved,saveHistory,saveCurrent,deleteSaved};')(
       LocalStorage, (id, pin) => { calls.push(['memo', id, pin]); if (fail.memo === pin) return false; memos.delete(`${id}/${pin}`); return true; });
   const ui = { widget: { TEXT: 'text', CANVAS: 'canvas' }, align: {} };
-  const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections',
+  const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps',
     source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
-      ui, getTotals, hangProgress, store.loadIndex, store.loadSaved, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections);
+      ui, getTotals, hangProgress, store.loadIndex, store.loadSaved, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps);
   const p = Object.assign({ alive: true, view: 'summary', fields: [], buttons: [],
     foreground() { return !this.focusLost; },
     text(text, y, size = 26) { this.fields.push({ text, y, size }); },
@@ -268,4 +268,116 @@ test('HR zone review uses shared validation including ordered ranges and real co
   s.hrCoverageMs = 500; assert.equal(h.historyPages(s).some(p => p.title === 'Heart rate zones'), false);
   s.hrCoverageMs = 1000; s.hrZones.range[2] = 90;
   assert.equal(h.historyPages(s).some(p => p.title === 'Heart rate zones'), false);
+});
+
+const lapPages = (h, s) => h.historyPages(s).filter(page => page.title === 'Laps' || page.title === 'Laps · * manual');
+
+test('Outdoor laps interleave real manual splits and phase-end records after trip with measured distance', () => {
+  const h = harness(), s = createSession('Outdoor', 1000, { discipline: 'rock', system: 'YDS' });
+  setPhase(s, 'approach', 1000);
+  recordTrace(s, 1000, { point: { lat: 45, lon: -120 } });
+  recordTrace(s, 2000, { point: { lat: 45.0001, lon: -120 } });
+  const manual = markTravelLap(s, 3000);
+  assert.ok(manual.distanceM > 11 && manual.distanceM < 12);
+  setPhase(s, 'rest', 4000);
+  startAttempt(s, 5000, { grade: '5.9', pitchCount: 2 });
+  finishAttempt(s, 7000, { style: 'Flash', ascentM: 99 });
+  setPhase(s, 'descent', 8000);
+  finishSession(s, 10000);
+  const before = JSON.stringify(s), pages = h.historyPages(s), laps = lapPages(h, s);
+  assert.deepEqual(laps, [{ title: 'Laps · * manual', rows: [
+    'Approach 1* · 0:02 · 11.1 m', 'Approach 2 · 0:01 · —',
+    'Climb 1 · 0:02 · 5.9', 'Descent 1 · 0:02 · —',
+  ] }]);
+  assert.equal(pages.findIndex(page => page.title === 'Laps · * manual'), pages.findIndex(page => page.title === 'Outdoor trip') + 1);
+  assert.ok(pages.find(page => page.title === 'Climbing totals').rows.includes('Ascent: 99 m'));
+  assert.equal(JSON.stringify(s), before);
+  assert.equal(s.travelLaps[0].manual, true);
+  assert.equal(s.travelLaps[1].manual, false);
+  assert.equal(s.travelLaps[2].manual, false);
+});
+
+test('lap active durations exclude real pauses in both travel and climbs without recovery rows', () => {
+  const h = harness(), s = createSession('Outdoor', 1000);
+  setPhase(s, 'approach', 1000);
+  pauseSession(s, 2000); resumeSession(s, 5000);
+  setPhase(s, 'rest', 7000);
+  startAttempt(s, 10000, { grade: '5.8' });
+  pauseSession(s, 11000); resumeSession(s, 14000);
+  finishAttempt(s, 16000);
+  setPhase(s, 'descent', 20000);
+  pauseSession(s, 21000); resumeSession(s, 24000);
+  finishSession(s, 26000);
+  assert.deepEqual(lapPages(h, s), [{ title: 'Laps', rows: [
+    'Approach 1 · 0:03 · —', 'Climb 1 · 0:03 · 5.8', 'Descent 1 · 0:03 · —',
+  ] }]);
+});
+
+test('lap pages keep four rows, continuous phase numbering and native Stats bounds', () => {
+  const h = harness(), s = createSession('Outdoor', 1000);
+  setPhase(s, 'approach', 1000);
+  markTravelLap(s, 2000); markTravelLap(s, 3000);
+  setPhase(s, 'rest', 4000);
+  startAttempt(s, 5000, { grade: '5.10a' }); finishAttempt(s, 6000);
+  setPhase(s, 'descent', 7000);
+  markTravelLap(s, 8000); finishSession(s, 9000);
+  const pages = h.historyPages(s), laps = lapPages(h, s);
+  assert.deepEqual(laps.map(page => page.rows.length), [4, 2]);
+  assert.deepEqual(laps[1].rows, ['Descent 1* · 0:01 · —', 'Descent 2 · 0:01 · —']);
+  assert.ok(laps.every(page => page.title === 'Laps · * manual'));
+  h.store.saveHistory(s); h.p.saved = s; h.p.openHistoryStats();
+  h.p.historyStatsPage = pages.findIndex(page => page.title === 'Laps · * manual'); h.p.render();
+  assert.deepEqual(h.p.fields.filter(field => field.y >= 116).map(field => field.y), [116, 156, 196, 236]);
+  assert.ok(h.p.fields.every(field => field.y + field.size < 330));
+  assert.ok(h.p.fields.every(field => field.text.length <= 36));
+  h.click('Next');
+  assert.ok(h.p.fields.some(field => field.text === 'Descent 2 · 0:01 · —'));
+  h.click('Previous');
+  assert.ok(h.p.fields.some(field => field.text === 'Approach 1* · 0:01 · —'));
+});
+
+test('measured zero distance stays zero while missing distance remains unavailable', () => {
+  const h = harness(), s = createSession('Outdoor', 1000);
+  setPhase(s, 'approach', 1000);
+  markTravelLap(s, 2000); finishSession(s, 3000);
+  s.travelLaps[0].distanceM = 0;
+  assert.deepEqual(lapPages(h, s)[0].rows, ['Approach 1* · 0:01 · 0 m', 'Approach 2 · 0:01 · —']);
+});
+
+test('legacy timed climbs remain reviewable but untimed or malformed lap sets are omitted as a whole', () => {
+  const h = harness(), s = createSession('Outdoor', 1000);
+  setPhase(s, 'approach', 1000); setPhase(s, 'rest', 2000);
+  startAttempt(s, 3000, { grade: '5.9' }); finishAttempt(s, 4000); finishSession(s, 5000);
+  const legacy = JSON.parse(JSON.stringify(s)); delete legacy.travelLaps;
+  assert.deepEqual(lapPages(h, legacy), [{ title: 'Laps', rows: ['Climb 1 · 0:01 · 5.9'] }]);
+  delete legacy.attempts[0].finishedAt;
+  assert.deepEqual(lapPages(h, legacy), []);
+  for (const corrupt of [
+    copy => { copy.travelLaps = {}; },
+    copy => { copy.travelLaps[0].duration = 9000; },
+    copy => { copy.travelLaps[0].distanceM = -1; },
+    copy => { copy.travelLaps[0].manual = 'yes'; },
+    copy => { copy.travelLaps[0].finishedAt = 3500; },
+    copy => { copy.attempts[0].startedAt = 1500; },
+  ]) {
+    const copy = JSON.parse(JSON.stringify(s)); corrupt(copy);
+    const before = JSON.stringify(copy);
+    assert.equal(recordedLaps(copy), null);
+    assert.deepEqual(lapPages(h, copy), []);
+    assert.ok(h.historyPages(copy).some(page => page.title === 'Outdoor trip'));
+    assert.equal(JSON.stringify(copy), before);
+  }
+});
+
+test('empty Outdoor and all other modes preserve existing pages without travel tables', () => {
+  const h = harness();
+  for (const mode of ['Indoor', 'Boulder', 'Hangboard', 'Outdoor']) {
+    const s = createSession(mode, 1000); finishSession(s, 2000);
+    assert.deepEqual(lapPages(h, s), []);
+    if (mode !== 'Outdoor') {
+      s.travelLaps = [{ phase: 'approach', startedAt: 1000, finishedAt: 2000, duration: 1000, manual: true,
+        distanceM: 20, gainM: 0, lossM: 0, avgHeartRate: null, maxHeartRate: null }];
+      assert.deepEqual(lapPages(h, s), []);
+    }
+  }
 });

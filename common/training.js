@@ -58,7 +58,7 @@ export function removeWorkout(storage, name) {
 }
 
 function preference(discipline, value) {
-  if (!preferenceDisciplines.includes(discipline) || !value || !systemsByDiscipline[discipline].includes(value.system) || gradeIndex(value.system, value.grade) < 0) throw new Error('Choose a valid preferred scale and onsight grade');
+  if (!preferenceDisciplines.includes(discipline) || !value || !systemsByDiscipline[discipline].includes(value.system) || gradeIndex(value.system, value.grade, discipline) < 0) throw new Error('Choose a valid preferred scale and onsight grade');
   return { system: value.system, grade: value.grade };
 }
 

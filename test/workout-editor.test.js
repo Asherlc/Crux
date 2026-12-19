@@ -301,3 +301,53 @@ test('selected resolved summary uses Planner grade labels and omits requirements
   const hang = harness({ name: 'Holds', plan: { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 7, restSeconds: 20, reps: 3 }], rounds: 1 } });
   assert.equal(resolved(hang), '7s hang · 20s rest');
 });
+
+
+test('boulder editors offer Australian and expanded scales with real saved selections', () => {
+  for (const [system, grade] of [['Australian', '12/14'], ['Australian', '36'], ['UIAA', 'IV/V'], ['UIAA', 'XII-'], ['Ewbank', '12/14']]) {
+    const h = harness({ name: 'Boulder reference', plan: { exercises: [climbing('V1', 'boulder', 'V')], rounds: 1 } });
+    const systems = h.field('step-system').children.map(option => option.value);
+    assert.equal(systems.indexOf('Australian'), systems.indexOf('Ewbank') + 1);
+    h.input('step-system', system);
+    assert.ok(h.field('step-grade').children.some(option => option.value === grade), system + ' ' + grade);
+    h.input('step-grade', grade);
+    assert.match(h.text(), new RegExp('Resolved grade · ' + system + ' ' + grade));
+    h.click('Save workout');
+    assert.equal(h.saved[0].plan.exercises[0].grade, grade);
+    const reopened = harness(h.saved[0]);
+    assert.equal(reopened.field('step-grade').value, grade);
+  }
+});
+
+test('mixed Indoor boulder reference edits preserve optional flags and imported offsets', () => {
+  for (const [system, grade] of [['Australian', '16'], ['UIAA', 'IV/V'], ['Ewbank', '12/14']]) {
+    const step = { ...climbing(grade, 'boulder', system), offset: 1 };
+    const item = { name: 'Mixed grades', plan: { exercises: [climbing(), step], rounds: 2 } };
+    const before = JSON.stringify(item), h = harness(item);
+    h.select(1);
+    assert.equal(h.field('workout-type').value, 'Indoor');
+    assert.equal(h.field('step-grade').value, grade);
+    const resolved = targets(item.plan).find(target => target.discipline === 'boulder');
+    assert.match(h.text(), new RegExp('Resolved grade · ' + system + ' ' + resolved.grade));
+    h.input('workout-description', 'Notes only'); h.click('Save workout');
+    assert.deepEqual(h.saved[0].plan.exercises[1], step);
+    assert.equal(JSON.stringify(item), before);
+    assert.equal(Object.hasOwn(h.saved[0].plan.exercises[1], 'open'), false);
+    assert.equal(Object.hasOwn(h.saved[0].plan.exercises[1], 'anyGrade'), false);
+  }
+});
+
+test('rope selectors retain canonical ladders and reset unsupported boulder references without converting', () => {
+  for (const [system, grade] of [['UIAA', 'IV/V'], ['UIAA', 'XII-'], ['Ewbank', '12/14'], ['Australian', '16']]) {
+    const h = harness({ name: 'Mixed', plan: { exercises: [climbing(), climbing(grade, 'boulder', system)], rounds: 1 } });
+    h.select(1); h.input('step-discipline', 'top-rope');
+    assert.equal(h.field('step-system').children.some(option => option.value === 'Australian'), false);
+    assert.equal(h.field('step-grade').children.some(option => option.value === grade), false);
+    h.click('Save workout');
+    assert.equal(h.saved[0].plan.exercises[1].discipline, 'top-rope');
+    assert.notEqual(h.saved[0].plan.exercises[1].grade, grade);
+  }
+  const h = harness({ name: 'Canonical', plan: { exercises: [climbing('V-', 'boulder', 'UIAA'), climbing()], rounds: 1 } });
+  h.input('step-discipline', 'lead');
+  assert.equal(h.field('step-grade').value, 'V-');
+});

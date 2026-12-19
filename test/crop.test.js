@@ -183,3 +183,59 @@ test('crop discards malformed rows and their source labels without shifting late
   assert.deepEqual(cropped.traceHrSources, ['watch', 'strap']);
   assert.deepEqual(cropped.trace.map(row => row[0]), [15, 20]);
 });
+
+function descentLap(from, to, patch = {}) {
+  return { phase: 'descent', startedAt: start + from, finishedAt: start + to, duration: to - from,
+    manual: true, distanceM: 120, gainM: 12, lossM: 30, avgHeartRate: 125, maxHeartRate: 140, ...patch };
+}
+
+test('crop preserves completed travel, removes later laps and clears straddling measurements without mutation', () => {
+  const s = outdoor();
+  s.travelLaps = [descentLap(10000, 15000), descentLap(15000, 30000), descentLap(30000, 40000)];
+  s.travelLap = { phase: 'descent' };
+  const before = JSON.stringify(s);
+  const cut = cropSession(s, start + 24000);
+  assert.equal(JSON.stringify(s), before);
+  assert.equal(cut.travelLap, undefined);
+  assert.equal(cut.travelLaps.length, 2);
+  assert.deepEqual(cut.travelLaps[0], s.travelLaps[0]);
+  assert.notEqual(cut.travelLaps[0], s.travelLaps[0]);
+  assert.deepEqual(cut.travelLaps[1], descentLap(15000, 24000, { manual: false, distanceM: null, gainM: null,
+    lossM: null, avgHeartRate: null, maxHeartRate: null }));
+  const decoder = new Decoder(Stream.fromByteArray(encodeSession(cut)));
+  assert.equal(decoder.checkIntegrity(), true);
+  const result = decoder.read(); assert.deepEqual(result.errors, []);
+  assert.equal(result.messages.lapMesgs.at(-1).totalTimerTime, 9);
+  assert.equal(result.messages.lapMesgs.at(-1).totalDistance, undefined);
+  assert.equal(result.messages.lapMesgs.at(-1).avgHeartRate, undefined);
+  assert.equal(result.messages.lapMesgs.at(-1).lapTrigger, 'sessionEnd');
+  assert.equal(result.messages.sessionMesgs[0].totalAscent, 0);
+});
+
+test('crop shortens travel across pauses and drops zero-active tails and later laps', () => {
+  const s = outdoor({ pause: true });
+  s.travelLaps = [descentLap(10000, 20000), descentLap(20000, 40000, { duration: 15000 })];
+  const cut = cropSession(s, start + 29000);
+  assert.equal(cut.travelLaps[1].duration, 7000);
+  assert.equal(cut.travelLaps[1].finishedAt, start + 29000);
+  assert.equal(cut.travelLaps[1].manual, false);
+  const decoder = new Decoder(Stream.fromByteArray(encodeSession(cut)));
+  assert.equal(decoder.checkIntegrity(), true);
+  const decoded = decoder.read();
+  assert.deepEqual(decoded.errors, []);
+  assert.equal(decoded.messages.lapMesgs.at(-1).totalElapsedTime, 9);
+  assert.equal(decoded.messages.lapMesgs.at(-1).totalTimerTime, 7);
+  s.travelLaps = [descentLap(10000, 27000), descentLap(27000, 40000, { duration: 8000 })];
+  assert.equal(cropSession(s, start + 29000).travelLaps.length, 1);
+  assert.equal(cropSession(s, start + 27000).travelLaps.length, 1);
+});
+
+
+test('crop rejects malformed recorded travel without a null dereference or mutation', () => {
+  for (const laps of [null, [null], [descentLap(10000, 20000), descentLap(19000, 40000)]]) {
+    const s = outdoor(); s.travelLaps = laps;
+    const before = JSON.stringify(s);
+    assert.throws(() => cropSession(s, start + 24000), /Invalid recorded travel laps/);
+    assert.equal(JSON.stringify(s), before);
+  }
+});

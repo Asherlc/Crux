@@ -492,3 +492,109 @@ test('manual cursor skips an already-counted zero-duration attempt at its timest
   assert.equal(planProgress(s, 1000).done, 1);
   assert.equal(planProgress(s, 1000).awaiting, true);
 });
+
+
+test('real altitude detector advances repeated Indoor and Boulder plan reps in V and Font without duplicate rest attempts or HR', () => {
+  for (const mode of ['Indoor', 'Boulder']) for (const system of ['V', 'Font']) {
+    const grade = system === 'V' ? 'V2' : '6A';
+    const nextGrade = system === 'V' ? 'V3' : '6B';
+    const s = createSession(mode, 0, { discipline: 'boulder', system, grade });
+    s.auto = true; s.planStartedAt = 0;
+    s.plan = { rounds: 2, exercises: [
+      { discipline: 'boulder', system, grade, reps: 2, restSeconds: 10 },
+      { discipline: 'boulder', system, grade: nextGrade, reps: 2, restSeconds: 10 }
+    ] };
+    const state = {};
+    let now = 0;
+    const sample = altitude => { recordSample(s, { altitude }); autoSample(s, state, now, altitude, detect); now += 1000; };
+    for (let rep = 0; rep < 8; rep++) {
+      for (const altitude of [100, 100, 102, 103, 104, 100, 100]) sample(altitude);
+      assert.equal(s.phase, 'rest'); assert.equal(s.current, null);
+      assert.equal(s.attempts.length, rep + 1);
+      assert.equal(planProgress(s, now).done, rep + 1);
+      assert.equal(s.attempts[rep].grade, rep % 4 < 2 ? grade : nextGrade);
+      for (let i = 0; i < 12; i++) sample(100);
+      assert.equal(s.attempts.length, rep + 1);
+    }
+    assert.equal(planProgress(s, now).complete, true);
+    assert.equal(s.hrCount, 0); assert.equal(s.hrMax, null);
+    for (const a of s.attempts) { assert.equal(a.avgHeartRate, null); assert.equal(a.maxHeartRate, null); }
+  }
+});
+
+test('real detector respects manual confirmation, open steps and disabled Auto without inventing reps', () => {
+  for (const mode of ['Indoor', 'Boulder']) for (const system of ['V', 'Font']) {
+    const target = { discipline: 'boulder', system, grade: system === 'V' ? 'V2' : '6A', reps: 2, restSeconds: 0 };
+    for (const option of ['manual', 'open', 'disabled']) {
+      const s = createSession(mode, 0, target); s.auto = option !== 'disabled';
+      s.planStartedAt = 0; s.planManual = option === 'manual';
+      s.plan = { exercises: [{ ...target, ...(option === 'open' ? { open: true } : {}) }] };
+      const state = {}; let now = 0;
+      const cycle = () => {
+        for (const altitude of [100, 100, 102, 103, 104, 100, 100]) {
+          recordSample(s, { altitude }); autoSample(s, state, now, altitude, detect); now += 1000;
+        }
+      };
+      cycle(); cycle();
+      assert.equal(s.attempts.length, option === 'manual' ? 1 : 0);
+      assert.equal(s.current, null);
+      if (option === 'manual') {
+        assert.equal(planProgress(s, now).awaiting, true);
+        assert.equal(movePlan(s, now, 'next'), true);
+        assert.equal(s.attempts.length, 1);
+        cycle(); assert.equal(s.attempts.length, 2);
+        assert.equal(planProgress(s, now).awaiting, true);
+      }
+      assert.equal(s.hrCount, 0);
+    }
+  }
+});
+
+function guideSession(count = 2) {
+  const s = createSession('Outdoor', 0, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+  s.autoPitchFinish = true; s.leadFalls = true;
+  const route = { name: 'Granite ridge', point: { lat: 40, lon: -120 },
+    pitches: Array.from({ length: count }, () => ({ discipline: 'rock', system: 'YDS', grade: '5.9' })) };
+  s.selectedRoute = { route, routeIndex: 1 };
+  startAttempt(s, 1); Object.assign(s.current, { routeIndex: 1, routeName: route.name });
+  return s;
+}
+
+test('verified multi-pitch first pitch stays open on real return-to-ground finish, with manual completion and falls intact', () => {
+  const s = guideSession(); const current = s.current;
+  current.startAltitude = 100; current.highestAltitude = 110;
+  const state = {};
+  for (const [at, altitude] of [[1000, 110], [2000, 100], [3000, 100]]) {
+    recordSample(s, { altitude }); autoSample(s, state, at, altitude, detect);
+  }
+  assert.equal(s.current, current); assert.equal(s.attempts.length, 0);
+  autoSample(s, state, 4000, 105, () => ({ finish: true, fallM: 3 }));
+  assert.equal(s.current, current); assert.equal(current.falls, 1);
+  finishAttempt(s, 5000, { style: 'Redpoint' });
+  assert.equal(s.attempts.length, 1); assert.equal(s.attempts[0].style, 'Redpoint');
+  assert.equal(s.attempts[0].unreviewed, undefined);
+});
+
+test('single, unknown, mismatched and switched guides retain single-pitch Auto finish behavior', () => {
+  for (const condition of ['single', 'missing', 'name', 'index', 'invalid', 'switched']) {
+    const s = guideSession(condition === 'single' ? 1 : 2);
+    if (condition === 'missing') delete s.selectedRoute;
+    if (condition === 'name') s.current.routeName = 'Other ridge';
+    if (condition === 'index') s.current.routeIndex = 2;
+    if (condition === 'invalid') s.selectedRoute.route.pitches[1].grade = 'invalid';
+    if (condition === 'switched') {
+      const original = s.selectedRoute;
+      s.selectedRoute = { route: { ...original.route, name: 'Other ridge' }, routeIndex: 2 };
+      autoSample(s, {}, 1000, 100, () => ({ finish: true }));
+      assert.equal(s.attempts.length, 1);
+      s.selectedRoute = original;
+      startAttempt(s, 2000); Object.assign(s.current, { routeIndex: 1, routeName: original.route.name });
+      autoSample(s, {}, 3000, 100, () => ({ finish: true }));
+      assert.equal(s.phase, 'climb');
+      continue;
+    }
+    autoSample(s, {}, 1000, 100, () => ({ finish: true }));
+    assert.equal(s.phase, 'rest'); assert.equal(s.attempts.length, 1);
+    assert.equal(s.attempts[0].singlePitch, true);
+  }
+});

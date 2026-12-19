@@ -56,7 +56,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const cropView = load('../setting/crop-view.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...cropData, ...track, formatDistance }, 'cropView');
   const inProgressView = load('../setting/in-progress.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...pauseData, ...outdoor, ...track, attemptView, locatedPauses }, 'inProgressView');
   const logbook = load('../setting/logbook.js', { ...native, ...companion, ...analytics, ...outdoor, ...hangboard, bytes: areas.bytes }, '({logbookView, activityDetails})');
-  const lapsView = load('../setting/laps.js', { ...native, ...hangboard, locatedPauses }, 'lapsView');
+  const lapsView = load('../setting/laps.js', { ...native, ...hangboard, ...session, locatedPauses }, 'lapsView');
   const inspectorView = load('../setting/inspector.js', { ...native, ...outdoor, locatedPauses }, 'inspectorView');
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
   const programView = load('../setting/programs.js', { ...native, ...programData, ...programStorage, ...training }, 'programView');

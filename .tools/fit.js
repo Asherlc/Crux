@@ -1,6 +1,7 @@
 import { Encoder, Profile } from "@garmin/fitsdk";
 import { toByteArray } from "base64-js";
 import { memoPayload } from "../common/companion.js";
+import { recordedLaps } from "../common/session.js";
 import { hangIntervals } from "../common/hangboard.js";
 import { validFix } from "../common/outdoor.js";
 import { zoneLoad } from "../common/load.js";
@@ -96,10 +97,20 @@ function sessionLaps(session, data) {
   const untimed = attempts.some(a => a.startedAt == null || a.finishedAt == null);
   const fallback = () => [{ from: startedAt, to: finishedAt, timer: data.elapsed - pausedMs / 1000,
     ...(hangboard ? { intensity: "recovery" } : {}), ascent: data.ascent === null ? null : Math.round(data.ascent), heart: heartFields(data.avg, data.max) }];
-  if (!attempts.length || untimed) return fallback();
+  const travel = session.mode === "Outdoor" && session.travelLaps !== undefined ? session.travelLaps : [];
+  if (Array.isArray(travel) && !travel.length && (!attempts.length || untimed)) return fallback();
+  const recorded = hangboard ? attempts.map(attempt => ({ from: attempt.startedAt, to: attempt.finishedAt, attempt })) : recordedLaps(session);
+  check(recorded !== null, "Invalid or overlapping attempt/travel timestamps");
+  recorded.forEach(({ travel: lap }) => {
+    if (!lap) return;
+    check(pausedMs === 0 || session.pauses !== undefined, "Travel laps require recorded pause intervals");
+    const paused = pauses.reduce((sum, p) => sum + Math.max(0, Math.min(lap.finishedAt, p[1]) - Math.max(lap.startedAt, p[0])), 0);
+    check(Math.abs(lap.duration - (lap.finishedAt - lap.startedAt - paused)) < 1, "Travel duration does not match pauses");
+    check(lap.distanceM === null || number(lap.distanceM, 0, 42949672.94), "Invalid travel distance");
+  });
   let cursor = startedAt;
   const laps = [];
-  const add = (from, to, attempt) => {
+  const add = (from, to, attempt, travel) => {
     if (to <= from) return;
     const overlap = pauses.reduce((total, p) => total + Math.max(0, Math.min(to, p[1]) - Math.max(from, p[0])), 0);
     const hr = trace.filter(t => {
@@ -107,18 +118,19 @@ function sessionLaps(session, data) {
       return at >= from && (at < to || (to === finishedAt && at === to)) && t[1] !== null &&
         !pauses.some(p => at >= p[0] && at < p[1]);
     }).map(t => t[1]);
-    const avg = attempt && attempt.avgHeartRate != null ? attempt.avgHeartRate :
+    const avg = travel ? travel.avgHeartRate : attempt && attempt.avgHeartRate != null ? attempt.avgHeartRate :
       (attempt && attempt.hrCount > 0 ? attempt.hrSum / attempt.hrCount : (hr.length ? hr.reduce((a,b) => a+b, 0) / hr.length : null));
-    const max = attempt && attempt.maxHeartRate != null ? attempt.maxHeartRate :
+    const max = travel ? travel.maxHeartRate : attempt && attempt.maxHeartRate != null ? attempt.maxHeartRate :
       (attempt && attempt.hrMax != null ? attempt.hrMax : (hr.length ? hr.reduce((a,b) => Math.max(a,b), 0) : null));
-    laps.push({ from, to, timer: (to - from - overlap) / 1000, intensity: attempt ? "active" : "recovery",
-      ascent: hangboard ? null : attempt ? (Number.isFinite(attempt.ascentM) ? attempt.ascentM : null) : 0, heart: heartFields(avg, max) });
+    laps.push({ from, to, timer: (to - from - overlap) / 1000, intensity: attempt || travel ? "active" : "recovery",
+      ...(travel ? { distance: travel.distanceM, trigger: travel.manual ? "manual" : to === finishedAt ? "sessionEnd" : null } : {}),
+      ascent: hangboard || travel ? null : attempt ? (Number.isFinite(attempt.ascentM) ? attempt.ascentM : null) : 0, heart: heartFields(avg, max) });
   };
-  attempts.forEach(a => {
-    check(number(a.startedAt, cursor, finishedAt) && number(a.finishedAt, a.startedAt + 1, finishedAt), "Invalid or overlapping attempt timestamps");
-    add(cursor, a.startedAt, null);
-    add(a.startedAt, a.finishedAt, a);
-    cursor = a.finishedAt;
+  recorded.forEach(lap => {
+    check(number(lap.from, cursor, finishedAt) && number(lap.to, lap.from + 1, finishedAt), "Invalid or overlapping attempt/travel timestamps");
+    add(cursor, lap.from, null);
+    add(lap.from, lap.to, lap.attempt, lap.travel);
+    cursor = lap.to;
   });
   add(cursor, finishedAt, null);
   check(laps.length <= 65534, "Too many laps");
@@ -192,8 +204,9 @@ export function encodeSession(session) {
   laps.forEach((lap, index) => timeline.push({ ms: lap.to, type: "LAP", data: {
     timestamp: date(lap.to), startTime: date(lap.from), ...sport,
     totalElapsedTime: (lap.to - lap.from) / 1000, totalTimerTime: lap.timer, ...(lap.ascent === null ? {} : { totalAscent: lap.ascent }),
-    ...lap.heart, ...(lap.intensity ? { intensity: lap.intensity } : {}), messageIndex: index,
-    event: "lap", eventType: "stop", lapTrigger: index === laps.length - 1 ? "sessionEnd" : "manual"
+    ...lap.heart, ...(lap.distance == null ? {} : { totalDistance: lap.distance }), ...(lap.intensity ? { intensity: lap.intensity } : {}), messageIndex: index,
+    event: "lap", eventType: "stop",
+    ...(lap.trigger === null ? {} : { lapTrigger: lap.trigger || (index === laps.length - 1 ? "sessionEnd" : "manual") })
   } }));
   timeline.sort((a,b) => a.ms-b.ms).forEach(m => write(m.type, m.data));
   const totals = { timestamp: date(finishedAt), startTime: date(startedAt), ...sport, totalElapsedTime: elapsed, totalTimerTime: elapsed - pausedMs / 1000, ...(ascent === null ? {} : { totalAscent: Math.round(ascent) }) };

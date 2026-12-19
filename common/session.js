@@ -28,6 +28,76 @@ function descentCut(session, now) {
     session.gps && Array.isArray(session.gps.pins) ? session.gps.pins.length : 0];
 }
 
+const TRAVEL_PHASES = ['approach', 'descent'];
+// Baseline columns are gain, loss, distance, HR sum/count, altitude/GPS counts.
+const TRAVEL_STATS = ['gainM', 'lossM', 'distanceM', 'hrSum', 'hrCount', 'altCount', 'gpsCount'];
+function openTravelLap(session, now) {
+  if (session.mode !== 'Outdoor' || !TRAVEL_PHASES.includes(session.phase) ||
+      !Number.isSafeInteger(now) || now < session.startedAt) return;
+  const stats = session.phaseStats && session.phaseStats[session.phase] || {};
+  session.travelLap = { phase: session.phase, startedAt: now, pausedMs: session.pausedMs,
+    stats: TRAVEL_STATS.map(key => stats[key] ?? 0), hrMax: null };
+}
+function closeTravelLap(session, now, manual) {
+  const lap = session && session.travelLap;
+  const pauses = session && session.pauses;
+  const resumedAt = Array.isArray(pauses) && pauses.length ? pauses[pauses.length - 1]?.[1] : null;
+  if (!session || session.mode !== 'Outdoor' || session.finishedAt != null || session.pausedAt != null || !lap || lap.phase !== session.phase || !TRAVEL_PHASES.includes(session.phase) ||
+      !Number.isFinite(session.startedAt) || session.startedAt < 0 || !Number.isFinite(session.phaseStartedAt) ||
+      !Number.isSafeInteger(now) || now < session.phaseStartedAt || (Number.isFinite(resumedAt) && now < resumedAt) ||
+      (Number.isFinite(session.traceSeenAt) && now < session.traceSeenAt) ||
+      !Number.isSafeInteger(lap.startedAt) || lap.startedAt < session.startedAt ||
+      (session.travelLaps !== undefined && !Array.isArray(session.travelLaps)) ||
+      !Number.isFinite(session.pausedMs) || !Number.isFinite(lap.pausedMs) ||
+      lap.pausedMs < 0 || session.pausedMs < lap.pausedMs || !Array.isArray(lap.stats) || lap.stats.length !== 7 ||
+      lap.stats.some(value => !Number.isFinite(value) || value < 0)) return null;
+  const duration = now - lap.startedAt - (session.pausedMs - lap.pausedMs);
+  if (!Number.isFinite(duration) || duration <= 0 || duration > now - lap.startedAt) return null;
+  const stats = session.phaseStats && session.phaseStats[session.phase] || {};
+  const delta = TRAVEL_STATS.map((key, index) => (stats[key] ?? 0) - lap.stats[index]);
+  if (delta.some(value => !Number.isFinite(value) || value < 0)) return null;
+  const result = { phase: lap.phase, startedAt: lap.startedAt, finishedAt: now, duration, manual,
+    distanceM: delta[6] ? delta[2] : null, gainM: delta[5] ? delta[0] : null, lossM: delta[5] ? delta[1] : null,
+    avgHeartRate: delta[4] ? delta[3] / delta[4] : null, maxHeartRate: delta[4] ? lap.hrMax : null };
+  if (delta[4] && (!Number.isFinite(lap.hrMax) || lap.hrMax < 1 || lap.hrMax > 254 ||
+      result.avgHeartRate < 1 || result.avgHeartRate > 254)) return null;
+  if (!session.travelLaps) session.travelLaps = [];
+  session.travelLaps.push(result);
+  return result;
+}
+export function markTravelLap(session, now) {
+  const lap = closeTravelLap(session, now, true);
+  if (lap) openTravelLap(session, now);
+  return lap;
+}
+
+export function recordedLaps(session) {
+  if (!session || session.phase !== 'finished' || session.mode === 'Hangboard' ||
+      !Number.isFinite(session.startedAt) || session.startedAt < 0 || !Number.isFinite(session.finishedAt) ||
+      session.finishedAt < session.startedAt || session.finishedAt > Number.MAX_SAFE_INTEGER || !Array.isArray(session.attempts) ||
+      (session.mode === 'Outdoor' && session.travelLaps !== undefined && !Array.isArray(session.travelLaps))) return null;
+  const result = [];
+  for (const [kind, rows] of [['attempt', session.attempts], ['travel', session.mode === 'Outdoor' ? session.travelLaps || [] : []]]) {
+    let previous = session.startedAt;
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index];
+      if (!row || !Number.isFinite(row.startedAt) || !Number.isFinite(row.finishedAt) || row.startedAt < previous ||
+          row.finishedAt <= row.startedAt || row.finishedAt > session.finishedAt) return null;
+      if (kind === 'travel' && (!Number.isFinite(row.duration) || row.duration <= 0 || row.duration > row.finishedAt - row.startedAt ||
+          !TRAVEL_PHASES.includes(row.phase) || typeof row.manual !== 'boolean' ||
+          !Number.isSafeInteger(row.startedAt) || !Number.isSafeInteger(row.finishedAt) ||
+          ['distanceM', 'gainM', 'lossM', 'avgHeartRate', 'maxHeartRate'].some(key =>
+            row[key] !== null && (!Number.isFinite(row[key]) || row[key] < 0)) ||
+          ['avgHeartRate', 'maxHeartRate'].some(key => row[key] !== null && (row[key] < 1 || row[key] > 254)))) return null;
+      previous = row.finishedAt;
+      result.push({ from: row.startedAt, to: row.finishedAt, index, [kind]: row });
+    }
+  }
+  result.sort((a, b) => a.from - b.from);
+  for (let index = 1; index < result.length; index++) if (result[index].from < result[index - 1].to) return null;
+  return result;
+}
+
 export const modes = { Indoor: ['lead', 'top-rope', 'boulder'], Boulder: ['boulder'], Outdoor: outdoorDisciplines, Hangboard: ['hangboard'] };
 export const styles = ['Onsight', 'Flash', 'Redpoint', 'Repeat', 'Attempt'];
 
@@ -47,9 +117,12 @@ function transition(session, phase, now) {
   if (['approach', 'prep', 'descent'].includes(session.phase)) {
     session.durations[session.phase] += elapsed;
   }
+  closeTravelLap(session, now, false);
+  delete session.travelLap;
   session.phase = phase;
   session.phaseStartedAt = now;
   resetPhaseSamples(session, phase);
+  openTravelLap(session, now);
 }
 function assertPhase(session, ...phases) {
   if (!phases.includes(session.phase)) {
@@ -60,7 +133,7 @@ function assertPhase(session, ...phases) {
 export function setPhase(session, phase, now) {
   assertPhase(session, 'rest', 'approach', 'prep', 'descent');
   if (!['rest', 'approach', 'prep', 'descent'].includes(phase)) throw new Error('Invalid phase');
-  if (phase === session.phase && (phase === 'rest' || (phase === 'descent' && session.mode === 'Outdoor'))) return session;
+  if (phase === session.phase && (phase === 'rest' || (TRAVEL_PHASES.includes(phase) && session.mode === 'Outdoor'))) return session;
   transition(session, phase, now);
   if (session.mode === 'Outdoor') {
     if (phase === 'descent') session.descentCuts = [descentCut(session, now)];
@@ -175,6 +248,10 @@ export function recordSample(session, sample) {
     stats.hrSum += hr;
     stats.hrCount += 1;
     stats.hrMax = stats.hrMax === null ? hr : Math.max(stats.hrMax, hr);
+  }
+  if (session.mode === 'Outdoor' && session.travelLap && session.travelLap.phase === session.phase) {
+    const lap = session.travelLap;
+    lap.hrMax = lap.hrMax === null ? hr : Math.max(lap.hrMax, hr);
   }
   if (session.current) {
     session.current.hrSum += hr;

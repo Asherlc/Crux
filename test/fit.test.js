@@ -593,3 +593,74 @@ test("FIT Crux stats do not alter laps, trace, durations or GPX", () => {
   const {developerFields,...summary}=withStats.sessionMesgs[0];assert.deepEqual(summary,original.sessionMesgs[0]);
   assert.equal(encodeGPX(s),gpx);
 });
+
+function travelLap(from, to, patch = {}) {
+  return { phase: "approach", startedAt: start + from, finishedAt: start + to, duration: to - from,
+    manual: false, distanceM: null, gainM: null, lossM: null, avgHeartRate: null, maxHeartRate: null, ...patch };
+}
+
+test("Outdoor travel-only FIT preserves measured zeros and rounded HR without climbing gain", () => {
+  const s = { ...session(), mode: "Outdoor", pausedMs: 0, pauses: [], attempts: [],
+    travelLaps: [travelLap(0, 20000, { manual: true, distanceM: 0, gainM: 100, lossM: 5, avgHeartRate: 120.4, maxHeartRate: 140.6 }),
+      travelLap(20000, 60000, { phase: "descent", distanceM: 123.45 })] };
+  const before = JSON.stringify(s);
+  const m = decode(s).messages;
+  assert.equal(JSON.stringify(s), before);
+  assert.deepEqual(m.lapMesgs.map(l => l.intensity), ["active", "active"]);
+  assert.deepEqual(m.lapMesgs.map(l => l.totalDistance), [0, 123.45]);
+  assert.deepEqual(m.lapMesgs.map(l => l.lapTrigger), ["manual", "sessionEnd"]);
+  assert.deepEqual(m.lapMesgs.map(l => l.totalAscent), [undefined, undefined]);
+  assert.equal(m.lapMesgs[0].avgHeartRate, 120);
+  assert.equal(m.lapMesgs[0].maxHeartRate, 141);
+  assert.equal(m.lapMesgs[1].avgHeartRate, undefined);
+  assert.equal(m.sessionMesgs[0].totalAscent, 0);
+});
+
+test("mixed travel and climbing FIT uses actual wall times and pause-adjusted timers", () => {
+  const s = { ...session(), mode: "Outdoor", pauses: [[start + 5000, start + 15000]],
+    attempts: [{ startedAt: start + 25000, finishedAt: start + 35000, ascentM: 12.4 }],
+    travelLaps: [travelLap(0, 20000, { duration: 10000, manual: true, distanceM: 50 }),
+      travelLap(40000, 60000, { phase: "descent", gainM: 500, lossM: 200, distanceM: 80 })] };
+  const laps = decode(s).messages.lapMesgs;
+  assert.deepEqual(laps.map(l => l.startTime.getTime()), [0, 20000, 25000, 35000, 40000].map(t => start + t));
+  assert.deepEqual(laps.map(l => l.totalElapsedTime), [20, 5, 10, 5, 20]);
+  assert.deepEqual(laps.map(l => l.totalTimerTime), [10, 5, 10, 5, 20]);
+  assert.deepEqual(laps.map(l => l.totalAscent), [undefined, 0, 12, 0, undefined]);
+  assert.equal(laps.reduce((n, l) => n + l.totalTimerTime, 0), 50);
+  assert.equal(decode(s).messages.sessionMesgs[0].totalAscent, 12);
+});
+
+test("invalid travel boundaries, overlaps, pause duration and measurements reject", () => {
+  const base = { ...session(), mode: "Outdoor", attempts: [], pausedMs: 0, pauses: [], travelLaps: [travelLap(0, 60000)] };
+  for (const patch of [{ startedAt: null }, { startedAt: start - 1 }, { finishedAt: start + 60001 },
+    { finishedAt: start }, { duration: 59999 }, { duration: 0 }, { phase: "climb" }, { manual: 1 },
+    { distanceM: -1 }, { avgHeartRate: 0 }, { maxHeartRate: 255 }, { avgHeartRate: 150, maxHeartRate: 140 }]) {
+    assert.throws(() => encodeSession({ ...base, travelLaps: [{ ...base.travelLaps[0], ...patch }] }));
+  }
+  assert.throws(() => encodeSession({ ...base, travelLaps: null }));
+  assert.throws(() => encodeSession({ ...base, travelLaps: [travelLap(0, 40000), travelLap(30000, 60000)] }), /overlapping/);
+  assert.throws(() => encodeSession({ ...base, attempts: [{ startedAt: start + 10000, finishedAt: start + 20000 }] }), /overlapping/);
+  const paused = { ...base, pausedMs: 10000, pauses: [[start + 10000, start + 20000]] };
+  assert.throws(() => encodeSession(paused), /duration/);
+  paused.travelLaps = [travelLap(0, 60000, { duration: 50000 })];
+  assert.equal(decode(paused).messages.lapMesgs[0].totalTimerTime, 50);
+  delete paused.pauses;
+  assert.throws(() => encodeSession(paused), /pause intervals/);
+});
+
+test("legacy and non-Outdoor sessions do not acquire travel laps", () => {
+  const s = { ...timedSession(), mode: "Indoor", travelLaps: [travelLap(0, 60000)] };
+  const withTravel = decode(s).bytes;
+  delete s.travelLaps;
+  assert.deepEqual(decode(s).bytes, withTravel);
+  assert.equal(decode(session()).messages.lapMesgs.length, 1);
+});
+
+
+test("FIT travel triggers distinguish intermediate automatic boundaries, marks and session end", () => {
+  const s = { ...session(), mode: "Outdoor", pausedMs: 0, pauses: [], attempts: [], travelLaps: [
+    travelLap(0, 20000), travelLap(20000, 40000, { manual: true }), travelLap(40000, 60000, { phase: "descent" })] };
+  assert.deepEqual(decode(s).messages.lapMesgs.map(l => l.lapTrigger), [undefined, "manual", "sessionEnd"]);
+  s.travelLaps[2].manual = true;
+  assert.equal(decode(s).messages.lapMesgs.at(-1).lapTrigger, "manual");
+});

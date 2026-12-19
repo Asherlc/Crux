@@ -219,7 +219,7 @@ test('Outdoor defaults expose shared BACK actions with distinct Record pitch and
   }
   ui.click('Starting phase · Watch default'); ui.click('Approach');
   ui.click('Climbing BACK · Watch default');
-  for (const action of activity.backActions) {
+  for (const action of activity.backActions.filter(action => action !== 'Lap')) {
     assert.ok(ui.render().some(node => node.props.label?.replace(/^✓ /, '') === action));
   }
   ui.click('Record pitch');
@@ -352,4 +352,56 @@ test('Watch tab mounts native editor and preserves other settings keys', () => {
   assert.equal(store.getItem('crux.history'), '[]');
   assert.ok(!ui.render().some(node => node.children.includes('Saved on this phone.')));
   assert.ok(ui.render().some(node => node.props.label === 'Logbook'));
+});
+
+
+test('phone offers Lap only for other phases and explains Lap and guided Transition', () => {
+  const store = storage();
+  const ui = nativePage(store);
+  ui.click('Outdoor');
+  ui.click('Climbing defaults');
+  ui.click('Climbing BACK · Watch default');
+  assert.equal(ui.render().some(node => node.props.label === 'Lap'), false);
+  ui.click('Normal');
+  ui.click('Other phases BACK · Watch default');
+  ui.click('Lap');
+  ui.click('Save Outdoor');
+  assert.equal(activity.readActivity(store, 'Outdoor').controls.backOther, 'Lap');
+  const copy = ui.render().flatMap(node => node.children).join(' ');
+  assert.match(copy, /Lap marks Approach \/ Descent/);
+  assert.match(copy, /Transition advances on a known guide/);
+});
+
+test('nutrition input is Outdoor only, preserves invalid drafts and omits Off without changing other alerts', () => {
+  const store = storage();
+  const ui = nativePage(store);
+  const label = 'Nutrition interval (minutes, 5–60 or 90, 0 off)';
+  for (const mode of ['Indoor', 'Boulder']) {
+    ui.click(mode);
+    ui.click('Options');
+    assert.equal(ui.render().some(node => node.props.label === label), false);
+  }
+  ui.click('Outdoor');
+  ui.click('Options');
+  ui.input(alertLabels.timeMinutes, '7');
+  for (const value of ['5', '6', '59', '60', '90']) {
+    ui.input(label, value);
+    ui.click('Save Outdoor');
+    const alerts = activity.readActivity(store, 'Outdoor').alerts;
+    assert.equal(alerts.nutritionMinutes, Number(value));
+    assert.equal(alerts.timeMinutes, 7);
+  }
+  const saved = store.getItem(activity.activityKey('Outdoor'));
+  for (const value of ['4', '61', '89', '91', '5.5', '1e1', ' 5', '-5']) {
+    ui.input(label, value);
+    ui.click('Save Outdoor');
+    assert.equal(store.getItem(activity.activityKey('Outdoor')), saved);
+    assert.equal(ui.render().find(node => node.props.label === label).props.value, value);
+  }
+  for (const value of ['0', '']) {
+    ui.input(label, value);
+    ui.click('Save Outdoor');
+    assert.equal(Object.hasOwn(activity.readActivity(store, 'Outdoor').alerts, 'nutritionMinutes'), false);
+    assert.equal(activity.readActivity(store, 'Outdoor').alerts.timeMinutes, 7);
+  }
 });

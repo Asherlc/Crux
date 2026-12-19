@@ -185,7 +185,7 @@ export function editAttempt(storage, startedAt, key, changes, now = Date.now()) 
     const value = changes[field];
     if (!allowed.includes(field)) throw new Error('Unsupported phone edit');
     if (field === 'beta' && (typeof value !== 'string' || /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/.test(value) || value.trim().length > 500)) throw new Error('Beta must be printable multiline text up to 500 characters');
-    if (field === 'grade' && rankGrade(attempt.system, value) < 0) throw new Error('Invalid grade');
+    if (field === 'grade' && rankGrade(attempt.system, value, attempt.discipline) < 0) throw new Error('Invalid grade');
     if (field === 'ascentM' && value !== null && (!Number.isFinite(value) || value < 0)) throw new Error('Ascent must be a nonnegative number or null');
     if (field === 'excluded' && typeof value !== 'boolean') throw new Error('Excluded must be true or false');
     if (field === 'style' && !styles.includes(value)) throw new Error('Invalid style');
@@ -382,7 +382,7 @@ export function sessionLoad(entry) {
 export function routeHardest(session, routeIndex) {
   const hardest = {};
   session.attempts.filter(a => a.routeIndex === routeIndex).forEach(a => {
-    if (gradeRank(a.system, a.grade) >= 0 && (!hardest[a.system] || gradeRank(a.system, a.grade) > gradeRank(a.system, hardest[a.system]))) hardest[a.system] = a.grade;
+    if (gradeRank(a.system, a.grade, a.discipline) >= 0 && (!hardest[a.system] || gradeRank(a.system, a.grade, a.discipline) > gradeRank(a.system, hardest[a.system], a.discipline))) hardest[a.system] = a.grade;
   });
   return hardest;
 }

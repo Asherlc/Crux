@@ -26,7 +26,7 @@ export const grades = {
 export const systemsByDiscipline = {
   'lead': ['YDS', 'French', 'UIAA', 'Ewbank', 'UK Trad'],
   'top-rope': ['YDS', 'French', 'UIAA', 'Ewbank', 'UK Trad'],
-  boulder: ['V', 'Font', 'UIAA', 'Ewbank'],
+  boulder: ['V', 'Font', 'UIAA', 'Ewbank', 'Australian'],
   rock: ['YDS', 'French', 'UIAA', 'Ewbank', 'UK Trad'],
   ice: ['Ice'],
   mixed: ['Mixed'],
@@ -34,8 +34,10 @@ export const systemsByDiscipline = {
   aid: ['Aid']
 };
 
-export function gradeIndex(system, grade) {
-  return grades[system] ? grades[system].indexOf(grade) : -1;
+export function gradeIndex(system, grade, discipline) {
+  if (system === 'Australian' && discipline !== 'boulder') return -1;
+  const ladder = (discipline === 'boulder' ? boulderGrades : grades)[system];
+  return Array.isArray(ladder) ? ladder.indexOf(grade) : -1;
 }
 
 
@@ -50,7 +52,14 @@ for (let number = 10; number <= 15; number += 1) {
 }
 export const outdoorGrades = { ...grades, YDS: expandedYds };
 
-export function gradeRank(system, grade) {
-  const ladder = outdoorGrades[system];
+// Keep the outdoor snapshot and all existing workout ladders unchanged.
+grades.Australian = ['12/14', ...Array.from({ length: 21 }, (_, index) => String(index + 16))];
+export const boulderGrades = { ...grades,
+  UIAA: uiaa.flatMap(grade => grade === 'V-' ? ['IV/V', grade] : grade === 'XII' ? ['XII-', grade] : [grade]),
+  Ewbank: ewbank.flatMap(grade => grade === '13' ? ['12/14', grade] : [grade]) };
+
+export function gradeRank(system, grade, discipline) {
+  const ladder = discipline === 'boulder' || (!discipline && system !== 'YDS')
+    ? boulderGrades[system] : outdoorGrades[system];
   return Array.isArray(ladder) ? ladder.indexOf(grade) : -1;
 }

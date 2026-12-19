@@ -1,3 +1,4 @@
+import { recordedLaps } from './session.js';
 import { locatedPauses } from './navigation.js';
 
 function finite(value) { return Number.isFinite(value); }
@@ -106,6 +107,7 @@ function pausedBetween(pauses, from, to) {
 export function cropSession(session, until) {
   const bounds = eligible(session);
   if (!bounds || !Number.isSafeInteger(until) || until < bounds.start || until >= bounds.end) throw new Error('Session has no eligible descent crop at that time');
+  if (session.travelLaps !== undefined && recordedLaps(session) === null) throw new Error('Invalid recorded travel laps');
   const retainedPaused = pausedBetween(bounds.pauses, session.startedAt, until);
   if (until - session.startedAt - retainedPaused <= 0) throw new Error('Crop must retain positive active time');
   const checkpoint = bounds.cuts.reduce((latest, row) => row[0] <= until ? row : latest, null);
@@ -118,6 +120,15 @@ export function cropSession(session, until) {
   if (session.pauses !== undefined) result.pauses = retainedPauses;
   else delete result.pauses;
   delete result.pausedPhase;
+
+  if (Array.isArray(session.travelLaps)) {
+    result.travelLaps = session.travelLaps.filter(lap => lap.startedAt < until).map(lap => {
+      if (lap.finishedAt <= until) return { ...lap };
+      return { ...lap, finishedAt: until, duration: until - lap.startedAt - pausedBetween(bounds.pauses, lap.startedAt, until),
+        manual: false, distanceM: null, gainM: null, lossM: null, avgHeartRate: null, maxHeartRate: null };
+    }).filter(lap => lap.duration > 0);
+  }
+  delete result.travelLap;
 
   const stats = session.phaseStats && session.phaseStats.descent || {};
   result.phaseStats = { ...(session.phaseStats || {}), descent: { ...stats, gainM: checkpoint[4], lossM: checkpoint[5], distanceM: checkpoint[6],

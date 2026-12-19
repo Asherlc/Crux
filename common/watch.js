@@ -1,3 +1,4 @@
+import { guideState } from './guide.js';
 import { targets } from './workouts.js';
 import { modes, startAttempt, finishAttempt, recordSample } from './session.js';
 
@@ -154,6 +155,8 @@ export function autoSample(session, state, now, altitude, detect, motion) {
   const current = session.current;
   if (finish && result.finish && current && (session.mode !== 'Outdoor' ||
       (current.pitchCount === 1 && !current.linkedPitch))) {
+    const guide = session.mode === 'Outdoor' ? guideState(session, current) : null;
+    if (guide && guide.canLink && guide.total > 1) return result;
     const attempt = finishAttempt(session, now, { style: 'Attempt' });
     attempt.unreviewed = true;
     attempt.singlePitch = session.mode === 'Outdoor';

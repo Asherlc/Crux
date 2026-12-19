@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createSession } from '../common/session.js';
 import { activityFields, validateActivity, activityKey, readActivity, shortcutActions, controlDefaults } from '../common/activity.js';
 
 const source = readFileSync(new URL('../common/display-view.js', import.meta.url), 'utf8');
@@ -450,4 +451,164 @@ test('legacy fallback applies only when relevant and valid, and explicit false r
   assert.equal(invalid.p.activityProfile.controls, undefined);
   assert.equal(JSON.stringify(invalid.p.setup), original);
   assert.ok(!JSON.stringify(invalid.p.activityProfile).includes('PRIVATE'));
+});
+
+
+function outdoorNutrition(h, minutes = 0) {
+  h.p.session = createSession('Outdoor', 1000);
+  h.p.session.nutritionMinutes = minutes;
+  h.p.nutritionInitializations = 0;
+  h.p.persists = 0;
+  h.p.initializeNutrition = function () { this.nutritionInitializations++; };
+  h.p.persist = function () { this.persists++; };
+}
+
+test('verified phone nutrition loads apply only actual changes to a current Outdoor session including reset', async () => {
+  const h = harness();
+  outdoorNutrition(h, 30);
+  h.p.openDisplay();
+  for (const minutes of [6, 6, 90, 0, 0]) {
+    const before = h.p.session.nutritionMinutes;
+    const calls = h.p.persists;
+    h.p.request = async () => ({ profile: minutes ? { alerts: { nutritionMinutes: minutes } } : null });
+    await h.p.loadPhoneActivity();
+    assert.equal(h.p.session.nutritionMinutes, minutes);
+    assert.equal(h.p.persists, calls + (before === minutes ? 0 : 1));
+    assert.equal(h.p.nutritionInitializations, h.p.persists);
+  }
+  for (const mode of ['Indoor', 'Boulder']) {
+    const other = harness();
+    outdoorNutrition(other, 30);
+    other.p.session.mode = mode;
+    other.p.openDisplay();
+    other.p.request = async () => ({ profile: { alerts: { nutritionMinutes: 10 } } });
+    await other.p.loadPhoneActivity();
+    assert.equal(other.p.session.nutritionMinutes, 30);
+    assert.equal(other.p.persists, 0);
+  }
+});
+
+test('nutrition minute editor uses active override, supports Off and 90 and preserves the original return flow', () => {
+  const h = harness();
+  outdoorNutrition(h, 0);
+  h.p.view = 'outdoorControls';
+  h.p.displayReturn = 'menu';
+  h.p.editNutrition();
+  assert.equal(h.p.view, 'displayEdit');
+  assert.equal(h.p.displaySetting[0], 'nutritionMinutes');
+  assert.equal(h.p.displayReturn, 'menu');
+  for (const expected of [...Array.from({ length: 56 }, (_, i) => i + 5), 90]) {
+    h.click('+');
+    assert.equal(h.p.session.nutritionMinutes, expected);
+    assert.equal(h.p.activityProfile.alerts.nutritionMinutes, expected);
+  }
+  const calls = h.p.persists;
+  h.click('+');
+  assert.equal(h.p.persists, calls);
+  h.click('−');
+  assert.equal(h.p.session.nutritionMinutes, 60);
+  h.click('Off');
+  assert.equal(h.p.session.nutritionMinutes, 0);
+  assert.equal(Object.hasOwn(h.p.activityProfile.alerts, 'nutritionMinutes'), false);
+  const offCalls = h.p.persists;
+  h.click('Off');
+  assert.equal(h.p.persists, offCalls);
+  h.click('Back');
+  assert.equal(h.p.view, 'outdoorControls');
+  h.p.editNutrition();
+  h.p.closeDisplayEdit();
+  assert.equal(h.p.view, 'outdoorControls', 'physical Back uses the same return method');
+
+  h.p.openDisplay();
+  h.p.show('displayAlerts');
+  h.click('Nutrition: Off');
+  h.click('Back');
+  assert.equal(h.p.view, 'displayAlerts');
+  h.click('Back');
+  assert.equal(h.p.view, 'display');
+  h.p.displaySetting = ['autoScroll', 'Scroll', [0, 3, 5]];
+  h.p.show('displayEdit');
+  h.click('Back');
+  assert.equal(h.p.view, 'display');
+});
+
+test('other display settings and future control defaults never clear an active nutrition override', () => {
+  const h = harness();
+  outdoorNutrition(h, 45);
+  h.p.openDisplay();
+  for (const setting of [
+    ['timeMinutes', 'Time', [0, 1, 5]],
+    ['autoScroll', 'Scroll', [0, 3, 5]],
+  ]) {
+    h.p.displaySetting = setting;
+    h.p.adjustActivity(1);
+    assert.equal(h.p.session.nutritionMinutes, 45);
+  }
+  h.p.saveDefaults();
+  h.p.saveDefaults(true);
+  assert.equal(h.p.session.nutritionMinutes, 45);
+  assert.equal(h.p.persists, 0);
+  h.p.saveActivity(null);
+  h.p.saveDefaults(true);
+  assert.equal(h.p.session.nutritionMinutes, 45);
+  assert.equal(h.p.persists, 0);
+  h.p.saveActivity(null, true);
+  assert.equal(h.p.session.nutritionMinutes, 0);
+  assert.equal(h.p.persists, 1);
+});
+
+test('failed and stale phone nutrition loads never change the active override', async () => {
+  for (const failure of ['invalid', 'write', 'readback', 'focus', 'replacement']) {
+    const h = harness();
+    outdoorNutrition(h, 30);
+    h.p.openDisplay();
+    let resolve;
+    h.p.request = () => new Promise(done => { resolve = done; });
+    const pending = h.p.loadPhoneActivity();
+    if (failure === 'write') h.storage.setItem = () => {};
+    if (failure === 'readback') h.storage.getItem = () => { throw Error('Read failed'); };
+    if (failure === 'focus') h.p.focusLost = true;
+    if (failure === 'replacement') h.p.session = { ...h.p.session };
+    resolve({ profile: { alerts: { nutritionMinutes: failure === 'invalid' ? 61 : 10 } } });
+    await pending;
+    assert.equal(h.p.session.nutritionMinutes, 30);
+    assert.equal(h.p.persists, 0);
+  }
+  const h = harness();
+  outdoorNutrition(h, 30);
+  h.p.editNutrition();
+  h.storage.setItem = () => { throw Error('Full'); };
+  h.click('+');
+  assert.equal(h.p.session.nutritionMinutes, 30);
+  assert.equal(h.p.persists, 0);
+});
+
+test('nutrition is offered only Outdoor and all alert controls fit round 480 at maximum values', () => {
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
+    const h = harness();
+    h.p.setup.mode = mode;
+    h.p.openDisplay();
+    h.p.saveActivity({ alerts: { lowHr: 30, highHr: 240, timeMinutes: 1440, distanceM: 100000, ascentM: 100000, nutritionMinutes: 90 } });
+    h.p.show('displayAlerts');
+    assert.equal(h.buttons.some(button => button.text.startsWith('Nutrition:')), mode === 'Outdoor');
+    for (const button of h.buttons) {
+      assert.ok(button.w >= 150);
+      assert.ok(button.text.length * button.size * 0.54 <= button.w, button.text);
+      assert.ok(button.y + 52 <= 448);
+      for (const line of h.texts) {
+        assert.ok(line.y + line.size + 14 <= button.y || line.y >= button.y + 52);
+      }
+    }
+    for (let i = 0; i < h.buttons.length; i++) {
+      for (let j = i + 1; j < h.buttons.length; j++) {
+        const a = h.buttons[i], b = h.buttons[j];
+        assert.ok(a.y + 52 <= b.y || b.y + 52 <= a.y || a.x + a.w <= b.x || b.x + b.w <= a.x);
+      }
+    }
+    if (mode !== 'Outdoor') {
+      const view = h.p.view;
+      h.p.editNutrition();
+      assert.equal(h.p.view, view);
+    }
+  }
 });

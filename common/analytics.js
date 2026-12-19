@@ -1,4 +1,4 @@
-import { gradeRank, outdoorGrades } from './grades.js';
+import { gradeRank, outdoorGrades, boulderGrades } from './grades.js';
 import { getTotals } from './session.js';
 import { locatedPauses } from './navigation.js';
 
@@ -80,9 +80,10 @@ export function difficultyRows(session) {
       }
       return { start: left - start, end: right - start, gainM: count ? gain : null, lossM: count ? loss : null };
     });
+    const ladder = attempt && (attempt.discipline === 'boulder' ? boulderGrades : outdoorGrades)[attempt.system];
     return { system: attempt && attempt.system, grade: attempt && attempt.grade,
-      rank: attempt ? gradeRank(attempt.system, attempt.grade) : -1,
-      levels: attempt ? (outdoorGrades[attempt.system] || []).length : 0,
+      rank: attempt ? gradeRank(attempt.system, attempt.grade, attempt.discipline === 'boulder' ? 'boulder' : 'rock') : -1,
+      levels: Array.isArray(ladder) ? ladder.length : 0,
       gainM: attempt && Number.isFinite(attempt.ascentM) ? attempt.ascentM : null,
       lossM: attempt && Number.isFinite(attempt.lossM) ? attempt.lossM : null, segments, elevation };
   });

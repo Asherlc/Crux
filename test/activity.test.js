@@ -155,13 +155,16 @@ test('optional controls preserve legacy absence, false values and independent fr
 });
 
 test('back actions and all control values validate strictly without consent or unrelated fields', () => {
-  assert.deepEqual(backActions, ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route', 'Phase menu']);
+  assert.deepEqual(backActions, ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route', 'Phase menu', 'Lap']);
   for (const key of ['auto', 'autoLock', 'autoPitchFinish', 'leadFalls']) {
     for (const value of [true, false]) assert.equal(validateActivity({ controls: { [key]: value } }).controls[key], value);
     for (const value of [0, 1, 'false', null, undefined, {}, []]) assert.throws(() => validateActivity({ controls: { [key]: value } }), new RegExp(key));
   }
   for (const key of ['backClimb', 'backOther']) {
-    for (const action of backActions) assert.equal(validateActivity({ controls: { [key]: action } }).controls[key], action);
+    for (const action of backActions) {
+      if (key === 'backClimb' && action === 'Lap') assert.throws(() => validateActivity({ controls: { [key]: action } }), /backClimb/);
+      else assert.equal(validateActivity({ controls: { [key]: action } }).controls[key], action);
+    }
     for (const value of ['', 'off', 'GPS', 'Map', true, 0, null, undefined]) assert.throws(() => validateActivity({ controls: { [key]: value } }), new RegExp(key));
   }
   for (const startPhase of ['rest', 'approach']) assert.equal(validateActivity({ controls: { startPhase } }).controls.startPhase, startPhase);
@@ -199,4 +202,28 @@ test('control defaults skip missing, malformed and inherited values without addi
     startPhase: 'descent', backClimb: 'Back', backOther: 1, mode: 'Outdoor' };
   assert.deepEqual(controlDefaults('Outdoor', bad), {}); assert.deepEqual(controlDefaults('Indoor', bad), {});
   assert.deepEqual(controlDefaults('Outdoor', { autoPitchFinish: false, startPhase: 'rest' }), { autoPitchFinish: false, startPhase: 'rest' });
+});
+
+
+test('nutrition accepts every minute from 5 through 60 and legacy 90 while disabled stays absent', () => {
+  for (const nutritionMinutes of [...Array.from({ length: 56 }, (_, i) => i + 5), 90]) {
+    const profile = validateActivity({ alerts: { nutritionMinutes, lowHr: 80 } });
+    assert.equal(profile.alerts.nutritionMinutes, nutritionMinutes);
+    assert.equal(profile.alerts.lowHr, 80);
+    assert.deepEqual(readActivity({ getItem: () => JSON.stringify(profile) }, 'Outdoor'), profile);
+  }
+  assert.deepEqual(validateActivity({ alerts: { nutritionMinutes: 0 } }), defaults());
+  assert.deepEqual(validateActivity({ alerts: { nutritionMinutes: undefined } }), defaults());
+  for (const nutritionMinutes of [-1, 1, 4, 61, 89, 91, 5.5, '5', null, true, NaN, Infinity, {}, []]) {
+    assert.throws(() => validateActivity({ alerts: { nutritionMinutes } }), /nutritionMinutes/);
+  }
+});
+
+test('Lap defaults are accepted only for other Outdoor phases and never climbing', () => {
+  const input = { backOther: 'Lap', backClimb: 'Lap' };
+  assert.deepEqual(controlDefaults('Outdoor', input), { backOther: 'Lap' });
+  assert.deepEqual(controlDefaults('Outdoor', input, true), {});
+  assert.deepEqual(controlDefaults('Indoor', input), {});
+  assert.deepEqual(controlDefaults('Boulder', input), {});
+  assert.deepEqual(input, { backOther: 'Lap', backClimb: 'Lap' });
 });

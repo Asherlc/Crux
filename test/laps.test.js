@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lapsView } from '../setting/laps.js';
 import { hangIntervals } from '../common/hangboard.js';
-import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, recordSample, getTotals } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, recordSample, getTotals, setPhase, markTravelLap, recordTrace } from '../common/session.js';
 
 for (const type of ['View', 'Text', 'Button']) globalThis[type] = (props, children = []) => ({ type, props, children });
 const walk = node => !node || typeof node !== 'object' ? [] : [node, ...node.children.flatMap(walk)];
@@ -168,4 +168,116 @@ test('selected-only view is implicit Logbook and manual finishes are complete cl
   h.click('Lap details'); assert.equal(h.refreshed, 1);
   assert.ok(texts(h.tree).includes('Climb 2'));
   assert.equal(texts(h.tree).some(t => t.startsWith('Climb') && t.includes('partial')), false);
+});
+
+
+function travelSession() {
+  const s = createSession('Outdoor', base, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+  const sample = (at, altitude, heartRate, lat) => {
+    recordSample(s, { altitude, heartRate });
+    recordTrace(s, base + at, { altitude, heartRate, ...(lat ? { point: { lat, lon: -120 } } : {}) });
+  };
+  setPhase(s, 'approach', base);
+  sample(1000, 10, 100, 40); sample(6000, 10.4, 140, 40.0001);
+  markTravelLap(s, base + 10000);
+  sample(11000, 10.8, 120, 40.0002);
+  pauseSession(s, base + 12000); resumeSession(s, base + 14000);
+  sample(15000, 11.2, 160, 40.0003);
+  setPhase(s, 'rest', base + 20000);
+  startAttempt(s, base + 22000); sample(23000, 20, 140); sample(24000, 20.4, 150);
+  finishAttempt(s, base + 25000);
+  setPhase(s, 'descent', base + 27000);
+  sample(28000, 30, 130, 40.0004); sample(33000, 29, 150, 40.0005);
+  markTravelLap(s, base + 35000);
+  recordTrace(s, base + 38000, { heartRate: 220 });
+  setPhase(s, 'rest', base + 40000);
+  startAttempt(s, base + 42000); sample(43000, 40, 140); sample(44000, 40.4, 150);
+  finishAttempt(s, base + 45000);
+  setPhase(s, 'descent', base + 47000); finishSession(s, base + 50000);
+  return s;
+}
+function allRows(h) {
+  const result = [...rows(h.tree)];
+  while (labels(h.tree).includes('Next laps')) { h.click('Next laps'); assert.ok(rows(h.tree).length <= 5); result.push(...rows(h.tree)); }
+  return result;
+}
+
+test('real measured travel laps interleave climbs and recovery with per-phase numbering, pause timing and distinct metrics', () => {
+  const s = travelSession(), before = JSON.stringify(s), h = harness(s);
+  h.click('Lap details');
+  const detail = allRows(h);
+  assert.deepEqual(detail.map(r => texts(r)[0]), ['Approach 1', 'Approach 2', 'Recovery or other time', 'Climb 1',
+    'Recovery or other time', 'Descent 1', 'Descent 2', 'Recovery or other time', 'Climb 2', 'Recovery or other time', 'Descent 3']);
+  assert.ok(texts(detail[0]).includes('Manual mark'));
+  assert.ok(texts(detail[1]).includes('Interval end'));
+  assert.ok(texts(detail[1]).includes('Active 0m 8s · elapsed 0m 10s'));
+  assert.ok(texts(detail[0]).includes('HR avg 120 bpm · max 140 bpm'));
+  assert.ok(texts(detail[1]).includes('HR avg 140 bpm · max 160 bpm'));
+  assert.ok(texts(detail[0]).includes(`Distance ${Math.round(s.travelLaps[0].distanceM)} m`));
+  assert.ok(texts(detail[0]).includes('Loss 0 m'));
+  assert.ok(texts(detail[5]).includes('Loss 1 m'));
+  assert.ok(texts(detail[5]).includes('Gain 0 m'));
+  assert.ok(texts(detail[6]).includes('HR avg unavailable · max unavailable'));
+  assert.ok(texts(detail[6]).includes('Distance unavailable'));
+  assert.ok(texts(detail[6]).includes('Gain unavailable'));
+  assert.ok(texts(detail[6]).includes('Loss unavailable'));
+  assert.ok(!texts(detail[6]).some(t => t.includes('220')));
+  assert.ok(texts(detail[3]).includes('Gain 0 m'));
+  assert.ok(texts(detail[8]).includes('Gain 1 m'));
+  assert.ok(texts(h.tree).includes('Active 0m 48s · elapsed 0m 50s'));
+  h.click('Active only');
+  assert.ok(texts(h.tree).includes('Page 1 of 2'));
+  assert.deepEqual(allRows(h).map(r => texts(r)[0]), ['Approach 1', 'Approach 2', 'Climb 1', 'Descent 1', 'Descent 2', 'Climb 2', 'Descent 3']);
+  assert.equal(JSON.stringify(s), before);
+});
+
+function travel(from, to, patch = {}) {
+  return { phase: 'approach', startedAt: base + from, finishedAt: base + to, duration: to - from, manual: false,
+    distanceM: null, gainM: null, lossM: null, avgHeartRate: null, maxHeartRate: null, ...patch };
+}
+
+test('travel-only rows preserve zeroes and independent nullable HR without trace substitution', () => {
+  const s = { ...fixture(), attempts: [], pausedMs: 0, pauses: [], travelLaps: [travel(0, 100000, {
+    distanceM: 0, gainM: 0, lossM: 0, avgHeartRate: 120.6 })] };
+  const h = harness(s); h.click('Lap details');
+  const detail = texts(rows(h.tree)[0]);
+  for (const value of ['Approach 1', 'Interval end', 'Distance 0 m', 'Gain 0 m', 'Loss 0 m', 'HR avg 121 bpm · max unavailable']) assert.ok(detail.includes(value), value);
+  h.click('Active only'); assert.equal(rows(h.tree).length, 1);
+  s.travelLaps[0].avgHeartRate = null; s.travelLaps[0].maxHeartRate = 151.2;
+  h.render(); assert.ok(texts(rows(h.tree)[0]).includes('HR avg unavailable · max 151 bpm'));
+});
+
+test('invalid travel, overlapping timelines and unlocated pauses retain session fallback without mutation', () => {
+  const changes = [s => s.travelLaps = null, s => s.travelLaps = [null],
+    s => s.travelLaps[0].phase = 'rest', s => s.travelLaps[0].manual = 'yes',
+    s => s.travelLaps[0].distanceM = -1, s => s.travelLaps[0].startedAt = base - 1,
+    s => s.travelLaps[0].duration--, s => s.travelLaps[0].finishedAt = base + 110000,
+    s => s.attempts = [{ startedAt: base + 1000, finishedAt: base + 2000, ascentM: 2 }],
+    s => { s.pausedMs = 10000; delete s.pauses; },
+    s => { s.pausedMs = 10000; s.pauses = [[base + 10000, base + 20000]]; },
+    s => s.attempts = [null]];
+  for (const change of changes) {
+    const s = { ...fixture(), attempts: [], pausedMs: 0, pauses: [], travelLaps: [travel(0, 100000)] };
+    change(s); const before = JSON.stringify(s), h = harness(s); h.click('Lap details');
+    assert.equal(rows(h.tree).length, 1); assert.equal(texts(rows(h.tree)[0])[0], 'Session');
+    assert.ok(texts(h.tree).includes('Lap timing unavailable for this session. Session totals shown.'));
+    h.click('Active only'); assert.equal(rows(h.tree).length, 0);
+    assert.equal(JSON.stringify(s), before);
+  }
+  for (const mode of [undefined, 'Indoor', 'Boulder']) {
+    const s = fixture(); s.mode = mode; s.travelLaps = [null];
+    const h = harness(s); h.click('Lap details');
+    assert.ok(texts(h.tree).includes('Climb 1 · 2 pitches'));
+  }
+});
+
+test('travel page callbacks retain existing revision and selected Logbook guards', () => {
+  const h = harness(travelSession()); h.click('Lap details');
+  const next = walk(h.tree).find(n => n.props.label === 'Next laps').props.onClick;
+  h.render(); const count = h.refreshed; next(); assert.equal(h.refreshed, count);
+  const active = walk(h.tree).find(n => n.props.label === 'Active only').props.onClick;
+  h.values.set('crux.view', JSON.stringify({ tab: 'Workout', selected: base }));
+  active(); assert.equal(h.refreshed, count);
+  h.values.set('crux.view', JSON.stringify({ tab: 'Logbook', selected: base }));
+  h.click('Next laps'); assert.ok(texts(h.tree).includes('Page 2 of 3'));
 });

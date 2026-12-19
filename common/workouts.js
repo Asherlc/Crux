@@ -1,4 +1,4 @@
-import { grades, systemsByDiscipline, gradeIndex } from './grades.js';
+import { grades, boulderGrades, systemsByDiscipline, gradeIndex } from './grades.js';
 
 function integer(value, min, max, label) {
   if (!Number.isInteger(value) || value < min || value > max) throw new Error(`${label} must be ${min}–${max}`);
@@ -12,7 +12,7 @@ function category(value, result) {
 
 function exercise(value, extended) {
   if (!value || !['lead', 'top-rope', 'boulder'].includes(value.discipline) ||
-      !systemsByDiscipline[value.discipline].includes(value.system) || gradeIndex(value.system, value.grade) < 0) throw new Error('Choose a valid discipline, scale and grade');
+      !systemsByDiscipline[value.discipline].includes(value.system) || gradeIndex(value.system, value.grade, value.discipline) < 0) throw new Error('Choose a valid discipline, scale and grade');
   const result = { discipline: value.discipline, system: value.system, grade: value.grade,
     reps: extended && value.open === true ? 1 : integer(value.reps, 1, 99, 'Repetitions'), restSeconds: integer(value.restSeconds, 0, 900, 'Rest seconds') };
   if (extended) {
@@ -113,8 +113,10 @@ export function targets(plan) {
   const exercises = validated.exercises || [{ ...validated, climbSeconds: 0, offset: 0 }];
   const hangboard = exercises[0].discipline === 'hangboard';
   const resolved = hangboard ? exercises : exercises.map(value => {
-    const ladder = grades[value.system];
-    const index = Math.max(0, Math.min(ladder.length - 1, gradeIndex(value.system, value.grade) + value.offset));
+    // Existing reference labels retain their original offset steps.
+    const ladder = value.discipline === 'boulder' && gradeIndex(value.system, value.grade) < 0
+      ? boulderGrades[value.system] : grades[value.system];
+    const index = Math.max(0, Math.min(ladder.length - 1, ladder.indexOf(value.grade) + value.offset));
     return { ...value, grade: ladder[index] };
   });
   if (!validated.sets) return resolved;

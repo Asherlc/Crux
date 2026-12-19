@@ -50,14 +50,14 @@ export const activityFields = [
 ];
 
 export const shortcutActions = ['Default', 'Data', 'Compass', 'Map', 'Music', 'Off'];
-export const backActions = ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route', 'Phase menu'];
+export const backActions = ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route', 'Phase menu', 'Lap'];
 
 const booleanControls = ['auto', 'autoLock', 'autoPitchFinish', 'leadFalls'];
 const controlKeys = [...booleanControls, 'startPhase', 'backClimb', 'backOther'];
 function validControl(key, value) {
   if (booleanControls.includes(key)) return typeof value === 'boolean';
   if (key === 'startPhase') return value === 'rest' || value === 'approach';
-  return (key === 'backClimb' || key === 'backOther') && backActions.includes(value);
+  return (key === 'backClimb' || key === 'backOther') && backActions.includes(value) && (key !== 'backClimb' || value !== 'Lap');
 }
 
 export function controlDefaults(mode, values, workout = false) {
@@ -100,7 +100,7 @@ export function validateActivity(value) {
   const autoScroll = value.autoScroll === undefined ? 0 : value.autoScroll;
   if (![0, 3, 5, 10, 15, 30].includes(autoScroll)) throw new Error('Auto scroll must be 0, 3, 5, 10, 15 or 30 seconds');
   const inputAlerts = value.alerts === undefined ? {} : value.alerts;
-  shape(inputAlerts, Object.keys(alertRanges), 'Activity alerts');
+  shape(inputAlerts, [...Object.keys(alertRanges), 'nutritionMinutes'], 'Activity alerts');
   const alerts = {};
   Object.keys(alertRanges).forEach(key => {
     const number = inputAlerts[key] === undefined ? 0 : inputAlerts[key];
@@ -108,6 +108,11 @@ export function validateActivity(value) {
     if (!Number.isInteger(number) || (number !== 0 && (number < min || number > max))) throw new Error(key + ' must be 0 to disable or an integer from ' + min + ' to ' + max);
     alerts[key] = number;
   });
+  const nutrition = inputAlerts.nutritionMinutes === undefined ? 0 : inputAlerts.nutritionMinutes;
+  if (!Number.isInteger(nutrition) || (nutrition !== 0 && nutrition !== 90 && (nutrition < 5 || nutrition > 60))) {
+    throw new Error('nutritionMinutes must be 0 to disable, an integer from 5 to 60 or 90');
+  }
+  if (nutrition) alerts.nutritionMinutes = nutrition;
   if (alerts.lowHr && alerts.highHr && alerts.lowHr >= alerts.highHr) throw new Error('Low HR alert must be below high HR alert');
   const profile = { pages: canonicalPages, autoScroll, alerts };
   if (value.maxHr !== undefined) {

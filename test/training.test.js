@@ -126,13 +126,13 @@ test('side methods return validated names, named plan and preferences and reply 
   assert.ok(call({ method: 'climbGrades' }).error);
 });
 
-function page(store) {
+function page(store, overrides = {}) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
   const native = { View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const transferDependencies = { ...training, ...native };
   const workoutTransferView = new Function(...Object.keys(transferDependencies), source('../setting/workout-transfer.js').replace(/^export /gm, '') + '\nreturn workoutTransferView;')(...Object.values(transferDependencies));
-  const dependencies = { ...shared, workoutTransferView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, pitchProfile: () => null, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const dependencies = { ...shared, workoutTransferView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, pitchProfile: () => null, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput'), ...overrides };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
     const nodes = [];
@@ -448,4 +448,86 @@ test('Workout summaries use singular and plural repetitions for any-grade and re
       if (reps === 1) assert.equal(text.includes('1 reps'), false);
     }
   }
+});
+
+
+test('phone boulder preferences and reference controls round trip expanded grades and Australian', () => {
+  for (const [system, grade, next] of [['Australian', '12/14', '16'], ['UIAA', 'IV+', 'IV/V'], ['UIAA', 'XI+', 'XII-'], ['Ewbank', '12', '12/14']]) {
+    const store = storage();
+    store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Grades', preferenceDiscipline: 'boulder' }));
+    training.setPreference(store, 'boulder', { system, grade });
+    const ui = page(store);
+    ui.click('Harder onsight'); ui.click('Save grade preference');
+    assert.deepEqual(training.readPreferences(store).boulder, { system, grade: next });
+    ui.click('Editor'); ui.click('Bouldering');
+    assert.equal(JSON.parse(store.getItem('crux.planDraft')).exercises[0].grade, next);
+    ui.click('Harder reference'); ui.click('Easier reference');
+    const draft = JSON.parse(store.getItem('crux.planDraft'));
+    assert.equal(draft.exercises[0].grade, next);
+    assert.equal(draft.exercises[0].system, system);
+    ui.input('Workout name (1–40 characters)', 'Boulder reference');
+    ui.click('Save named workout');
+    assert.equal(training.readWorkout(store, 'Boulder reference').exercises[0].grade, next);
+  }
+});
+
+test('phone Indoor boulder editor uses full ladders while rope preferences keep canonical rungs', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout' }));
+  store.setItem('crux.planDraft', JSON.stringify({ exercises: [
+    { ...legacy, discipline: 'boulder', system: 'UIAA', grade: 'IV+', offset: 0, climbSeconds: 0 },
+    { ...legacy, offset: 0, climbSeconds: 0 },
+  ], rounds: 1 }));
+  const ui = page(store);
+  ui.click('Harder reference');
+  assert.equal(JSON.parse(store.getItem('crux.planDraft')).exercises[0].grade, 'IV/V');
+  ui.click('Grades'); ui.click('UIAA');
+  // Lead preferences still use the canonical ladder with no boulder-only rungs.
+  for (let i = 0; i < 6; i++) ui.click('Harder onsight');
+  ui.click('Save grade preference');
+  assert.equal(training.readPreferences(store).lead.grade, 'V-');
+  assert.equal(ui.render().some(node => node.type === 'Button' && node.props.label === 'Australian'), false);
+});
+
+test('phone previous-climb edits wrap expanded boulder ladders in Indoor and Boulder without altering the watch record', () => {
+  const hidden = () => null;
+  const unrelatedViews = {
+    activityDetails: hidden, compareView: hidden, lapsView: hidden, inspectorView: hidden,
+    sessionPerformance: hidden, cropView: hidden, journalView: hidden, courseView: hidden,
+    trackView: hidden, trackPhases: () => [],
+  };
+  for (const mode of ['Indoor', 'Boulder']) {
+    for (const [system, grade, next] of [['Australian', '12/14', '16'], ['UIAA', 'IV+', 'IV/V'], ['UIAA', 'XI+', 'XII-'], ['Ewbank', '12', '12/14']]) {
+      const store = storage(), now = Date.now(), startedAt = now - 60000;
+      const recorded = session.createSession(mode, startedAt, { discipline: 'boulder', system });
+      session.startAttempt(recorded, startedAt + 1000, { discipline: 'boulder', system, grade });
+      session.finishAttempt(recorded, startedAt + 10000, { style: 'Flash' });
+      session.finishSession(recorded, startedAt + 20000);
+      companion.saveClimb(store, recorded, now);
+      store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: startedAt }));
+      const ui = page(store, unrelatedViews);
+      ui.click('Edit'); ui.click('Grade +');
+      assert.equal(companion.readHistory(store)[0].session.attempts[0].grade, next);
+      ui.click('Grade −');
+      assert.equal(companion.readHistory(store)[0].session.attempts[0].grade, grade);
+      ui.click('Grade +'); ui.click('Reset to watch version');
+      assert.equal(companion.readHistory(store)[0].session.attempts[0].grade, grade);
+      assert.equal(JSON.parse(store.getItem(companion.historyKey))[0].session.attempts[0].grade, grade);
+    }
+  }
+});
+
+
+test('phone offers Australian explicitly for boulder preferences and references only', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Grades', preferenceDiscipline: 'boulder' }));
+  const ui = page(store);
+  ui.click('Australian'); ui.click('Save grade preference');
+  assert.deepEqual(training.readPreferences(store).boulder, { system: 'Australian', grade: '12/14' });
+  ui.click('Editor'); ui.click('Bouldering');
+  ui.click('V'); ui.click('Australian');
+  ui.click('Harder reference');
+  assert.equal(JSON.parse(store.getItem('crux.planDraft')).exercises[0].grade, '16');
+  ui.click('Top rope');
+  assert.equal(ui.render().some(node => node.type === 'Button' && node.props.label === 'Australian'), false);
 });

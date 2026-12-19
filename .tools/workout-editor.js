@@ -1,6 +1,6 @@
 import { validatePlan, targets } from '../common/workouts.js';
 import { parseLibrary } from '../common/training.js';
-import { grades, systemsByDiscipline } from '../common/grades.js';
+import { grades, boulderGrades, systemsByDiscipline } from '../common/grades.js';
 import { validPlan } from '../common/watch.js';
 
 const modes = { Indoor: 'Indoor', Bouldering: 'Boulder', Hangboard: 'Hangboard' };
@@ -178,13 +178,16 @@ export function editWorkout(container, item, save, cancel) {
       const allowed = mode === 'Bouldering' ? ['boulder'] : Object.keys(disciplines);
       field(fields, 'Discipline', 'step-discipline', { value: step.discipline, choices: allowed.map(key => [key, disciplines[key]]) }, value => {
         step.discipline = value;
-        if (!systemsByDiscipline[value].includes(step.system)) { step.system = systemsByDiscipline[value][0]; step.grade = grades[step.system][0]; }
+        if (!systemsByDiscipline[value].includes(step.system)) step.system = systemsByDiscipline[value][0];
+        const ladder = (value === 'boulder' ? boulderGrades : grades)[step.system];
+        if (!ladder.includes(step.grade)) step.grade = ladder[0];
         renderSelected('step-discipline'); edited();
       });
+      const ladders = step.discipline === 'boulder' ? boulderGrades : grades;
       field(fields, 'Scale', 'step-system', { value: step.system, choices: systemsByDiscipline[step.discipline] }, value => {
-        step.system = value; step.grade = grades[value][0]; renderSelected('step-system'); edited();
+        step.system = value; step.grade = ladders[value][0]; renderSelected('step-system'); edited();
       });
-      field(fields, 'Reference grade', 'step-grade', { value: step.grade, choices: grades[step.system] }, update('grade'));
+      field(fields, 'Reference grade', 'step-grade', { value: step.grade, choices: ladders[step.system] }, update('grade'));
       field(fields, 'Reference offset · −10 to +10', 'step-offset', { type: 'number', value: step.offset, min: -10, max: 10, step: 1 }, update('offset'));
     }
     field(fields, 'Category', 'step-category', { value: step.category, choices: categories }, update('category'));

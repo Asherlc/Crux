@@ -486,3 +486,168 @@ test('normal source append does not re-read prior row HR and preserves measured 
   assert.equal(recordTrace(s, 5000, { heartRate: 254, hrSource: 'strap' }), true);
   assert.deepEqual(s.traceHrSources, ['watch', 'strap']);
 });
+
+
+import { markTravelLap, recordedLaps } from '../common/session.js';
+import { rangeTo } from '../common/outdoor.js';
+
+const travelPoint = lon => ({ lat: 40, lon });
+test('manual travel splits use phase deltas and lap HR maxima without resetting sensor continuity', () => {
+  const s = createSession('Outdoor', 0); setPhase(s, 'approach', 1000);
+  const first = s.travelLap;
+  setPhase(s, 'approach', 1500);
+  assert.equal(s.travelLap, first); assert.equal(s.phaseStartedAt, 1000);
+  recordSample(s, { altitude: 100, heartRate: 180 });
+  recordTrace(s, 1000, { point: travelPoint(-120) });
+  recordTrace(s, 2000, { point: travelPoint(-119.9999) });
+  const gps = s.phaseGpsPoint, trace = s.trace;
+  const duration = JSON.stringify(s.durations);
+  const lap = markTravelLap(s, 3000);
+  assert.equal(lap, s.travelLaps[0]); assert.equal(lap.manual, true);
+  assert.equal(lap.duration, 2000); assert.equal(lap.avgHeartRate, 180); assert.equal(lap.maxHeartRate, 180);
+  assert.equal(lap.gainM, 0); assert.equal(lap.lossM, 0);
+  assert.equal(lap.distanceM, rangeTo(travelPoint(-120), travelPoint(-119.9999)).metres);
+  assert.equal(s.phaseGpsPoint, gps); assert.equal(s.trace, trace); assert.equal(s.phaseAltitude, 100);
+  assert.equal(s.phaseStartedAt, 1000); assert.equal(JSON.stringify(s.durations), duration);
+  recordSample(s, { altitude: 102, heartRate: 110 });
+  recordTrace(s, 4000, { point: travelPoint(-119.9998) });
+  const second = markTravelLap(s, 5000);
+  assert.equal(second.gainM, 2); assert.equal(second.lossM, 0);
+  assert.equal(second.avgHeartRate, 110); assert.equal(second.maxHeartRate, 110);
+  assert.equal(second.distanceM, rangeTo(travelPoint(-119.9999), travelPoint(-119.9998)).metres);
+  finishSession(s, 5000);
+  assert.equal(s.travelLaps.length, 2); assert.equal('travelLap' in s, false);
+  assert.equal(s.durations.approach, 4000); assert.equal(getTotals(s, 5000).ascentM, 0);
+});
+
+test('travel phase exits append positive tails across repeated legs with climbs kept separate', () => {
+  const s = createSession('Outdoor', 0);
+  setPhase(s, 'approach', 1000); setPhase(s, 'rest', 2000);
+  startAttempt(s, 3000); finishAttempt(s, 4000, { ascentM: 7 });
+  setPhase(s, 'approach', 5000); markTravelLap(s, 6000); setPhase(s, 'rest', 7000);
+  setPhase(s, 'descent', 8000);
+  recordSample(s, { altitude: 110, heartRate: 120 }); recordTrace(s, 8000, { altitude: 110 });
+  recordSample(s, { altitude: 105, heartRate: 100 }); recordTrace(s, 9000, { altitude: 105 });
+  const cuts = s.descentCuts; markTravelLap(s, 9000);
+  assert.equal(s.descentCuts, cuts); assert.equal(s.phaseStartedAt, 8000);
+  finishSession(s, 10000);
+  assert.equal(s.descentCuts, cuts); assert.equal(s.travelLaps.length, 5);
+  assert.deepEqual(s.travelLaps.map(lap => lap.manual), [false, true, false, true, false]);
+  assert.equal(s.travelLaps[3].lossM, 5); assert.equal(s.travelLaps[4].lossM, null);
+  assert.equal(getTotals(s, 10000).ascentM, 7);
+  const rows = recordedLaps(s);
+  assert.deepEqual(rows.map(row => [row.from, row.to, row.index, row.travel ? 'travel' : 'attempt']),
+    [[1000, 2000, 0, 'travel'], [3000, 4000, 0, 'attempt'], [5000, 6000, 1, 'travel'],
+      [6000, 7000, 2, 'travel'], [8000, 9000, 3, 'travel'], [9000, 10000, 4, 'travel']]);
+  assert.equal(rows[1].attempt, s.attempts[0]); assert.equal(rows[0].travel, s.travelLaps[0]);
+});
+
+test('travel spans pauses and serialization, rejects rewinds before resume and finishes after resuming', () => {
+  let s = createSession('Outdoor', 0); setPhase(s, 'descent', 1000);
+  recordSample(s, { heartRate: 150 }); markTravelLap(s, 2000);
+  pauseSession(s, 3000);
+  const paused = serializeSession(s);
+  assert.equal(markTravelLap(s, 4000), null); assert.equal(serializeSession(s), paused);
+  assert.throws(() => finishSession(s, 4000), /Invalid transition/);
+  s = restoreSession(paused); resumeSession(s, 10000);
+  const resumed = serializeSession(s);
+  assert.equal(markTravelLap(s, 9500), null); assert.equal(serializeSession(s), resumed);
+  recordSample(s, { heartRate: 100 });
+  const lap = markTravelLap(s, 11000);
+  assert.equal(lap.startedAt, 2000); assert.equal(lap.finishedAt, 11000); assert.equal(lap.duration, 2000);
+  assert.equal(lap.avgHeartRate, 100); assert.equal(lap.maxHeartRate, 100);
+  pauseSession(s, 12000); resumeSession(s, 15000); finishSession(s, 16000);
+  assert.equal(s.travelLaps[2].duration, 2000); assert.equal(s.durations.descent, 5000);
+  assert.equal(s.descentCuts[0][0], 1000); assert.equal(s.travelLaps.reduce((sum, lap) => sum + lap.duration, 0), 5000);
+});
+
+test('unknown travel measurements stay null and measured zero is preserved', () => {
+  const s = createSession('Outdoor', 0); setPhase(s, 'approach', 1000);
+  const empty = markTravelLap(s, 2000);
+  for (const key of ['gainM', 'lossM', 'distanceM', 'avgHeartRate', 'maxHeartRate']) assert.equal(empty[key], null);
+  recordSample(s, { altitude: 0 }); recordSample(s, { altitude: 0 });
+  recordTrace(s, 3000, { point: travelPoint(-120) });
+  s.phaseStats.approach.gpsCount++; // A measured zero distance remains distinct from no segment.
+  const zero = markTravelLap(s, 4000);
+  assert.equal(zero.gainM, 0); assert.equal(zero.lossM, 0); assert.equal(zero.distanceM, 0);
+  assert.equal(zero.avgHeartRate, null); assert.equal(zero.maxHeartRate, null);
+});
+
+test('inactive legacy malformed and repeated travel marks never mutate session state', () => {
+  assert.equal(markTravelLap(null, 1000), null);
+  for (const mode of ['Indoor', 'Boulder', 'Hangboard']) {
+    const s = createSession(mode, 0); setPhase(s, 'approach', 1000);
+    const before = serializeSession(s); assert.equal(markTravelLap(s, 2000), null);
+    assert.equal(serializeSession(s), before); finishSession(s, 3000);
+    assert.equal('travelLap' in s, false); assert.equal('travelLaps' in s, false);
+  }
+  const legacy = createSession('Outdoor', 0); legacy.phase = 'approach'; legacy.phaseStartedAt = 1000;
+  const before = serializeSession(legacy); assert.equal(markTravelLap(legacy, 2000), null);
+  assert.equal(serializeSession(legacy), before); setPhase(legacy, 'rest', 3000);
+  assert.equal('travelLaps' in legacy, false);
+  const s = createSession('Outdoor', 0); setPhase(s, 'approach', 1000);
+  for (const now of [NaN, Infinity, 500, 1000, 1500.5]) {
+    const original = serializeSession(s); assert.equal(markTravelLap(s, now), null); assert.equal(serializeSession(s), original);
+  }
+  markTravelLap(s, 2000);
+  const original = serializeSession(s); assert.equal(markTravelLap(s, 2000), null); assert.equal(serializeSession(s), original);
+  s.travelLap.stats[0] = 10;
+  const malformed = serializeSession(s); assert.equal(markTravelLap(s, 3000), null); assert.equal(serializeSession(s), malformed);
+});
+
+test('recorded laps accept fractional legacy attempt timing without any duration field', () => {
+  const s = { mode: 'Indoor', phase: 'finished', startedAt: 0, finishedAt: 100,
+    attempts: [{ startedAt: 1.25, finishedAt: 2.75 }, { startedAt: 3, finishedAt: 5, duration: 'unused legacy value' }] };
+  const original = JSON.stringify(s), rows = recordedLaps(s);
+  assert.deepEqual(rows.map(row => [row.from, row.to, row.index]), [[1.25, 2.75, 0], [3, 5, 1]]);
+  assert.equal(rows[0].attempt, s.attempts[0]); assert.equal(JSON.stringify(s), original);
+  assert.deepEqual(recordedLaps({ ...s, attempts: [] }), []);
+  assert.equal(recordedLaps({ ...s, mode: 'Hangboard' }), null);
+  assert.equal(recordedLaps({ ...s, phase: 'paused' }), null);
+});
+
+test('recorded laps reject malformed timing ordering overlaps and invalid travel values immutably', () => {
+  const s = createSession('Outdoor', 0); setPhase(s, 'approach', 1000); setPhase(s, 'rest', 2000);
+  startAttempt(s, 3000); finishAttempt(s, 4000); finishSession(s, 5000);
+  assert.equal(recordedLaps(s).length, 2);
+  const changes = [
+    s => { s.startedAt = -1; }, s => { s.finishedAt = Infinity; }, s => { s.attempts[0].finishedAt = 6000; },
+    s => { s.attempts[0].startedAt = 1500; }, s => { s.attempts[0].finishedAt = 3000; },
+    s => { s.attempts.push({ startedAt: 2500, finishedAt: 2900 }); },
+    s => { s.travelLaps.push({ ...s.travelLaps[0], startedAt: 500, finishedAt: 900 }); },
+    ...[0, -1, NaN, 1001, '1000'].map(duration => s => { s.travelLaps[0].duration = duration; }),
+    ...['rest', 'climb', null].map(phase => s => { s.travelLaps[0].phase = phase; }),
+    s => { s.travelLaps[0].manual = 1; }, s => { s.travelLaps[0].startedAt = 1000.5; },
+    ...['distanceM', 'gainM', 'lossM', 'avgHeartRate', 'maxHeartRate'].flatMap(key =>
+      [-1, Infinity, '0', undefined].map(value => s => { s.travelLaps[0][key] = value; })),
+    ...['avgHeartRate', 'maxHeartRate'].flatMap(key => [0, 255].map(value => s => { s.travelLaps[0][key] = value; }))
+  ];
+  for (const change of changes) {
+    const bad = restoreSession(serializeSession(s)); change(bad); const original = serializeSession(bad);
+    assert.equal(recordedLaps(bad), null); assert.equal(serializeSession(bad), original);
+  }
+});
+
+
+test('malformed travel baselines and clocks fail without changing the running record', () => {
+  for (const change of [s => { s.travelLap.stats[0] = -1; }, s => { s.travelLap.stats[1] = NaN; },
+    s => { s.travelLap.stats = []; }, s => { s.travelLaps = null; },
+    s => { s.phaseStartedAt = NaN; }, s => { s.startedAt = -1; }]) {
+    const s = createSession('Outdoor', 0); setPhase(s, 'approach', 1000); change(s);
+    const lap = s.travelLap, original = serializeSession(s);
+    assert.equal(markTravelLap(s, 2000), null); assert.equal(s.travelLap, lap); assert.equal(serializeSession(s), original);
+  }
+});
+
+
+test('legacy missing or unknown modes retain attempts and ignore unrelated travel fields', () => {
+  const attempt = { startedAt: 1.25, finishedAt: 2.75 };
+  for (const mode of [undefined, 'Legacy', 'Indoor', 'Boulder']) {
+    const s = { mode, phase: 'finished', startedAt: 0, finishedAt: 100, attempts: [attempt], travelLaps: 'ignored legacy metadata' };
+    const original = JSON.stringify(s);
+    assert.deepEqual(recordedLaps(s), [{ from: 1.25, to: 2.75, index: 0, attempt }]);
+    assert.equal(JSON.stringify(s), original);
+  }
+  assert.equal(recordedLaps({ mode: 'Outdoor', phase: 'finished', startedAt: 0, finishedAt: 100,
+    attempts: [attempt], travelLaps: 'invalid' }), null);
+});

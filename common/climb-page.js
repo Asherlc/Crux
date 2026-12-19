@@ -21,11 +21,11 @@ import { detect } from './detection.js';
 import { autoSample, autoEnabled, validPlan, planProgress, applyPlan, movePlan } from './watch.js';
 import { targets, validatePlan } from './workouts.js';
 import { validFix, nearbyRoutes, rangeTo } from './outdoor.js';
-import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeKey, routeSignature, mergedRouteMatches, wallFix } from './watch-gps.js';
+import { freshFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeKey, routeSignature, mergedRouteMatches, preferCrag, wallFix } from './watch-gps.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase,
   pauseSession, resumeSession, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt,
-  modes, styles } from './session.js';
-import { grades, outdoorGrades, systemsByDiscipline } from './grades.js';
+  modes, styles, markTravelLap } from './session.js';
+import { grades, boulderGrades, outdoorGrades, systemsByDiscipline } from './grades.js';
 import { storage, loadCurrent, saveCurrent, loadIndex, loadSaved, saveHistory } from './store.js';
 import { hasNote, deleteNote, startNote, readMemo } from './notes.js';
 import { startBackground, resumeBackground, stopBackground } from './background.js';
@@ -581,6 +581,7 @@ return BasePage({
       else if (shortcut === 'GPS pin') this.saveGpsPin();
       else if (shortcut === 'Pin tools') { this.pinKind = 'Pin'; this.show('pinTools'); }
       else if (shortcut === 'Phase menu') this.show('outdoorPhases');
+      else if (shortcut === 'Lap') this.travelLap();
       else if (shortcut === 'Transition') this.transitionPhase();
       else if (shortcut === 'Record pitch') this.continuePitch();
       else if (shortcut === 'Edit last') {
@@ -622,12 +623,14 @@ return BasePage({
     if (this.dynamic.lockNotice) this.dynamic.lockNotice.setProperty(ui.prop.TEXT, this.reminderText());
   },
   reminderText() {
+    if (this.session === this.lapNoticeSession && Date.now() < (this.lapNoticeUntil || 0)) return this.lapNotice;
     if (Date.now() < (this.pressureNoticeUntil || 0)) return 'Pressure drop · check conditions';
     if (Date.now() < (this.activityNoticeUntil || 0)) return this.activityNotice;
     if (Date.now() < (this.courseNoticeUntil || 0)) return this.courseNotice;
     return Date.now() < (this.reminderUntil || 0) ? 'Time for food / water' : '';
   },
   initializeNutrition() {
+    this.reminderUntil = 0;
     if (!this.session || !this.session.nutritionMinutes) return;
     const interval = this.session.nutritionMinutes * 60000;
     this.session.nutritionLast = Math.floor(getTotals(this.session, Date.now()).totalDuration / interval);
@@ -635,6 +638,7 @@ return BasePage({
   },
   checkSessionControls(now) {
     const s = this.session;
+    if (!s || !s.nutritionMinutes || ['paused', 'finished'].includes(s.phase)) this.reminderUntil = 0;
     if (!s || ['paused', 'finished'].includes(s.phase)) return;
     if (s.nutritionMinutes) {
       const ordinal = Math.floor(getTotals(s, now).totalDuration / (s.nutritionMinutes * 60000));
@@ -761,6 +765,8 @@ return BasePage({
     try { if (this.barometer) this.barometer.onChange(this.altListener); } catch (_) { this.sensorNotice = 'Altitude: use manual'; }
   },
   stopTrackingSensors() {
+    this.reminderUntil = 0;
+    this.lapNoticeUntil = 0;
     const token = this.trackingToken;
     let hrStopped = true;
     this.trackingToken = null;
@@ -865,6 +871,8 @@ return BasePage({
     this.loadingPlan = false;
     this.nearbyPage = 0;
     this.reminderUntil = 0;
+    this.lapNoticeUntil = 0;
+    this.lapNoticeSession = null;
     this.lastInteraction = Date.now();
     this.unlockArmedAt = null;
   },
@@ -1040,7 +1048,7 @@ return BasePage({
     if (this.view === 'compass') { this.show('menu'); return; }
     if (this.view === 'display') { this.closeDisplay(); return; }
     if (this.view === 'displayAlerts') { this.show('display'); return; }
-    if (this.view === 'displayEdit') { this.show(this.displaySetting[0] === 'autoScroll' ? 'display' : 'displayAlerts'); return; }
+    if (this.view === 'displayEdit') { this.closeDisplayEdit(); return; }
     if (this.view === 'planControls') { this.show('live'); return; }
     if (this.view === 'sectors') { this.backSectors(); return; }
     if (this.view === 'noteSend') { this.memoPrepared = null; this.show('note'); return; }
@@ -1219,12 +1227,12 @@ return BasePage({
   defaultGrade(usePreference = false) {
     const preferred = usePreference && !this.setup.plan && this.preferredGrade(this.setup.discipline);
     if (preferred) { Object.assign(this.setup, preferred); return; }
-    const defaults = { YDS: '5.9', French: '5a', V: 'V2', Font: '5', UIAA: 'V', Ewbank: '16' };
+    const defaults = { YDS: '5.9', French: '5a', V: 'V2', Font: '5', UIAA: 'V', Ewbank: '16', Australian: '16' };
     this.setup.grade = defaults[this.setup.system] || grades[this.setup.system][0];
   },
   gradeLadder(target) {
     const mode = target.mode || (this.view === 'edit' ? this.editingSession().mode : this.session ? this.session.mode : this.setup.mode);
-    return (mode === 'Outdoor' && target.discipline === 'rock' ? outdoorGrades : grades)[target.system] || [];
+    return (target.discipline === 'boulder' ? boulderGrades : mode === 'Outdoor' && target.discipline === 'rock' ? outdoorGrades : grades)[target.system] || [];
   },
   gradeControls(target, y) {
     this.button('−', y, () => this.shiftGrade(target, -1), false, 90, 70);
@@ -1288,6 +1296,10 @@ return BasePage({
       if (this.session.mode === 'Outdoor') this.session.pauseSync = false;
       if (follow) this.startPreparedCourse();
       this.loadActivityProfile(this.session.mode);
+      if (this.session.mode === 'Outdoor' && this.activityMode === 'Outdoor') {
+        this.session.nutritionMinutes = this.activityProfile && this.activityProfile.alerts.nutritionMinutes || 0;
+        this.initializeNutrition();
+      }
       this.loadDataFields();
       this.nextPitch = false;
     }
@@ -1346,16 +1358,31 @@ return BasePage({
     this.text('BACK SHORTCUTS', 65, 24, C.cyan);
     [['backClimb', 'Climb'], ['backOther', 'Other']].forEach(([key, label], i) => {
       this.button(`${label}: ${s[key] || s.backShortcut || 'Normal'}`, 140 + i * 75, () => {
-        s[key] = cycle(backActions, s[key] || s.backShortcut || 'Normal');
+        s[key] = cycle(backActions.filter(action => key !== 'backClimb' || action !== 'Lap'), s[key] || s.backShortcut || 'Normal');
         if (s === this.session) this.persist();
         this.render();
       });
     });
     this.button('Back', 335, () => this.show(this.shortcutReturn), false, 140, 200);
   },
+  travelLap() {
+    const s = this.session;
+    if (!this.alive || !this.foreground() || this.locked || this.view !== 'live' || !s ||
+        s.mode !== 'Outdoor' || !['approach', 'descent'].includes(s.phase)) return;
+    const now = Date.now();
+    const lap = markTravelLap(s, now);
+    if (!lap) return;
+    this.lapNotice = `Lap ${clock(lap.duration)}`;
+    try { this.persist(); }
+    catch (_) { this.dirty = true; this.lapNotice += ' · Save failed'; }
+    this.lapNoticeSession = s;
+    this.lapNoticeUntil = now + 5000;
+    this.updateLive();
+  },
   transitionPhase() {
     const s = this.session;
-    if (!s || s.phase === 'paused') return;
+    if (!s || this.locked || !this.foreground() || ['paused', 'finished'].includes(s.phase)) return;
+    if (s.phase === 'rest') this.refreshPitchPrefill();
     if (s.phase === 'climb' || s.phase === 'rest') this.toggleClimb();
   },
   refreshPitchPrefill() {
@@ -1412,6 +1439,11 @@ return BasePage({
     if (validFix(fix) && (switching || !s.selectedRoute || s.selectedRoute.routeIndex !== null)) {
       let names = [];
       try { names = nearbySectorNames(fix); } catch (_) {}
+      const target = this.mapTarget;
+      if (target && target.kind === 'Crag' && validFix(target.point) && typeof target.name === 'string') {
+        const matches = name => name.replace(/\s*\[\d+\/\d+\]$/, '').trim().toLowerCase() === target.name.trim().toLowerCase();
+        names = names.filter(matches).concat(names.filter(name => !matches(name)));
+      }
       const picker = names.length > 2;
       const routes = this.startRouteMatches(fix, picker ? [] : names);
       let bookRows = [];
@@ -1461,7 +1493,7 @@ return BasePage({
     this.readAreaCache();
     let sectors = [];
     try { if (names.length) sectors = nearbySectors(fix, names); } catch (_) { /* Keep a path back to the picker. */ }
-    const routes = mergedRouteMatches([this.mapArea ? this.mapArea.routes : [], this.routeChoices || [], sectors], fix);
+    const routes = preferCrag(mergedRouteMatches([this.mapArea ? this.mapArea.routes : [], this.routeChoices || [], sectors], fix), this.mapTarget);
     if (local) return routes;
     const keys = new Set(sectors.filter(usableRoute).map(routeKey));
     return routes.filter(route => keys.has(routeKey(route)));
@@ -1565,13 +1597,15 @@ return BasePage({
     this.dynamic.falls = this.add(ui.widget.TEXT, { x: 76, y: 232, w: 328, h: 20,
       text: '', text_size: 17, color: C.coral, align_h: ui.align.CENTER_H, align_v: ui.align.CENTER_V });
     const outdoorClimb = s.mode === 'Outdoor' && s.phase === 'climb';
+    const travel = s.mode === 'Outdoor' && ['approach', 'descent'].includes(s.phase);
     const guide = s.mode === 'Outdoor' && ['rest', 'climb'].includes(s.phase) ? guideState(s, s.current || null) : null;
     const guided = guide && guide.total > 1;
     this.liveGuideComplete = Boolean(guided && guide.first > guide.total && s.phase === 'rest');
     const guideName = guided ? Array.from(guide.route.name) : [];
     this.liveGuideLabel = guided ? `${guideName.length > 15 ? guideName.slice(0, 14).join('') + '…' : guideName.join('')} · ${guide.first > guide.total ? 'Complete' : 'P' + guide.first + (guide.last > guide.first ? '–' + guide.last : '') + '/' + guide.total}` : '';
     const progress = this.planAtRest() && planProgress(s, Date.now());
-    this.button(s.phase === 'paused' ? 'Resume' : progress && progress.awaiting ? 'Advance rep' : s.phase === 'climb' ? 'End climb' : 'Start climb', 254, () => this.toggleClimb(), true, outdoorClimb || s.phase === 'paused' || guided ? 80 : 78, outdoorClimb || s.phase === 'paused' || guided ? 150 : 324);
+    this.button(s.phase === 'paused' ? 'Resume' : progress && progress.awaiting ? 'Advance rep' : s.phase === 'climb' ? 'End climb' : 'Start climb', 254, () => this.toggleClimb(), true, outdoorClimb || travel || s.phase === 'paused' || guided ? 80 : 78, outdoorClimb || travel || s.phase === 'paused' || guided ? 150 : 324);
+    if (travel) this.button('Lap', 254, () => { if (this.session === s) this.travelLap(); }, false, 245, 155);
     if (guided && s.phase === 'rest') this.button('Guide', 254, () => this.openGuide('live', null), false, 245, 155);
     if (s.phase === 'paused') this.button('Recovery', 254, () => this.openRecovery(s, 'live'), false, 245, 155);
     if (outdoorClimb) this.button('Next pitch', 254, () => this.continuePitch(), true, 245, 155);
@@ -1738,10 +1772,7 @@ return BasePage({
     const s = this.session;
     this.text('OUTDOOR CONTROLS', 48, 23, C.cyan);
     this.button('More controls', 105, () => this.show('outdoorMore'));
-    this.button(`Nutrition: ${s.nutritionMinutes ? s.nutritionMinutes + ' min' : 'Off'}`, 167, () => {
-      s.nutritionMinutes = cycle([0, 30, 45, 60, 90], s.nutritionMinutes || 0);
-      this.initializeNutrition(); this.persist(); this.render();
-    });
+    this.button(`Nutrition: ${s.nutritionMinutes ? s.nutritionMinutes + ' min' : 'Off'}`, 167, () => this.editNutrition());
     if (!workout) this.button(`Auto lock: ${s.autoLock ? '10s' : 'Off'}`, 229, () => this.toggleAutoLock());
     this.button('Voice note', 291, () => this.openNote(s, 'outdoorControls'));
     this.button('Back', 365, () => this.show('outdoor'), false, 140, 200);

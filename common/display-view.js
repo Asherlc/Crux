@@ -8,6 +8,7 @@ const settings = [
   ['distanceM', 'Distance (m)', [0, 100, 250, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]],
   ['ascentM', 'Ascent (m)', [0, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 100000]]
 ];
+const nutrition = ['nutritionMinutes', 'Nutrition (min)', [0, ...Array.from({ length: 56 }, (_, i) => i + 5), 90]];
 const scroll = ['autoScroll', 'Scroll (sec)', [0, 3, 5, 10, 15, 30]];
 const shown = value => value ? String(value) : 'Off';
 
@@ -35,6 +36,16 @@ function clearSetupControls(page) {
   for (const key of Object.keys(controlDefaults(page.setup.mode, controlValues, page.isWorkout))) delete page.setup[key];
   page.seedControls();
 }
+function applyNutrition(page, profile) {
+  const session = page.session;
+  if (!session || session.mode !== 'Outdoor' || session.phase === 'finished' || page.displayMode !== 'Outdoor') return;
+  const minutes = profile && profile.alerts.nutritionMinutes || 0;
+  if ((session.nutritionMinutes || 0) === minutes) return;
+  session.nutritionMinutes = minutes;
+  page.initializeNutrition();
+  page.persist();
+}
+
 function writeProfile(mode, profile) {
   const key = activityKey(mode);
   const json = profile === null ? null : JSON.stringify(profile);
@@ -64,6 +75,7 @@ export const displayViews = {
     }
   },
   openDisplay() {
+    this.nutritionReturn = null;
     this.displayRequest = null;
     this.displayMode = this.session ? this.session.mode : this.setup.mode;
     this.displayReturn = this.view;
@@ -76,12 +88,28 @@ export const displayViews = {
     this.displayRequest = null;
     this.show(this.displayReturn || (this.session ? 'controls' : 'setup'));
   },
-  saveActivity(profile) {
+  editNutrition() {
+    if (!this.session || this.session.mode !== 'Outdoor' || this.session.phase === 'finished') return;
+    this.displayRequest = null;
+    this.nutritionReturn = this.view;
+    this.displayMode = 'Outdoor';
+    this.displayNotice = '';
+    this.loadActivityProfile('Outdoor');
+    this.displaySetting = nutrition;
+    this.show('displayEdit');
+  },
+  closeDisplayEdit() {
+    const target = this.nutritionReturn;
+    this.nutritionReturn = null;
+    this.show(target || (this.displaySetting[0] === 'autoScroll' ? 'display' : 'displayAlerts'));
+  },
+  saveActivity(profile, nutritionChanged = false) {
     this.displayRequest = null;
     try {
       const checked = profile === null ? null : validateActivity(profile);
       writeProfile(this.displayMode, checked);
       this.setActivityProfile(checked, this.displayMode);
+      if (nutritionChanged) applyNutrition(this, checked);
       this.displayNotice = 'Saved on watch';
       return true;
     } catch (_) { this.displayNotice = 'Save failed · retry'; return false; }
@@ -104,6 +132,7 @@ export const displayViews = {
       writeProfile(token.mode, checked);
       this.setActivityProfile(checked, token.mode);
       clearSetupControls(this);
+      applyNutrition(this, checked);
       this.displayNotice = checked === null ? 'Phone display reset' : 'Phone display saved';
     } catch (_) { if (current()) this.displayNotice = 'Load failed · retry'; }
     finally {
@@ -190,32 +219,38 @@ export const displayViews = {
   },
   displayAlertsView() {
     this.text('ACTIVITY ALERTS', 40, 23);
-    settings.forEach(setting => this.button(`${setting[1]}: ${shown(this.activityProfile && this.activityProfile.alerts[setting[0]])}`,
-      87 + settings.indexOf(setting) * 55, () => { this.displaySetting = setting; this.show('displayEdit'); }));
+    const rows = this.displayMode === 'Outdoor' ? [...settings, nutrition] : settings;
+    rows.forEach((setting, index) => this.button(`${setting[1].split(' (')[0]}: ${shown(setting === nutrition && this.session && this.session.mode === 'Outdoor'
+      ? this.session.nutritionMinutes : this.activityProfile && this.activityProfile.alerts[setting[0]])}`,
+      79 + Math.floor(index / 2) * 76, () => { this.displaySetting = setting; this.show('displayEdit'); }, false, index % 2 ? 245 : 65, 170, 16));
+    if (this.displayMode === 'Outdoor') this.text('Nutrition · active time · 0 is Off', 315, 17);
     this.button('Back', 379, () => this.show('display'), false, 140, 200);
   },
   adjustActivity(direction) {
     const profile = validateActivity(this.activityProfile || {});
     const [key, , values] = this.displaySetting;
-    const value = key === 'autoScroll' ? profile.autoScroll : profile.alerts[key];
+    if (key === 'nutritionMinutes' && this.displayMode !== 'Outdoor') return;
+    const value = key === 'nutritionMinutes' && this.session && this.session.mode === 'Outdoor'
+      ? this.session.nutritionMinutes || 0 : key === 'autoScroll' ? profile.autoScroll : profile.alerts[key] || 0;
     const compatible = item => item === 0 || (key !== 'highHr' || !profile.alerts.lowHr || item > profile.alerts.lowHr) &&
       (key !== 'lowHr' || !profile.alerts.highHr || item < profile.alerts.highHr);
     const choices = values.filter(item => compatible(item) && (direction > 0 ? item > value : item < value));
     const next = direction === 0 ? 0 : choices.length ? direction > 0 ? choices[0] : choices[choices.length - 1] : value;
     if (key === 'autoScroll') profile.autoScroll = next;
     else profile.alerts[key] = next;
-    this.saveActivity(profile); this.render();
+    this.saveActivity(profile, key === 'nutritionMinutes'); this.render();
   },
   displayEditView() {
     const [key, label] = this.displaySetting;
     const profile = this.activityProfile;
-    const value = profile ? key === 'autoScroll' ? profile.autoScroll : profile.alerts[key] : 0;
+    const value = key === 'nutritionMinutes' && this.session && this.session.mode === 'Outdoor'
+      ? this.session.nutritionMinutes || 0 : profile ? key === 'autoScroll' ? profile.autoScroll : profile.alerts[key] : 0;
     this.text(label.toUpperCase(), 67, 26);
     this.text(shown(value), 132, 40);
     this.text((this.displayNotice || '').slice(0, 34), 197, 17);
     this.button('−', 245, () => this.adjustActivity(-1), false, 90, 130);
     this.button('+', 245, () => this.adjustActivity(1), false, 260, 130);
     this.button('Off', 307, () => this.adjustActivity(0));
-    this.button('Back', 371, () => this.show(key === 'autoScroll' ? 'display' : 'displayAlerts'), false, 140, 200);
+    this.button('Back', 371, () => this.closeDisplayEdit(), false, 140, 200);
   }
 };

@@ -1,5 +1,6 @@
 import { hangIntervals } from '../common/hangboard.js';
 import { locatedPauses } from '../common/navigation.js';
+import { recordedLaps } from '../common/session.js';
 
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6', overflowWrap: 'anywhere' } }, [String(value)]);
 const button = (label, onClick) => Button({ label, color: 'primary', onClick });
@@ -17,18 +18,24 @@ function laps(session) {
   const located = Number.isFinite(pausedMs) && pausedMs >= 0 && pausedMs <= end - start &&
     !(pausedMs === 0 && pauses.length > 0) && locatedPauses(session);
   const paused = located ? pausedMs : 0;
-  const measured = session.mode === 'Hangboard' ? [] : (session.attempts || []).filter(a => Number.isFinite(a.ascentM));
+  const measured = session.mode === 'Hangboard' ? [] : (Array.isArray(session.attempts) ? session.attempts : []).filter(a => Number.isFinite(a?.ascentM));
   const fallback = () => [{ label: 'Session', from: start, to: end,
     active: Math.max(0, end - start - (Number.isFinite(pausedMs) && pausedMs >= 0 && pausedMs <= end - start ? pausedMs : 0)), unknown: true,
     avg: bpm(session.hrCount > 0 ? session.hrSum / session.hrCount : null), max: bpm(session.hrMax), gain: measured.length ? Math.round(measured.reduce((sum, a) => sum + a.ascentM, 0)) : null }];
   if (!located) return fallback();
   const overlap = (from, to) => pauses.reduce((sum, p) => sum + Math.max(0, Math.min(to, p[1]) - Math.max(from, p[0])), 0);
-  const samples = (session.trace || []).filter(row => Array.isArray(row) && Number.isFinite(row[0]) && bpm(row[1]) !== null)
+  const samples = (Array.isArray(session.trace) ? session.trace : []).filter(row => Array.isArray(row) && Number.isFinite(row[0]) && bpm(row[1]) !== null)
     .map(row => [start + row[0] * 1000, row[1]])
     .filter(row => !pauses.some(p => row[0] >= p[0] && row[0] < p[1]));
   const rows = [];
-  const add = (from, to, label, activeLap = false, attempt = null, partial = false) => {
+  const add = (from, to, label, activeLap = false, attempt = null, partial = false, travel = null) => {
     if (to <= from) return;
+    if (travel) {
+      rows.push({ from, to, label, activeLap: true, active: travel.duration, travel,
+        detail: travel.manual ? 'Manual mark' : 'Interval end',
+        avg: bpm(travel.avgHeartRate), max: bpm(travel.maxHeartRate), gain: null });
+      return;
+    }
     const hr = samples.filter(row => row[0] >= from && (row[0] < to || (to === end && row[0] === to))).map(row => row[1]);
     rows.push({ from, to, label, activeLap, partial, active: to - from - overlap(from, to),
       detail: attempt ? [attempt.discipline, attempt.grade, attempt.style].filter(v => typeof v === 'string' && v).join(' · ') : '',
@@ -60,20 +67,23 @@ function laps(session) {
     add(cursor, end, activeEnd <= holds[0].startMs ? 'Ready' : activeEnd < holds[holds.length - 1].endMs ? 'Rest' : 'Complete');
     return rows;
   }
-  const attempts = session.attempts || [];
+  const recorded = recordedLaps(session);
+  if (!recorded || !recorded.length || recorded.some(lap => lap.travel &&
+      Math.abs(lap.travel.duration - (lap.to - lap.from - overlap(lap.from, lap.to))) >= 1)) return fallback();
   let cursor = start;
-  for (const a of attempts) {
-    if (!Number.isFinite(a.startedAt) || !Number.isFinite(a.finishedAt) || a.startedAt < cursor ||
-        a.finishedAt <= a.startedAt || a.finishedAt > end) return fallback();
-    cursor = a.finishedAt;
-  }
-  if (!attempts.length) return fallback();
-  cursor = start;
-  attempts.forEach((a, i) => {
-    add(cursor, a.startedAt, 'Recovery or other time');
-    const pitches = Number.isInteger(a.pitchCount) && a.pitchCount > 1 ? ` · ${a.pitchCount} pitches` : '';
-    add(a.startedAt, a.finishedAt, `Climb ${i + 1}${pitches}`, true, a, false);
-    cursor = a.finishedAt;
+  const counts = { approach: 0, descent: 0 };
+  recorded.forEach(lap => {
+    add(cursor, lap.from, 'Recovery or other time');
+    if (lap.travel) {
+      const phase = lap.travel.phase;
+      const name = phase === 'approach' ? 'Approach' : 'Descent';
+      add(lap.from, lap.to, `${name} ${++counts[phase]}`, true, null, false, lap.travel);
+    } else {
+      const a = lap.attempt;
+      const pitches = Number.isInteger(a.pitchCount) && a.pitchCount > 1 ? ` · ${a.pitchCount} pitches` : '';
+      add(lap.from, lap.to, `Climb ${lap.index + 1}${pitches}`, true, a, false);
+    }
+    cursor = lap.to;
   });
   add(cursor, end, 'Recovery or other time');
   let gain = 0, rounded = 0;
@@ -117,8 +127,15 @@ export function lapsView(storage, entry, refresh = () => {}) {
       children.push(View({ style: { padding: '10px 0', borderBottom: '1px solid #304253' } }, [
         text(row.label + (row.partial ? ' · partial' : '')), ...(row.detail ? [text(row.detail)] : []),
         text(`${time(row.from)} – ${time(row.to)}`), text(`Active ${duration(row.active)} · elapsed ${duration(row.to - row.from)}`),
-        text(`HR ${row.avg === null ? 'unavailable' : `avg ${row.avg} bpm`}${row.max === null ? '' : ` · max ${row.max} bpm`}`),
-        text(row.gain === null ? 'Gain unavailable' : `Gain ${Math.round(row.gain)} m`),
+        ...(row.travel ? [
+          text(`HR avg ${row.avg === null ? 'unavailable' : row.avg + ' bpm'} · max ${row.max === null ? 'unavailable' : row.max + ' bpm'}`),
+          text(row.travel.distanceM === null ? 'Distance unavailable' : `Distance ${Math.round(row.travel.distanceM)} m`),
+          text(row.travel.gainM === null ? 'Gain unavailable' : `Gain ${Math.round(row.travel.gainM)} m`),
+          text(row.travel.lossM === null ? 'Loss unavailable' : `Loss ${Math.round(row.travel.lossM)} m`),
+        ] : [
+          text(`HR ${row.avg === null ? 'unavailable' : `avg ${row.avg} bpm`}${row.max === null ? '' : ` · max ${row.max} bpm`}`),
+          text(row.gain === null ? 'Gain unavailable' : `Gain ${Math.round(row.gain)} m`),
+        ]),
       ]));
     });
     children.push(text(`Page ${state.page + 1} of ${pages}`));

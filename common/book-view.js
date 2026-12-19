@@ -1,6 +1,7 @@
 import { nearbyBook } from './route-book.js';
 import { validFix, rangeTo } from './outdoor.js';
 import { gradeRank } from './grades.js';
+import { preferCrag } from './watch-gps.js';
 
 const GROUPS = ['ABCDEF', 'GHIJKL', 'MNOPQR', 'STUVWX', 'YZ', '01234', '56789', ' ()-./'];
 function short(value, max = 25) {
@@ -69,7 +70,7 @@ function nameLines(name, width) {
 function lookup(page, state, point, origin) {
   state.rows = []; state.page = 0; state.filter = ''; state.grade = ''; state.selected = null;
   state.level = 'list'; state.point = { ...point }; state.origin = origin; state.notice = '';
-  try { state.rows = copyRows(nearbyBook(point), point); }
+  try { state.rows = preferCrag(copyRows(nearbyBook(point), point), page.mapTarget); }
   catch (_) { state.notice = 'Route book unavailable · go Back'; }
   page.render();
 }
@@ -98,7 +99,7 @@ export const bookViews = {
       if (prompt && (this.routePrompt !== prompt || prompt.session !== s || prompt.phase !== s.phase || prompt.current !== s.current)) return false;
       point = livePoint(this);
       if (!point) return false;
-      rows = copyRows(options.rows, point);
+      rows = preferCrag(copyRows(options.rows, point), this.mapTarget);
       if (!rows.length) return false;
     } else if (this.view !== 'sectors') return false;
     this.closeBook();
