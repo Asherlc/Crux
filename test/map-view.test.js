@@ -5,17 +5,19 @@ import { validateArea } from '../common/areas.js';
 import { guideViews } from '../common/guide-view.js';
 import { validFix, rangeTo } from '../common/outdoor.js';
 import { navigation, returnPath, returnLimited, drawNavigation, formatDistance } from '../common/navigation.js';
+import { courseHills } from '../common/hills.js';
 
 const source = readFileSync(new URL('../common/map-view.js', import.meta.url), 'utf8');
 const route = i => ({ name: `Route ${i}`, point: {lat:40,lon:10 + i/1000}, pitches:[{discipline:'rock',system:'YDS',grade:'5.9'}] });
 const area = {name:'Offline crag',source:'Test pack',routes:Array.from({length:30}, (_,i) => route(i)),approach:[[10,40,10],[10.001,40,20],[10.002,40,null]],lines:[]};
+const hillArea = { ...area, approach: [[10, 40, 100], [10.003, 40, 140], [10.006, 40, 110]] };
 function harness(saved = null, sharedStorage = null) {
   const records = new Map(saved ? [['climb-area', JSON.stringify(saved)]] : []);
   const storage = sharedStorage || { getItem:k => records.get(k), setItem(k,v) { records.set(k,v); }, removeItem:k => records.delete(k) };
   const calls = { navigation: 0, readings: [], resets: 0, interrupts: 0, disposed: 0, pans: [], navArgs: [], draws: [] };
   const views = new Function('ui','storage','validateArea','validFix','navigation','returnPath','returnLimited','drawNavigation','bindMapPan','formatDistance','rangeTo',
-    source.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
-      {widget:{CANVAS:'canvas'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance,rangeTo);
+    'courseHills', source.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
+      {widget:{CANVAS:'canvas'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance,rangeTo,courseHills);
   const p = Object.assign({}, views, guideViews, {
     alive:true, gpsEnabled:true, setup:{mode:'Outdoor',gpsEnabled:true}, session:{startedAt:1,mode:'Outdoor',phase:'rest',trace:[[0,null,10,40,10],[1,null,20,40,10.001],[2,null,30,40,10.002]]},
     dynamic:{}, widgets:[], buttons:[], texts:[], textSpecs:[], fix:null, renders:0, chosen:[],
@@ -33,13 +35,143 @@ function harness(saved = null, sharedStorage = null) {
       if(this.view === 'areaRoutes') this.areaRoutesView();
       if(this.view === 'guide') this.guideView();
     },
-    text(value,y,size,color,key) { this.texts.push(value); this.textSpecs.push({value,y,size,key}); if(key) this.dynamic[key]={value, y, size, updates:0,setProperty(prop,v) {if(prop==='visible') this.visible=v; else {this.value=v;this.updates++;}}}; },
+    text(value,y,size,color,key) { this.texts.push(value); this.textSpecs.push({value,y,size,color,key}); if(key) this.dynamic[key]={value, y, size, updates:0,setProperty(prop,v) {if(prop==='visible') this.visible=v; else {this.value=v;this.updates++;}}}; },
     button(label,y,action,primary,x,w) { this.buttons.push({label,y,action,x,w}); },
     add(type,props) { const c={props,clears:0,lines:[],clear(p) { assert.deepEqual(p,{x:0,y:0,w:328,h:206});this.clears++;this.lines=[]; },setPaint(p) {this.paint=p;},drawLine(l) {this.lines.push({...l,...this.paint});}}; this.widgets.push(c);return c; },
     request:async () => ({area})
   });
   return {p,records,storage,calls,click(label) { const b=p.buttons.find(b => b.label === label);assert.ok(b,label);return b.action(); }};
 }
+
+test('Hills settings are Outdoor-only before and during a session with round-safe controls', () => {
+  for (const preparing of [false, true]) for (const mode of ['Outdoor', 'Boulder']) {
+    const h = harness(hillArea), { p } = h;
+    p.setup.mode = mode;
+    if (preparing) p.session = null; else p.session.mode = mode;
+    p.openMaps(); h.click('Settings');
+    assert.equal(p.buttons.some(b => b.label === 'Hills'), mode === 'Outdoor');
+    if (mode !== 'Outdoor') continue;
+    assert.deepEqual(p.buttons.filter(b => b.y === 387).map(b => [b.label, b.x, b.w]), [['Hills', 110, 125], ['Back', 245, 125]]);
+    h.click('Hills');
+    assert.ok(p.texts.includes('Progress stays on with GPS'));
+    assert.ok(p.texts.includes('Gain 40 m · Loss 30 m'));
+    assert.equal(p.textSpecs.length, 6);
+    for (const b of p.buttons) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + 52])
+      assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.label);
+    const boxes = p.textSpecs.map(t => ({ y: t.y, h: t.size + 14 })).concat(p.buttons.map(b => ({ y: b.y, h: 52 })));
+    for (const t of p.textSpecs) for (const b of p.buttons) assert.ok(t.y + t.size + 14 <= b.y || b.y + 52 <= t.y);
+    assert.ok(boxes.every(b => b.y >= 0 && b.y + b.h <= 480));
+    p.backMaps(); assert.equal(p.mapSettings, true); assert.equal(p.mapHills, false);
+    h.click('Back'); assert.equal(p.mapSettings, false);
+  }
+});
+
+test('Hills preview pages both directions using shared totals and never starts navigation or requests', () => {
+  const h = harness(hillArea), { p } = h;
+  let requests = 0; p.request = () => { requests++; throw Error('No requests'); };
+  p.openMaps();
+  const original = JSON.stringify([p.session, p.setup, p.mapArea]);
+  h.click('Settings'); h.click('Hills');
+  const result = courseHills(hillArea.approach);
+  assert.equal(result.hills.length, 2);
+  assert.ok(p.texts.some(text => text.startsWith('Up 1/2')));
+  assert.ok(p.texts.some(text => / · \+\d+(\.\d+)?% avg$/.test(text)));
+  assert.ok(p.texts.some(text => text.includes(`${formatDistance(result.hills[0].start)}–${formatDistance(result.hills[0].end)}`)));
+  assert.ok(p.textSpecs.some(text => text.color === result.hills[0].color));
+  h.click('Next'); assert.ok(p.texts.some(text => text.startsWith('Down 2/2')));
+  assert.ok(p.texts.some(text => / · -\d+(\.\d+)?% avg$/.test(text)));
+  h.click('Previous'); assert.equal(p.hillPage, 0);
+  h.click('Back'); h.click('Approach: Forward'); h.click('Hills');
+  assert.ok(p.texts.includes('HILLS · REVERSE'));
+  assert.ok(p.texts.includes('Gain 30 m · Loss 40 m'));
+  assert.ok(p.texts.some(text => text.startsWith('Up 1/2')));
+  assert.equal(JSON.stringify([p.session, p.setup, p.mapArea]), original);
+  assert.equal(requests, 0); assert.equal(p.mapFollowing || null, null);
+});
+
+test('Hill alert preference defaults On and survives recreation with a single read', () => {
+  const h = harness(hillArea), { p } = h;
+  let reads = 0; const get = h.storage.getItem;
+  h.storage.getItem = key => { if (key === 'climb-hill-alerts') reads++; return get(key); };
+  p.readAreaCache(); assert.equal(p.hillAlerts, true);
+  p.openMaps(); h.click('Settings'); h.click('Hills');
+  h.click('Hill alerts: On');
+  assert.equal(p.hillAlerts, false); assert.equal(h.records.get('climb-hill-alerts'), 'false');
+  assert.equal(reads, 2, 'one initial read plus verified write readback');
+  const next = harness(null, h.storage);
+  next.p.prepareMapSession(); assert.equal(next.p.hillAlerts, false);
+  next.p.readAreaCache(); next.p.openMaps();
+  assert.equal(reads, 3);
+});
+
+test('unchanged map sessions skip preference dispatch and known flat courses disclose no qualifying hills', () => {
+  const h = harness({ ...hillArea, approach: [[10, 40, 100], [10.003, 40, 100]] }), { p } = h;
+  const read = p.readHillAlerts;
+  let dispatched = 0;
+  p.readHillAlerts = function () { dispatched++; return read.call(this); };
+  p.prepareMapSession();
+  for (let i = 0; i < 10; i++) p.prepareMapSession();
+  assert.equal(dispatched, 1);
+  p.openMaps(); h.click('Settings'); h.click('Hills');
+  assert.ok(p.texts.includes('Gain 0 m · Loss 0 m'));
+  assert.ok(p.texts.includes('No qualifying hills'));
+  assert.ok(p.texts.includes('Progress stays on with GPS'));
+  assert.equal(p.texts.some(text => text.includes('unavailable')), false);
+});
+
+test('Hill preference read and verified write failures remain visible and preserve memory', () => {
+  for (const failure of ['read', 'write', 'silent', 'readback', 'invalid']) {
+    const values = new Map([['climb-area', JSON.stringify(hillArea)]]);
+    let written = false;
+    if (failure === 'invalid') values.set('climb-hill-alerts', 'broken');
+    const h = harness(null, {
+      getItem(key) {
+        if (key === 'climb-hill-alerts' && (failure === 'read' || failure === 'readback' && written)) throw Error('Read failed');
+        return values.get(key);
+      },
+      setItem(key, value) {
+        if (failure === 'write') throw Error('Write failed');
+        written = true;
+        if (failure !== 'silent') values.set(key, value);
+      }
+    });
+    h.p.openMaps(); h.click('Settings'); h.click('Hills');
+    if (['read', 'invalid'].includes(failure)) assert.ok(h.p.texts.includes('Hill alert setting unavailable'));
+    if (failure === 'invalid') continue;
+    h.click('Hill alerts: On');
+    assert.equal(h.p.hillAlerts, true);
+    assert.ok(h.p.texts.includes('Not saved · retry hill alerts'));
+  }
+});
+
+test('missing and incomplete elevations disclose limits while Hills toggle remains available', () => {
+  for (const approach of [[], [[10, 40], [10.003, 40]], area.approach]) {
+    const h = harness({ ...area, approach });
+    h.p.openMaps(); h.click('Settings'); h.click('Hills');
+    assert.ok(h.p.buttons.some(b => b.label === 'Hill alerts: On'));
+    assert.ok(h.p.texts.includes(!approach.length ? 'No approach loaded' : approach[0][2] == null ? 'Elevation data unavailable' : 'Partial elevation data'));
+    if (approach.length < 1 || approach[0][2] == null) assert.ok(h.p.texts.includes('Gain / loss unavailable'));
+    assert.ok(h.p.texts.includes(!approach.length || approach[0][2] == null ? 'No elevation-based preview' : 'No qualifying hills'));
+  }
+});
+
+test('stale Hills controls reject redraw, owner changes, reverse, area replacement and lifecycle cleanup', () => {
+  for (const change of ['render', 'session', 'setup', 'area', 'reverse', 'blur', 'cancel', 'back']) {
+    const h = harness(hillArea), { p } = h;
+    p.openMaps(); h.click('Settings'); h.click('Hills');
+    const action = p.buttons.find(b => b.label === 'Hill alerts: On').action;
+    if (change === 'render') p.render();
+    if (change === 'session') p.session = { ...p.session };
+    if (change === 'setup') p.setup = { ...p.setup };
+    if (change === 'area') p.mapArea = { ...p.mapArea };
+    if (change === 'reverse') p.mapReverse = !p.mapReverse;
+    if (change === 'blur') p.focusLost = true;
+    if (change === 'cancel') p.cancelAreaLoad();
+    if (change === 'back') p.backMaps();
+    action(); assert.equal(p.hillAlerts, true, change);
+    assert.equal(h.records.has('climb-hill-alerts'), false);
+  }
+});
 
 test('cached areas survive sessions and offline route browsing reaches all thirty with manual selection', () => {
   const h=harness(area), {p}=h;
@@ -382,7 +514,7 @@ test('OSM combines compact topo, scale and credit in one caption and keeps credi
 
 test('readAreaCache is independently callable, reads once, and leaves screen/session state alone', () => {
   const {p,storage}=harness(area);let reads=0;const get=storage.getItem;
-  storage.getItem=key => {reads++;return get(key);};
+  storage.getItem=key => {if(key==='climb-area')reads++;return get(key);};
   const session=p.session;p.view='live';p.readAreaCache();
   assert.equal(p.mapArea.name,area.name);assert.equal(p.view,'live');assert.equal(p.session,session);
   p.readAreaCache();p.openMaps();assert.equal(reads,1);

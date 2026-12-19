@@ -4,6 +4,7 @@ import simplify from 'simplify-js';
 import { validateArea } from '../common/areas.js';
 import { countLabel } from '../common/watch-gps.js';
 import { rangeTo } from '../common/outdoor.js';
+import { courseHills } from '../common/hills.js';
 
 const TILE_ROOT = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 const credit = 'Mapzen terrain via AWS. Elevation contours simplified.';
@@ -330,15 +331,15 @@ export function editWaypoint(area, index, name, alert = false) {
   return result;
 }
 
-function approachDistances(area) {
+function approachDistances(area, rounded = true) {
   let distance = 0;
   return area.approach.map((point, i) => {
     if (i) distance += rangeTo({ lat: point[1], lon: point[0] }, { lat: area.approach[i-1][1], lon: area.approach[i-1][0] }).metres;
-    return Math.round(distance);
+    return rounded ? Math.round(distance) : distance;
   });
 }
 
-function draw(area, selected = 0) {
+function draw(area, selected = 0, hill = null) {
   const canvas = document.querySelector('#preview'); const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.font = '12px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
@@ -367,6 +368,11 @@ function draw(area, selected = 0) {
     if (label) labels.push({ point: points[Math.floor(points.length / 2)], text: 'L' + (index + 1), color: label.kind === 'Road' ? '#e1b87e' : '#89b8ff' });
   });
   line(area.approach, '#35d3b1', 3);
+  if (hill) {
+    const points = area.approach.slice(hill.from, hill.to + 1);
+    line(points, '#ecf4ef', 10);
+    line(points, hillColor(hill), 6);
+  }
   (area.places || []).forEach((place, index) => {
     const [x, y] = xy([place.point.lon, place.point.lat]); ctx.fillStyle = '#d8a6ed';
     ctx.beginPath(); ctx.arc(x, y, Math.max(4, 3 * labelScale), 0, Math.PI * 2); ctx.fill();
@@ -415,15 +421,60 @@ function draw(area, selected = 0) {
   return xy;
 }
 
+const hillColor = hill => '#' + hill.color.toString(16).padStart(6, '0');
+const metresLabel = value => value >= 1000 ? (value / 1000).toFixed(2) + ' km' : Math.round(value) + ' m';
+const signedMetres = value => (value > 0 ? '+' : value < 0 ? '−' : '') + Math.abs(value).toFixed(1) + ' m';
+
+function drawHillProfile(canvas, path, along, hill) {
+  const width = Math.max(240, canvas.getBoundingClientRect().width);
+  canvas.width = Math.round(width * 2); canvas.height = 380;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const heights = path.map(point => point[2]).filter(Number.isFinite);
+  canvas.setAttribute('aria-label', 'Planned elevation unavailable');
+  if (!heights.length) return;
+  const min = Math.min(...heights), max = Math.max(...heights);
+  canvas.setAttribute('aria-label', 'Planned elevation ' + min.toFixed(1) + ' to ' + max.toFixed(1) +
+    ' metres over ' + metresLabel(along.at(-1) || 0) + ' in course direction. Missing heights leave gaps.');
+  const left = 30, right = canvas.width - 30, top = 65, bottom = canvas.height - 65;
+  const xy = index => [left + along[index] / (along.at(-1) || 1) * (right - left),
+    bottom - (path[index][2] - min) / (max - min || 1) * (bottom - top)];
+  ctx.font = '24px system-ui'; ctx.fillStyle = '#b0c1bf'; ctx.textBaseline = 'top';
+  const elevation = value => String(Math.round(value * 10) / 10).replace('-', '−');
+  const range = elevation(min) + (min === max ? '' : '–' + elevation(max));
+  ctx.textAlign = 'left'; ctx.fillText('Elevation ' + range + ' m', left, 10, right - left);
+  ctx.textAlign = 'left'; ctx.fillText('0 m', left, canvas.height - 38);
+  ctx.textAlign = 'right'; ctx.fillText(metresLabel(along.at(-1) || 0), right, canvas.height - 38);
+  ctx.beginPath(); ctx.moveTo(left, bottom + 15); ctx.lineTo(right, bottom + 15);
+  ctx.strokeStyle = '#61717a'; ctx.lineWidth = 2; ctx.stroke();
+  // Only adjacent supplied heights form an edge. Missing heights stay gaps.
+  for (let i = 0; i < path.length; i++) {
+    if (!Number.isFinite(path[i][2])) continue;
+    const selected = hill && i >= hill.from && i <= hill.to;
+    const p = xy(i);
+    ctx.fillStyle = selected ? hillColor(hill) : '#ecf4ef';
+    ctx.beginPath(); ctx.arc(...p, selected ? 5 : 3, 0, Math.PI * 2); ctx.fill();
+    if (!i || !Number.isFinite(path[i - 1][2]) || along[i] <= along[i - 1]) continue;
+    ctx.beginPath(); ctx.moveTo(...xy(i - 1)); ctx.lineTo(...p);
+    ctx.strokeStyle = selected && i > hill.from ? hillColor(hill) : '#b0c1bf';
+    ctx.lineWidth = selected && i > hill.from ? 7 : 3; ctx.stroke();
+  }
+}
+
 export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
   const $ = selector => document.querySelector(selector);
   let segments = []; let current = null; let draft = null; let url; let project;
+  let hillData = null; let hillAlong = []; let selectedHill = -1;
   let selected = 0; let editorDirty = false; let revision = 0;
   let gpxRevision = 0; let readingGPX = false; let downloading = false; let planning = null;
   const status = text => { $('#status').textContent = text; };
   const scrollTo = selector => { $(selector)?.scrollIntoView?.({ block: 'start', behavior: 'auto' }); };
   const release = () => {
     const canvas = $('#preview'); canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+    hillData = null; hillAlong = []; selectedHill = -1;
+    $('#hill-segments').hidden = true; $('#hill-list').replaceChildren();
+    $('#hill-summary').textContent = ''; $('#hill-detail').textContent = '';
+    const profile = $('#hill-profile'); profile.getContext('2d').clearRect(0, 0, profile.width, profile.height);
     $('#osm-credit').hidden = true; $('#landmark-key').replaceChildren();
     $('#size').textContent = ''; $('#output').value = ''; $('#copy').disabled = true;
     $('#save').hidden = true; $('#save').removeAttribute('href');
@@ -455,6 +506,46 @@ export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
     });
     editorDirty = false;
   };
+  const redraw = () => {
+    project = draw(current, selected, hillData?.hills[selectedHill]);
+    if (hillData) drawHillProfile($('#hill-profile'), current.approach, hillAlong, hillData.hills[selectedHill]);
+  };
+  const chooseHill = index => {
+    if (!current || planning || !hillData?.hills[index]) return;
+    selectedHill = index;
+    const hill = hillData.hills[index];
+    Array.from($('#hill-list').children).forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
+    $('#hill-detail').textContent = 'Segment ' + (index + 1) + ' · ' + hill.difficulty + ' · ' +
+      metresLabel(hill.start) + ' to ' + metresLabel(hill.end) + ' from start · ' +
+      metresLabel(hill.distance) + ' long · ' + signedMetres(hill.change) + ' net ' +
+      (hill.change < 0 ? 'descent' : 'ascent') + ' · ' + (hill.grade > 0 ? '+' : hill.grade < 0 ? '−' : '') + Math.abs(hill.grade).toFixed(1) + '% average grade';
+    redraw();
+  };
+  const hills = () => {
+    $('#hill-segments').hidden = !current.approach.length;
+    if (!current.approach.length) { redraw(); return; }
+    hillAlong = approachDistances(current, false);
+    hillData = courseHills(current.approach, hillAlong);
+    $('#hill-summary').textContent = hillData.gain === null ? 'Planned elevation unavailable' :
+      'Planned ascent ' + metresLabel(hillData.gain) + ' · Descent ' + metresLabel(hillData.loss) +
+      (hillData.complete ? ' · Complete elevation' : ' · Partial elevation');
+    const owner = current;
+    hillData.hills.forEach((hill, index) => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'studio-control secondary hill-choice';
+      button.style.borderLeftColor = hillColor(hill);
+      button.textContent = (index + 1) + ' · ' + hill.difficulty + ' · ' + (hill.change < 0 ? 'Downhill' : 'Uphill');
+      button.setAttribute('aria-pressed', 'false');
+      button.addEventListener('click', () => { if (current === owner) chooseHill(index); });
+      $('#hill-list').append(button);
+    });
+    if (hillData.hills.length) chooseHill(0);
+    else {
+      $('#hill-detail').textContent = hillData.gain === null ?
+        'No elevation pairs to identify hill segments.' : 'No qualifying hill segments in this course.';
+      redraw();
+    }
+  };
   const show = area => {
     const canonical = validateArea(area);
     areaBounds(canonical);
@@ -463,7 +554,7 @@ export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
     url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
     $('#save').href = url; $('#save').hidden = false; $('#restore').hidden = true;
     $('#prepare').textContent = 'Replace prepared area';
-    project = draw(canonical, selected); editor();
+    hills(); editor();
     $('#osm-credit').hidden = canonical.osm !== true;
     const labels = canonical.routes.map((route, index) => ({text: 'R' + (index + 1) + ' · Route · ' + route.name, kind: 'route'})).concat((canonical.lineLabels || []).map(label => ({ text: 'L' + (label.index + 1) + ' · ' + label.kind + ' · ' + label.name, kind: label.kind.toLowerCase() })))
       .concat((canonical.places || []).map((place, index) => ({ text: 'P' + (index + 1) + ' · ' + place.kind + ' · ' + place.name, kind: 'place' })));
@@ -474,7 +565,7 @@ export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
     if (planning) return;
     if (editorDirty) { $('#point').value = selected; status('Save or discard the stop edit before choosing another point.'); return; }
     if (!current || !Number.isInteger(index) || !current.approach[index]) return;
-    selected = index; project = draw(current, selected); editor();
+    selected = index; redraw(); editor();
   };
   const prepare = () => {
     if (readingGPX) throw new Error('Wait for the selected GPX file to finish reading.');
@@ -634,6 +725,6 @@ export function mount(mountPlanner, downloadLandmarks = loadLandmarks) {
     try { await navigator.clipboard.writeText($('#output').value); status('JSON copied. Paste it into the Zepp area settings.'); }
     catch { $('#output').focus(); $('#output').select(); status('Select and copy the JSON below.'); }
   });
-  window.addEventListener('resize', () => { if (current && !planning) project = draw(current, selected); });
+  window.addEventListener('resize', () => { if (current && !planning) redraw(); });
   window.addEventListener('pagehide', () => { if (planning) planning.close(); revision += 1; gpxRevision += 1; if (url) URL.revokeObjectURL(url); });
 }

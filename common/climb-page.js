@@ -2446,10 +2446,10 @@ return BasePage({
       this.text(`Gain ${metres(trip.gainM)} · Loss ${metres(trip.lossM)}`, 178, 22);
       this.text('Measured trip', 216, 17, C.muted);
     } else {
-    this.text(this.saved.mode !== 'Outdoor' ? countLabel(this.saved.attempts.length, 'climb') : `${countLabel(totals.routes, 'route')} · ${countLabel(totals.pitches, 'pitch', 'pitches')}`, 140, 22);
-    this.text(`${countLabel(totals.sends, 'send')} · ${ascentText(totals, this.saved.attempts.length)} m`, 178, 22);
-    const hardest = Object.keys(totals.hardest).map(system => `${totals.hardest[system]} ${system}`).join(' · ');
-    this.text(hardest ? `Best ${hardest}` : 'No sent grade yet', 216, 17, C.muted);
+      this.text(this.saved.mode !== 'Outdoor' ? countLabel(this.saved.attempts.length, 'climb') : `${countLabel(totals.routes, 'route')} · ${countLabel(totals.pitches, 'pitch', 'pitches')}`, 140, 22);
+      this.text(`${countLabel(totals.sends, 'send')} · ${ascentText(totals, this.saved.attempts.length)} m`, 178, 22);
+      const hardest = Object.keys(totals.hardest).map(system => `${totals.hardest[system]} ${system}`).join(' · ');
+      this.text(hardest ? `Best ${hardest}` : 'No sent grade yet', 216, 17, C.muted);
     }
     this.text(this.saved.syncedAt ? 'Synced' : 'Saved on watch', 249, 15, C.cyan, 'sync');
     this.text(this.recoveryLabel(this.saved), 280, 15, C.muted, 'recoveryStatus');

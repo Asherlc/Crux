@@ -3,27 +3,59 @@ import { readArea, selectArea, areaKey, readCourses, saveCourse, removeCourse, c
 import { readHistory, samePin } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
 import { validFix, rangeTo } from '../common/outdoor.js';
+import { courseHills } from '../common/hills.js';
 
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
 const button = (label, onClick) => Button({ label, color: 'primary', onClick });
 const clock = value => { const seconds = Math.round(value); return `${Math.floor(seconds / 60)}m ${seconds % 60}s`; };
 let current = null;
 
-function measurements(points) {
-  let distance = 0, gain = 0, measured = 0;
-  for (let i = 1; i < points.length; i++) {
-    distance += rangeTo({ lon: points[i - 1][0], lat: points[i - 1][1] }, { lon: points[i][0], lat: points[i][1] }).metres;
-    if (Number.isFinite(points[i - 1][2]) && Number.isFinite(points[i][2])) { gain += Math.max(0, points[i][2] - points[i - 1][2]); measured++; }
-  }
-  return `${Math.round(distance)} m · ascent ${measured ? `${Math.round(gain)} m${measured < points.length - 1 ? ' (partial)' : ''}` : 'unavailable'}`;
+function measurements(profile) {
+  return `${Math.round(profile.distance)} m · ascent ${profile.gain === null ? 'unavailable' : Math.round(profile.gain) + ' m' + (profile.complete ? '' : ' (partial)')}`;
 }
 
+function hillsPreview(profile, state, change) {
+  const children = [button(state.hillExpanded ? 'Hide hill segments' : 'Hill segments', () => change({ hillExpanded: !state.hillExpanded, hillPage: 0, selectedHill: null }))];
+  if (!state.hillExpanded) return View({}, children);
+  const elevation = value => value === null ? 'unavailable' : Math.round(value) + ' m' + (profile.complete ? '' : ' (partial)');
+  children.push(text('Planned course elevations · ' + (state.hillReverse ? 'reverse preview' : 'forward preview')),
+    text('Distance ' + Math.round(profile.distance) + ' m · ascent ' + elevation(profile.gain) + ' · descent ' + elevation(profile.loss)),
+    text('Preview direction does not change the course or watch direction.'),
+    button(state.hillReverse ? 'Forward preview' : 'Reverse preview', () => change({ hillReverse: !state.hillReverse, hillPage: 0, selectedHill: null })));
+  if (!profile.hills.length) {
+    children.push(text(profile.gain === null ? 'Elevation unavailable. No usable elevation pairs.' : 'No qualifying hill segments.'));
+    return View({}, children);
+  }
+  const page = Math.min(state.hillPage || 0, Math.ceil(profile.hills.length / 5) - 1);
+  const detail = state.selectedHill == null ? null : profile.hills[state.selectedHill];
+  const direction = hill => hill.change >= 0 ? 'Up' : 'Down';
+  const marked = (hill, value) => View({}, [
+    View({ style: { height: '4px', width: '36px', margin: '6px 0', backgroundColor: '#' + hill.color.toString(16).padStart(6, '0') } }, []),
+    text(value),
+  ]);
+  if (detail) {
+    children.push(marked(detail, `Hill ${state.selectedHill + 1} · ${direction(detail)} · ${detail.difficulty}`),
+      text(`Cumulative ${Math.round(detail.start)}–${Math.round(detail.end)} m · length ${Math.round(detail.distance)} m`),
+      text(`Net elevation ${detail.change >= 0 ? '+' : '−'}${Math.round(Math.abs(detail.change))} m · average grade ${detail.grade.toFixed(1)}%`),
+      button('Close hill detail', () => change({ selectedHill: null })));
+  } else {
+    profile.hills.slice(page * 5, page * 5 + 5).forEach((hill, index) => children.push(View({ style: { margin: '8px 0' } }, [
+      marked(hill, `Hill ${page * 5 + index + 1} · ${direction(hill)} · ${hill.difficulty} · ${Math.round(hill.distance)} m`),
+      button('Inspect hill ' + (page * 5 + index + 1), () => change({ selectedHill: page * 5 + index })),
+    ])));
+    if (profile.hills.length > 5) children.push(text(`Hills page ${page + 1} of ${Math.ceil(profile.hills.length / 5)}`));
+    if (page) children.push(button('Previous hills', () => change({ hillPage: page - 1, selectedHill: null })));
+    if ((page + 1) * 5 < profile.hills.length) children.push(button('Next hills', () => change({ hillPage: page + 1, selectedHill: null })));
+  }
+  return View({}, children);
+}
 export function courseView(storage, options, refresh = () => {}) {
   if (!options || (options.session && !['Outdoor', 'Boulder'].includes(options.session.mode))) { current = null; return null; }
   const session = options.session;
   const scope = session ? session.startedAt : 'Areas';
   if (!current || current.storage !== storage || current.scope !== scope) current = { storage, scope, page: 0, segmentPage: 0, waypointPage: 0, pinPage: 0, editor: null };
   const state = current;
+  const revision = state.revision = (state.revision || 0) + 1;
   const act = (action, editor, redraw = true) => {
     try {
       const view = JSON.parse(storage.getItem('crux.view') || '{}');
@@ -54,7 +86,7 @@ export function courseView(storage, options, refresh = () => {}) {
     children.push(text('Choose one continuous recorded GPS section. Gaps and pauses stay separate. Only an explicit save creates a course.'),
       TextInput({ label: 'Course name', value: state.name ?? '', onChange: value => act(() => { state.name = String(value).slice(0, 120); state.confirm = null; }) }));
     page(segments, 'segmentPage', 'sections', (segment, index) => View({}, [
-      text(`Section ${index + 1} · ${segment.phase} · ${clock(segment.start)}–${clock(segment.end)} elapsed · ${segment.points.length} points · ${measurements(segment.points)}`),
+      text(`Section ${index + 1} · ${segment.phase} · ${clock(segment.start)}–${clock(segment.end)} elapsed · ${segment.points.length} points · ${measurements(courseHills(segment.points))}`),
       button(`${state.segment === index ? '✓ ' : ''}Choose section ${index + 1}`, () => act(() => { state.segment = index; state.segmentSnapshot = JSON.stringify(segment); state.confirm = null; })),
     ]));
     if (!segments.length) children.push(text('No continuous GPS section with two recorded positions is available.'));
@@ -71,13 +103,23 @@ export function courseView(storage, options, refresh = () => {}) {
     try {
       const selected = readArea(storage);
       const expectedArea = storage.getItem(areaKey);
-      if (state.areaRaw !== expectedArea) { state.areaRaw = expectedArea; state.name = undefined; state.editor = null; state.confirm = null; state.waypointPage = 0; state.pinPage = 0; }
+      if (state.areaRaw !== expectedArea) { state.areaRaw = expectedArea; state.name = undefined; state.editor = null; state.confirm = null; state.waypointPage = 0; state.pinPage = 0; state.hillExpanded = false; state.hillReverse = false; state.hillPage = 0; state.selectedHill = null; }
       if (selected?.approach.length >= 2) {
-        children.push(text(`${selected.name} · ${selected.approach.length} approach points · ${measurements(selected.approach)}`),
+        const profile = courseHills(state.hillExpanded && state.hillReverse ? selected.approach.slice().reverse() : selected.approach);
+        const { areaName, areaSource, areaReviewResult } = JSON.parse(storage.getItem('crux.view') || '{}');
+        const changeHills = changes => {
+          try {
+            const view = JSON.parse(storage.getItem('crux.view') || '{}');
+            if (current !== state || state.revision !== revision || view.tab !== 'Areas' || view.areaName !== areaName || view.areaSource !== areaSource || Boolean(view.areaReviewResult) !== Boolean(areaReviewResult) || storage.getItem(areaKey) !== expectedArea) return;
+            Object.assign(state, changes); state.revision++; state.error = '';
+          } catch (error) { state.error = error.message; }
+          refresh();
+        };
+        children.push(text(`${selected.name} · ${selected.approach.length} approach points${state.hillExpanded ? '' : ' · ' + measurements(profile)}`),
           TextInput({ label: 'Course name', value: state.name ?? selected.name, onChange: value => act(() => { state.name = String(value).slice(0, 120); state.confirm = null; }) }),
           button('Save selected map as course', () => act(() => requestSave(validateArea({ ...selected, name: state.name ?? selected.name }), () => {
             if (storage.getItem(areaKey) !== expectedArea) throw Error('Selected map changed. Review it again.');
-          }))), text('Named waypoints · point numbers follow the approach order'));
+          }))), hillsPreview(profile, state, changeHills), text('Named waypoints · point numbers follow the approach order'));
         page(selected.waypoints || [], 'waypointPage', 'waypoints', waypoint => View({}, [
           text(`Point ${waypoint.index + 1} · ${waypoint.name} · alert ${waypoint.alert ? 'on' : 'off'}`),
           button('Edit waypoint ' + (waypoint.index + 1), () => act(() => { state.editor = { previous: waypoint.index, point: String(waypoint.index + 1), name: waypoint.name, alert: waypoint.alert, expected: expectedArea }; state.confirm = null; state.pinPage = 0; })),

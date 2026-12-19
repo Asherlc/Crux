@@ -196,6 +196,19 @@ export const dataViews = {
       pages.push([name(this.mapArea.name), next ? name(next.name) : fresh ? 'No next waypoint' : 'Waiting for GPS',
         field('Remaining', number(next ? next.metres : null, ' m')), field('Gain', number(next ? next.ascent : null, ' m'))]);
     }
+    if (this.hasHillPage(now)) {
+      const progress = this.mapHill, hill = progress.hill;
+      const signed = value => {
+        const shown = mountainText('slope', value);
+        return value > 0 && /^[0-9]/.test(shown) ? '+' + shown : shown;
+      };
+      const direction = hill.change < 0 ? 'Down' : 'Up';
+      const change = hill.change < 0 ? 'loss' : 'gain';
+      pages.push([`${direction} hill ${progress.index + 1} · ${hill.difficulty}`,
+        field('Progress', number(progress.percent, '%')), field('Distance left', mountainText('lapDistance', progress.remaining)),
+        field(`Planned ${change} left`, mountainText('lapGain', Math.abs(progress.change))),
+        field('Course grade', signed(progress.grade)), field('Avg grade', signed(hill.grade))]);
+    }
     this.dataValues = values;
     return pages;
   },
@@ -219,8 +232,32 @@ export const dataViews = {
     return Boolean(this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) && this.mapFollowing === 'approach' &&
       this.mapArea && this.mapArea.waypoints && this.mapArea.waypoints.length);
   },
+  hasHillPage(now = Date.now()) {
+    const s = this.session, progress = this.mapHill, hill = progress && progress.hill;
+    return Boolean(s && s.mode === 'Outdoor' && ['approach', 'return'].includes(this.mapFollowing) && progress && hill &&
+      this.alive !== false && !this.focusLost && (!this.foreground || this.foreground()) &&
+      !['paused', 'finished'].includes(s.phase) && this.gpsEnabled && !Number.isFinite(s.backgroundAt) &&
+      !this.backgroundRequest && !this.backgroundLeaving && Number.isFinite(this.courseReadingAt) && now >= this.courseReadingAt &&
+      now - this.courseReadingAt <= 2500 && Number.isFinite(this.fixAt) && now >= this.fixAt && now - this.fixAt <= 5000 &&
+      Number.isInteger(progress.index) && progress.index >= 0 && Number.isFinite(progress.remaining) && progress.remaining >= 0 &&
+      Number.isFinite(progress.change) && Number.isFinite(progress.grade) && Number.isFinite(progress.percent) && progress.percent >= 0 && progress.percent <= 100 &&
+      Number.isFinite(hill.change) && Number.isFinite(hill.grade) && typeof hill.difficulty === 'string' && hill.difficulty.length > 0);
+  },
+  syncDataPages(now) {
+    const course = this.hasCoursePage(), hill = this.hasHillPage(now);
+    const oldCourse = this.dataCourseShown === undefined ? course : this.dataCourseShown;
+    const oldHill = this.dataHillShown === undefined ? hill : this.dataHillShown;
+    this.dataCourseShown = course; this.dataHillShown = hill;
+    if (oldCourse === course && oldHill === hill) return false;
+    const base = this.phonePageCount() + this.nativePageCount() + PAGE_COUNT + this.mountainPageCount() + (validZoneStats(this.session) ? 1 : 0);
+    const page = this.dataState.page;
+    if (page === base + Number(oldCourse) + Number(oldHill)) this.dataState.page = base + Number(course) + Number(hill);
+    else if (oldCourse && page === base) this.dataState.page = course ? base : 0;
+    else if (oldHill && page === base + Number(oldCourse)) this.dataState.page = hill ? base + Number(course) : course ? base : 0;
+    return true;
+  },
   mountainPageCount() { return this.session && this.session.mode === 'Outdoor' && this.session.mountain === true ? MOUNTAIN_PAGES.length : 0; },
-  standardPageCount() { return PAGE_COUNT + this.mountainPageCount() + (validZoneStats(this.session) ? 1 : 0) + (this.hasCoursePage() ? 1 : 0); },
+  standardPageCount(now = Date.now()) { return PAGE_COUNT + this.mountainPageCount() + (validZoneStats(this.session) ? 1 : 0) + (this.hasCoursePage() ? 1 : 0) + (this.hasHillPage(now) ? 1 : 0); },
   displayedDataFields(now = Date.now(), data) {
     const result = data || this.dataPages(now);
     const nativeCount = this.nativePageCount();
@@ -237,7 +274,7 @@ export const dataViews = {
     const phoneIndex = this.dataState.page;
     if (phoneIndex >= 0 && phoneIndex < this.phonePageCount()) return this.activityProfile.pages[phoneIndex].map(id =>
       this.row(id, Object.prototype.hasOwnProperty.call(this.dataValues, id) ? this.dataValues[id] : '—'));
-    const customIndex = this.phonePageCount() + nativeCount + this.standardPageCount();
+    const customIndex = this.phonePageCount() + nativeCount + this.standardPageCount(now);
     if (this.dataState.page === customIndex) {
       const pool = this.customFieldPool(now, result);
       return this.customDataFields.map(index => this.customFieldLabel(pool[index] || pool[0]) + ' ›');
@@ -273,20 +310,27 @@ export const dataViews = {
     return this.workoutForeground === true && this.dataState.page === this.phonePageCount() + 3 && typeof this.drawEffect === 'function';
   },
   dataHeading(now) {
-    const customPage = this.nativePageCount() + this.phonePageCount() + this.standardPageCount();
-    const lapNotice = this.mountainPageCount() && this.session === this.lapNoticeSession && now < (this.lapNoticeUntil || 0) ? this.lapNotice : null;
-    const notice = lapNotice || (this.activityNotice && this.activityNoticeUntil > now ? this.activityNotice :
-      this.courseNotice && this.courseNoticeUntil > now ? this.courseNotice : null);
-    const nativeNav = this.workoutForeground === true && this.dataState.page === this.phonePageCount() + 2;
-    return notice || (this.dataState.page < this.phonePageCount() ? `PAGE ${this.dataState.page + 1} / ${this.phonePageCount()}`
-      : this.dataState.page === customPage ? 'TAP TO CHANGE' : nativeNav ? 'NATIVE NAV'
-        : this.dataEffectPage() ? 'ZEPP EFFECT' : this.standardPageIndex() >= PAGE_COUNT && this.standardPageIndex() < PAGE_COUNT + this.mountainPageCount() ? 'MOUNTAIN DATA' : this.hasCoursePage() && this.standardPageIndex() === this.standardPageCount() - 1 ? 'WAYPOINT' : 'LIVE DATA');
+    const mountain = this.mountainPageCount();
+    if (mountain && this.session === this.lapNoticeSession && now < (this.lapNoticeUntil || 0) && this.lapNotice) return this.lapNotice;
+    if (this.activityNotice && this.activityNoticeUntil > now) return this.activityNotice;
+    if (this.courseNotice && this.courseNoticeUntil > now) return this.courseNotice;
+    const page = this.dataState.page, phone = this.phonePageCount(), native = this.nativePageCount();
+    if (page < phone) return `PAGE ${page + 1} / ${phone}`;
+    const index = page - phone - native, hill = this.hasHillPage(now), course = this.hasCoursePage();
+    const last = PAGE_COUNT + mountain + (validZoneStats(this.session) ? 1 : 0) + Number(course) + Number(hill) - 1;
+    if (index === last + 1) return 'TAP TO CHANGE';
+    if (this.workoutForeground === true && page === phone + 2) return 'NATIVE NAV';
+    if (this.workoutForeground === true && native > 3 && page === phone + 3) return 'ZEPP EFFECT';
+    if (index >= PAGE_COUNT && index < PAGE_COUNT + mountain) return 'MOUNTAIN DATA';
+    if (hill && index === last) return 'HILL PROGRESS';
+    if (course && index === last - Number(hill)) return 'WAYPOINT';
+    return 'LIVE DATA';
   },
   dataView() {
-    this.dataCourseShown = this.hasCoursePage();
     const now = Date.now();
+    this.syncDataPages(now);
     this.dataState.lastScroll = now;
-    const customPage = this.nativePageCount() + this.phonePageCount() + this.standardPageCount();
+    const customPage = this.nativePageCount() + this.phonePageCount() + this.standardPageCount(now);
     const custom = this.dataState.page === customPage;
     const effectPage = this.dataEffectPage();
     this.text(this.dataHeading(now), 42, 27, undefined, 'dataHeading');
@@ -329,20 +373,16 @@ export const dataViews = {
   },
   moveData(delta) {
     if (!this.dataState || !Number.isFinite(delta)) return;
-    const count = this.nativePageCount() + this.phonePageCount() + this.standardPageCount() + 1;
+    const now = Date.now();
+    this.syncDataPages(now);
+    const count = this.nativePageCount() + this.phonePageCount() + this.standardPageCount(now) + 1;
     this.dataState.page = ((this.dataState.page + (delta >= 0 ? 1 : -1)) % count + count) % count;
     this.dataState.lastScroll = Date.now();
     this.render();
   },
   updateData(now = Date.now()) {
     if (this.view !== 'data' || !this.dataState) return;
-    const course = this.hasCoursePage();
-    if (this.dataCourseShown !== undefined && this.dataCourseShown !== course) {
-      const oldCustom = this.nativePageCount() + this.phonePageCount() + PAGE_COUNT + this.mountainPageCount() + (validZoneStats(this.session) ? 1 : 0) + (this.dataCourseShown ? 1 : 0);
-      if (this.dataState.page === oldCustom) this.dataState.page += course ? 1 : -1;
-      else if (this.dataCourseShown && this.dataState.page === oldCustom - 1) this.dataState.page = 0;
-      this.dataCourseShown = course; this.render(); return;
-    }
+    if (this.syncDataPages(now)) { this.render(); return; }
     const pages = this.dataPages(now);
     const effectPage = this.dataEffectPage();
     if (effectPage) {
@@ -376,13 +416,13 @@ export const dataViews = {
   },
   sampleData(now = Date.now()) {
     if (!this.session || !this.dataState) return;
+    const pagesChanged = this.syncDataPages(now);
     const hadZones = validZoneStats(this.session);
-    const wasCustom = this.dataState.page === this.nativePageCount() + this.phonePageCount() + this.standardPageCount();
-    const wasCourse = this.hasCoursePage() && this.standardPageIndex() === this.standardPageCount() - 1;
+    const afterZones = !hadZones && this.standardPageIndex() >= PAGE_COUNT + this.mountainPageCount();
     this.sampleHrZones(now);
     const zonesAppeared = !hadZones && validZoneStats(this.session);
-    if (zonesAppeared && (wasCustom || wasCourse)) this.dataState.page += 1;
-    if (zonesAppeared && this.view === 'data') this.render();
+    if (zonesAppeared && afterZones) this.dataState.page += 1;
+    if ((zonesAppeared || pagesChanged) && this.view === 'data') this.render();
     if (now - this.dataState.lastPoll < 60000) return;
     this.dataState.lastPoll = now;
     const read = (name, fn) => { try { return this.dataSensors && this.dataSensors[name] && fn(this.dataSensors[name]); } catch (_) { return null; } };

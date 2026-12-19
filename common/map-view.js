@@ -3,6 +3,7 @@ import { storage } from './store.js';
 import { validateArea } from './areas.js';
 import { validFix, rangeTo } from './outdoor.js';
 import { navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance } from './navigation.js';
+import { courseHills } from './hills.js';
 
 const AREA_KEY = 'climb-area';
 const C = { white: 0xf4f7fa, cyan: 0x72dce8, muted: 0x9aaaba, coral: 0xff887a };
@@ -27,6 +28,7 @@ export const mapViews = {
   prepareMapSession() {
     const id = sessionId(this);
     if (this.mapSessionId === id) return;
+    this.readHillAlerts();
     this.endCourse();
     this.closeMapPan();
     this.cancelAreaLoad();
@@ -48,6 +50,7 @@ export const mapViews = {
     this.show('maps');
   },
   readAreaCache() {
+    this.readHillAlerts();
     if (!this.areaCacheRead) {
       this.areaCacheRead = true;
       try {
@@ -57,13 +60,16 @@ export const mapViews = {
     }
   },
   cancelAreaLoad() {
+    this.mapHills = false;
     this.areaRequest = null;
     this.loadingArea = false;
     if (this.areaNotice === 'Loading from phone') this.areaNotice = '';
   },
   backMaps() {
+    const hills = this.mapHills;
     this.cancelAreaLoad();
     this.closeMapPan();
+    if (hills) { this.mapSettings = true; this.render(); return; }
     if (this.view === 'map' || this.view === 'areaRoutes') { this.show('maps'); return; }
     if (this.mapSettings || this.mapSections) {
       this.mapSettings = false; this.mapSections = false; this.render(); return;
@@ -71,6 +77,7 @@ export const mapViews = {
     this.show(this.session ? 'gps' : 'setupControls');
   },
   mapsView() {
+    if (this.mapHills) { this.hillsView(); return; }
     if (this.mapSettings) { this.mapSettingsView(); return; }
     if (this.mapSections) { this.mapSectionsView(); return; }
     this.text('MAPS', 36, 25, C.cyan);
@@ -129,7 +136,66 @@ export const mapViews = {
     });
     this.button('Clear area', 326, () => this.clearArea(), false, 80, 155);
     this.button('Saved', 326, () => { this.cancelAreaLoad(); this.openSavedCourses(); }, false, 245, 155);
-    this.button('Back', 387, () => this.backMaps(), false, 140, 200);
+    const outdoor = (this.session || this.setup || {}).mode === 'Outdoor';
+    if (outdoor) this.button('Hills', 387, () => this.openHills(), false, 110, 125);
+    this.button('Back', 387, () => this.backMaps(), false, outdoor ? 245 : 140, outdoor ? 125 : 200);
+  },
+  readHillAlerts() {
+    if (this.hillAlertsRead) return;
+    this.hillAlertsRead = true;
+    this.hillAlerts = true;
+    try {
+      const saved = storage.getItem('climb-hill-alerts');
+      if (saved != null && saved !== '') {
+        if (saved !== 'true' && saved !== 'false') throw Error('Invalid preference');
+        this.hillAlerts = saved === 'true';
+      }
+    } catch (_) { this.hillNotice = 'Hill alert setting unavailable'; }
+  },
+  openHills() {
+    if (!foreground(this) || this.view !== 'maps' || !this.mapSettings || (this.session || this.setup || {}).mode !== 'Outdoor') return;
+    this.cancelAreaLoad();
+    this.readHillAlerts();
+    this.mapSettings = false; this.mapSections = false;
+    this.mapHills = true; this.hillPage = 0;
+    this.render();
+  },
+  hillsView() {
+    if ((this.session || this.setup || {}).mode !== 'Outdoor') { this.mapHills = false; this.mapSettings = true; this.mapSettingsView(); return; }
+    const session = this.session, setup = this.setup, area = this.mapArea, reverse = this.mapReverse;
+    const revision = this.hillRevision = (this.hillRevision || 0) + 1;
+    const guard = action => () => {
+      if (!foreground(this) || this.view !== 'maps' || !this.mapHills || this.hillRevision !== revision ||
+          this.session !== session || this.setup !== setup || this.mapArea !== area || this.mapReverse !== reverse) return;
+      action();
+    };
+    const path = area && area.approach || [];
+    const result = courseHills(reverse ? path.slice().reverse() : path);
+    const hills = result.hills;
+    this.hillPage = Math.max(0, Math.min(this.hillPage || 0, hills.length - 1));
+    const hill = hills[this.hillPage];
+    const signed = value => `${value > 0 ? '+' : ''}${Math.round(value)} m`;
+    this.text(reverse ? 'HILLS · REVERSE' : 'COURSE HILLS', 30, 22, C.cyan);
+    this.button(`Hill alerts: ${this.hillAlerts ? 'On' : 'Off'}`, 76, guard(() => {
+      const value = String(!this.hillAlerts);
+      try {
+        if (storage.setItem('climb-hill-alerts', value) === false || storage.getItem('climb-hill-alerts') !== value) throw Error('Save failed');
+        this.hillAlerts = value === 'true'; this.hillNotice = '';
+      } catch (_) { this.hillNotice = 'Not saved · retry hill alerts'; }
+      this.render();
+    }), false, 100, 280);
+    this.text(result.gain === null ? 'Gain / loss unavailable' : `Gain ${Math.round(result.gain)} m · Loss ${Math.round(result.loss)} m`, 140, 18, C.white);
+    this.text(this.hillNotice || (!path.length ? 'No approach loaded' : result.gain === null ? 'Elevation data unavailable' : result.complete ? 'Progress stays on with GPS' : 'Partial elevation data'), 174, 15, C.muted);
+    if (hill) {
+      this.text(`${hill.change >= 0 ? 'Up' : 'Down'} ${this.hillPage + 1}/${hills.length} · ${formatDistance(hill.start)}–${formatDistance(hill.end)}`, 210, 18, C.white);
+      this.text(`${formatDistance(hill.distance)} · ${signed(hill.change)}`, 244, 18, C.white);
+      this.text(`${hill.difficulty} · ${hill.grade > 0 ? '+' : ''}${Math.round(hill.grade * 10) / 10}% avg`, 278, 18, hill.color);
+    } else this.text(result.gain === null ? 'No elevation-based preview' : 'No qualifying hills', 244, 21, C.muted);
+    if (hills.length > 1) {
+      this.button('Previous', 322, guard(() => { this.hillPage = (this.hillPage + hills.length - 1) % hills.length; this.render(); }), false, 80, 155);
+      this.button('Next', 322, guard(() => { this.hillPage = (this.hillPage + 1) % hills.length; this.render(); }), false, 245, 155);
+    }
+    this.button('Back', 387, guard(() => this.backMaps()), false, 140, 200);
   },
   openSections() {
     this.cancelAreaLoad(); this.mapSettings = false; this.mapSections = true; this.mapSectionPage = 0; this.render();

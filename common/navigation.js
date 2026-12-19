@@ -276,7 +276,7 @@ export function navigation(session = {}, area = {}, fix = null, mode = 'track', 
     remaining, offTrackMetres, offTrack: mode !== 'track' && offTrackMetres !== null && offTrackMetres > 20, arrived,
     cumulative, profileGaps, trailGaps, profileSummary, minElevation: min, maxElevation: max,
     sections: waypoints, nextWaypoint, atWaypoint,
-    returnLimited: returnLimited(session) };
+    returnLimited: returnLimited(session), projection: routeProjection };
 }
 
 export function drawNavigation(canvas, model, profile = false, viewport = {}) {

@@ -31,6 +31,7 @@ import { hangProgress } from '../common/hangboard.js';
 import { liveViews } from '../common/live.js';
 import { pinKinds, validatePinDetails } from '../common/live-map.js';
 import { courseTracking } from '../common/course-tracking.js';
+import { courseHills } from '../common/hills.js';
 import { startRecovery, appendRecovery, recoverySummary } from '../common/recovery.js';
 import { zoneLoad, validZoneStats, loadDays, loadTrends, trainingSources } from '../common/load.js';
 import { pauseViews } from '../common/pause-view.js';
@@ -87,6 +88,107 @@ function bookRow(name = 'Book route', grade = '5.10b/c', point = { lat: 37.7, lo
 function bookRoute(row = bookRow()) {
   return { name: row.name, point: { ...row.point }, pitches: [{ discipline: 'rock', system: 'YDS', grade: row.grade }] };
 }
+
+test('real Hills settings persist and nested Back works before start in both apps', () => {
+  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Mountain']) {
+    const h = inputDevice({ extension, realMaps: true }), { p } = h;
+    p.records.set('climb-area', readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8'));
+    click(p, mode); click(p, 'Controls'); click(p, 'Maps'); click(p, 'Settings'); click(p, 'Hills');
+    assert.equal(p.mapHills, true);
+    click(p, 'Hill alerts: On');
+    assert.equal(p.records.get('climb-hill-alerts'), 'false');
+    if (extension) click(p, 'Back'); else h.key('BACK');
+    assert.equal(p.mapSettings, true); assert.equal(p.mapHills, false);
+    click(p, 'Hills'); assert.ok(p.widgets.some(w => w.spec.text === 'Hill alerts: Off'));
+    click(p, 'Back'); click(p, 'Back'); click(p, 'Back'); click(p, 'Back');
+    click(p, 'Begin session');
+    assert.equal(p.hillAlerts, false); assert.equal(p.session.current, null);
+    p.onDestroy();
+  }
+});
+
+test('real followed hills update before Data, coexist with waypoints and clear on stale GPS in both apps', t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Mountain']) for (const reverse of [false, true]) {
+    const h = inputDevice({ extension, realMaps: true, Geolocation: class {
+      start() {} stop() {} onChange() {} offChange() {}
+      getStatus() { return 'A'; }
+    } }), { p } = h;
+    const area = validateArea(JSON.parse(readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8')));
+    p.records.set('climb-area', JSON.stringify(area));
+    click(p, mode); click(p, 'Controls'); click(p, 'Maps');
+    if (reverse) { click(p, 'Settings'); click(p, 'Approach: Forward'); click(p, 'Back'); }
+    click(p, 'Follow at start: Off');
+    click(p, 'Back'); click(p, 'Back'); click(p, 'Begin session');
+    assert.equal(p.mapFollowing, 'approach');
+    assert.equal(p.mapHill || null, null, 'preview never produces live guidance');
+    p.gpsEnabled = true;
+    const path = reverse ? area.approach.slice().reverse() : area.approach;
+    let point = { lon: path[0][0], lat: path[0][1] };
+    p.liveFix = () => point;
+    let buzzes = 0;
+    p.vibrator = { stop() {}, start() { buzzes++; } };
+    p.fixAt = now; p.tick();
+    assert.ok(p.mapHill);
+    const firstRemaining = p.mapHill.remaining;
+    assert.equal(buzzes, 1);
+    now += 1000; p.tick(); assert.equal(buzzes, 1, 'same sensor fix does not repeat cue');
+    now += 4000; point = { lon: path[1][0], lat: path[1][1] }; p.fixAt = now; p.tick();
+    assert.ok(p.mapHill.remaining < firstRemaining);
+    assert.ok(p.mapHill.percent > 0);
+    p.openData('live');
+    p.dataState.page = p.phonePageCount() + p.nativePageCount() + p.standardPageCount() - 1;
+    p.render();
+    assert.ok(p.widgets.some(w => w.spec.text === 'HILL PROGRESS'));
+    const custom = p.phonePageCount() + p.nativePageCount() + p.standardPageCount();
+    p.dataState.page = custom; p.render();
+    now += 6000; p.tick();
+    assert.equal(p.mapHill, null);
+    assert.equal(p.dataState.page, p.phonePageCount() + p.nativePageCount() + p.standardPageCount(), 'custom page remains selected');
+    now += 1000; p.fixAt = now; p.tick();
+    assert.ok(p.mapHill);
+    assert.equal(buzzes, 1, 'fresh recovery retains cue history');
+    for (let i = 2; i < path.length; i++) {
+      now += 5000; point = { lon: path[i][0], lat: path[i][1] }; p.fixAt = now; p.tick();
+    }
+    assert.ok(buzzes >= 2 && buzzes <= 3, 'entry and apex/completion cues stay bounded');
+    assert.ok(p.session.waypointVisits.some(visit => visit.name === 'Summit'));
+    p.onPause(); assert.equal(p.mapHill, null); assert.equal(p.courseNotice, '');
+    p.onDestroy();
+  }
+});
+
+test('real return guidance keeps progress with alerts off and excludes Boulder and track previews', t => {
+  let now = 1700000000000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const { p } = inputDevice({ extension, realMaps: true, Geolocation: class {
+      start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
+    } });
+    const area = validateArea(JSON.parse(readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8')));
+    p.records.set('climb-area', JSON.stringify(area));
+    p.records.set('climb-hill-alerts', 'false');
+    click(p, 'Mountain'); click(p, 'Begin session');
+    const start = p.session.startedAt;
+    p.session.trace = area.approach.map((row, i) => [i * 5, null, row[2], row[1], row[0]]);
+    now = start + 40000;
+    setPhase(p.session, 'descent', now);
+    p.gpsEnabled = true;
+    let point = { lon: area.approach[8][0], lat: area.approach[8][1] };
+    p.liveFix = () => point; p.fixAt = now;
+    let buzzes = 0; p.vibrator = { stop() {}, start() { buzzes++; } };
+    p.openMaps(); click(p, 'Return'); p.tick();
+    assert.equal(p.mapFollowing, 'return'); assert.ok(p.mapHill);
+    const remaining = p.mapHill.remaining;
+    now += 5000; point = { lon: area.approach[7][0], lat: area.approach[7][1] }; p.fixAt = now; p.tick();
+    assert.ok(p.mapHill.remaining < remaining);
+    assert.equal(buzzes, 0);
+    p.endCourse(); p.openMap('track'); p.tick(); assert.equal(p.mapHill, null);
+    p.session.mode = 'Boulder'; p.openMap('approach'); p.tick(); assert.equal(p.mapHill, null);
+    p.onDestroy();
+  }
+});
 
 test('Mountain setup is distinct, opt-in and isolated from ordinary Outdoor in both apps', () => {
   for (const extension of [false, true]) {
@@ -845,9 +947,9 @@ function page(audio = {}) {
   const placesViews = new Function('listSectors', 'readSector', 'placeKinds', 'validFix', 'rangeTo', 'formatDistance',
     placesSource.replace(/^import .*;\n/gm, '').replace('export const placesViews', 'const placesViews') + '\nreturn placesViews;')(
       audio.listSectors || (() => []), audio.readSector || (() => null), placeKinds, validFix, rangeTo, formatDistance);
-  const actualMaps = new Function('ui', 'storage', 'validateArea', 'validFix', 'navigation', 'returnPath', 'returnLimited', 'drawNavigation', 'bindMapPan', 'formatDistance', 'rangeTo',
+  const actualMaps = new Function('ui', 'storage', 'validateArea', 'validFix', 'navigation', 'returnPath', 'returnLimited', 'drawNavigation', 'bindMapPan', 'formatDistance', 'rangeTo', 'courseHills',
     mapSource.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
-      ui, storage, validateArea, validFix, navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance, rangeTo);
+      ui, storage, validateArea, validFix, navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance, rangeTo, courseHills);
   const readyViews = new Function('Geolocation', 'freshFix', 'validFix',
     readySource.replace(/^import .*;\n/gm, '').replace('export const readyViews', 'const readyViews') + '\nreturn readyViews;')(
       audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, freshFix, validFix);
@@ -3030,12 +3132,12 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   }
 });
 
-test('0.26.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.27.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.26.0');
+  assert.equal(pkg.version, '0.27.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 26, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 27, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }

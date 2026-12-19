@@ -15,6 +15,7 @@ import * as liveMap from '../common/live-map.js';
 import * as outdoor from '../common/outdoor.js';
 import { toByteArray, fromByteArray } from 'base64-js';
 import * as courseHelpers from '../setting/courses.js';
+import { courseHills } from '../common/hills.js';
 import * as loadData from '../common/load.js';
 import * as loadComparison from '../common/load-comparison.js';
 import * as recoveryData from '../common/recovery.js';
@@ -53,7 +54,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const { liveTrackView } = track;
   const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
   const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...liveMap, ...outdoor, ...areaSettings, ...areas, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
-  const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers }, 'courseView');
+  const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers, courseHills }, 'courseView');
   const routeEditor = load('../setting/route-editor.js', { ...native, ...areaSettings, ...areas, ...grades, ...session, ...outdoor }, 'routeEditor');
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...loadComparison, ...recoveryData }, '({sessionPerformance, trainingView})');
   const periodsView = load('../setting/periods.js', { ...native, ...periodData, ...workouts, ...programData, ...analytics, ...breakdownData, ...session, ...grades }, 'periodsView');

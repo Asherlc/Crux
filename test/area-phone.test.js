@@ -12,6 +12,7 @@ import * as gradeData from '../common/grades.js';
 import { routeCatalog, validFix, rangeTo, maxRoutePitches } from '../common/outdoor.js';
 import { journalView, savedPinsView } from '../setting/journal.js';
 import * as courseHelpers from '../setting/courses.js';
+import { courseHills } from '../common/hills.js';
 import * as sessionData from '../common/session.js';
 import { sessionPerformance, trainingView } from '../setting/performance.js';
 import { cropView } from '../setting/crop-view.js';
@@ -138,7 +139,7 @@ test('offline import validates before replacement and selection survives invalid
 function nativePage(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const courseDependencies = { ...companion, ...areas, ...areaActions, ...courseHelpers, validFix, rangeTo, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const courseDependencies = { ...companion, ...areas, ...areaActions, ...courseHelpers, validFix, rangeTo, courseHills, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const courseView = new Function(...Object.keys(courseDependencies), source('../setting/course-view.js').replace(/^export /gm, '') + '\nreturn courseView;')(...Object.values(courseDependencies));
   const routeDependencies = { ...areaActions, ...areas, ...gradeData, ...sessionData, maxRoutePitches, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const routeEditor = new Function(...Object.keys(routeDependencies), source('../setting/route-editor.js').replace(/^export /gm, '') + '\nreturn routeEditor;')(...Object.values(routeDependencies));
@@ -168,6 +169,105 @@ function courseUI(store) {
 
 const coursePack = name => ({ ...pack, name, approach: [[-122, 37, 100], [-122, 37.001, 110]],
   contours: [{ elevation: 100, points: [[-122, 37], [-122, 37.001]] }], waypoints: [{ index: 1, name: 'Summit', alert: true }] });
+
+function hillsUI(path) {
+  const store = storage(); areaActions.selectArea(store, { ...pack, approach: path });
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  let tree, calls = 0, refreshes = 0;
+  const node = type => (props, children = []) => ({ type, props, children });
+  const deps = { ...companion, ...areas, ...areaActions, ...courseHelpers, validFix, rangeTo,
+    courseHills: (...args) => { calls++; return courseHills(...args); }, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const courseView = new Function(...Object.keys(deps), source('../setting/course-view.js').replace(/^export /gm, '') + '\nreturn courseView;')(...Object.values(deps));
+  const render = () => { tree = courseView(store, { history: [] }, () => { refreshes++; render(); }); };
+  const nodes = () => { const result = []; const walk = value => {
+    assert.notEqual(value, undefined); assert.notEqual(value, null);
+    if (typeof value === 'object') { result.push(value); value.children.forEach(walk); }
+  }; walk(tree); return result; };
+  const callback = label => { const button = nodes().find(node => node.props.label === label); assert.ok(button, label); return button.props.onClick; };
+  render();
+  return { store, render, nodes, callback, click: label => callback(label)(), reset: () => courseView(store, null),
+    text: () => nodes().filter(node => node.type === 'Text').flatMap(node => node.children),
+    get calls() { return calls; }, get refreshes() { return refreshes; } };
+}
+
+test('real hill preview is collapsed with one shared measurement, bounded ordered pages and reversible inspection without writes', () => {
+  const path = Array.from({ length: 10 }, (_, i) => [-122, 37 + i * 0.002, i % 2 ? 30 : 0]);
+  const expected = courseHills(path), h = hillsUI(path);
+  assert.ok(expected.hills.length > 5); assert.equal(h.calls, 1);
+  assert.ok(!h.nodes().some(node => node.props.label?.startsWith('Inspect hill')));
+  const original = h.store.getItem(areaActions.areaKey);
+  h.store.setItem = () => { throw Error('Preview must never write'); };
+  h.click('Hill segments'); assert.equal(h.calls, 2);
+  assert.equal(h.nodes().filter(node => node.props.label?.startsWith('Inspect hill')).length, 5);
+  assert.ok(h.text().includes('Hills page 1 of 2'));
+  assert.ok(h.text().some(value => value.startsWith('Hill 1 · Up · Steep ·')));
+  assert.ok(!h.text().some(value => value.includes('%') || value.startsWith('Cumulative ')));
+  assert.equal(h.text().filter(value => value.startsWith('Distance ')).length, 1);
+  h.click('Next hills'); h.click('Inspect hill 6');
+  assert.ok(h.text().some(value => value.startsWith('Hill 6 · Down')));
+  const hill = expected.hills[5];
+  assert.ok(h.text().includes(`Cumulative ${Math.round(hill.start)}–${Math.round(hill.end)} m · length ${Math.round(hill.distance)} m`));
+  assert.ok(h.text().includes(`Net elevation −30 m · average grade ${hill.grade.toFixed(1)}%`));
+  assert.ok(h.nodes().some(node => node.props.style?.backgroundColor === '#' + hill.color.toString(16).padStart(6, '0')));
+  assert.ok(h.nodes().filter(node => node.type === 'Text').every(node => node.props.style.color === '#dce5ef'));
+  h.click('Reverse preview');
+  assert.ok(h.text().includes('Hills page 1 of 2'));
+  h.click('Inspect hill 1'); assert.ok(h.text().some(value => value.startsWith('Hill 1 · Down')));
+  assert.equal(h.store.getItem(areaActions.areaKey), original);
+  assert.deepEqual(JSON.parse(original).approach, path);
+});
+
+test('hill preview distinguishes unavailable, partial and flat elevation without empty pagination', () => {
+  const cases = [
+    { path: [[-122, 37], [-122, 37.002]], label: 'Elevation unavailable. No usable elevation pairs.' },
+    { path: [[-122, 37, 0], [-122, 37.002, 0]], label: 'No qualifying hill segments.' },
+    { path: [[-122, 37, 0], [-122, 37.002, 30], [-122, 37.004]], partial: true },
+  ];
+  for (const item of cases) {
+    const h = hillsUI(item.path); h.click('Hill segments');
+    if (item.label) { assert.ok(h.text().includes(item.label)); assert.ok(!h.text().some(value => value.startsWith('Hills page'))); }
+    if (item.partial) {
+      assert.ok(h.text().some(value => value.includes('ascent 30 m (partial)') && value.includes('descent 0 m (partial)')));
+      assert.ok(!h.text().some(value => value.startsWith('Hills page')));
+    }
+  }
+});
+
+test('hill callbacks are invalid after direction, page, reviewed selection, raw map and navigation changes', () => {
+  const path = Array.from({ length: 11 }, (_, i) => [-122, 37 + i * 0.002, i % 2 ? 30 : 0]);
+  const h = hillsUI(path); h.click('Hill segments');
+  const oldPage = h.callback('Next hills'); h.click('Reverse preview');
+  let before = h.refreshes; oldPage(); assert.equal(h.refreshes, before);
+  const oldInspect = h.callback('Inspect hill 1'); h.click('Next hills');
+  before = h.refreshes; oldInspect(); assert.equal(h.refreshes, before);
+  const reviewed = h.callback('Inspect hill 6');
+  h.store.setItem('crux.view', JSON.stringify({ tab: 'Areas', areaReviewResult: true, areaName: 'Other' }));
+  reviewed(); assert.equal(h.refreshes, before);
+  h.render(); const replaced = h.callback('Inspect hill 6');
+  areaActions.selectArea(h.store, { ...pack, source: 'Same-name replacement', approach: path });
+  replaced(); assert.equal(h.refreshes, before);
+  h.render(); assert.ok(h.nodes().some(node => node.props.label === 'Hill segments'));
+  h.click('Hill segments'); const exited = h.callback('Inspect hill 1');
+  h.store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' })); h.reset(); before = h.refreshes;
+  exited(); assert.equal(h.refreshes, before);
+  h.store.setItem('crux.view', JSON.stringify({ tab: 'Areas' })); h.render();
+  assert.ok(h.nodes().some(node => node.props.label === 'Hill segments'));
+});
+
+test('hill action handles a storage read failure without changing the preview or escaping the callback', () => {
+  const h = hillsUI([[-122, 37, 0], [-122, 37.002, 30]]);
+  const open = h.callback('Hill segments'), get = h.store.getItem;
+  let failed = false;
+  h.store.getItem = key => {
+    if (key === 'crux.view' && !failed) { failed = true; throw Error('Storage temporarily unavailable'); }
+    return get(key);
+  };
+  assert.doesNotThrow(open);
+  assert.ok(h.text().includes('Storage temporarily unavailable'));
+  assert.ok(h.nodes().some(node => node.props.label === 'Hill segments'));
+  h.click('Hill segments');
+  assert.ok(h.nodes().some(node => node.props.label === 'Inspect hill 1'));
+});
 
 test('selected map shows paged places and named lines with OSM credit and confirmed removal while another pack is reviewed', () => {
   const store = storage();

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { checkPoint, simplifyApproach, parseGPX, prepareGPX, editWaypoint, areaBounds, planTiles, decodeTerrarium, deriveContours, addTerrain, downloadTerrain, cropTerrain, prioritizeContours, mount } from '../.tools/terrain.js';
 import { validateArea } from '../common/areas.js';
+import { courseHills } from '../common/hills.js';
 
 const area = () => ({ name: 'Trail', source: 'User GPX', routes: [{ name: 'Ridge', point: { lat: 38, lon: -120 }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.7' }] }],
   approach: [[-120.01, 37.99, 1200.123], [-120, 38, null]], lines: [] });
@@ -174,9 +175,11 @@ test('a newer GPX selection wins over slow reads and stale failures, and clears 
   const previousDocument = globalThis.document; const previousWindow = globalThis.window; const previousParser = globalThis.DOMParser;
   const nodes = {};
   const context = Object.fromEntries(['clearRect', 'beginPath', 'lineTo', 'moveTo', 'stroke', 'arc', 'fill', 'fillText', 'fillRect'].map(name => [name, () => {}]));
-  for (const name of ['gpx', 'segment', 'existing', 'name', 'interval', 'status', 'output', 'copy', 'save', 'size', 'prepare', 'terrain', 'canvas', 'waypoint-editor', 'point', 'stops', 'waypoint-name', 'waypoint-alert', 'waypoint-save', 'waypoint-remove', 'waypoint-reset', 'restore', 'draw-course', 'planner', 'planner-cancel','landmarks','osm-credit','landmark-key']) {
-    nodes[name] = { value: '', hidden: false, disabled: false, files: [], children: [], handlers: {}, width: 900, height: 720,
+  for (const name of ['gpx', 'segment', 'existing', 'name', 'interval', 'status', 'output', 'copy', 'save', 'size', 'prepare', 'terrain', 'canvas', 'waypoint-editor', 'point', 'stops', 'waypoint-name', 'waypoint-alert', 'waypoint-save', 'waypoint-remove', 'waypoint-reset', 'restore', 'draw-course', 'planner', 'planner-cancel','landmarks','osm-credit','landmark-key','hill-segments','hill-list','hill-summary','hill-detail','hill-profile']) {
+    nodes[name] = { value: '', hidden: false, disabled: false, style: {}, files: [], children: [], handlers: {}, width: 900, height: 720,
       addEventListener(event, callback) { this.handlers[event] = callback; },
+      setAttribute(name, value) { this[name] = value; },
+      getBoundingClientRect() { return { width: 900 }; },
       removeAttribute(name) { delete this[name]; }, replaceChildren() { this.children = []; this.value = ''; },
       append(option) { this.children.push(option); if (this.children.length === 1) this.value = option.value; },
       getContext() { return context; } };
@@ -300,11 +303,11 @@ async function withTerrainUI(run, planner, landmarks) {
   context.measureText = text => ({width:text.length*9});
   const pixels = new Uint8ClampedArray(256*256*4); for(let i=0;i<pixels.length;i+=4) pixels.set([131,232,0,255],i);
   context.getImageData = () => ({ data: pixels });
-  const node = () => ({ value:'',hidden:false,disabled:false,checked:false,files:[],children:[],handlers:{},className:'studio-control',width:900,height:720,
-    addEventListener(event,callback){this.handlers[event]=callback;}, removeAttribute(name){delete this[name];},
+  const node = () => ({ value:'',hidden:false,disabled:false,checked:false,files:[],children:[],handlers:{},style:{},className:'studio-control',width:900,height:720,
+    addEventListener(event,callback){this.handlers[event]=callback;}, removeAttribute(name){delete this[name];}, setAttribute(name,value){this[name]=value;},
     replaceChildren(){this.children=[];this.value='';}, append(child){this.children.push(child);if(this.children.length===1)this.value=child.value;},
     getContext(){return context;}, getBoundingClientRect(){return {left:0,top:0,width:900,height:720};} });
-  const ids=['gpx','segment','existing','name','interval','status','output','copy','save','size','prepare','terrain','preview','waypoint-editor','point','stops','waypoint-name','waypoint-alert','waypoint-save','waypoint-remove','waypoint-reset','restore','draw-course','planner','planner-cancel','landmarks','osm-credit','landmark-key'];
+  const ids=['gpx','segment','existing','name','interval','status','output','copy','save','size','prepare','terrain','preview','waypoint-editor','point','stops','waypoint-name','waypoint-alert','waypoint-save','waypoint-remove','waypoint-reset','restore','draw-course','planner','planner-cancel','landmarks','osm-credit','landmark-key','hill-segments','hill-list','hill-summary','hill-detail','hill-profile'];
   const nodes=Object.fromEntries(ids.map(id=>[id,node()])); nodes.interval.value='20'; nodes.name.value='My area';
   const controls=ids.filter(id=>!['status','size','preview','waypoint-editor','stops','planner','save'].includes(id)).map(id=>nodes[id]);
   globalThis.document={querySelector:selector=>nodes[selector.slice(1)],querySelectorAll:()=>controls,createElement:()=>node()};
@@ -574,5 +577,189 @@ test('narrow preview gives route names priority, uses translucent collision-safe
     assert.ok(n['landmark-key'].children.some(row=>row.textContent.endsWith(area.routes[0].name)&&row.className==='landmark-route'));
     assert.equal(JSON.parse(n.output.value).routes[0].name,area.routes[0].name);
     for(let i=0;i<plates.length;i++)for(const b of plates.slice(i+1)){const a=plates[i];assert.ok(a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y);}
+  });
+});
+
+
+const hillFixture = () => JSON.parse(readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8'));
+
+test('real hill fixture selects every segment on map and profile without changing exported course', async () => {
+  await withTerrainUI(async ({ nodes: n, click, context }) => {
+    const fixture = hillFixture();
+    const original = JSON.stringify(fixture);
+    const expected = courseHills(fixture.approach);
+    assert.equal(expected.hills.length, 2);
+    n.existing.value = original;
+    const mapStrokes = [];
+    let mapPath = [];
+    context.beginPath = () => { mapPath = []; };
+    context.moveTo = (x, y) => { mapPath.push([x, y]); };
+    context.lineTo = (x, y) => { mapPath.push([x, y]); };
+    context.stroke = () => mapStrokes.push({ color: context.strokeStyle, width: context.lineWidth, path: mapPath.slice() });
+    await click('prepare');
+    const output = n.output.value;
+    assert.deepEqual(JSON.parse(output), validateArea(fixture));
+    assert.equal(n['hill-segments'].hidden, false);
+    assert.match(n['hill-summary'].textContent, /Planned ascent 16 m.*Descent 16 m.*Complete/);
+    const buttons = n['hill-list'].children;
+    assert.equal(buttons.length, expected.hills.length);
+    assert.equal(buttons[0].type, 'button', 'native buttons retain keyboard activation');
+    assert.equal(buttons[0]['aria-pressed'], 'true');
+    assert.match(n['hill-detail'].textContent, /Segment 1.*Moderate.*0 m to 222 m.*222 m long.*\+16.0 m net ascent.*\+7.2%/);
+    const firstHighlight = mapStrokes.find(stroke => stroke.width === 10);
+    assert.equal(firstHighlight.path.length, 5);
+    assert.ok(mapStrokes.some(stroke => stroke.width === 6 && stroke.color === '#3979b7'));
+    buttons[1].handlers.click();
+    const lastHighlight = mapStrokes.filter(stroke => stroke.width === 10).at(-1);
+    assert.deepEqual(firstHighlight.path.at(-1), lastHighlight.path[0], 'selected map paths share only the summit');
+    assert.notDeepEqual(firstHighlight.path[0], lastHighlight.path[0]);
+    assert.equal(n['hill-list'].children[1], buttons[1], 'selection retains the focused button');
+    assert.equal(buttons[0]['aria-pressed'], 'false');
+    assert.equal(buttons[1]['aria-pressed'], 'true');
+    assert.match(n['hill-detail'].textContent, /Segment 2.*222 m to 445 m.*−16.0 m net descent.*−7.2%/);
+    assert.match(n['hill-profile']['aria-label'], /100.0 to 116.0 metres over 445 m.*course direction/);
+    assert.equal(n.output.value, output);
+    assert.equal(JSON.stringify(fixture), original);
+    n.point.value = 3;
+    n.point.handlers.change();
+    assert.equal(buttons[1]['aria-pressed'], 'true', 'stop selection is independent');
+    n.existing.handlers.input();
+    assert.equal(n['hill-segments'].hidden, true);
+    assert.equal(n['hill-detail'].textContent, '');
+    assert.equal(n['hill-list'].children.length, 0);
+    buttons[1].handlers.click();
+    assert.equal(n['hill-detail'].textContent, '', 'detached segment cannot restore cleared data');
+    await click('restore');
+    assert.equal(n['hill-list'].children[0]['aria-pressed'], 'true');
+    buttons[1].handlers.click();
+    assert.equal(n['hill-list'].children[0]['aria-pressed'], 'true', 'old project callback is inert');
+  });
+});
+
+test('hill profile draws only adjacent supplied heights, preserves course direction and handles unavailable data', async () => {
+  await withTerrainUI(async ({ nodes: n, click }) => {
+    const fixture = hillFixture();
+    fixture.approach[4][2] = null;
+    let edges = [], dots = [], path = [];
+    const graph = {
+      clearRect() { edges = []; dots = []; },
+      beginPath() { path = []; },
+      moveTo(x, y) { path.push([x, y]); },
+      lineTo(x, y) { path.push([x, y]); },
+      stroke() { edges.push({ path: path.slice(), color: this.strokeStyle }); },
+      arc(x, y) { dots.push([x, y]); },
+      fill() {}, fillText() {},
+    };
+    n['hill-profile'].getContext = () => graph;
+    n['hill-profile'].getBoundingClientRect = () => ({ width: 303 });
+    n.existing.value = JSON.stringify(fixture);
+    await click('prepare');
+    assert.match(n['hill-summary'].textContent, /Partial elevation/);
+    assert.equal(n['hill-profile'].width, 606, 'profile text uses the actual narrow preview width');
+    assert.equal(dots.length, 8);
+    assert.equal(edges.length, 7, 'six real height edges plus the distance axis');
+    const beforeGap = dots[3][0], afterGap = dots[4][0];
+    assert.ok(edges.slice(1).every(edge => !(edge.path[0][0] === beforeGap && edge.path[1][0] === afterGap)));
+    assert.ok(dots[0][0] < dots.at(-1)[0], 'start is left and finish is right');
+    assert.ok(dots[0][1] > dots[3][1], 'higher measured heights are above lower ones');
+    n['hill-list'].children[1].handlers.click();
+    assert.ok(edges.filter(edge => edge.color === '#3979b7').every(edge => edge.path[0][0] >= afterGap),
+      'profile selection highlights only the chosen downhill run');
+    fixture.approach = fixture.approach.map(point => [point[0], point[1], null]);
+    n.existing.value = JSON.stringify(fixture);
+    await click('prepare');
+    assert.match(n['hill-summary'].textContent, /elevation unavailable/);
+    assert.match(n['hill-detail'].textContent, /No elevation pairs/);
+    assert.equal(n['hill-list'].children.length, 0);
+    assert.equal(dots.length, 0);
+    assert.equal(edges.length, 0);
+    const routeOnly = area();
+    routeOnly.approach = [];
+    n.existing.value = JSON.stringify(routeOnly);
+    await click('prepare');
+    assert.equal(n['hill-segments'].hidden, true);
+    assert.equal(n['hill-summary'].textContent, '');
+    assert.equal(n['hill-list'].children.length, 0);
+  });
+});
+
+test('hill profile supports signed and zero heights without inventing hill segments', async () => {
+  await withTerrainUI(async ({ nodes: n, click }) => {
+    const fixture = editableArea();
+    fixture.approach.forEach((point, i) => { point[2] = i - 1; });
+    n.existing.value = JSON.stringify(fixture);
+    await click('prepare');
+    assert.match(n['hill-profile']['aria-label'], /-1.0 to 1.0 metres/);
+    assert.match(n['hill-summary'].textContent, /ascent 2 m.*Descent 0 m.*Complete/);
+    assert.match(n['hill-detail'].textContent, /No qualifying hill segments/);
+    assert.equal(n['hill-list'].children.length, 0);
+  });
+});
+
+test('hill controls have scoped responsive layout and live textual selection details', () => {
+  const html = readFileSync(new URL('../.tools/terrain.html', import.meta.url), 'utf8');
+  assert.match(html, /id="hill-segments" hidden aria-labelledby="hill-heading"/);
+  assert.match(html, /id="hill-list" role="group" aria-label="Select a hill segment"/);
+  assert.match(html, /id="hill-detail" role="status" aria-live="polite"/);
+  assert.match(html, /#hill-list.*minmax\(min\(100%, 170px\), 1fr\)/);
+  assert.match(html, /#hill-list.*max-height: 210px; overflow: auto/);
+  assert.match(html, /#hill-list \.hill-choice\[aria-pressed="true"\]/);
+});
+
+
+test('profile labels describe elevation range and flats above the distance axis on narrow previews', async () => {
+  await withTerrainUI(async ({ nodes: n, click, context }) => {
+    const labels = [];
+    context.fillText = (text, x, y, maxWidth) => {
+      if (text.startsWith('Elevation ')) labels.push({ text, x, y, maxWidth });
+    };
+    n['hill-profile'].getBoundingClientRect = () => ({ width: 240 });
+    const fixture = hillFixture();
+    n.existing.value = JSON.stringify(fixture);
+    await click('prepare');
+    assert.deepEqual(labels.at(-1), { text: 'Elevation 100–116 m', x: 30, y: 10, maxWidth: 420 });
+    n['hill-list'].children[1].handlers.click();
+    assert.equal(labels.at(-1).text, 'Elevation 100–116 m', 'selection retains the full course range');
+    assert.match(n['hill-detail'].textContent, /−16.0 m.*−7.2%/);
+    assert.match(n['hill-profile']['aria-label'], /100.0 to 116.0 metres.*Missing heights leave gaps/);
+    fixture.approach.forEach(point => { point[2] = 100; });
+    n.existing.value = JSON.stringify(fixture);
+    await click('prepare');
+    assert.equal(labels.at(-1).text, 'Elevation 100 m');
+    assert.match(n['hill-profile']['aria-label'], /100.0 to 100.0 metres/);
+    fixture.approach.forEach((point, i) => { point[2] = i ? 9000 : -500; });
+    n.existing.value = JSON.stringify(fixture);
+    await click('prepare');
+    assert.equal(labels.at(-1).text, 'Elevation −500–9000 m');
+    assert.equal(labels.at(-1).maxWidth, n['hill-profile'].width - 60, 'label stays within canvas bounds');
+  });
+});
+
+test('replacing a hill course with a route-only area clears hills and redraws the current map', async () => {
+  await withTerrainUI(async ({ nodes: n, click, context }) => {
+    let markers = [], widths = [];
+    context.clearRect = () => { markers = []; widths = []; };
+    context.arc = (x, y, radius) => { markers.push(radius); };
+    context.stroke = () => { widths.push(context.lineWidth); };
+    const graph = Object.fromEntries(['clearRect', 'beginPath', 'moveTo', 'lineTo', 'stroke', 'arc', 'fill', 'fillText'].map(key => [key, () => {}]));
+    n['hill-profile'].getContext = () => graph;
+    n.existing.value = JSON.stringify(hillFixture());
+    await click('prepare');
+    const oldButton = n['hill-list'].children[1];
+    oldButton.handlers.click();
+    assert.ok(widths.includes(10), 'selected hill is drawn before replacement');
+    const routeOnly = area();
+    routeOnly.approach = [];
+    n.existing.value = JSON.stringify(routeOnly);
+    await click('prepare');
+    assert.equal(n['hill-segments'].hidden, true);
+    assert.equal(n['hill-summary'].textContent, '');
+    assert.equal(n['hill-detail'].textContent, '');
+    assert.equal(n['hill-list'].children.length, 0);
+    assert.deepEqual(markers, [5], 'map now shows the actual route marker without the former approach selection');
+    assert.ok(!widths.includes(10), 'no selected hill remains on the map');
+    oldButton.handlers.click();
+    assert.deepEqual(markers, [5], 'old selection cannot redraw the previous course');
+    assert.deepEqual(JSON.parse(n.output.value), validateArea(routeOnly));
   });
 });
