@@ -50,6 +50,27 @@ export const activityFields = [
 ];
 
 export const shortcutActions = ['Default', 'Data', 'Compass', 'Map', 'Music', 'Off'];
+export const backActions = ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route', 'Phase menu'];
+
+const booleanControls = ['auto', 'autoLock', 'autoPitchFinish', 'leadFalls'];
+const controlKeys = [...booleanControls, 'startPhase', 'backClimb', 'backOther'];
+function validControl(key, value) {
+  if (booleanControls.includes(key)) return typeof value === 'boolean';
+  if (key === 'startPhase') return value === 'rest' || value === 'approach';
+  return (key === 'backClimb' || key === 'backOther') && backActions.includes(value);
+}
+
+export function controlDefaults(mode, values, workout = false) {
+  if (!['Indoor', 'Boulder', 'Outdoor'].includes(mode) || !values || typeof values !== 'object') return {};
+  const result = {};
+  for (const key of controlKeys) {
+    if (mode === 'Outdoor' ? key === 'auto' : !['auto', 'autoLock'].includes(key)) continue;
+    if (workout && ['autoLock', 'backClimb', 'backOther'].includes(key)) continue;
+    if (Object.prototype.hasOwnProperty.call(values, key) && validControl(key, values[key])) result[key] = values[key];
+  }
+  return result;
+}
+
 
 const fieldIds = activityFields.map(field => field.id);
 const alertRanges = { lowHr: [30, 240], highHr: [30, 240], timeMinutes: [1, 1440], distanceM: [1, 100000], ascentM: [1, 100000] };
@@ -61,7 +82,7 @@ function shape(value, keys, label) {
 }
 
 export function validateActivity(value) {
-  shape(value, ['pages', 'autoScroll', 'alerts', 'shortcut', 'maxHr'], 'Activity profile');
+  shape(value, ['pages', 'autoScroll', 'alerts', 'shortcut', 'maxHr', 'controls'], 'Activity profile');
   const pages = value.pages === undefined ? [] : value.pages;
   if (!Array.isArray(pages) || pages.length > 6) throw new Error('Activity pages must contain 0–6 pages');
   const canonicalPages = [];
@@ -96,6 +117,15 @@ export function validateActivity(value) {
   if (value.shortcut !== undefined) {
     if (!shortcutActions.includes(value.shortcut)) throw new Error('Shortcut must be Default, Data, Compass, Map, Music or Off');
     profile.shortcut = value.shortcut;
+  }
+  if (value.controls !== undefined) {
+    shape(value.controls, controlKeys, 'Activity controls');
+    const controls = {};
+    for (const key of Object.keys(value.controls)) {
+      if (!validControl(key, value.controls[key])) throw new Error('Invalid activity control ' + key);
+      controls[key] = value.controls[key];
+    }
+    if (Object.keys(controls).length) profile.controls = controls;
   }
   return profile;
 }

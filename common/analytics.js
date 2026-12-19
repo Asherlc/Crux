@@ -1,5 +1,6 @@
 import { gradeRank, outdoorGrades } from './grades.js';
 import { getTotals } from './session.js';
+import { locatedPauses } from './navigation.js';
 
 export function phaseSections(session) {
   const totals = getTotals(session, session.finishedAt);
@@ -22,30 +23,68 @@ export function phaseSections(session) {
   ];
 }
 
+export function pitchPausesKnown(session) {
+  if (!session || typeof session !== 'object') return false;
+  const pauses = Array.isArray(session.pauses) ? session.pauses : [];
+  if (session.pauses != null && !Array.isArray(session.pauses)) return false;
+  let pausedMs = session.pausedMs;
+  if (pausedMs === undefined && pauses.length) pausedMs = pauses.reduce((sum, pause) =>
+    Array.isArray(pause) && pause.length === 2 && pause.every(Number.isFinite) ? sum + pause[1] - pause[0] : NaN, 0);
+  if (pausedMs !== undefined && (!Number.isFinite(pausedMs) || pausedMs < 0)) return false;
+  const value = pausedMs === undefined ? session : { ...session, pausedMs };
+  return locatedPauses(value) && !(pauses.length && !(pausedMs > 0));
+}
+
 export function difficultyRows(session) {
-  const pauses = session.pauses || [];
-  return session.attempts.map(a => {
+  const attempts = session && Array.isArray(session.attempts) ? session.attempts : [];
+  const start = session && session.startedAt, finish = session && session.finishedAt;
+  const timelineValid = Number.isFinite(start) && Number.isFinite(finish) && finish >= start;
+  const pauses = session && Array.isArray(session.pauses) ? session.pauses : [];
+  const pausesValid = pitchPausesKnown(session);
+  const trace = pausesValid && session && Array.isArray(session.trace) ? session.trace.slice(0, 240) : [];
+  const seconds = timelineValid ? (finish - start) / 1000 : 0;
+  const interval = session && Number.isFinite(session.traceInterval) && session.traceInterval > 0
+    ? session.traceInterval : 5;
+  let previousTime = -1;
+  const samples = trace.map(row => {
+    if (!Array.isArray(row) || !Number.isFinite(row[0]) || row[0] < 0 || row[0] > seconds || row[0] <= previousTime) return null;
+    previousTime = row[0];
+    return { time: row[0], altitude: Number.isFinite(row[2]) ? row[2] : null };
+  });
+  const edges = [];
+  for (let index = 1; index < samples.length; index += 1) {
+    const before = samples[index - 1], after = samples[index];
+    if (!before || !after || before.altitude === null || after.altitude === null ||
+        after.time <= before.time || after.time - before.time > interval * 1.5) continue;
+    edges.push({ start: before.time, end: after.time, delta: after.altitude - before.altitude });
+  }
+  return attempts.map(attempt => {
+    let segments = [];
+    if (timelineValid && pausesValid && attempt && Number.isFinite(attempt.startedAt) && Number.isFinite(attempt.finishedAt) &&
+        attempt.startedAt >= start && attempt.finishedAt <= finish && attempt.finishedAt > attempt.startedAt) {
+      segments = [[attempt.startedAt, attempt.finishedAt]];
+      pauses.forEach(([pauseStart, pauseEnd]) => {
+        segments = segments.flatMap(([left, right]) => pauseEnd <= left || pauseStart >= right ? [[left, right]] :
+          [[left, Math.min(pauseStart, right)], [Math.max(pauseEnd, left), right]].filter(([from, to]) => to > from));
+      });
+    }
     const elevation = [];
-    let segments = [[a.startedAt, a.finishedAt]];
-    pauses.forEach(([start, end]) => {
-      segments = segments.flatMap(([left, right]) => end <= left || start >= right ? [[left, right]] :
-        [[left, Math.min(start, right)], [Math.max(end, left), right]].filter(([x, y]) => y > x));
-    });
-    segments = segments.filter(([left, right]) => Number.isFinite(left) && Number.isFinite(right) && right > left).map(([left, right]) => {
+    segments = segments.map(([left, right]) => {
       let gain = 0, loss = 0, count = 0;
-      const trace = session.trace || [];
-      for (let i = 1; i < trace.length; i++) {
-        const before = trace[i - 1], after = trace[i];
-        const t0 = session.startedAt + before[0] * 1000, t1 = session.startedAt + after[0] * 1000;
-        if (t0 < left || t1 > right || t1 <= t0 || t1 - t0 > Math.max(15000, (session.traceInterval || 5) * 2000) || !Number.isFinite(before[2]) || !Number.isFinite(after[2])) continue;
-        const delta = after[2] - before[2];
-        gain += Math.max(0, delta); loss += Math.max(0, -delta); count++;
-        elevation.push({ start: t0 - session.startedAt, end: t1 - session.startedAt, gainM: Math.max(0, delta), lossM: Math.max(0, -delta) });
+      for (const edge of edges) {
+        const t0 = start + edge.start * 1000, t1 = start + edge.end * 1000;
+        if (t0 < left || t1 > right) continue;
+        const rise = Math.max(0, edge.delta), drop = Math.max(0, -edge.delta);
+        gain += rise; loss += drop; count++;
+        elevation.push({ start: edge.start * 1000, end: edge.end * 1000, gainM: rise, lossM: drop });
       }
-      return { start: left - session.startedAt, end: right - session.startedAt, gainM: count ? gain : null, lossM: count ? loss : null };
+      return { start: left - start, end: right - start, gainM: count ? gain : null, lossM: count ? loss : null };
     });
-    return { system: a.system, grade: a.grade, rank: gradeRank(a.system, a.grade), levels: (outdoorGrades[a.system] || []).length,
-      gainM: Number.isFinite(a.ascentM) ? a.ascentM : null, lossM: Number.isFinite(a.lossM) ? a.lossM : null, segments, elevation };
+    return { system: attempt && attempt.system, grade: attempt && attempt.grade,
+      rank: attempt ? gradeRank(attempt.system, attempt.grade) : -1,
+      levels: attempt ? (outdoorGrades[attempt.system] || []).length : 0,
+      gainM: attempt && Number.isFinite(attempt.ascentM) ? attempt.ascentM : null,
+      lossM: attempt && Number.isFinite(attempt.lossM) ? attempt.lossM : null, segments, elevation };
   });
 }
 

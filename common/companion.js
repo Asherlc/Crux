@@ -46,7 +46,7 @@ function identity(a) {
   return a && Number.isFinite(a.startedAt) && Number.isFinite(a.finishedAt) ? JSON.stringify([a.startedAt, a.finishedAt]) : null;
 }
 
-function attemptKeys(session) {
+export function attemptKeys(session) {
   const keys = session.attempts.map(identity);
   const counts = new Map();
   keys.forEach(key => counts.set(key, (counts.get(key) || 0) + 1));

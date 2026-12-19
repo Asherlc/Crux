@@ -23,6 +23,7 @@ import { programView } from '../setting/programs.js';
 import { scheduleView } from '../setting/schedule.js';
 import { routeEditor } from '../setting/route-editor.js';
 import * as programStorage from '../common/programs.js';
+import { locatedPauses } from '../common/navigation.js';
 
 const legacy = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 5, restSeconds: 120 };
 function storage() {
@@ -30,7 +31,7 @@ function storage() {
   return { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) };
 }
 const source = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
-const shared = { ...training, ...workouts, ...companion, ...analytics, ...gradeData, ...session, ...areas, ...areaSettings, ...programStorage, routeCatalog, savePaused, clearPaused };
+const shared = { ...training, ...workouts, ...companion, ...analytics, ...gradeData, ...session, ...areas, ...areaSettings, ...programStorage, routeCatalog, savePaused, clearPaused, locatedPauses };
 
 test('library names trim, stay unique, overwrite intentionally and cap at 100', () => {
   const store = storage();
@@ -127,7 +128,7 @@ test('side methods return validated names, named plan and preferences and reply 
 function page(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const dependencies = { ...shared, journalView, savedPinsView, courseView, routeEditor, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const dependencies = { ...shared, journalView, savedPinsView, courseView, routeEditor, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, pitchProfile: () => null, AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
     const nodes = [];

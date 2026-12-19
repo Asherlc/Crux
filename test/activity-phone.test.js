@@ -182,6 +182,84 @@ test('native shortcut selector respects modes, absent Default and independent sa
   assert.equal(activity.readActivity(store, 'Outdoor').shortcut, 'Map');
 });
 
+test('climbing defaults are optional, preserve explicit false and keep mode drafts and display options independent', () => {
+  const store = storage(), ui = nativePage(store);
+  ui.click('Add page'); ui.click('Options'); ui.click('Music'); ui.input(alertLabels.highHr, '150');
+  ui.click('Save Indoor');
+  assert.equal(Object.hasOwn(activity.readActivity(store, 'Indoor'), 'controls'), false);
+  ui.click('Climbing defaults');
+  assert.ok(!ui.render().some(node => node.props.label?.startsWith('Lead falls ·')));
+  ui.click('Auto detection · Watch default'); ui.click('Off');
+  ui.click('Auto lock · Watch default'); ui.click('On');
+  assert.equal(Object.hasOwn(activity.readActivity(store, 'Indoor'), 'controls'), false);
+  ui.click('Boulder'); ui.click('Climbing defaults');
+  ui.click('Auto detection · Watch default'); ui.click('On');
+  ui.click('Auto lock · Watch default'); ui.click('Off'); ui.click('Save Boulder');
+  assert.deepEqual(activity.readActivity(store, 'Boulder').controls, { auto: true, autoLock: false });
+  ui.click('Indoor'); ui.click('Climbing defaults');
+  assert.ok(ui.render().some(node => node.props.label === 'Auto detection · Off'));
+  ui.click('Save Indoor');
+  const indoor = activity.readActivity(store, 'Indoor');
+  assert.deepEqual(indoor.controls, { auto: false, autoLock: true });
+  assert.deepEqual(indoor.pages, [['hr']]); assert.equal(indoor.shortcut, 'Music'); assert.equal(indoor.alerts.highHr, 150);
+  ui.click('Auto detection · Off'); ui.click('Watch default');
+  ui.click('Auto lock · On'); ui.click('Watch default'); ui.click('Save Indoor');
+  assert.equal(Object.hasOwn(activity.readActivity(store, 'Indoor'), 'controls'), false);
+  assert.deepEqual(activity.readActivity(store, 'Boulder').controls, { auto: true, autoLock: false });
+});
+
+test('Outdoor defaults expose shared BACK actions with distinct Record pitch and Edit last meanings and one picker at a time', () => {
+  const store = storage(), ui = nativePage(store);
+  ui.click('Outdoor'); ui.click('Climbing defaults');
+  assert.ok(!ui.render().some(node => node.props.label?.startsWith('Auto detection ·')));
+  for (const name of ['Auto lock', 'Pitch finish', 'Lead falls']) {
+    ui.click(name + ' · Watch default'); ui.click('Off');
+  }
+  ui.click('Starting phase · Watch default'); ui.click('Approach');
+  ui.click('Climbing BACK · Watch default');
+  for (const action of activity.backActions) {
+    assert.ok(ui.render().some(node => node.props.label?.replace(/^✓ /, '') === action));
+  }
+  ui.click('Record pitch');
+  ui.click('Other phases BACK · Watch default'); ui.click('Edit last');
+  ui.click('Save Outdoor');
+  assert.deepEqual(activity.readActivity(store, 'Outdoor').controls, {
+    autoLock: false, autoPitchFinish: false, leadFalls: false, startPhase: 'approach', backClimb: 'Record pitch', backOther: 'Edit last',
+  });
+  const copy = ui.render().flatMap(node => node.children).filter(value => typeof value === 'string').join('\n');
+  assert.match(copy, /Normal passes BACK to the system/); assert.match(copy, /Off disables the shortcut/);
+  assert.match(copy, /GPS pin drops a pin directly/); assert.match(copy, /Pin tools opens its picker/);
+  assert.match(copy, /Record pitch starts the next pitch/); assert.match(copy, /Edit last edits the latest completed pitch/);
+  assert.match(copy, /standalone sessions only/);
+  ui.click('Starting phase · Approach'); ui.click('Rest');
+  ui.click('Climbing BACK · Record pitch'); ui.click('Normal'); ui.click('Save Outdoor');
+  assert.equal(activity.readActivity(store, 'Outdoor').controls.startPhase, 'rest');
+  assert.equal(activity.readActivity(store, 'Outdoor').controls.backClimb, 'Normal');
+});
+
+test('control picker callbacks cannot change a switched mode or overwrite another newer control', () => {
+  const store = storage(), ui = nativePage(store);
+  ui.click('Climbing defaults'); ui.click('Auto detection · Watch default');
+  const stale = ui.render().find(node => node.props.label === 'On').props.onClick;
+  const staleSave = ui.render().find(node => node.props.label === 'Save Indoor').props.onClick;
+  ui.click('Boulder'); ui.click('Climbing defaults'); ui.click('Auto detection · Watch default'); ui.click('Off');
+  const before = store.getItem(draftKey('Boulder')); stale(); staleSave();
+  assert.equal(activity.readActivity(store, 'Indoor'), null);
+  assert.equal(store.getItem(draftKey('Indoor')), undefined);
+  assert.equal(store.getItem(draftKey('Boulder')), before);
+  ui.click('Auto lock · Watch default'); ui.click('On'); ui.click('Save Boulder');
+  assert.deepEqual(activity.readActivity(store, 'Boulder').controls, { auto: false, autoLock: true });
+  ui.click('Reset Boulder'); ui.click('Cancel reset');
+  assert.deepEqual(activity.readActivity(store, 'Boulder').controls, { auto: false, autoLock: true });
+  ui.click('Reset Boulder');
+  const staleReset = ui.render().find(node => node.props.label === 'Confirm reset Boulder').props.onClick;
+  ui.click('Outdoor'); staleReset();
+  assert.deepEqual(activity.readActivity(store, 'Boulder').controls, { auto: false, autoLock: true });
+  ui.click('Boulder'); ui.click('Reset Boulder'); ui.click('Confirm reset Boulder');
+  assert.equal(activity.readActivity(store, 'Boulder'), null);
+  assert.equal(store.getItem(draftKey('Boulder')), undefined);
+});
+
 test('malformed profile/draft has scoped recovery and confirmed per-mode Reset', () => {
   const store = storage();
   store.setItem(activity.activityKey('Indoor'), '{bad');
@@ -199,6 +277,39 @@ test('malformed profile/draft has scoped recovery and confirmed per-mode Reset',
   assert.deepEqual(activity.readActivity(store, 'Indoor').pages, [['hr']]);
 });
 
+test('malformed editor state and unsupported modes recover to an actionable Indoor editor', () => {
+  for (const raw of ['{bad', 'null', '[]', '42', '"Outdoor"', '{"mode":"Bogus","confirmReset":true}', '{"mode":null}']) {
+    const store = storage(); store.setItem('crux-activity-editor', raw);
+    const ui = nativePage(store);
+    assert.ok(ui.render().some(node => node.props.label === 'Save Indoor'));
+    assert.ok(!ui.render().some(node => node.props.label === 'Confirm reset Indoor'));
+    ui.click('Climbing defaults'); ui.click('Auto detection · Watch default'); ui.click('Off');
+    ui.click('Save Indoor');
+    assert.deepEqual(activity.readActivity(store, 'Indoor').controls, { auto: false });
+    assert.equal(JSON.parse(store.getItem('crux-activity-editor')).mode, 'Indoor');
+    ui.click('Outdoor'); ui.click('Save Outdoor');
+    assert.deepEqual(activity.readActivity(store, 'Outdoor').pages, []);
+    assert.deepEqual(activity.readActivity(store, 'Indoor').controls, { auto: false });
+  }
+});
+
+test('a queued Confirm reset after Cancel preserves profile and draft while a fresh confirmed reset still works', () => {
+  const store = storage(), ui = nativePage(store);
+  ui.click('Add page'); ui.click('Save Indoor');
+  ui.click('Climbing defaults'); ui.click('Auto lock · Watch default'); ui.click('Off');
+  const saved = store.getItem(activity.activityKey('Indoor')), draft = store.getItem(draftKey('Indoor'));
+  ui.click('Reset Indoor');
+  const confirm = ui.render().find(node => node.props.label === 'Confirm reset Indoor').props.onClick;
+  ui.click('Cancel reset'); confirm();
+  assert.equal(store.getItem(activity.activityKey('Indoor')), saved);
+  assert.equal(store.getItem(draftKey('Indoor')), draft);
+  ui.click('Reset Indoor'); ui.click('Confirm reset Indoor');
+  assert.equal(activity.readActivity(store, 'Indoor'), null);
+  assert.equal(store.getItem(draftKey('Indoor')), undefined);
+  ui.click('Pages'); ui.click('Add page'); ui.click('Save Indoor'); confirm();
+  assert.deepEqual(activity.readActivity(store, 'Indoor').pages, [['hr']]);
+});
+
 test('climbActivity returns canonical per-mode saved profile or null, errors once on invalid inputs', () => {
   let service;
   const dependencies = { ...activity, ...companion, savePaused, clearPaused, BaseSideService: value => value, AppSideService: value => { service = value; } };
@@ -213,10 +324,13 @@ test('climbActivity returns canonical per-mode saved profile or null, errors onc
   const profile = activity.validateActivity({ pages: [['hr', 'grade']], autoScroll: 3, alerts: { highHr: 150 }, shortcut: 'Data' });
   service.settings.setItem(activity.activityKey('Boulder'), JSON.stringify(profile));
   assert.deepEqual(request({ method: 'climbActivity', mode: 'Boulder' }).data.profile, profile);
+  const controls = activity.validateActivity({ controls: { autoLock: false, startPhase: 'approach', backClimb: 'Record pitch', backOther: 'Edit last' } });
+  service.settings.setItem(activity.activityKey('Outdoor'), JSON.stringify(controls));
+  assert.deepEqual(request({ method: 'climbActivity', mode: 'Outdoor' }).data.profile, controls);
   assert.deepEqual(request({ method: 'climbPlan' }).data, { plan: null });
   assert.ok(request({ method: 'climbActivity', mode: 'Bouldering' }).error);
   assert.ok(request({ method: 'climbActivity' }).error);
-  for (const value of ['{bad', '{}x', '{"pages":[["fake"]]}', '{"autoScroll":2}', '{"alerts":{"lowHr":200,"highHr":100}}']) {
+  for (const value of ['{bad', '{}x', '{"pages":[["fake"]]}', '{"autoScroll":2}', '{"alerts":{"lowHr":200,"highHr":100}}', '{"controls":{"auto":"false"}}', '{"controls":{"gps":true}}', '{"controls":{"backClimb":"Unknown"}}']) {
     service.settings.setItem(activity.activityKey('Indoor'), value);
     assert.ok(request({ method: 'climbActivity', mode: 'Indoor' }).error);
     assert.equal(service.settings.getItem(activity.activityKey('Indoor')), value);

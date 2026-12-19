@@ -1,6 +1,6 @@
 import { grades, outdoorGrades, systemsByDiscipline } from '../common/grades.js';
 import { heartBuckets, analyze, localDay, phaseSections, difficultyRows } from '../common/analytics.js';
-import { attemptKey, editAttempt, resetAttempt } from '../common/companion.js';
+import { attemptKeys, editAttempt, resetAttempt } from '../common/companion.js';
 import { styles } from '../common/session.js';
 import { trackView } from './track.js';
 import { attemptView } from './attempt.js';
@@ -19,6 +19,7 @@ import { lapsView } from './laps.js';
 import { inspectorView } from './inspector.js';
 import { programView } from './programs.js';
 import { scheduleView } from './schedule.js';
+import { pitchProfile } from './pitch-profile.js';
 import { readActive, scheduledDay } from '../common/programs.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
@@ -671,6 +672,8 @@ AppSettingsPage({
           ].filter(value => value !== null && value !== undefined);
           const stats = aggregate([selected], 'all', 'all', session.finishedAt);
           const attempts = paginate(session.attempts, 'attemptPage');
+          const pageKeys = attemptKeys(session).slice(attempts.offset, attempts.offset + attempts.items.length);
+          const reviewKeys = attempts.items.map((a, index) => JSON.stringify([session.startedAt, attempts.offset + index, a.startedAt, a.finishedAt]));
           const routePitches = new Map();
           const pitchRanges = session.mode === 'Outdoor' ? session.attempts.map(attempt => {
             const start = (routePitches.get(attempt.routeIndex) || 0) + 1;
@@ -679,9 +682,11 @@ AppSettingsPage({
             return { start, label: start === end ? `P${start}` : `P${start}–${end}` };
           }) : [];
           const excluded = paginate(selected.excluded || [], 'excludedPage');
-          const difficulty = difficultyRows(session);
-          const elevationMax = Math.max(1, ...difficulty.flatMap(value => value.elevation.flatMap(segment => [segment.gainM, segment.lossM])));
-          const wallTime = Math.max(1, session.finishedAt - session.startedAt);
+          const difficulty = session.mode === 'Outdoor' ? difficultyRows(session) : [];
+          const editedIndex = view.editAttemptKey == null ? -1 : pageKeys.indexOf(view.editAttemptKey);
+          const reviewIndex = view.reviewAttemptKey == null ? -1 : reviewKeys.indexOf(view.reviewAttemptKey);
+          const profileIndex = reviewIndex >= 0 ? attempts.offset + reviewIndex : editedIndex >= 0 ? attempts.offset + editedIndex : attempts.offset;
+          const profile = session.mode === 'Outdoor' && session.attempts.length ? pitchProfile(session, difficulty, profileIndex) : null;
           const terrain = trackView(session);
           const longest = Math.max(1, ...session.attempts.map(a => a.duration || 0));
           const routePage = paginate(Object.keys(selected.routes).concat(session.attempts.map(a => String(a.routeIndex))).filter((key, index, keys) => keys.indexOf(key) === index), 'routePage');
@@ -753,22 +758,14 @@ AppSettingsPage({
               }),
               ...(session.mode === 'Outdoor' ? [text('Naming a route with GPS makes it available for nearby matching on the watch.')] : []),
             ] : []),
+            ...(profile ? [text('Difficulty and measured altitude share elapsed time. Highlight follows the reviewed climb, edited pitch or first pitch on this page.'), profile] : []),
             heading(session.mode === 'Outdoor' ? 'Pitch entries · in order' : 'Attempts · in order'),
             text('Bar length shows climbing duration relative to the longest entry.'),
             ...(!session.attempts.length ? [text('No included climbs. Restore an excluded climb below if needed.')] : []),
-            ...(session.mode === 'Outdoor' ? [text(`Difficulty timeline · 0 to ${duration(wallTime)} elapsed. Height is grade position within each named scale. Blank time includes rests and pauses. Elevation bars below use cyan for gain and coral for loss, scaled 0–${Math.round(elevationMax)} m across this session. Missing samples stay blank.`)] : []),
             ...attempts.items.map((a, index) => View({ style: { borderTop: '1px solid #334455', paddingTop: '10px', marginTop: '10px' } }, [
               text(`${attempts.offset + index + 1}. ${selected.routes[a.routeIndex]?.name ?? a.routeName ?? `Route ${a.routeIndex}`}${session.mode === 'Outdoor' ? ` · ${pitchRanges[attempts.offset + index].label}` : ''}`),
               text(`${human(a.discipline)} · ${a.system || ''} ${a.grade || 'Ungraded'} · ${a.style}`),
               ...(session.mode === 'Outdoor' ? [
-                View({ style: { height: '56px', position: 'relative', backgroundColor: '#304253' } }, difficulty[attempts.offset + index].segments.map(segment => View({ style: {
-                  position: 'absolute', bottom: '0px', left: `${segment.start / wallTime * 100}%`, width: `${(segment.end - segment.start) / wallTime * 100}%`,
-                  height: difficulty[attempts.offset + index].rank < 0 ? '2px' : `${8 + 48 * (difficulty[attempts.offset + index].rank + 1) / difficulty[attempts.offset + index].levels}px`, backgroundColor: '#b9f36b',
-                } }, []))),
-                View({ style: { height: '32px', position: 'relative', backgroundColor: '#172330' } }, difficulty[attempts.offset + index].elevation.flatMap(segment => ['gainM', 'lossM'].map((field, i) => View({ style: {
-                  position: 'absolute', bottom: '0px', left: `${(segment.start + i * (segment.end - segment.start) / 2) / wallTime * 100}%`, width: `${(segment.end - segment.start) / wallTime * 50}%`,
-                  height: `${segment[field] === null ? 0 : segment[field] / elevationMax * 32}px`, backgroundColor: i === 0 ? '#72dce8' : '#ff887a',
-                } }, [])))),
                 text(`Entry gain ${measure(a.ascentM, 'm')} · loss ${measure(a.lossM, 'm')}`),
                 ...difficulty[attempts.offset + index].segments.slice(0, 3).map(segment => text(`${duration(segment.start)}–${duration(segment.end)} · sampled gain ${measure(segment.gainM, 'm')} / loss ${measure(segment.lossM, 'm')}`)),
                 ...(difficulty[attempts.offset + index].segments.length > 3 ? [text('First three unpaused intervals labelled.')] : []),
@@ -791,13 +788,13 @@ AppSettingsPage({
               text(`HR average ${measure(a.avgHeartRate, 'bpm')} · max ${measure(a.maxHeartRate, 'bpm')}`),
               ...(() => {
                 const absoluteIndex = attempts.offset + index;
-                const reviewKey = JSON.stringify([session.startedAt, absoluteIndex, a.startedAt, a.finishedAt]);
+                const reviewKey = reviewKeys[index];
                 const open = view.reviewAttemptKey === reviewKey;
                 const review = open ? attemptView(session, absoluteIndex) : null;
                 return [button(open ? 'Close review' : 'Review climb', () => setView({ reviewAttemptKey: open ? null : reviewKey, editAttemptKey: null, editRoute: null })), ...(review ? [review] : [])];
               })(),
               ...(() => {
-                const key = attemptKey(session, attempts.offset + index);
+                const key = pageKeys[index];
                 if (!key) return [text('Phone editing unavailable for ambiguous or missing attempt timestamps.')];
                 if (view.editAttemptKey !== key) return [button('Edit', () => setView({ editAttemptKey: key, editRoute: null }))];
                 const ladder = (session.mode === 'Outdoor' && a.discipline === 'rock' ? outdoorGrades[a.system] : grades[a.system]) || [];

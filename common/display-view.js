@@ -1,5 +1,5 @@
 import { storage } from './store.js';
-import { activityFields, validateActivity, activityKey, readActivity, shortcutActions } from './activity.js';
+import { activityFields, validateActivity, activityKey, readActivity, shortcutActions, controlDefaults } from './activity.js';
 
 const settings = [
   ['lowHr', 'Low HR', [0, 30, 40, 50, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240]],
@@ -11,7 +11,44 @@ const settings = [
 const scroll = ['autoScroll', 'Scroll (sec)', [0, 3, 5, 10, 15, 30]];
 const shown = value => value ? String(value) : 'Off';
 
+const controlRows = [
+  ['auto', 'Detector', false], ['autoLock', 'Wrist lock', false],
+  ['autoPitchFinish', 'Pitch finish', false], ['leadFalls', 'Lead falls', false],
+  ['startPhase', 'Start', 'rest'], ['backClimb', 'BACK climb', 'Normal'], ['backOther', 'BACK other', 'Normal']
+];
+const controlValues = {};
+for (const [key, , value] of controlRows) controlValues[key] = value;
+function currentControls(page) {
+  const source = page.session || page.setup || {};
+  const values = controlDefaults(page.displayMode, source, page.isWorkout);
+  if (page.displayMode === 'Outdoor' && Object.prototype.hasOwnProperty.call(source, 'auto') && source.auto === true) {
+    for (const key of ['autoPitchFinish', 'leadFalls']) if (source[key] === undefined) values[key] = true;
+  }
+  if (Object.prototype.hasOwnProperty.call(source, 'backShortcut')) {
+    const legacy = controlDefaults(page.displayMode, { backClimb: source.backShortcut, backOther: source.backShortcut }, page.isWorkout);
+    for (const key of Object.keys(legacy)) if (!source[key]) values[key] = legacy[key];
+  }
+  return values;
+}
+function clearSetupControls(page) {
+  if (page.session || !page.setup || page.activityMode !== page.setup.mode) return;
+  for (const key of Object.keys(controlDefaults(page.setup.mode, controlValues, page.isWorkout))) delete page.setup[key];
+  page.seedControls();
+}
+function writeProfile(mode, profile) {
+  const key = activityKey(mode);
+  const json = profile === null ? null : JSON.stringify(profile);
+  if (json === null) storage.removeItem(key);
+  else storage.setItem(key, json);
+  const saved = storage.getItem(key);
+  if (json === null ? saved !== null && saved !== undefined : saved !== json) throw Error('Profile save not verified');
+}
+
 export const displayViews = {
+  seedControls() {
+    if (this.session || !this.setup || this.activityMode !== this.setup.mode) return;
+    Object.assign(this.setup, controlDefaults(this.setup.mode, this.activityProfile && this.activityProfile.controls, this.isWorkout));
+  },
   setActivityProfile(profile, mode) {
     const changed = this.activityMode !== mode || JSON.stringify(this.activityProfile) !== JSON.stringify(profile);
     this.activityProfile = profile;
@@ -42,12 +79,12 @@ export const displayViews = {
   saveActivity(profile) {
     this.displayRequest = null;
     try {
-      const checked = validateActivity(profile);
-      storage.setItem(activityKey(this.displayMode), JSON.stringify(checked));
+      const checked = profile === null ? null : validateActivity(profile);
+      writeProfile(this.displayMode, checked);
       this.setActivityProfile(checked, this.displayMode);
       this.displayNotice = 'Saved on watch';
       return true;
-    } catch (_) { this.displayNotice = 'Invalid limits or storage full'; return false; }
+    } catch (_) { this.displayNotice = 'Save failed · retry'; return false; }
   },
   async loadPhoneActivity() {
     if (this.displayRequest || this.view !== 'display') return;
@@ -64,11 +101,11 @@ export const displayViews = {
       if (!current()) return;
       if (!reply || !Object.prototype.hasOwnProperty.call(reply, 'profile')) throw Error('Missing profile');
       const checked = reply.profile === null ? null : validateActivity(reply.profile);
-      if (checked === null) storage.removeItem(activityKey(token.mode));
-      else storage.setItem(activityKey(token.mode), JSON.stringify(checked));
+      writeProfile(token.mode, checked);
       this.setActivityProfile(checked, token.mode);
+      clearSetupControls(this);
       this.displayNotice = checked === null ? 'Phone display reset' : 'Phone display saved';
-    } catch (_) { if (current()) this.displayNotice = 'Load failed · previous kept'; }
+    } catch (_) { if (current()) this.displayNotice = 'Load failed · retry'; }
     finally {
       if (this.displayRequest === token) {
         this.displayRequest = null;
@@ -86,9 +123,14 @@ export const displayViews = {
     });
     const labels = (pages[index] || []).map(id => (activityFields.find(field => field.id === id) || { label: id }).label);
     this.text(labels.slice(0, 3).join(' · ').slice(0, 33), 141, 18);
-    this.text(labels.slice(3).join(' · ').slice(0, 33), 169, 18);
-    this.text((this.displayNotice || '').slice(0, 34), 201, 17);
-    this.button(this.displayRequest ? 'Loading…' : 'Load phone', 238, () => this.loadPhoneActivity(), true);
+    this.text(labels.slice(3).join(' · ').slice(0, 33), 173, 18);
+    this.text((this.displayNotice || '').slice(0, 34), 205, 16);
+    this.button(this.displayRequest ? 'Loading…' : 'Load phone', 238, () => this.loadPhoneActivity(), true, 80, 155, 20);
+    this.button('Defaults', 238, () => {
+      this.displayRequest = null;
+      this.displayNotice = '';
+      this.show('defaults');
+    }, false, 245, 155, 20);
     this.button(`Scroll: ${shown(profile && profile.autoScroll)}`, 297, () => { this.displaySetting = scroll; this.show('displayEdit'); }, false, 80, 150);
     const count = profile ? Object.keys(profile.alerts).filter(key => profile.alerts[key] > 0).length : 0;
     this.button(`Alerts: ${count}`, 297, () => this.show('displayAlerts'), false, 245, 155);
@@ -100,7 +142,51 @@ export const displayViews = {
       const index = options.indexOf(current);
       value.shortcut = options[(index + 1) % options.length];
       this.saveActivity(value); this.render();
-    }, false, 80, 155);
+    }, false, 80, 155, 20);
+  },
+  saveDefaults(clear = false) {
+    const keys = Object.keys(controlDefaults(this.displayMode, controlValues, this.isWorkout));
+    let saved = false;
+    try {
+      if (!keys.length) throw Error('No control defaults for this mode');
+      const stored = readActivity(storage, this.displayMode);
+      const profile = clear && stored === null ? null : validateActivity(stored || {});
+      if (profile) {
+        const controls = { ...profile.controls };
+        for (const key of keys) delete controls[key];
+        if (!clear) Object.assign(controls, currentControls(this));
+        if (Object.keys(controls).length) profile.controls = controls;
+        else delete profile.controls;
+      }
+      saved = this.saveActivity(profile);
+      if (saved) {
+        if (clear) clearSetupControls(this);
+        this.displayNotice = clear ? 'Cleared for future starts' : 'Saved for future starts';
+      }
+    } catch (_) { this.displayNotice = 'Defaults unavailable · load phone'; }
+    this.render();
+    return saved;
+  },
+  defaultsView() {
+    const mode = this.displayMode;
+    const relevant = controlDefaults(mode, controlValues, this.isWorkout);
+    const values = currentControls(this);
+    const rows = controlRows.filter(([key]) => Object.prototype.hasOwnProperty.call(relevant, key));
+    this.text(`${mode.toUpperCase()} DEFAULTS`, 39, 23);
+    this.text((this.displayNotice || (this.session ? 'Session · future starts only' : 'For future starts on this watch')).slice(0, 34), 79, 16);
+    rows.forEach(([key, label, fallback], index) => {
+      const value = values[key] === undefined ? fallback : values[key];
+      let text;
+      if (typeof value === 'boolean') text = value ? key === 'autoLock' ? '10s' : 'On' : 'Off';
+      else if (value !== undefined) text = key === 'startPhase' ? value === 'approach' ? 'Approach' : 'Rest' : value;
+      this.text(`${label}: ${text}`, 116 + index * 31, 17);
+    });
+    if (!rows.length) this.text('No control defaults for this mode', 147, 17);
+    else {
+      this.button('Save defaults', 310, () => this.saveDefaults(), true, 80, 155, 18);
+      this.button('Clear defaults', 310, () => this.saveDefaults(true), false, 245, 155, 18);
+    }
+    this.button('Back', 374, () => this.show('display'), false, 140, 200);
   },
   displayAlertsView() {
     this.text('ACTIVITY ALERTS', 40, 23);

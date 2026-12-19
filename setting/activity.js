@@ -1,4 +1,4 @@
-import { activityFields, activityKey, readActivity, validateActivity, shortcutActions } from '../common/activity.js';
+import { activityFields, activityKey, readActivity, validateActivity, shortcutActions, backActions, controlDefaults } from '../common/activity.js';
 
 const stateKey = 'crux-activity-editor';
 const modes = ['Indoor', 'Boulder', 'Outdoor'];
@@ -12,26 +12,38 @@ const title = value => Text({ style: { color: '#b9f36b', fontSize: '20px', margi
 const row = children => View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' } }, children);
 const button = (label, onClick) => Button({ label, color: 'primary', onClick });
 
+function readState(storage) {
+  let value;
+  try { value = JSON.parse(storage.getItem(stateKey) || '{}'); } catch (_) {}
+  if (!value || typeof value !== 'object' || Array.isArray(value) || (value.mode !== undefined && !modes.includes(value.mode))) value = {};
+  return { ...value, mode: value.mode || 'Indoor' };
+}
+
 export function activityView(storage) {
-  let state;
-  try { state = JSON.parse(storage.getItem(stateKey) || '{}') || {}; } catch (_) { state = {}; }
-  const mode = modes.includes(state.mode) ? state.mode : 'Indoor';
-  const setState = changes => storage.setItem(stateKey, JSON.stringify({ ...state, ...changes }));
+  const state = readState(storage), mode = state.mode;
+  const setState = (changes, latest = readState(storage)) => {
+    if (latest.mode === mode) storage.setItem(stateKey, JSON.stringify({ ...latest, ...changes }));
+  };
   const act = action => {
-    try { action(); } catch (error) { setState({ message: error.message || String(error) }); }
+    try {
+      const latest = readState(storage);
+      if (latest.mode !== mode) return;
+      action(latest);
+    } catch (error) { setState({ message: error.message || String(error) }); }
   };
   const choices = (values, selected, onChange) => row(values.map(value => button((value === selected ? '✓ ' : '') + value, () => onChange(value))));
   const reset = state.confirmReset ? [
     text(`Reset ${mode} only? This removes its saved phone profile and draft. Other modes are kept.`),
-    button('Confirm reset ' + mode, () => act(() => {
+    button('Confirm reset ' + mode, () => act(latest => {
+      if (!latest.confirmReset) return;
       storage.removeItem(activityKey(mode)); storage.removeItem(draftKey(mode));
-      setState({ confirmReset: false, page: 0, field: 0, message: `${mode} reset. Load phone on the watch to use its defaults.` });
+      setState({ confirmReset: false, page: 0, field: 0, message: `${mode} reset. Load phone on the watch to use its defaults.` }, latest);
     })),
     button('Cancel reset', () => setState({ confirmReset: false })),
   ] : [button('Reset ' + mode, () => setState({ confirmReset: true, message: '' }))];
   const header = [
     title('Watch display'),
-    choices(modes, mode, mode => setState({ mode, page: 0, field: 0, section: 'Pages', confirmReset: false, message: '' })),
+    choices(modes, mode, mode => setState({ mode, page: 0, field: 0, section: 'Pages', controlField: null, confirmReset: false, message: '' })),
     text('Drafts stay separate for each mode. Save explicitly, then on the watch open Display > Load phone. No session data is changed.'),
     text(state.message || ''),
   ];
@@ -53,9 +65,11 @@ export function activityView(storage) {
       })), ...reset,
     ]);
   }
-  const update = changes => {
-    storage.setItem(draftKey(mode), JSON.stringify({ ...draft, ...changes }));
-    setState({ message: 'Draft only · Save to apply.', confirmReset: false });
+  const update = (changes, latestState = readState(storage)) => {
+    if (latestState.mode !== mode) return;
+    const latest = JSON.parse(storage.getItem(draftKey(mode)) || 'null') || draft;
+    storage.setItem(draftKey(mode), JSON.stringify({ ...latest, ...changes }));
+    setState({ message: 'Draft only · Save to apply.', confirmReset: false }, latestState);
   };
   const pageIndex = Math.max(0, Math.min(state.page || 0, draft.pages.length - 1));
   const fields = draft.pages[pageIndex] || [];
@@ -63,7 +77,35 @@ export function activityView(storage) {
   const label = id => activityFields.find(field => field.id === id)?.label || id;
   const updatePage = next => update({ pages: draft.pages.map((page, index) => index === pageIndex ? next : page) });
   let body;
-  if (state.section === 'Options') {
+  if (state.section === 'Climbing defaults') {
+    const controls = controlDefaults(mode, draft.controls);
+    const fields = mode === 'Outdoor' ? [
+      ['autoLock', 'Auto lock'], ['autoPitchFinish', 'Pitch finish'], ['leadFalls', 'Lead falls'],
+      ['startPhase', 'Starting phase'], ['backClimb', 'Climbing BACK'], ['backOther', 'Other phases BACK'],
+    ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock']];
+    const values = field => field.startsWith('back') ? ['Watch default', ...backActions] : field === 'startPhase' ? ['Watch default', 'Rest', 'Approach'] : ['Watch default', 'On', 'Off'];
+    const label = field => controls[field] === undefined ? 'Watch default' : typeof controls[field] === 'boolean' ? controls[field] ? 'On' : 'Off' : field === 'startPhase' ? controls[field] === 'rest' ? 'Rest' : 'Approach' : controls[field];
+    body = [
+      title('Climbing defaults'),
+      text('Optional starting settings for this mode. Watch default leaves a setting unspecified. Save, then use Display > Load phone on the watch.'),
+      text('Auto lock engages after 10 seconds. Auto lock and BACK choices apply to standalone sessions only.'),
+      ...(mode === 'Outdoor' ? [
+        text('Normal passes BACK to the system. Off disables the shortcut. GPS pin drops a pin directly and Pin tools opens its picker.'),
+        text('Record pitch starts the next pitch. Edit last edits the latest completed pitch without changing the current one.'),
+      ] : [text('Auto detection uses motion estimates. Review detected climbs and use Manual when needed.')]),
+      ...fields.flatMap(([field, name]) => [
+        button(`${name} · ${label(field)}`, () => setState({ controlField: state.controlField === field ? null : field })),
+        ...(state.controlField === field ? [choices(values(field), label(field), value => act(latestState => {
+          if (latestState.section !== 'Climbing defaults' || latestState.controlField !== field) return;
+          const latest = JSON.parse(storage.getItem(draftKey(mode)) || 'null') || draft;
+          const next = controlDefaults(mode, latest.controls);
+          if (value === 'Watch default') delete next[field];
+          else next[field] = field.startsWith('back') ? value : field === 'startPhase' ? value.toLowerCase() : value === 'On';
+          update({ controls: Object.keys(next).length ? next : undefined }, { ...latestState, controlField: null });
+        }))] : []),
+      ]),
+    ];
+  } else if (state.section === 'Options') {
     body = [
       title('Scroll and alerts'),
       text('Auto-scroll interval in seconds. 0 keeps pages manual.'),
@@ -138,7 +180,7 @@ export function activityView(storage) {
   return View({}, [...header,
     ...(savedError ? [text('Saved profile is invalid. ' + savedError + '. Save a valid draft to replace it, or Reset this mode.')] : []),
     text(saved ? `${saved.pages.length} custom pages saved for ${mode}.` : `No phone profile saved for ${mode}.`),
-    choices(['Pages', 'Options'], state.section === 'Options' ? 'Options' : 'Pages', section => setState({ section })),
+    choices(['Pages', 'Options', 'Climbing defaults'], ['Options', 'Climbing defaults'].includes(state.section) ? state.section : 'Pages', section => setState({ section, controlField: null })),
     ...body,
     button('Save ' + mode, () => act(() => {
       const alerts = { ...draft.alerts };

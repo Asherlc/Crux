@@ -57,7 +57,7 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
   const programView = load('../setting/programs.js', { ...native, ...programData, ...programStorage, ...training }, 'programView');
   const scheduleView = load('../setting/schedule.js', { ...native, ...programData, ...programStorage, ...companion, ...watchData, ...hangboard, ...workouts }, 'scheduleView');
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, lapsView, inspectorView, compareView, programView, scheduleView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, ...extensions,
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, lapsView, inspectorView, compareView, programView, scheduleView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -268,6 +268,40 @@ test('Outdoor pitch ranges accumulate per route through 31 pitches, reset on a n
   assert.equal(JSON.parse(store.getItem('crux.view')).attemptPage, 1);
   assert.ok(texts(ui).includes('6. Route 4 · P1–2'));
   assert.ok(texts(ui).includes('7. Route 4 · P3'));
+});
+
+test('Outdoor difficulty profile renders once before entries and follows edit or review on the visible page', () => {
+  const store = storage(), climb = groupedOutdoor();
+  companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: climb.startedAt }));
+  const calls = []; let keyReads = 0;
+  const ui = page(store, undefined, undefined, {
+    pitchProfile: (sessionValue, rows, index) => {
+      calls.push({ session: sessionValue, rows, index });
+      return { type: 'View', props: { profile: true }, children: [{ type: 'Text', props: {}, children: ['Unified pitch profile'] }] };
+    },
+    attemptKeys: value => { keyReads++; return companion.attemptKeys(value); },
+  });
+  const rendered = ui.render();
+  assert.equal(calls.length, 1);
+  assert.equal(keyReads, 1);
+  assert.equal(calls[0].session.mode, 'Outdoor');
+  assert.equal(calls[0].rows.length, climb.attempts.length);
+  assert.equal(calls[0].index, 0);
+  assert.ok(rendered.some(node => node.props.profile));
+  assert.ok(texts(ui).includes('Difficulty and measured altitude share elapsed time. Highlight follows the reviewed climb, edited pitch or first pitch on this page.'));
+  assert.ok(!rendered.some(node => node.props.style && ['56px', '32px'].includes(node.props.style.height)));
+
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: climb.startedAt, editAttemptKey: companion.attemptKey(climb, 1) }));
+  calls.length = 0; keyReads = 0; ui.render();
+  assert.equal(calls.length, 1);
+  assert.equal(keyReads, 1);
+  assert.equal(calls[0].index, 1);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: climb.startedAt,
+    reviewAttemptKey: JSON.stringify([climb.startedAt, 1, climb.attempts[1].startedAt, climb.attempts[1].finishedAt]) }));
+  calls.length = 0; keyReads = 0; ui.render();
+  assert.equal(calls[0].index, 1);
+  assert.equal(keyReads, 1);
 });
 
 test('phone pitch-count edits hide unmatched guides, keep overall grade and restore the watch ranges', () => {

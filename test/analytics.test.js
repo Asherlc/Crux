@@ -36,6 +36,37 @@ test('outdoor chart aligns real readings to pitch time, splits pauses and preser
   assert.equal(difficultyRows(s)[0].segments[1].lossM, null);
 });
 
+test('difficulty bars stop at incomplete pauses, repeated gaps, malformed rows and stale or out-of-range samples', () => {
+  const attempt = { startedAt: 1000, finishedAt: 41000, system: 'YDS', grade: '5.9' };
+  for (const session of [
+    { startedAt: 1000, finishedAt: 41000, pausedMs: 8000, attempts: [attempt], trace: [[0, 100, 1], [40, 100, 40]] },
+    { startedAt: 1000, finishedAt: 41000, pausedMs: 0, pauses: [[11000, 15000]], attempts: [attempt], trace: [[0, 100, 1], [5, 100, 6]] },
+  ]) {
+    const row = difficultyRows(session)[0];
+    assert.deepEqual(row.segments, []);
+    assert.deepEqual(row.elevation, []);
+  }
+  const repeated = difficultyRows({ startedAt: 1000, finishedAt: 41000, pausedMs: 8000,
+    pauses: [[11000, 15000], [21000, 25000]], attempts: [attempt],
+    trace: [[0, 100, 0], [5, 100, 5], [10, 100, 10], [15, 100, 15], [20, 100, 20], [25, 100, 25], [30, 100, 30], [35, 100, 35], [40, 100, 40]] })[0];
+  assert.deepEqual(repeated.segments.map(value => [value.start, value.end]), [[0, 10000], [14000, 20000], [24000, 40000]]);
+  assert.deepEqual(repeated.elevation.map(value => [value.start, value.end]), [[0, 5000], [5000, 10000], [15000, 20000], [25000, 30000], [30000, 35000], [35000, 40000]]);
+
+  const samples = [[0, 100, 0], [1, 100, 1], null, [2, 100, 20], [3, 100, 21], [20, 100, 100], [41, 100, 500]];
+  const malformed = difficultyRows({ startedAt: 1000, finishedAt: 41000, attempts: [attempt], trace: samples })[0];
+  assert.deepEqual(malformed.elevation.map(value => [value.start, value.end]), [[0, 1000], [2000, 3000]]);
+  const boundedTrace = Array.from({ length: 242 }, (_, index) => [index, 100, index]);
+  const bounded = difficultyRows({ startedAt: 1000, finishedAt: 400000, attempts: [{ startedAt: 1000, finishedAt: 241000 }], trace: boundedTrace })[0];
+  assert.equal(bounded.elevation.length, 239);
+  assert.equal(bounded.elevation.at(-1).end, 239000);
+  const longInterval = difficultyRows({ startedAt: 1000, finishedAt: 241000, traceInterval: 120,
+    attempts: [{ startedAt: 1000, finishedAt: 241000 }], trace: [[0, 100, 0], [120, 100, 10], [240, 100, 20]] })[0];
+  assert.deepEqual(longInterval.elevation.map(value => [value.start, value.end]), [[0, 120000], [120000, 240000]]);
+  const badPauses = difficultyRows({ startedAt: 1000, finishedAt: 41000, pausedMs: 5000, pauses: [null], attempts: [attempt], trace: [[0, 100, 0], [5, 100, 5]] })[0];
+  assert.deepEqual(badPauses.segments, []);
+  assert.deepEqual(badPauses.elevation, []);
+});
+
 test('phase summaries use sensor counts and weighted HR without inventing legacy zeros', () => {
   const s = createSession('Outdoor', 0);
   finishSession(s, 60000);

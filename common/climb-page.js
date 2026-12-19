@@ -6,11 +6,13 @@ import { strapViews } from './strap-view.js';
 import { scheduleViews } from './schedule-view.js';
 import { guideViews } from './guide-view.js';
 import { guideState } from './guide.js';
+import { createButtonFocus } from './button-focus.js';
+import { backActions } from './activity.js';
 import { HeartRate, Barometer, Vibrator, Geolocation, Accelerometer, Gyroscope, Battery, BodyTemperature, Calorie, Workout } from '@zos/sensor';
 import { motionSample, consumeMotion } from './motion.js';
 import { BasePage } from '@zeppos/zml/base-page';
 import * as display from '@zos/display';
-import { onKey, KEY_BACK, KEY_SELECT, KEY_UP, KEY_DOWN, KEY_SHORTCUT, KEY_EVENT_CLICK, KEY_EVENT_LONG_PRESS } from '@zos/interaction';
+import { onKey, offKey, onDigitalCrown, offDigitalCrown, KEY_BACK, KEY_SELECT, KEY_HOME, KEY_UP, KEY_DOWN, KEY_SHORTCUT, KEY_EVENT_CLICK, KEY_EVENT_LONG_PRESS } from '@zos/interaction';
 import { detect } from './detection.js';
 import { autoSample, autoEnabled, validPlan, planProgress, applyPlan, movePlan } from './watch.js';
 import { targets, validatePlan } from './workouts.js';
@@ -85,6 +87,9 @@ return BasePage({
   ...scheduleViews,
   ...guideViews,
   build() {
+    this.stopInputs();
+    if (this.buttonFocus) this.buttonFocus.reset();
+    this.buttonFocus = !workout ? createButtonFocus(ui) : null;
     this.closeGuide();
     this.liveGuideLabel = '';
     this.alive = true;
@@ -137,7 +142,16 @@ return BasePage({
     } catch (_) { this.sensorNotice = 'Altitude: use manual'; }
     if (!workout) {
       try { display.setWakeUpRelaunch({ relaunch: true }); } catch (_) {}
-      onKey({ callback: (key, event) => this.handleKey(key, event) });
+      const token = {};
+      this.inputToken = token;
+      try {
+        onKey({ callback: (key, event) => this.inputToken === token && this.alive && this.foreground() ? this.handleKey(key, event) : false });
+        this.keyRegistered = true;
+      } catch (_) {}
+      try {
+        onDigitalCrown({ callback: (key, degree) => this.inputToken === token && this.alive && this.foreground() ? this.handleCrown(key, degree) : false });
+        this.crownRegistered = true;
+      } catch (_) {}
       this.timer = setInterval(() => this.tick(), 1000);
     }
     this.render();
@@ -269,6 +283,8 @@ return BasePage({
     }
   },
   onPause() {
+    this.clearButtonFocus();
+    this.crownAt = null;
     this.closeGuide();
     this.scheduleResumeView = this.view === 'schedule' && this.scheduleContext ? this.scheduleContext.origin : null;
     this.cancelSchedule();
@@ -466,6 +482,23 @@ return BasePage({
     const point = this.liveFix();
     if (s && s.current && ['Outdoor', 'Boulder'].includes(s.mode) && point) s.current.point = { ...point };
   },
+  stopInputs() {
+    this.inputToken = null;
+    if (this.keyRegistered) { this.keyRegistered = false; try { offKey(); } catch (_) {} }
+    if (this.crownRegistered) { this.crownRegistered = false; try { offDigitalCrown(); } catch (_) {} }
+  },
+  clearButtonFocus() {
+    try { return this.buttonFocus ? this.buttonFocus.clear() : false; } catch (_) { return false; }
+  },
+  handleCrown(key, degree) {
+    if (workout || !this.alive || !this.foreground() || this.locked || key !== KEY_HOME || !Number.isFinite(degree) || degree === 0) return false;
+    const now = Date.now();
+    if (Number.isFinite(this.crownAt) && now >= this.crownAt && now - this.crownAt < 90) return true;
+    this.crownAt = now;
+    this.lastInteraction = now;
+    if (this.view === 'data') { this.clearButtonFocus(); this.moveData(degree > 0 ? -1 : 1); return true; }
+    try { return this.buttonFocus ? this.buttonFocus.move(degree > 0 ? -1 : 1) : false; } catch (_) { return false; }
+  },
   handleKey(key, event) {
     if (workout) return false;
     if (!this.alive || !this.foreground()) return false;
@@ -483,13 +516,24 @@ return BasePage({
       return true;
     }
     if (event !== KEY_EVENT_CLICK) return false;
+    const focused = this.buttonFocus && this.buttonFocus.active();
+    if (focused && (key === KEY_BACK || key === KEY_SHORTCUT)) { this.clearButtonFocus(); return true; }
+    if (focused && (key === KEY_SELECT || key === KEY_HOME)) {
+      this.buttonFocus.press();
+      return true;
+    }
+    if (key === KEY_SHORTCUT && this.view === 'data') { this.back(); return true; }
+    if ((key === KEY_UP || key === KEY_DOWN) && this.view === 'data') { this.clearButtonFocus(); this.moveData(key === KEY_UP ? -1 : 1); return true; }
+    if (key === KEY_UP || key === KEY_DOWN) {
+      if (!focused && key === KEY_UP && this.view === 'live' && this.session && this.session.mode !== 'Hangboard') this.openData('live');
+      else { try { if (this.buttonFocus) this.buttonFocus.move(key === KEY_UP ? -1 : 1); } catch (_) {} }
+      return true;
+    }
     if (this.session && this.session.mode === 'Hangboard') {
       if (key === KEY_SELECT && this.view === 'live') { this.toggleHangPause(); return true; }
       if (key === KEY_BACK) { this.view === 'live' ? this.show('hangControls') : this.back(); return true; }
       return false;
     }
-    if (key === KEY_UP && this.view === 'live') { this.openData('live'); return true; }
-    if ((key === KEY_UP || key === KEY_DOWN) && this.view === 'data') { this.moveData(key === KEY_UP ? -1 : 1); return true; }
     if (key === KEY_SHORTCUT && this.view === 'live') {
       const action = this.activityProfile && this.activityProfile.shortcut || 'Default';
       if (action === 'Default') return false;
@@ -518,10 +562,15 @@ return BasePage({
       const shortcut = (this.session.phase === 'climb' ? this.session.backClimb : this.session.backOther) || this.session.backShortcut || 'Normal';
       if (shortcut === 'Climb') this.toggleClimb();
       else if (shortcut === 'GPS pin') this.saveGpsPin();
+      else if (shortcut === 'Pin tools') { this.pinKind = 'Pin'; this.show('pinTools'); }
       else if (shortcut === 'Phase menu') this.show('outdoorPhases');
       else if (shortcut === 'Transition') this.transitionPhase();
       else if (shortcut === 'Record pitch') this.continuePitch();
+      else if (shortcut === 'Edit last') {
+        if (this.session.attempts.length) this.openEdit(this.session.attempts.length - 1, 'live');
+      }
       else if (shortcut === 'Switch route') this.requestRouteStart(true);
+      else if (shortcut === 'Off') return true;
       else return false;
       return true;
     }
@@ -534,6 +583,7 @@ return BasePage({
     this.show('live');
   },
   lockWrist(kind) {
+    this.clearButtonFocus();
     this.closeGuide();
     this.lockKind = kind;
     this.locked = true;
@@ -749,6 +799,7 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState(keepRecovery = false) {
+    this.clearButtonFocus();
     this.closeGuide();
     this.liveGuideLabel = '';
     this.pitchPrefill = null;
@@ -879,16 +930,20 @@ return BasePage({
     const half = Math.sqrt(Math.max(0, 240 * 240 - vertical * vertical)) - 3;
     x = Math.max(x, Math.ceil(240 - half));
     w = Math.min(w, Math.floor(240 + half) - x);
-    const button = this.add(ui.widget.BUTTON, { x, y, w, h: 52, radius: 20, text, text_size: size,
+    const spec = { x, y, w, h: 52, radius: 20, text, text_size: size,
       normal_color: primary ? C.lime : C.slate, press_color: 0x526947,
       color: primary ? C.bg : C.white, click_func: () => {
         if (!this.alive || this.focusLost || this.locked || this.view !== view || !this.widgets.includes(button)) return;
+        this.clearButtonFocus();
         if (workout && !this.workoutForeground) this.onResume();
         this.lastInteraction = Date.now();
         action();
-      } });
+      } };
+    const button = this.add(ui.widget.BUTTON, spec);
+    if (this.buttonFocus) this.buttonFocus.add(button, spec, view);
   },
   show(view) {
+    if (view !== this.view) this.clearButtonFocus();
     if (this.view === 'guide' && view !== 'guide') this.closeGuide();
     if (this.view === 'workout' && view !== 'workout') {
       this.planRequest = null;
@@ -922,6 +977,7 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'defaults') { this.show('display'); return; }
     if (this.view === 'guide') { this.backGuide(); return; }
     if (this.view === 'schedule') { this.backSchedule(); return; }
     if (this.view === 'straps') { this.backStraps(); return; }
@@ -984,24 +1040,30 @@ return BasePage({
     else this.show(this.session ? 'live' : 'home');
   },
   render() {
+    if (this.buttonFocus) this.buttonFocus.reset();
     this.widgets.forEach(widget => ui.deleteWidget(widget));
     this.widgets = [];
     this.dynamic = {};
     this.add(ui.widget.FILL_RECT, { x: 0, y: 0, w: 480, h: 480, color: C.bg });
     this.screenPower();
     if (this.locked) {
+      const view = this.view;
       this.text('WRIST LOCKED', 120, 30, C.cyan);
       this.text('Tracking continues', 183, 25);
       this.text('', 252, 21, C.lime, 'unlock');
       this.text('', 309, 22, C.coral, 'lockNotice');
       [[90, 'Unlock', false], [260, 'Confirm', true]].forEach(([x, text, confirm]) => {
-        this.add(ui.widget.BUTTON, { x, y: 357, w: 130, h: 52, radius: 20, text, text_size: 22,
-          normal_color: C.slate, press_color: C.slate, color: C.white, click_func: () => this.touchUnlock(confirm) });
+        const widget = this.add(ui.widget.BUTTON, { x, y: 357, w: 130, h: 52, radius: 20, text, text_size: 22,
+          normal_color: C.slate, press_color: C.slate, color: C.white, click_func: () => {
+            if (!this.alive || this.focusLost || !this.locked || this.view !== view || !this.widgets.includes(widget)) return;
+            this.touchUnlock(confirm);
+          } });
       });
       this.updateLocked();
       return;
     }
     if (this.view === 'home') this.home();
+    else if (this.view === 'defaults') this.defaultsView();
     else if (this.view === 'guide') this.guideView();
     else if (this.view === 'schedule') this.scheduleView();
     else if (this.view === 'straps') this.strapsView();
@@ -1069,6 +1131,7 @@ return BasePage({
         const discipline = modes[mode][0];
         this.setup = { mode, discipline, system: systemsByDiscipline[discipline][0] };
         this.loadActivityProfile(mode);
+        this.seedControls();
         this.defaultGrade(true);
         if (!this.offerSchedule()) this.show('setup');
       }, index === 0, index === 3 ? 245 : 78, index === 3 ? 155 : 324);
@@ -1194,11 +1257,10 @@ return BasePage({
   },
   shortcutsView() {
     const s = this.shortcutTarget;
-    const options = ['Normal', 'Climb', 'Transition', 'GPS pin', 'Record pitch', 'Switch route', 'Phase menu'];
     this.text('BACK SHORTCUTS', 65, 24, C.cyan);
     [['backClimb', 'Climb'], ['backOther', 'Other']].forEach(([key, label], i) => {
       this.button(`${label}: ${s[key] || s.backShortcut || 'Normal'}`, 140 + i * 75, () => {
-        s[key] = cycle(options, s[key] || s.backShortcut || 'Normal');
+        s[key] = cycle(backActions, s[key] || s.backShortcut || 'Normal');
         if (s === this.session) this.persist();
         this.render();
       });
@@ -2168,6 +2230,8 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.stopInputs();
+    if (this.buttonFocus) this.buttonFocus.reset();
     this.closeGuide();
     this.liveGuideLabel = '';
     this.pitchPrefill = null;

@@ -6,6 +6,7 @@ import * as areas from '../common/areas.js';
 import * as companion from '../common/companion.js';
 import * as workouts from '../common/workouts.js';
 import * as analytics from '../common/analytics.js';
+import { locatedPauses } from '../common/navigation.js';
 import * as gradeData from '../common/grades.js';
 import { routeCatalog, validFix, rangeTo, maxRoutePitches } from '../common/outdoor.js';
 import { journalView, savedPinsView } from '../setting/journal.js';
@@ -139,7 +140,7 @@ function nativePage(store) {
   const routeEditor = new Function(...Object.keys(routeDependencies), source('../setting/route-editor.js').replace(/^export /gm, '') + '\nreturn routeEditor;')(...Object.values(routeDependencies));
   const bookDependencies = { ...companion, ...analytics, validFix, hangProgress, bytes: areas.bytes, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const logbook = new Function(...Object.keys(bookDependencies), source('../setting/logbook.js').replace(/^export /gm, '') + '\nreturn {logbookView, activityDetails};')(...Object.values(bookDependencies));
-  const dependencies = { ...companion, ...workouts, ...analytics, ...gradeData, ...areas, ...areaActions, ...programStorage, ...logbook, compareView, lapsView, inspectorView, journalView, savedPinsView, courseView, routeEditor, sessionPerformance, trainingView, cropView, inProgressView, programView, scheduleView,
+  const dependencies = { ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...programStorage, ...logbook, compareView, lapsView, inspectorView, journalView, savedPinsView, courseView, routeEditor, sessionPerformance, trainingView, cropView, inProgressView, programView, scheduleView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {

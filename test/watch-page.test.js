@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validPlan, planProgress } from '../common/watch.js';
-import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, getTotals, modes, setPhase, recordSample, removeAttempt } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, getTotals, modes, styles, setPhase, recordSample, updateAttempt, removeAttempt } from '../common/session.js';
 import { grades, outdoorGrades, systemsByDiscipline, gradeIndex } from '../common/grades.js';
 import * as watchBackend from '../common/watch.js';
 import { freshFix, rememberFix, addPin, usableRoute, countLabel, nextRoutePitch } from '../common/watch-gps.js';
@@ -13,7 +13,8 @@ import { applyPlan } from '../common/watch.js';
 import { targets, validatePlan, localDate } from '../common/workouts.js';
 import { detect } from '../common/detection.js';
 import { recordPressure } from '../common/pressure.js';
-import { activityFields, validateActivity, activityKey, readActivity, shortcutActions } from '../common/activity.js';
+import { activityFields, validateActivity, activityKey, readActivity, shortcutActions, backActions, controlDefaults } from '../common/activity.js';
+import { createButtonFocus } from '../common/button-focus.js';
 import { activityAlert, resetAlertContinuity } from '../common/alerts.js';
 import { dataViews } from '../common/data-view.js';
 import { formatDistance } from '../common/navigation.js';
@@ -69,6 +70,33 @@ function calendarPlan(mode) {
 function guidedRoute(count = 5, name = 'Granite wall') {
   return { name, point: { lat: 37, lon: -122 }, pitches: Array.from({ length: count }, (_, index) =>
     ({ discipline: 'rock', system: 'YDS', grade: ['5.8', '5.10a', '5.9', '5.11a', '5.10b'][index % 5] })) };
+}
+function inputDevice(options = {}) {
+  const keys = [], crowns = [];
+  const calls = { offKey: 0, offCrown: 0 };
+  const workout = () => {}; workout.reset = () => {};
+  const p = page({ ...options, workout: options.extension ? workout : null,
+    onKey(value) { keys.push(value.callback); if (options.failKey) throw Error('Keys unavailable'); },
+    onDigitalCrown(value) { crowns.push(value.callback); if (options.failCrown) throw Error('Crown unavailable'); },
+    offKey() { calls.offKey++; if (options.failOff) throw Error('Detach failed'); },
+    offDigitalCrown() { calls.offCrown++; if (options.failOff) throw Error('Detach failed'); },
+    createWidget(type, spec) { return { type, spec,
+      setProperty(prop, value) {
+        if (prop === 'more') { if (this.failPaint) return false; this.painted = value; }
+        else this.value = value;
+      }, setPaint() {}, drawLine() {}
+    }; }
+  });
+  p.render = p.renderPage; p.request = async () => ({ ok: true }); p.build();
+  return { p, keys, crowns, calls, key: (key, event = 'CLICK') => keys.at(-1)(key, event), crown: degree => crowns.at(-1)('HOME', degree) };
+}
+function focusedButton(p) { return p.widgets.find(w => w.type === 'button' && w.painted && w.painted.normal_color === 0x72dce8); }
+function focusLabel(h, label) {
+  for (let i = 0; i <= h.p.widgets.length; i++) {
+    if (focusedButton(h.p)?.spec.text === label) return;
+    h.key('DOWN');
+  }
+  assert.fail('Cannot focus ' + label);
 }
 function calendarCache(mode) {
   const days = Array(14).fill(null);
@@ -227,7 +255,7 @@ function page(audio = {}) {
   const recoveryWatch = new Function('startRecovery', 'appendRecovery', 'recoverySummary', 'loadSaved', 'saveHistory',
     recoveryWatchSource.replace(/^import .*;\n/gm, '').replace('export const recoveryWatch', 'const recoveryWatch') + '\nreturn recoveryWatch;')(
       startRecovery, appendRecovery, recoverySummary, loadSaved, saveHistory);
-  const ui = { prop: { TEXT: 'text' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, align: {}, deleteWidget() {},
+  const ui = { prop: { TEXT: 'text', MORE: 'more' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, align: {}, deleteWidget() {},
     createWidget: audio.createWidget || (() => ({ setProperty() {}, clear() {}, setPaint() {}, drawLine() {}, drawText() {} })) };
   const historyViews = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats',
     historySource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn historyViews;')(
@@ -238,9 +266,9 @@ function page(audio = {}) {
   const readyViews = new Function('Geolocation', 'freshFix', 'validFix',
     readySource.replace(/^import .*;\n/gm, '').replace('export const readyViews', 'const readyViews') + '\nreturn readyViews;')(
       audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, freshFix, validFix);
-  const displayViews = new Function('storage', 'activityFields', 'validateActivity', 'activityKey', 'readActivity', 'shortcutActions',
+  const displayViews = new Function('storage', 'activityFields', 'validateActivity', 'activityKey', 'readActivity', 'shortcutActions', 'controlDefaults',
     displaySource.replace(/^import .*;\n/gm, '').replace('export const displayViews', 'const displayViews') + '\nreturn displayViews;')(
-      storage, activityFields, validateActivity, activityKey, readActivity, shortcutActions);
+      storage, activityFields, validateActivity, activityKey, readActivity, shortcutActions, controlDefaults);
   const libraryViews = new Function('storage', 'validatePlan', 'validPlan', 'systemsByDiscipline', 'gradeIndex',
     librarySource.replace(/^import .*;\n/gm, '').replace('export const libraryViews', 'const libraryViews') + '\nreturn libraryViews;')(
       storage, validatePlan, validPlan, systemsByDiscipline, gradeIndex);
@@ -266,7 +294,7 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState',
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt',
     source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -301,7 +329,8 @@ function page(audio = {}) {
     displayViews, compassViews,
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
-    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState);
+    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState,
+    audio.offKey || (() => {}), audio.onDigitalCrown || (() => {}), audio.offDigitalCrown || (() => {}), 'HOME', createButtonFocus, backActions, styles, updateAttempt);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -2071,12 +2100,216 @@ test('past-guide Outdoor Next pitch explicitly arms manual continuation without 
   assert.equal(guideState(p.session).canLink, false); p.onDestroy();
 });
 
-test('0.16.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('standalone keys navigate Home setup live Options and result through real guarded buttons', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const h = inputDevice(); const p = h.p;
+  assert.equal(h.key('HOME'), false); assert.equal(p.view, 'home');
+  h.key('DOWN'); assert.equal(focusedButton(p).spec.text, 'Indoor');
+  h.key('HOME'); assert.equal(p.view, 'setup'); assert.equal(p.buttonFocus.active(), false);
+  focusLabel(h, '+'); const before = gradeIndex(p.setup.system, p.setup.grade);
+  h.key('SELECT'); assert.equal(focusedButton(p).spec.text, '+');
+  h.key('SELECT'); assert.equal(gradeIndex(p.setup.system, p.setup.grade), before + 2);
+  focusLabel(h, 'Begin session'); h.key('SELECT'); assert.equal(p.view, 'live'); assert.equal(p.session.phase, 'rest');
+  h.key('SELECT'); assert.equal(p.session.phase, 'climb');
+  assert.equal(h.key('HOME'), false); assert.equal(p.session.phase, 'climb');
+  focusLabel(h, 'Options'); h.key('HOME'); assert.equal(p.view, 'menu');
+  focusLabel(h, 'Back'); h.key('SELECT'); assert.equal(p.view, 'live');
+  now += 1000; focusLabel(h, 'End climb'); h.key('SELECT'); assert.equal(p.view, 'edit');
+  focusLabel(h, '−'); const grade = p.attempt().grade;
+  h.key('SELECT'); assert.notEqual(p.attempt().grade, grade); assert.equal(focusedButton(p).spec.text, '−');
+  focusLabel(h, 'Attempt'); h.key('SELECT'); assert.equal(p.view, 'style');
+  focusLabel(h, 'Flash'); h.key('HOME'); assert.equal(p.view, 'edit'); assert.equal(p.attempt().style, 'Flash');
+  focusLabel(h, 'Done'); h.key('SELECT'); assert.equal(p.view, 'live');
+  assert.equal(getTotals(p.session, now).sends, 1); assert.equal(p.buttonFocus.active(), false);
+  p.onDestroy();
+});
+
+test('focus cancels on touch and BACK/SHORTCUT before session shortcuts, with lock and failed-paint priority', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const h = inputDevice(); const p = h.p; click(p, 'Outdoor'); click(p, 'Begin session');
+  p.session.backOther = 'Climb'; p.activityProfile = { shortcut: 'Off' };
+  h.key('DOWN'); assert.equal(p.buttonFocus.active(), true);
+  h.key('BACK'); assert.equal(p.buttonFocus.active(), false); assert.equal(p.session.phase, 'rest');
+  h.key('BACK'); assert.equal(p.session.phase, 'climb');
+  focusLabel(h, 'Options'); h.key('SHORTCUT'); assert.equal(p.buttonFocus.active(), false); assert.equal(p.view, 'live');
+  focusLabel(h, 'Options'); click(p, 'Options'); assert.equal(p.view, 'menu'); assert.equal(p.buttonFocus.active(), false);
+  p.show('live'); focusLabel(h, 'Options');
+  const failed = focusedButton(p); failed.failPaint = true;
+  assert.equal(h.key('SELECT'), true); assert.equal(p.view, 'live'); assert.equal(p.session.phase, 'climb');
+  assert.equal(p.buttonFocus.active(), false);
+  failed.failPaint = false; focusLabel(h, 'Options'); p.lockWrist('manual');
+  assert.equal(p.buttonFocus.active(), false); h.key('DOWN'); assert.equal(p.locked, true);
+  assert.equal(h.crown(-1), false); h.key('BACK'); assert.equal(p.locked, false);
+  h.key('DOWN'); assert.equal(p.buttonFocus.active(), true);
+  const stale = focusedButton(p).spec.click_func;
+  p.onPause(); assert.equal(p.buttonFocus.active(), false);
+  const view = p.view; stale(); assert.equal(h.key('SELECT'), false); assert.equal(h.crown(-1), false); assert.equal(p.view, view);
+  p.onResume(); assert.equal(p.buttonFocus.active(), false); p.onDestroy();
+});
+
+test('crown signs and 90ms debounce move focus, Data cycles, and stale registrations cannot survive rebuild or destruction', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const h = inputDevice({ failOff: true }); const p = h.p;
+  h.crown(1); assert.equal(focusedButton(p).spec.text, 'HR straps');
+  now += 20; h.crown(-1); assert.equal(focusedButton(p).spec.text, 'HR straps');
+  now += 71; h.crown(-1); assert.equal(focusedButton(p).spec.text, 'Indoor');
+  h.key('SELECT'); assert.equal(p.view, 'setup');
+  const oldKey = h.keys[0], oldCrown = h.crowns[0]; p.build();
+  assert.equal(h.calls.offKey, 1); assert.equal(h.calls.offCrown, 1);
+  oldKey('DOWN', 'CLICK'); oldCrown('HOME', -1); assert.equal(p.buttonFocus.active(), false);
+  click(p, 'Indoor'); click(p, 'Begin session'); h.key('UP'); assert.equal(p.view, 'data');
+  const moves = []; p.moveData = delta => moves.push(delta);
+  now += 91; h.crown(5); now += 91; h.crown(-5); h.key('UP'); h.key('DOWN');
+  assert.deepEqual(moves, [-1, 1, -1, 1]); assert.equal(p.buttonFocus.active(), false);
+  const currentKey = h.keys.at(-1), currentCrown = h.crowns.at(-1);
+  p.onDestroy(); assert.equal(h.calls.offKey, 2); assert.equal(h.calls.offCrown, 2);
+  assert.equal(currentKey('DOWN', 'CLICK'), false); assert.equal(currentCrown('HOME', -1), false);
+  p.onDestroy(); assert.equal(h.calls.offKey, 2); assert.equal(h.calls.offCrown, 2);
+});
+
+test('SHORTCUT leaves Data through the same origin-aware return as BACK on crown devices', () => {
+  const h = inputDevice(); const p = h.p; click(p, 'Indoor'); click(p, 'Begin session');
+  p.activityProfile = validateActivity({ shortcut: 'Music' });
+  for (const origin of ['live', 'menu']) {
+    p.show(origin); p.openData(origin); assert.equal(p.view, 'data');
+    assert.equal(h.key('SHORTCUT', 'RELEASE'), false); assert.equal(p.view, 'data');
+    assert.equal(h.key('SHORTCUT'), true); assert.equal(p.view, origin);
+    assert.equal(p.session.phase, 'rest');
+  }
+  p.onDestroy();
+});
+
+test('focused press surfaces actual action errors and raw lock buttons reject stale or lost-focus taps', () => {
+  const h = inputDevice(); const p = h.p;
+  p.buttonFocus.reset(); p.widgets = [];
+  p.button('Fail action', 200, () => { throw Error('Actual action failure'); });
+  h.key('DOWN'); assert.throws(() => h.key('SELECT'), /Actual action failure/);
+  assert.equal(p.buttonFocus.active(), false);
+  assert.throws(() => click(p, 'Fail action'), /Actual action failure/);
+  p.show('home'); click(p, 'Indoor'); click(p, 'Begin session'); p.lockWrist('auto');
+  assert.equal(p.buttonFocus.move(1), false);
+  const staleUnlock = p.widgets.find(w => w.spec.text === 'Unlock').spec.click_func;
+  const staleConfirm = p.widgets.find(w => w.spec.text === 'Confirm').spec.click_func;
+  p.render(); staleUnlock(); staleConfirm();
+  assert.equal(p.touchUnlockAt, null); assert.equal(p.locked, true);
+  const currentUnlock = p.widgets.find(w => w.spec.text === 'Unlock').spec.click_func;
+  const currentConfirm = p.widgets.find(w => w.spec.text === 'Confirm').spec.click_func;
+  p.onPause(); currentUnlock(); currentConfirm();
+  assert.equal(p.touchUnlockAt, null); assert.equal(p.locked, true);
+  p.onResume(); currentUnlock(); currentConfirm(); assert.equal(p.locked, true);
+  click(p, 'Unlock'); click(p, 'Confirm'); assert.equal(p.locked, false);
+  p.onDestroy();
+});
+
+test('Workout is touch-only and unavailable input registration leaves standalone touch usable', () => {
+  const h = inputDevice({ extension: true }); const p = h.p;
+  assert.equal(p.buttonFocus, null); assert.equal(h.keys.length, 0); assert.equal(h.crowns.length, 0);
+  assert.equal(p.handleKey('DOWN', 'CLICK'), false); assert.equal(p.handleCrown('HOME', -1), false);
+  click(p, 'Indoor'); click(p, 'Begin session'); assert.equal(p.session.mode, 'Indoor');
+  p.onDestroy(); assert.equal(h.calls.offKey, 0); assert.equal(h.calls.offCrown, 0);
+  const plain = inputDevice({ failKey: true, failCrown: true });
+  click(plain.p, 'Indoor'); assert.equal(plain.p.view, 'setup'); plain.p.onDestroy();
+});
+
+test('shared BACK actions keep Record pitch and add Edit last, Pin tools and Off without changing current', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const phase of ['rest', 'climb']) {
+    const h = inputDevice(); const p = h.p; click(p, 'Outdoor'); click(p, 'Begin session');
+    p.session.backOther = 'Edit last'; h.key('BACK'); assert.equal(p.view, 'live'); assert.equal(p.session.attempts.length, 0);
+    p.startPitch(now, false); now++; finishAttempt(p.session, now); const last = p.session.attempts[0];
+    if (phase === 'climb') p.startPitch(now, true);
+    const current = p.session.current;
+    Object.assign(p.session, { backClimb: 'Edit last', backOther: 'Edit last' }); p.show('live');
+    h.key('BACK'); assert.equal(p.view, 'edit'); assert.equal(p.attempt(), last);
+    assert.equal(p.session.current, current); assert.equal(p.session.phase, phase); assert.equal(p.session.attempts.length, 1);
+    p.back(); assert.equal(p.view, 'live');
+    Object.assign(p.session, { backClimb: 'Pin tools', backOther: 'Pin tools' }); h.key('BACK');
+    assert.equal(p.view, 'pinTools'); assert.equal(p.gpsEnabled, false); assert.equal(p.session.current, current);
+    p.show('live'); Object.assign(p.session, { backClimb: 'Off', backOther: 'Off' }); assert.equal(h.key('BACK'), true); assert.equal(p.view, 'live');
+    Object.assign(p.session, { backClimb: 'Normal', backOther: 'Normal' }); assert.equal(h.key('BACK'), false);
+    p.shortcutTarget = p.session; p.shortcutReturn = 'controls'; p.show('shortcuts');
+    const initial = p.session.backClimb; click(p, 'Climb: ' + initial);
+    assert.equal(p.session.backClimb, backActions[(backActions.indexOf(initial) + 1) % backActions.length]);
+    p.onDestroy();
+  }
+});
+
+test('real control profiles seed only relevant future-session settings in standalone and Workout', () => {
+  const controls = { auto: false, autoLock: true, autoPitchFinish: false, leadFalls: true,
+    startPhase: 'approach', backClimb: 'Edit last', backOther: 'Off' };
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
+    const h = inputDevice({ extension }); const p = h.p;
+    const profile = validateActivity({ controls });
+    p.records.set(activityKey(mode), JSON.stringify(profile));
+    click(p, mode === 'Boulder' ? 'Bouldering' : mode);
+    const expected = mode === 'Outdoor' ? { autoPitchFinish: false, leadFalls: true, startPhase: 'approach',
+      ...(extension ? {} : { autoLock: true, backClimb: 'Edit last', backOther: 'Off' }) } :
+      { auto: false, ...(extension ? {} : { autoLock: true }) };
+    assert.deepEqual(controlDefaults(mode, p.setup, extension), expected);
+    for (const key of Object.keys(controls)) if (!(key in expected)) assert.equal(p.setup[key], undefined, `${mode} ${key}`);
+    assert.equal(p.gpsEnabled, false); assert.equal(p.livePhone, false);
+    click(p, 'Begin session');
+    for (const [key, value] of Object.entries(expected)) assert.equal(p.session[key], value);
+    if (extension) for (const key of ['autoLock', 'backClimb', 'backOther']) assert.equal(p.session[key], undefined);
+    assert.equal(p.gpsEnabled, false); assert.equal(p.livePhone, false);
+    assert.deepEqual(JSON.parse(p.records.get(activityKey(mode))), profile);
+    p.onDestroy();
+  }
+});
+
+test('Defaults navigation and real save/clear affect future starts while active control choices remain unchanged', () => {
+  const h = inputDevice(); const p = h.p;
+  click(p, 'Outdoor'); p.setup.autoLock = true; p.setup.leadFalls = false; p.setup.backOther = 'Edit last';
+  click(p, 'Display'); focusLabel(h, 'Defaults'); h.key('SELECT'); assert.equal(p.view, 'defaults');
+  focusLabel(h, 'Save defaults'); h.key('SELECT');
+  const saved = JSON.parse(p.records.get(activityKey('Outdoor')));
+  assert.deepEqual(saved.controls, { autoLock: true, leadFalls: false, backOther: 'Edit last' });
+  h.key('BACK'); assert.equal(p.view, 'display'); click(p, 'Back'); assert.equal(p.view, 'setup');
+  click(p, 'Begin session');
+  const active = controlDefaults('Outdoor', p.session);
+  p.setup = { mode: 'Outdoor', discipline: 'rock', system: 'YDS', grade: '5.9', autoLock: false };
+  p.seedControls(); assert.equal(p.setup.autoLock, false);
+  p.openDisplay(); click(p, 'Defaults'); click(p, 'Clear defaults');
+  assert.deepEqual(controlDefaults('Outdoor', p.session), active);
+  assert.equal(JSON.parse(p.records.get(activityKey('Outdoor'))).controls, undefined);
+  h.key('BACK'); assert.equal(p.view, 'display');
+  p.onDestroy();
+});
+
+test('Next and Previous keep focus only for same-view repeats; raw buttons without an action are skipped', () => {
+  const h = inputDevice(); const p = h.p; click(p, 'Outdoor'); click(p, 'Begin session');
+  p.chooseRoute(guidedRoute(8), true); click(p, 'Guide'); focusLabel(h, 'Next');
+  h.key('SELECT'); assert.equal(p.guidePage, 1); assert.equal(focusedButton(p).spec.text, 'Next');
+  h.key('SELECT'); assert.equal(p.guidePage, 2); assert.equal(focusedButton(p).spec.text, 'Next');
+  focusLabel(h, 'Previous'); h.key('HOME'); assert.equal(p.guidePage, 1); assert.equal(focusedButton(p).spec.text, 'Previous');
+  p.show('live'); assert.equal(p.buttonFocus.active(), false);
+  p.buttonFocus.reset(); p.widgets = [];
+  p.add('button', { x: 80, y: 100, w: 150, h: 52, text: 'Unavailable' });
+  p.button('Only action', 200, () => {});
+  h.key('DOWN'); assert.equal(focusedButton(p).spec.text, 'Only action');
+  h.key('UP'); assert.equal(focusedButton(p).spec.text, 'Only action'); assert.equal(p.view, 'live');
+  p.onDestroy();
+});
+
+test('Hangboard retains unfocused SELECT pause/resume and focused control actions in standalone', () => {
+  const h = inputDevice(); const p = h.p; click(p, 'Hangboard'); click(p, 'Begin session');
+  h.key('SELECT'); assert.equal(p.session.phase, 'paused');
+  h.key('SELECT'); assert.equal(p.session.phase, 'rest');
+  focusLabel(h, 'Options'); h.key('HOME'); assert.equal(p.view, 'hangControls');
+  focusLabel(h, 'Back'); h.key('SELECT'); assert.equal(p.view, 'live');
+  assert.equal(p.buttonFocus.active(), false); p.onDestroy();
+});
+
+test('0.17.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.16.0');
+  assert.equal(pkg.version, '0.17.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 16, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 17, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }
