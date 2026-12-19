@@ -2,7 +2,7 @@ import { aggregate } from './companion.js';
 import { validDate, localDate } from './workouts.js';
 import { modes } from './session.js';
 import { shiftDay, dayIndex } from './program.js';
-import { zoneLoad } from './load.js';
+import { trainingSources, loadDays } from './load.js';
 import { hangProgress } from './hangboard.js';
 import { gradeBreakdown } from './breakdown.js';
 
@@ -12,10 +12,10 @@ function checkRange(mode, from, to, now) {
   if (!validDate(from) || !validDate(to) || from > to || to > localDate(now)) throw new Error('Use ordered, inclusive YYYY-MM-DD dates through today');
 }
 
-// One pass over history, with each finished activity assigned by its local start
-// date to at most one bin. Each aggregate call receives only that bin's entries.
+// Volume remains assigned by local start date. Zone time follows measured days.
 function partition(history, mode, ranges, now) {
-  const bins = ranges.map(() => []);
+  const bins = ranges.map(() => ({ entries: [], zoneEligible: 0, zoneSessions: 0, zoneLoad: null, zonesMs: [0, 0, 0, 0, 0] }));
+  const eligible = [];
   for (const entry of Array.isArray(history) ? history : []) {
     const session = entry && entry.session;
     if (!session || session.phase !== 'finished' || session.current || session.pausedAt != null ||
@@ -25,18 +25,36 @@ function partition(history, mode, ranges, now) {
         !Array.isArray(session.attempts) || session.attempts.some(attempt => !attempt || typeof attempt !== 'object' || Array.isArray(attempt))) continue;
     const pausedMs = session.pausedMs === undefined ? 0 : session.pausedMs;
     if (!Number.isFinite(pausedMs) || pausedMs < 0 || pausedMs > session.finishedAt - session.startedAt) continue;
+    eligible.push({ session, trainingExcluded: entry.trainingExcluded });
     const date = localDate(session.startedAt);
     const index = ranges.findIndex(range => date >= range.from && date <= range.to);
-    if (index >= 0) bins[index].push(entry);
+    if (index >= 0) bins[index].entries.push(entry);
+  }
+  for (const session of trainingSources(eligible, now, mode).sessions) {
+    const days = loadDays(session);
+    if (!days.length) {
+      const date = localDate(session.startedAt);
+      const index = ranges.findIndex(range => date >= range.from && date <= range.to);
+      if (index >= 0) bins[index].zoneEligible++;
+      continue;
+    }
+    let lastBin = -1;
+    for (const day of days) {
+      const index = ranges.findIndex(range => day.date >= range.from && day.date <= range.to);
+      if (index < 0) continue;
+      const bin = bins[index];
+      if (lastBin !== index) { bin.zoneEligible++; bin.zoneSessions++; lastBin = index; }
+      bin.zoneLoad = (bin.zoneLoad === null ? 0 : bin.zoneLoad) + day.load;
+      for (let zone = 0; zone < 5; zone++) bin.zonesMs[zone] += day.ms[zone];
+    }
   }
   return bins;
 }
 
-function summarize(entries, from, to, now) {
+function summarize({ entries, zoneEligible, zoneSessions, zoneLoad, zonesMs }, from, to, now) {
   const totals = aggregate(entries, 'all', 'all', now);
-  let activeMs = 0, distanceM = null, gpsSessions = 0, load = null, zoneSessions = 0;
+  let activeMs = 0, distanceM = null, gpsSessions = 0;
   let holds = 0, hangMs = 0, hangSessions = 0;
-  const zonesMs = [0, 0, 0, 0, 0];
   const attempts = [];
   for (const entry of entries) {
     const session = entry.session;
@@ -50,19 +68,13 @@ function summarize(entries, from, to, now) {
       }
     }
     if (distance !== null) { distanceM = (distanceM === null ? 0 : distanceM) + distance; gpsSessions++; }
-    const measuredLoad = entry.trainingExcluded === true ? null : zoneLoad(session);
-    if (measuredLoad !== null) {
-      load = (load === null ? 0 : load) + measuredLoad;
-      zoneSessions++;
-      for (let index = 0; index < 5; index++) zonesMs[index] += session.hrZones.ms[index];
-    }
     const hang = hangProgress(session, now);
     if (hang) { holds += hang.done; hangMs += hang.hangMs; hangSessions++; }
   }
   return { from, to, sessions: entries.length, days: Object.keys(totals.trend).length, activeMs,
     attempts: totals.attempts, indoorAttempts: totals.indoorAttempts, outdoorPitches: totals.outdoorPitches,
     climbMs: totals.climbMs, sends: totals.sends, ascentM: totals.ascentM, ascentCount: totals.ascentCount,
-    distanceM, gpsSessions, zoneLoad: load, zoneSessions, zonesMs, hardest: totals.hardest, grades: gradeBreakdown(attempts),
+    distanceM, gpsSessions, zoneLoad, zoneSessions, zoneEligible, zonesMs, hardest: totals.hardest, grades: gradeBreakdown(attempts),
     holds, hangMs, hangSessions };
 }
 

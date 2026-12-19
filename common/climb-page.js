@@ -295,6 +295,7 @@ return BasePage({
     }
   },
   onPause() {
+    this.closeHistoryLoad();
     this.closeBook();
     this.routePrompt = null;
     this.closePlaces();
@@ -822,6 +823,7 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState(keepRecovery = false) {
+    this.closeHistoryLoad();
     this.closeBook();
     this.routePrompt = null;
     this.preparedRoute = null;
@@ -976,6 +978,7 @@ return BasePage({
     if (this.buttonFocus) this.buttonFocus.add(button, spec, view);
   },
   show(view) {
+    if (this.view === 'historyLoad' && view !== 'historyLoad') this.closeHistoryLoad();
     if (this.view === 'book' && view !== 'book') {
       this.closeBook();
       if (view !== 'routePrompt') this.routePrompt = null;
@@ -1031,6 +1034,7 @@ return BasePage({
     if (this.view === 'guide') { this.backGuide(); return; }
     if (this.view === 'schedule') { this.backSchedule(); return; }
     if (this.view === 'straps') { this.backStraps(); return; }
+    if (this.view === 'historyLoad') { this.show('history'); return; }
     if (this.view === 'historyStats') { this.show('summary'); return; }
     if (this.view === 'historyDelete') { this.show(this.historyDeletePartial ? 'history' : 'historyStats'); return; }
     if (this.view === 'breakExit') { if (!this.breakExiting) this.show('breaks'); return; }
@@ -1123,6 +1127,7 @@ return BasePage({
     else if (this.view === 'recovery') this.recoveryView();
     else if (this.view === 'breaks') this.pauseView();
     else if (this.view === 'breakExit') this.breakExitView();
+    else if (this.view === 'historyLoad') this.historyLoadView();
     else if (this.view === 'historyStats') this.historyStatsView();
     else if (this.view === 'historyDelete') this.historyDeleteView();
     else if (this.view === 'hangSetup') this.hangSetup();
@@ -2339,10 +2344,13 @@ return BasePage({
     this.button('Keep climb', 285, () => this.show('edit'), true);
   },
   historyView() {
-    const index = loadIndex();
+    const stored = loadIndex(null);
+    const unavailable = !Array.isArray(stored);
+    const index = unavailable ? [] : stored.filter(entry => entry && typeof entry === 'object');
+    const damaged = unavailable || index.length !== stored.length;
     this.text('LOGBOOK', 48, 28, C.cyan);
-    this.text(this.historyNotice || '', 84, 17, C.muted);
-    if (!index.length) this.text('Your climbs start here', 175, 26, C.muted);
+    this.text(unavailable ? 'Saved index unavailable' : damaged ? 'Some logs are unreadable' : this.historyNotice || '', 84, 17, C.muted);
+    if (!index.length) this.text(damaged ? 'Saved logs unavailable' : 'Your climbs start here', 175, 26, C.muted);
     const start = (this.historyPage || 0) * 3;
     index.slice(start, start + 3).forEach((entry, i) => {
       const date = new Date(Number(entry.id));
@@ -2350,7 +2358,8 @@ return BasePage({
         this.openSavedHistory(entry);
       });
     });
-    if (index.length > 3) this.button('More sessions', 318, () => { this.historyPage = ((this.historyPage || 0) + 1) % Math.ceil(index.length / 3); this.render(); });
+    if (index.length > 3) this.button('More sessions', 318, () => { this.historyPage = ((this.historyPage || 0) + 1) % Math.ceil(index.length / 3); this.render(); }, false, 65, 210, 20);
+    this.button('Load', 318, () => this.openHistoryLoad(), false, index.length > 3 ? 290 : 140, index.length > 3 ? 120 : 200, 22);
     this.button('Back', 384, () => this.show(this.session ? 'live' : 'home'), false, 140, 200);
   },
   summary() {
@@ -2415,6 +2424,7 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.closeHistoryLoad();
     this.closeBook();
     this.routePrompt = null;
     this.preparedRoute = null;

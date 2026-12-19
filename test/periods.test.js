@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { loadTrends } from '../common/load.js';
+import { shiftDay } from '../common/program.js';
 import { periodStats, periodSeries } from '../common/periods.js';
 import { aggregate, saveClimb, readHistory, attemptKey, editAttempt } from '../common/companion.js';
 import { gradeBreakdown } from '../common/breakdown.js';
@@ -21,7 +23,7 @@ function entry(date, mode = 'Indoor', changes = {}, metadata = {}) {
 const zones = (ms, range = [80, 100, 120, 140, 160, 180]) => ({ range, ms });
 const hangPlan = { exercises: [{ discipline: 'hangboard', name: 'Crimp', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
 const fields = ['from', 'to', 'sessions', 'days', 'activeMs', 'attempts', 'indoorAttempts', 'outdoorPitches', 'climbMs', 'sends',
-  'ascentM', 'ascentCount', 'distanceM', 'gpsSessions', 'zoneLoad', 'zoneSessions', 'zonesMs', 'hardest', 'grades', 'holds', 'hangMs', 'hangSessions'];
+  'ascentM', 'ascentCount', 'distanceM', 'gpsSessions', 'zoneLoad', 'zoneSessions', 'zoneEligible', 'zonesMs', 'hardest', 'grades', 'holds', 'hangMs', 'hangSessions'];
 function inZone(zone, run) {
   const previous = process.env.TZ;
   process.env.TZ = zone;
@@ -181,4 +183,91 @@ test('series walks out-of-window history only once and large attempt arrays do n
   const result = periodStats([many], 'all', '2028-03-10', '2028-03-10', now());
   assert.equal(result.attempts, 150000);
   assert.equal(result.grades[0].attempts, 150000);
+});
+
+
+function overnightZones(date = '2027-12-31', mode = 'Outdoor') {
+  const next = shiftDay(date, 1), startedAt = at(date, 23, 59), midnight = at(next, 0, 0);
+  return entry(date, mode, { startedAt, finishedAt: midnight + 60000, hrCoverageMs: 120000,
+    hrZones: zones([60000, 60000, 0, 0, 0]), hrDays: [[startedAt, 0, 0, 0, 0, 0, 0], [midnight, 60000, 60000, 0, 0, 0, 0]],
+    attempts: [attempt({ discipline: mode === 'Outdoor' ? 'rock' : 'lead', pitchCount: 2, ascentM: 10 })],
+    phaseStats: { climb: { gpsCount: 1, distanceM: 25 } } });
+}
+
+test('overnight measured load crosses date, month and year boundaries without moving start-date volume', () => {
+  const history = [overnightZones()], timestamp = at('2028-01-02'), before = JSON.stringify(history);
+  const first = periodStats(history, 'all', '2027-12-31', '2027-12-31', timestamp);
+  const next = periodStats(history, 'all', '2028-01-01', '2028-01-01', timestamp);
+  assert.equal(first.sessions, 1); assert.equal(first.activeMs, 120000); assert.equal(first.attempts, 1);
+  assert.equal(first.outdoorPitches, 2); assert.equal(first.distanceM, 25); assert.equal(first.ascentM, 10);
+  assert.equal(first.zoneLoad, 1); assert.equal(first.zoneEligible, 1); assert.equal(first.zoneSessions, 1);
+  assert.deepEqual(first.zonesMs, [60000, 0, 0, 0, 0]);
+  assert.equal(next.sessions, 0); assert.equal(next.activeMs, 0); assert.equal(next.days, 0); assert.equal(next.attempts, 0);
+  assert.equal(next.outdoorPitches, 0); assert.equal(next.distanceM, null); assert.deepEqual(next.grades, []);
+  assert.equal(next.zoneLoad, 2); assert.equal(next.zoneEligible, 1); assert.equal(next.zoneSessions, 1);
+  assert.deepEqual(next.zonesMs, [0, 60000, 0, 0, 0]);
+  const trend = loadTrends(history, timestamp);
+  for (const [date, stats] of [['2027-12-31', first], ['2028-01-01', next]]) {
+    const day = trend.days.find(day => day.date === date);
+    assert.equal(stats.zoneLoad, day.load); assert.equal(stats.zoneEligible, day.sessions); assert.equal(stats.zoneSessions, day.measured);
+  }
+  for (const unit of ['week', 'month', 'year']) {
+    const series = periodSeries(history, 'all', unit, '2028-01-01', timestamp);
+    assert.equal(series.reduce((sum, bin) => sum + (bin.zoneLoad || 0), 0), 3);
+    assert.equal(series.reduce((sum, bin) => sum + bin.sessions, 0), 1);
+    if (unit !== 'week') { assert.equal(series[7].sessions, 0); assert.equal(series[7].zoneLoad, 2); }
+  }
+  assert.equal(JSON.stringify(history), before);
+});
+
+test('multi-day zone allocations count each contributing session once per touched period', () => {
+  const first = '2028-01-01', startedAt = at(first), second = at('2028-01-02', 0), third = at('2028-01-03', 0);
+  const history = [entry(first, 'Indoor', { startedAt, finishedAt: at('2028-01-03'), hrCoverageMs: 180000,
+    hrZones: zones([60000, 60000, 60000, 0, 0]),
+    hrDays: [[startedAt, 0, 0, 0, 0, 0, 0], [second, 60000, 60000, 0, 0, 0, 0], [third, 120000, 60000, 60000, 0, 0, 0]] })];
+  const timestamp = at('2028-01-04');
+  const whole = periodStats(history, 'Indoor', first, '2028-01-03', timestamp);
+  assert.equal(whole.sessions, 1); assert.equal(whole.zoneEligible, 1); assert.equal(whole.zoneSessions, 1); assert.equal(whole.zoneLoad, 6);
+  assert.deepEqual(whole.zonesMs, [60000, 60000, 60000, 0, 0]);
+  for (let i = 0; i < 3; i++) {
+    const date = shiftDay(first, i), result = periodStats(history, 'Indoor', date, date, timestamp);
+    assert.equal(result.zoneLoad, i + 1); assert.equal(result.zoneEligible, 1); assert.equal(result.zoneSessions, 1);
+    assert.equal(result.sessions, i === 0 ? 1 : 0);
+  }
+  const series = periodSeries(history, 'all', 'month', '2028-01-03', timestamp);
+  assert.equal(series[7].zoneEligible, 1); assert.equal(series[7].zoneSessions, 1); assert.equal(series[7].zoneLoad, 6);
+});
+
+test('zone eligibility matches training-source exclusions and same-mode overlap dedupe while volume remains unchanged', () => {
+  const original = overnightZones();
+  const duplicate = structuredClone(original); duplicate.session.hrCoverageMs = 60000;
+  duplicate.session.hrZones = zones([60000, 0, 0, 0, 0]); delete duplicate.session.hrDays;
+  const excluded = structuredClone(original); excluded.trainingExcluded = true;
+  const otherMode = overnightZones('2027-12-31', 'Indoor');
+  const history = [duplicate, excluded, otherMode, original], timestamp = at('2028-01-02');
+  const whole = periodStats(history, 'all', '2027-12-31', '2028-01-01', timestamp);
+  assert.equal(whole.sessions, 4); assert.equal(whole.attempts, 4); assert.equal(whole.zoneEligible, 2);
+  assert.equal(whole.zoneSessions, 2); assert.equal(whole.zoneLoad, 6);
+  const noStarts = periodStats(history, 'all', '2028-01-01', '2028-01-01', timestamp);
+  assert.equal(noStarts.sessions, 0); assert.equal(noStarts.zoneEligible, 2); assert.equal(noStarts.zoneLoad, 4);
+  assert.equal(periodStats(history, 'Outdoor', '2028-01-01', '2028-01-01', timestamp).zoneEligible, 1);
+  const trends = loadTrends(history, timestamp);
+  assert.equal(whole.zoneLoad, trends.current.load); assert.equal(whole.zoneEligible, trends.current.sessions);
+  assert.equal(whole.zoneSessions, trends.current.measured);
+});
+
+test('unmeasured sessions and malformed or missing day references retain legacy start-date eligibility and missing values', () => {
+  const missing = overnightZones(); delete missing.session.hrZones; delete missing.session.hrDays; delete missing.session.hrCoverageMs;
+  const timestamp = at('2028-01-02');
+  const first = periodStats([missing], 'all', '2027-12-31', '2027-12-31', timestamp);
+  assert.equal(first.zoneEligible, 1); assert.equal(first.zoneSessions, 0); assert.equal(first.zoneLoad, null);
+  assert.equal(periodStats([missing], 'all', '2028-01-01', '2028-01-01', timestamp).zoneEligible, 0);
+  for (const damage of [s => delete s.hrDays, s => s.hrDays[1][1] = -1]) {
+    const measured = overnightZones(); damage(measured.session);
+    assert.equal(periodStats([measured], 'all', '2027-12-31', '2027-12-31', timestamp).zoneLoad, 3);
+    assert.equal(periodStats([measured], 'all', '2028-01-01', '2028-01-01', timestamp).zoneLoad, null);
+  }
+  const zero = entry('2028-01-01', 'Boulder', { hrZones: zones([0, 0, 0, 0, 0]), hrCoverageMs: 1000 });
+  const measuredZero = periodStats([zero], 'Boulder', '2028-01-01', '2028-01-01', timestamp);
+  assert.equal(measuredZero.zoneLoad, 0); assert.equal(measuredZero.zoneEligible, 1); assert.equal(measuredZero.zoneSessions, 1);
 });

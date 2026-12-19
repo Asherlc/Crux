@@ -174,6 +174,7 @@ test('recorded zero zone load and distance remain zero width, unknowns and cover
   assert.equal(marks[0].props.style.width, '0%');
   assert.match(h.text(), /Zone load estimate · A Unavailable \/ B 0 AU · Δ Unavailable/);
   assert.match(h.text(), /Recorded zone load · A 0\/1 sessions · B 1\/1 sessions/);
+  assert.ok(texts(h.tree).includes('Unavailable · 0/1'));
   assert.match(h.text(), /Zone 1 · Unavailable \/ 0m 0s/);
   assert.match(h.text(), /different watch or manual thresholds/);
   h.click('Recorded distance');
@@ -369,4 +370,62 @@ test('inclusive local custom dates survive DST without borrowing the Trends date
     if (prior === undefined) delete process.env.TZ;
     else process.env.TZ = prior;
   }
+});
+
+
+function boundaryLoad() {
+  const start = new Date('2026-12-13T23:59:00').getTime();
+  const midnight = new Date('2026-12-14T00:00:00').getTime();
+  const s = createSession('Outdoor', start, { discipline: 'rock', system: 'YDS' });
+  startAttempt(s, start + 1000, { grade: '5.9' }); finishAttempt(s, start + 3000, { style: 'Redpoint' });
+  finishSession(s, midnight + 60000);
+  s.hrCoverageMs = 120000; s.hrZones = { range: [90, 110, 130, 150, 170, 190], ms: [60000, 60000, 0, 0, 0] };
+  s.hrDays = [[start, 0, 0, 0, 0, 0, 0], [midnight, 60000, 60000, 0, 0, 0, 0]];
+  return { session: s };
+}
+
+test('overnight zone values, coverage, bars and deltas render even when the current period has no session starts', t => {
+  const original = boundaryLoad(), before = JSON.stringify(original), h = harness(t, [original]);
+  assert.match(h.text(), /Sessions · A 1 \/ B 0/);
+  assert.match(h.text(), /Zone load estimate · A 1 AU \/ B 2 AU · Δ \+1 AU/);
+  assert.match(h.text(), /Recorded zone load · A 1\/1 sessions · B 1\/1 sessions/);
+  assert.match(h.text(), /Each contributing session counts once per period/);
+  assert.match(h.text(), /Volume uses local start dates/);
+  h.click('Zone load estimate');
+  assert.ok(texts(h.tree).includes('2 AU · 1/1'));
+  assert.equal(bars(h.tree)[7].children.length, 1); assert.equal(bars(h.tree)[7].children[0].props.style.width, '100%');
+  assert.equal(bars(h.tree)[6].children[0].props.style.width, '50%');
+  assert.match(h.text(), /Zone coverage · measured \/ eligible sessions/);
+  assert.match(h.text(), /Zone 1 · 1m 0s \/ 0m 0s/); assert.match(h.text(), /Zone 2 · 0m 0s \/ 1m 0s/);
+  h.click('Custom ranges'); h.input('A from', '2026-12-13'); h.input('A through', '2026-12-13');
+  h.input('B from', '2026-12-14'); h.input('B through', '2026-12-14'); h.click('Apply ranges');
+  assert.match(h.text(), /Sessions · A 1 \/ B 0/); assert.match(h.text(), /Zone load estimate · A 1 AU \/ B 2 AU · Δ \+1 AU/);
+  assert.equal(JSON.stringify(original), before);
+});
+
+test('zone coverage denominator excludes duplicates and training exclusions and still discloses genuinely missing coverage', t => {
+  const original = boundaryLoad(), duplicate = structuredClone(original), excluded = structuredClone(original);
+  duplicate.session.hrCoverageMs = 60000; duplicate.session.hrZones.ms = [60000, 0, 0, 0, 0]; delete duplicate.session.hrDays;
+  excluded.trainingExcluded = true;
+  const h = harness(t, [original, duplicate, excluded]);
+  assert.match(h.text(), /Sessions · A 3 \/ B 0/);
+  assert.match(h.text(), /Recorded zone load · A 1\/1 sessions · B 1\/1 sessions/);
+  assert.match(h.text(), /Zone load estimate · A 1 AU \/ B 2 AU · Δ \+1 AU/);
+  assert.match(h.text(), /duplicate same-mode overlaps/);
+  h.history.push(activity('2026-12-16')); h.render();
+  assert.match(h.text(), /Recorded zone load · A 1\/1 sessions · B 1\/2 sessions/);
+  assert.match(h.text(), /Zone load estimate · A 1 AU \/ B 2 AU · Δ Unavailable · partial coverage/);
+  h.click('Zone load estimate'); assert.ok(texts(h.tree).includes('2 AU · 1/2'));
+  assert.equal(bars(h.tree)[7].children.length, 1);
+});
+
+
+test('tiny positive zone load and deltas retain their sign and never display measured zero', t => {
+  const h = harness(t, [activity('2026-12-08', 'Outdoor', { zone: 0 }), activity('2026-12-15', 'Outdoor', { zone: 0.01 })]);
+  h.click('Zone load estimate');
+  assert.ok(texts(h.tree).includes('<0.1 AU · 1/1'));
+  assert.match(h.text(), /Zone load estimate · A 0 AU \/ B <0.1 AU · Δ \+<0.1 AU/);
+  assert.ok(Number.parseFloat(bars(h.tree)[7].children[0].props.style.width) > 0);
+  h.history = [activity('2026-12-15', 'Outdoor', { excluded: true })]; h.render();
+  assert.ok(texts(h.tree).includes('Unavailable · 0/0'));
 });

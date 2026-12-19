@@ -4,13 +4,15 @@ import { gradeBreakdown } from './breakdown.js';
 import { phaseSections } from './analytics.js';
 import { hangProgress } from './hangboard.js';
 import { loadIndex, loadSaved, deleteSaved } from './store.js';
-import { validZoneStats } from './load.js';
+import { validZoneStats, zoneLoad, loadDays, loadTrends, trainingSources } from './load.js';
 
 function clock(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '—';
   const seconds = Math.floor(ms / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
+const au = value => Number.isFinite(value) ? value > 0 && value < 0.1 ? '<0.1'
+  : value >= 1000000 ? value.toExponential(1) : String(Math.round(value * 10) / 10) : '—';
 const number = (n, unit = '') => Number.isFinite(n) ? `${Math.round(n * 10) / 10}${unit}` : '—';
 function date(at) {
   if (!Number.isFinite(at)) return '—';
@@ -92,6 +94,25 @@ export function historyPages(s) {
   if (validZoneStats(s)) {
     pages.push({ title: 'Heart rate zones', rows: s.hrZones.ms.map((ms, i) => `Zone ${i + 1}: ${clock(ms)}`) });
   }
+  const load = zoneLoad(s);
+  if (load !== null) {
+    const days = loadDays(s);
+    const overnight = date(s.startedAt).slice(0, 10) !== date(s.finishedAt).slice(0, 10);
+    const attribution = days.length > 1 ? 'Daily dates on next pages'
+      : days[0] && days[0].fallback && overnight ? 'Daily split unavailable'
+        : days[0] ? `Observed ${days[0].date}` : 'Observed date unavailable';
+    pages.push({ title: 'Zone load', rows: [
+      `Total · ${au(load)} AU`,
+      `HR coverage · ${clock(s.hrCoverageMs)}`,
+      load === 0 ? 'Measured below zone 1' : 'HR zones · may be partial',
+      attribution,
+    ] });
+    if (days.length > 1) {
+      for (let i = 0; i < days.length; i += 5) {
+        pages.push({ title: 'Daily zone load', rows: days.slice(i, i + 5).map(day => `${day.date} · ${au(day.load)} AU`) });
+      }
+    }
+  }
   if (s.nativeWorkout) {
     const fields = [['duration', 'Duration'], ['calories', 'Calories'], ['altitude', 'Altitude'], ['total_up_altitude', 'Ascent'], ['distance', 'Distance']];
     if (fields.some(([key]) => typeof s.nativeWorkout[key] === 'string' && s.nativeWorkout[key])) {
@@ -103,6 +124,82 @@ export function historyPages(s) {
 function same(a, b) { return a && b && a.startedAt === b.startedAt && a.finishedAt === b.finishedAt && a.mode === b.mode; }
 
 export const historyViews = {
+  closeHistoryLoad() { this.historyLoad = null; },
+  openHistoryLoad() {
+    if (!this.alive || !this.foreground() || this.locked || this.view !== 'history') return;
+    const owner = this.session;
+    const state = { page: 0, pages: [] };
+    this.historyLoad = state;
+    const current = () => this.historyLoad === state && this.alive && this.foreground() && !this.locked &&
+      this.view === 'history' && this.session === owner;
+    try {
+      const index = loadIndex(null);
+      if (!Array.isArray(index)) throw Error('Index unavailable');
+      if (!index.length) {
+        state.pages = [{ title: 'Watch-only retained logs', rows: ['No retained watch logs', 'Record an activity to see load', 'Phone history is not included'] }];
+        if (current()) this.show('historyLoad');
+        return;
+      }
+      const entries = [];
+      let unreadable = 0;
+      for (const entry of index.slice(0, 12)) {
+        if (!current()) return;
+        try {
+          const session = entry && loadSaved(String(entry.id));
+          if (!current()) return;
+          if (!session || session.phase !== 'finished' || String(session.startedAt) !== String(entry.id) ||
+              session.mode !== entry.mode || !['Indoor', 'Outdoor', 'Boulder', 'Hangboard'].includes(session.mode)) throw Error('Saved log unavailable');
+          const projection = {};
+          for (const key of ['startedAt', 'finishedAt', 'mode', 'phase', 'hrZones', 'hrDays', 'hrCoverageMs', 'pauses', 'pausedMs']) {
+            if (Object.prototype.hasOwnProperty.call(session, key)) projection[key] = session[key];
+          }
+          entries.push({ session: projection });
+        } catch (_) { unreadable++; }
+      }
+      const now = Date.now();
+      const sources = trainingSources(entries, now);
+      unreadable += entries.length - sources.sessions.length - sources.duplicates.length;
+      const trends = loadTrends(entries, now);
+      const periods = [['7d', trends.current], ['Prior 7d', trends.previous], ['42d', trends.base]];
+      let partial = 0, unknown = 0;
+      for (const session of sources.sessions) {
+        if (zoneLoad(session) === null) continue;
+        if (!Number.isFinite(session.hrCoverageMs)) unknown++;
+        else if (session.hrCoverageMs < session.finishedAt - session.startedAt - (session.pausedMs || 0)) partial++;
+      }
+      state.pages.push({ title: 'Observed zone load', rows: periods.map(([label, value]) =>
+        `${label} · ${au(value.load)} AU · ${value.measured}/${value.sessions}`).concat(['Measured / eligible sessions', 'Watch-only retained logs']) });
+      state.pages.push({ title: 'All retained HR coverage', rows: [
+        `${Math.min(index.length, 12)} local log${index.length === 1 ? '' : 's'} checked`,
+        `${partial} partial / ${unknown} unknown HR`,
+        `${trends.base.sessions - trends.base.measured} unmeasured in 42d`,
+        `${trends.duplicates} overlap${trends.duplicates === 1 ? '' : 's'} omitted in 42d`,
+        `${unreadable} unreadable/invalid log${unreadable === 1 ? '' : 's'}`,
+      ] });
+      const daily = trends.days.slice(-7);
+      for (let i = 0; i < daily.length; i += 4) {
+        state.pages.push({ title: 'Last 7 daily readings', rows: daily.slice(i, i + 4).map(day =>
+          `${day.date} · ${au(day.load)} AU · ${day.measured}/${day.sessions}`).concat(['— no observed load']) });
+      }
+    } catch (_) {
+      state.pages = [{ title: 'Watch-only retained logs', rows: ['Load unavailable', 'Saved index is unreadable', 'Return to Logbook and retry'] }];
+    }
+    if (current()) this.show('historyLoad');
+  },
+  historyLoadView() {
+    const state = this.historyLoad;
+    if (!state || !state.pages.length) { this.show('history'); return; }
+    const page = Math.max(0, Math.min(state.page, state.pages.length - 1));
+    const current = () => this.historyLoad === state && this.view === 'historyLoad' && this.alive && this.foreground() && !this.locked;
+    this.text('WATCH LOAD', 43, 24);
+    this.text(state.pages[page].title + (state.pages.length > 1 ? ` · ${page + 1}/${state.pages.length}` : ''), 83, 16);
+    state.pages[page].rows.forEach((row, i) => this.text(row, 116 + i * 40, 18));
+    if (state.pages.length > 1) {
+      this.button('Previous', 330, () => { if (current()) { state.page = (page + state.pages.length - 1) % state.pages.length; this.render(); } }, false, 80, 150);
+      this.button('Next', 330, () => { if (current()) { state.page = (page + 1) % state.pages.length; this.render(); } }, false, 245, 155);
+    }
+    this.button('Back', 394, () => { if (current()) this.show('history'); }, false, 140, 200);
+  },
   savedDuration(text, y, size = 44) {
     this.add(ui.widget.TEXT, { x: 76, y, w: 210, h: size + 14, text, text_size: size, color: 0xf4f7fa,
       align_h: ui.align.CENTER_H, align_v: ui.align.CENTER_V });

@@ -17,7 +17,7 @@ function duration(value) {
 function format(key, value) {
   if (!Number.isFinite(value)) return 'Unavailable';
   if (['activeMs', 'climbMs', 'hangMs'].includes(key)) return duration(value);
-  if (key === 'zoneLoad') return number(value) + ' AU';
+  if (key === 'zoneLoad') return value > 0 && value < 0.1 ? '<0.1 AU' : number(value) + ' AU';
   if (key === 'distanceM') return value >= 1000 ? number(value / 1000) + ' km' : number(value) + ' m';
   if (key === 'ascentM') return number(value) + ' m';
   return number(value);
@@ -41,7 +41,7 @@ function measured(stats, key) {
 }
 function covered(stats, key) {
   if (key === 'ascentM') return stats.ascentCount === stats.attempts;
-  if (key === 'zoneLoad') return stats.zoneSessions === stats.sessions;
+  if (key === 'zoneLoad') return stats.zoneSessions === stats.zoneEligible;
   if (key === 'distanceM') return stats.gpsSessions === stats.sessions;
   return true;
 }
@@ -110,6 +110,7 @@ export function periodsView(storage, history, mode = 'all', refresh = () => {}) 
   };
   const children = [text('Activity periods', C.lime, { fontSize: '19px', fontWeight: 'bold' }), text(mode === 'all' ? 'All modes' : mode, C.cyan),
     text('Saved activities on this phone. These dates are independent of the Trends filter.', C.muted),
+    text('Zone load excludes training-excluded recordings and duplicate same-mode overlaps. Each contributing session counts once per period. Volume uses local start dates.', C.muted),
     row([['week', 'Weekly'], ['month', 'Monthly'], ['year', 'Yearly']].map(([unit, label]) => button(label, () => act(() => {
       dates('endError', () => {
         periodSeries(history, mode, unit, state.end, Date.now());
@@ -135,23 +136,25 @@ export function periodsView(storage, history, mode = 'all', refresh = () => {}) 
   };
   const maximum = Math.max(1, ...series.map(stats => barValue(stats) || 0));
   series.forEach((stats, index) => {
+    const hasActivities = stats.sessions > 0 || (metric[0] === 'zoneLoad' && stats.zoneEligible > 0);
     const value = barValue(stats);
     const grade = stats.hardest[state.trendScale];
     const valueLabel = hardest ? value === null ? 'No graded sends' : (state.trendScale === 'V' ? grade : state.trendScale + ' ' + grade)
-      : !stats.sessions ? 'No activities' : format(metric[0], value);
+      : !hasActivities ? 'No activities' : format(metric[0], value);
     const selected = state.applied ? '' : (state.a === index ? 'A' : '') + (state.b === index ? 'B' : '');
     const date = stats.from + '–' + (stats.to.slice(0, 4) === stats.from.slice(0, 4) ? stats.to.slice(5) : stats.to);
-    const coverage = metric[0] === 'zoneLoad' ? `${stats.zoneSessions}/${stats.sessions}` : metric[0] === 'distanceM' ? `${stats.gpsSessions}/${stats.sessions}` : '';
+    const coverage = metric[0] === 'zoneLoad' ? `${stats.zoneSessions}/${stats.zoneEligible}` : metric[0] === 'distanceM' ? `${stats.gpsSessions}/${stats.sessions}` : '';
     children.push(View({ style: { margin: '4px 0', minWidth: 0 } }, [
       row([View({ style: { flex: 1, minWidth: '160px' } }, [button((selected ? selected + ' ' : '') + date, () => act(() => {
         state[state.pick === 'A' ? 'a' : 'b'] = index; state.applied = false; state.gradePage = 0;
       }), Boolean(selected))]), text(valueLabel + (coverage ? ' · ' + coverage : ''))]),
-      View({ style: { height: '4px', width: '100%', backgroundColor: C.plot, marginTop: '2px' } }, Number.isFinite(value) && stats.sessions ? [
+      View({ style: { height: '4px', width: '100%', backgroundColor: C.plot, marginTop: '2px' } }, Number.isFinite(value) && hasActivities ? [
         View({ style: { height: '4px', width: `${value / maximum * 100}%`, backgroundColor: C.lime } }, [])] : [])]));
   });
   const last = series[7];
   if (partial(last, state.unit)) children.push(text(`Partial period · ${last.from} – ${last.to}`, C.cyan));
-  if (['zoneLoad', 'distanceM'].includes(metric[0])) children.push(text('Row coverage · measured sessions / saved sessions. Missing measurements stay unavailable.', C.muted));
+  if (metric[0] === 'zoneLoad') children.push(text('Zone coverage · measured / eligible sessions. Missing measurements stay unavailable.', C.muted));
+  if (metric[0] === 'distanceM') children.push(text('Row coverage · measured sessions / saved sessions. Missing measurements stay unavailable.', C.muted));
   let a, b;
   try {
     a = state.applied ? periodStats(history, mode, state.aFrom, state.aTo, now) : series[state.a];
@@ -183,7 +186,7 @@ export function periodsView(storage, history, mode = 'all', refresh = () => {}) 
       text(`${label} · A ${format(key, measured(a, key))} / B ${format(key, measured(b, key))} · Δ ${change(a, b, key)}`)),
     ...(mode === 'Hangboard' ? [] : [text(`Send rate · A ${rate(a.sends, a.attempts)} / B ${rate(b.sends, b.attempts)} · Δ ${rateChange(a, b)}`), text(`Ascent samples · A ${a.ascentCount}/${a.attempts} climb entries · B ${b.ascentCount}/${b.attempts} climb entries`, C.muted),
       text(`Recorded distance · A ${a.gpsSessions}/${a.sessions} sessions · B ${b.gpsSessions}/${b.sessions} sessions`, C.muted)]),
-    text(`Recorded zone load · A ${a.zoneSessions}/${a.sessions} sessions · B ${b.zoneSessions}/${b.sessions} sessions`, C.muted),
+    text(`Recorded zone load · A ${a.zoneSessions}/${a.zoneEligible} sessions · B ${b.zoneSessions}/${b.zoneEligible} sessions`, C.muted),
     ...(mode === 'all' || mode === 'Hangboard' ? [text(`Timed hold sessions · A ${a.hangSessions}/${a.sessions} · B ${b.hangSessions}/${b.sessions}`, C.muted)] : []),
     text((mode === 'Hangboard' ? 'Zone totals include recorded portions only.' : 'Ascent, distance and zone totals include reported portions only.') + ' Missing measurements stay unavailable.', C.muted)]));
   if (a.zoneSessions || b.zoneSessions) children.push(panel([text('Recorded zone times · A / B', C.cyan),

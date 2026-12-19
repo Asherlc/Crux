@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dataViews } from '../common/data-view.js';
-import { createSession, startAttempt, finishAttempt, recordSample, pauseSession, resumeSession } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, recordSample, pauseSession, resumeSession, finishSession } from '../common/session.js';
+import { loadDays, zoneLoad } from '../common/load.js';
+import { localDay } from '../common/analytics.js';
 import { activityFields } from '../common/activity.js';
 
 test('Data ascent distinguishes missing, zero, partial and complete heights including the active climb', () => {
@@ -445,4 +447,142 @@ test('course page changes keep custom last and HR-zone insertion keeps the waypo
   p.dataSensors.Workout = { getUserHrZoneSettings() { return { range: [100, 120, 140, 160, 180, 200] }; } };
   p.sampleData(3000); assert.equal(p.dataState.page, 6);
   assert.equal(p.dataHeading(3000), 'WAYPOINT');
+});
+
+
+const dayRange = [100, 120, 140, 160, 180, 200];
+function dayPage(mode, at) {
+  const p = page(createSession(mode, at));
+  p.initDataSensors({ Workout: class { getUserHrZoneSettings() { return { range: dayRange.slice() }; } } });
+  p.dataStorage = { getItem() { throw Error('No extra storage reads'); }, setItem() { throw Error('No extra storage writes'); } };
+  return p;
+}
+function daySample(p, at, hr = 110, now = at) {
+  p.hr = hr; p.hrAt = at; p.sampleHrZones(now);
+}
+function inZone(zone, run) {
+  const old = process.env.TZ;
+  process.env.TZ = zone;
+  try { run(); } finally { if (old === undefined) delete process.env.TZ; else process.env.TZ = old; }
+}
+
+test('all modes record only accepted HR intervals and split cumulative checkpoints at local midnight including below zone 1', () => {
+  inZone('UTC', () => {
+    const midnight = Date.UTC(2026, 2, 8);
+    for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
+      const p = dayPage(mode, midnight - 1000);
+      daySample(p, midnight - 1000, 90);
+      assert.equal(p.session.hrDays, undefined);
+      daySample(p, midnight + 1000, 90);
+      assert.deepEqual(p.session.hrDays, [[midnight - 1000, 0, 0, 0, 0, 0, 0], [midnight, 1000, 0, 0, 0, 0, 0]]);
+      assert.equal(p.session.hrCoverageMs, 2000); assert.deepEqual(p.session.hrZones.ms, [0, 0, 0, 0, 0]);
+      daySample(p, midnight + 2000, 130);
+      assert.equal(p.session.hrCoverageMs, 3000); assert.deepEqual(p.session.hrZones.ms, [1000, 0, 0, 0, 0]);
+      finishSession(p.session, midnight + 3000);
+      const days = loadDays(p.session);
+      assert.deepEqual(days.map(day => day.date), ['2026-03-07', '2026-03-08']);
+      assert.deepEqual(days.map(day => day.coverageMs), [1000, 2000]);
+      assert.deepEqual(days.map(day => day.ms), [[0, 0, 0, 0, 0], [1000, 0, 0, 0, 0]]);
+      assert.equal(days.reduce((sum, day) => sum + day.load, 0), zoneLoad(p.session));
+    }
+  });
+});
+
+test('an interval ending exactly at midnight creates no zero-duration day and the next interval starts that day', () => {
+  inZone('UTC', () => {
+    const midnight = Date.UTC(2026, 2, 8), p = dayPage('Indoor', midnight - 1000);
+    daySample(p, midnight - 1000); daySample(p, midnight);
+    assert.deepEqual(p.session.hrDays, [[midnight - 1000, 0, 0, 0, 0, 0, 0]]);
+    daySample(p, midnight + 1000);
+    assert.deepEqual(p.session.hrDays[1], [midnight, 1000, 1000, 0, 0, 0, 0]);
+    assert.equal(p.session.hrCoverageMs, 2000);
+  });
+});
+
+test('day checkpoints use DST-safe local midnights across spring and fall with no time added over gaps', () => {
+  inZone('America/Los_Angeles', () => {
+    for (const [month, date, hours] of [[2, 8, 23], [10, 1, 25]]) {
+      const midnight = new Date(2026, month, date).getTime();
+      const next = new Date(2026, month, date + 1).getTime();
+      assert.equal(next - midnight, hours * 3600000);
+      const p = dayPage('Outdoor', midnight - 1000);
+      daySample(p, midnight - 1000); daySample(p, midnight + 1000);
+      daySample(p, next - 1000); daySample(p, next + 1000);
+      assert.deepEqual(p.session.hrDays.map(row => row[0]), [midnight - 1000, midnight, next]);
+      assert.deepEqual(p.session.hrDays.map(row => row[1]), [0, 1000, 3000]);
+      finishSession(p.session, next + 2000);
+      assert.deepEqual(loadDays(p.session).map(day => day.coverageMs), [1000, 2000, 1000]);
+    }
+  });
+});
+
+test('pauses, background loss, stale and invalid samples add no checkpoints for unobserved days', () => {
+  inZone('UTC', () => {
+    const start = Date.UTC(2026, 2, 1, 12), p = dayPage('Boulder', start);
+    daySample(p, start); daySample(p, start + 1000);
+    pauseSession(p.session, start + 2000); daySample(p, start + 3000);
+    resumeSession(p.session, start + 4000); daySample(p, start + 4000); daySample(p, start + 5000);
+    p.foreground = () => false;
+    daySample(p, start + 86400000);
+    p.foreground = () => true;
+    const later = start + 3 * 86400000;
+    daySample(p, later, 0); daySample(p, later + 1000, 110, later + 7000);
+    daySample(p, later + 10000); daySample(p, later + 11000);
+    assert.deepEqual(p.session.hrDays.map(row => localDay(row[0])), ['2026-03-01', '2026-03-04']);
+    assert.deepEqual(p.session.hrDays[1].slice(1), [2000, 2000, 0, 0, 0, 0]);
+    assert.equal(p.session.hrCoverageMs, 3000);
+    const before = structuredClone(p.session.hrDays);
+    daySample(p, later + 11000); daySample(p, later + 10000);
+    assert.deepEqual(p.session.hrDays, before); assert.equal(p.session.hrCoverageMs, 3000);
+  });
+});
+
+test('restored checkpoints continue from the valid tail and legacy or incomplete recordings never start halfway', () => {
+  inZone('UTC', () => {
+    const start = Date.UTC(2026, 2, 1, 12), p = dayPage('Indoor', start);
+    daySample(p, start); daySample(p, start + 1000);
+    const saved = JSON.parse(JSON.stringify(p.session));
+    const restored = page(structuredClone(saved)); restored.initDataSensors({});
+    const later = start + 86400000;
+    daySample(restored, later); daySample(restored, later + 1000);
+    assert.deepEqual(restored.session.hrDays, [[start, 0, 0, 0, 0, 0, 0], [later, 1000, 1000, 0, 0, 0, 0]]);
+    const legacy = page(structuredClone(saved)); delete legacy.session.hrDays; legacy.initDataSensors({});
+    daySample(legacy, later); daySample(legacy, later + 1000);
+    assert.equal(legacy.session.hrDays, undefined); assert.equal(legacy.session.hrCoverageMs, 2000);
+    const missing = dayPage('Indoor', start); delete missing.session.startedAt;
+    daySample(missing, start); daySample(missing, start + 1000);
+    assert.equal(missing.session.hrDays, undefined); assert.equal(missing.session.hrCoverageMs, 1000);
+    assert.deepEqual(missing.session.hrZones.ms, [1000, 0, 0, 0, 0]);
+    const uncovered = page(structuredClone(saved)); delete uncovered.session.hrCoverageMs; uncovered.initDataSensors({});
+    daySample(uncovered, later); daySample(uncovered, later + 1000);
+    assert.equal(uncovered.session.hrDays, undefined); assert.equal(uncovered.session.hrCoverageMs, undefined);
+    assert.equal(uncovered.session.hrZones.ms[0], 2000);
+  });
+});
+
+test('invalid restored checkpoint tails are omitted without changing accepted cumulative HR accounting', () => {
+  const start = Date.UTC(2026, 2, 1, 12);
+  for (const rows of [null, [], [[start, 1, 0, 0, 0, 0, 0]], [[start - 1, 0, 0, 0, 0, 0, 0]],
+    [[start + 3000, 0, 0, 0, 0, 0, 0]], [[start, 0, NaN, 0, 0, 0, 0]], [[start, 0, 0]],
+    [[start, 0, ...Array(5)]], Array(367).fill([start, 0, 0, 0, 0, 0, 0])]) {
+    const p = dayPage('Indoor', start);
+    p.session.hrZones = { range: dayRange.slice(), ms: [1000, 0, 0, 0, 0] }; p.session.hrCoverageMs = 1000; p.session.hrDays = rows;
+    daySample(p, start + 1000); daySample(p, start + 2000);
+    assert.equal(p.session.hrDays, undefined); assert.equal(p.session.hrCoverageMs, 2000);
+    assert.deepEqual(p.session.hrZones.ms, [2000, 0, 0, 0, 0]);
+  }
+});
+
+test('day checkpoint cap omits the whole incomplete array and never restarts later', () => {
+  inZone('UTC', () => {
+    const start = Date.UTC(2024, 0, 1, 12), p = dayPage('Hangboard', start);
+    for (let day = 0; day < 366; day++) {
+      daySample(p, start + day * 86400000); daySample(p, start + day * 86400000 + 1000);
+    }
+    assert.equal(p.session.hrDays.length, 366);
+    daySample(p, start + 366 * 86400000); daySample(p, start + 366 * 86400000 + 1000);
+    assert.equal(p.session.hrDays, undefined); assert.equal(p.session.hrCoverageMs, 367000);
+    daySample(p, start + 366 * 86400000 + 2000);
+    assert.equal(p.session.hrDays, undefined); assert.equal(p.session.hrCoverageMs, 368000);
+  });
 });

@@ -1,5 +1,6 @@
 import { recoverySummary } from '../common/recovery.js';
-import { zoneLoad, loadTrends } from '../common/load.js';
+import { zoneLoad, loadTrends, loadDays, trainingSources } from '../common/load.js';
+import { compareLoad, loadSeries } from '../common/load-comparison.js';
 import { localDay } from '../common/analytics.js';
 
 const C = { ink: '#dce5ef', muted: '#9aaaba', lime: '#b9f36b', cyan: '#72dce8', coral: '#ff887a', card: '#172330', plot: '#101a25', line: '#304253' };
@@ -51,12 +52,15 @@ function savedRecovery(session, now) {
   return recoverySummary(record, now);
 }
 
-export function sessionPerformance(session) {
+export function sessionPerformance(session, history) {
   const load = zoneLoad(session);
-  const recovery = savedRecovery(session, Date.now());
+  const now = Date.now();
+  const recovery = savedRecovery(session, now);
   const hasRecovery = recovery && recovery.samples.length > 0;
-  if (load === null && !hasRecovery) return null;
+  const duplicate = session && Array.isArray(history) && history.length > 1 && trainingSources(history, now, session.mode).duplicates.includes(session);
+  if (load === null && !hasRecovery && !duplicate) return null;
   const children = [];
+  if (duplicate) children.push(text(`Another ${session.mode} session overlaps. This activity is left out of zone load totals.`, C.coral));
   if (load !== null) {
     children.push(heading('Zone load estimate'), text(loadLabel(load), C.lime, { fontSize: '25px', fontWeight: 'bold' }));
     if (session.hrZoneSource === 'device') children.push(text('Zone thresholds · watch profile', C.muted));
@@ -64,6 +68,21 @@ export function sessionPerformance(session) {
     if (finite(session.hrCoverageMs) && session.hrCoverageMs >= 0) children.push(text(`Recorded HR coverage · ${duration(session.hrCoverageMs)} · includes time below zone 1`, C.muted));
     else children.push(text('Total HR coverage unavailable. Zone load uses recorded zone time only.', C.muted));
     children.push(text('Recorded zone minutes × weights 1–5, in arbitrary units (AU). Time below zone 1 contributes zero.', C.muted, { fontSize: '12px' }));
+    if (Array.isArray(history)) {
+      const comparison = compareLoad(session, history);
+      if (comparison) {
+        if (comparison.band) children.push(text(`Load context · ${comparison.band} relative to earlier ${session.mode} sessions`, C.cyan),
+          text(`${comparison.count} prior measured ${session.mode} sessions · 42 calendar days · quartiles ${number(comparison.low)}–${number(comparison.high)} AU`, C.muted));
+        else children.push(text(`Load context needs 6 earlier ${session.mode} sessions with HR load in 42 days · ${comparison.count} available`, C.muted));
+      }
+    }
+    const days = loadDays(session);
+    if (days.length && finite(session.startedAt) && finite(session.finishedAt) && localDay(session.startedAt) !== localDay(session.finishedAt)) {
+      children.push(text(`Measured load by day · ${days.length > 7 ? 'latest 7 of ' : ''}${days.length} ${days.length === 1 ? 'day' : 'days'}`, C.cyan));
+      days.slice(-7).forEach(day => children.push(text(`${day.date} · ${loadLabel(day.load)} · HR coverage ${duration(day.coverageMs)}`, C.muted)));
+      if (days.some(day => day.fallback)) children.push(text('Daily split unavailable · older or incomplete breakdown uses the session start date.', C.muted));
+    }
+
   }
   if (hasRecovery) children.push(recoveryView(recovery));
   children.push(text('Crux estimates use recorded observations. Manual session effort and Zepp device metrics are separate measures.', C.muted, { fontSize: '12px', marginTop: '8px' }));
@@ -99,6 +118,25 @@ function dailyView(days) {
       text(`${day.sessions} ${day.sessions === 1 ? 'session' : 'sessions'} · ${day.measured} measured${day.measured < day.sessions ? ' · partial coverage' : ''}`, day.measured < day.sessions ? C.coral : C.muted)])),
   ]);
 }
+function comparisonView(series) {
+  if (!series.some(point => finite(point.recent) || finite(point.base))) return null;
+  const max = Math.max(1, ...series.flatMap(point => [point.recent, point.base]).filter(finite));
+  const marks = [];
+  series.forEach((point, index) => {
+    const x = 6 + index / Math.max(1, series.length - 1) * 88;
+    marks.push(grid(x));
+    if (finite(point.recent)) marks.push(dot(x - 0.7, 88 - point.recent / max * 76, C.lime, 6));
+    if (finite(point.base)) marks.push(dot(x + 0.7, 88 - point.base / max * 76, C.cyan, 4));
+  });
+  const average = value => finite(value) ? number(value) : '—';
+  return View({ style: { marginTop: '14px' } }, [heading('Rolling load averages'),
+    text('Lime · rolling 7 days / cyan · rolling 42 days', C.muted),
+    text(`0–${number(max)} AU/day · weekly end dates`, C.muted), plot(marks, '100px'),
+    ...series.map(point => text(`${point.date} · 7d ${average(point.recent)} / 42d ${average(point.base)}`, C.muted)),
+    text('Dots show recorded daily averages. Missing coverage has no dot. No interpolation.', C.muted, { fontSize: '12px' }),
+  ]);
+}
+
 function recoveryTrend(history, mode, now, days) {
   const dates = new Set(days.map(day => day.date));
   const records = history.filter(entry => entry && entry.trainingExcluded !== true && entry.session && entry.session.phase === 'finished' && (mode === 'all' || entry.session.mode === mode)
@@ -138,6 +176,10 @@ export function trainingView(history, mode = 'all', now = Date.now()) {
   if (finite(trend.ratio)) children.push(text(`Latest-week / 42-day daily average · ${number(trend.ratio)}×`, C.cyan));
   if (trend.days.some(day => day.sessions > 0)) children.push(dailyView(trend.days));
   else children.push(text('No recorded sessions in this 42-day window.', C.muted, { marginTop: '12px' }));
+  const series = comparisonView(loadSeries(entries, now, mode));
+  if (series) children.push(series);
+  if (trend.duplicates > 0) children.push(text(`${trend.duplicates} overlapping ${trend.duplicates === 1 ? 'duplicate omitted' : 'duplicates omitted'} from zone load`, C.coral));
+  children.push(text('Zone load counts same-mode overlapping active time once. Each activity counts on its measured days and once per period.', C.muted, { fontSize: '12px' }));
   children.push(text('Totals include measured portions only. Missing HR coverage stays unavailable. Comparisons need complete known coverage across the history window.', C.muted, { fontSize: '12px', marginTop: '10px' }),
     recoveryTrend(entries, mode, now, trend.days));
   return panel(children);

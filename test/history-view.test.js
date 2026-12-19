@@ -6,11 +6,12 @@ import { gradeBreakdown } from '../common/breakdown.js';
 import { phaseSections } from '../common/analytics.js';
 import { hangProgress } from '../common/hangboard.js';
 import { validatePlan } from '../common/workouts.js';
-import { validZoneStats } from '../common/load.js';
+import { validZoneStats, zoneLoad, loadDays, loadTrends, trainingSources } from '../common/load.js';
 
 const storeSource = readFileSync(new URL('../common/store.js', import.meta.url), 'utf8');
 const source = readFileSync(new URL('../common/history-view.js', import.meta.url), 'utf8');
 function harness() {
+  const reads = { index: 0, saved: [] };
   const data = new Map(), memos = new Set(), calls = [], fail = {}, draws = [];
   class LocalStorage {
     getItem(key) { if (fail.read === key) throw Error('Read failed'); return data.get(key); }
@@ -21,9 +22,9 @@ function harness() {
     '\nreturn {loadIndex,loadSaved,saveHistory,saveCurrent,deleteSaved};')(
       LocalStorage, (id, pin) => { calls.push(['memo', id, pin]); if (fail.memo === pin) return false; memos.delete(`${id}/${pin}`); return true; });
   const ui = { widget: { TEXT: 'text', CANVAS: 'canvas' }, align: {} };
-  const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps',
+  const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
     source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
-      ui, getTotals, hangProgress, store.loadIndex, store.loadSaved, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps);
+      ui, getTotals, hangProgress, onError => { reads.index++; return store.loadIndex(onError); }, id => { reads.saved.push(id); return store.loadSaved(id); }, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources);
   const p = Object.assign({ alive: true, view: 'summary', fields: [], buttons: [],
     foreground() { return !this.focusLost; },
     text(text, y, size = 26) { this.fields.push({ text, y, size }); },
@@ -35,11 +36,11 @@ function harness() {
       this.fields.push({ text: props.text, y: props.y, size: props.text_size, x: props.x, w: props.w });
     },
     button(text, y, action, primary, x = 78, w = 324) { this.buttons.push({ text, y, action, x, w }); },
-    show(view) { this.view = view; if (view === 'historyStats' || view === 'historyDelete') this.render(); },
-    render() { this.fields = []; this.buttons = []; if (this.view === 'historyStats') this.historyStatsView(); else if (this.view === 'historyDelete') this.historyDeleteView(); },
+    show(view) { this.view = view; if (view === 'historyStats' || view === 'historyDelete' || view === 'historyLoad') this.render(); },
+    render() { this.fields = []; this.buttons = []; if (this.view === 'historyStats') this.historyStatsView(); else if (this.view === 'historyDelete') this.historyDeleteView(); else if (this.view === 'historyLoad') this.historyLoadView(); },
     closeRecovery() { this.closedRecovery = true; this.recoveryState = null; }, endNote() {}
   }, historyViews);
-  return { p, store, data, memos, calls, fail, draws, historyPages, historyTrace,
+  return { p, store, data, memos, calls, fail, draws, reads, historyPages, historyTrace,
     saved(id = 1000, mode = 'Indoor') { const s = createSession(mode, id); finishSession(s, id + 1000); store.saveHistory(s); return s; },
     click(text) { const button = p.buttons.find(b => b.text === text); assert.ok(button, text); button.action(); }
   };
@@ -380,4 +381,231 @@ test('empty Outdoor and all other modes preserve existing pages without travel t
       assert.deepEqual(lapPages(h, s), []);
     }
   }
+});
+
+
+function zoneSession(startedAt, finishedAt, changes = {}) {
+  const s = createSession('Indoor', startedAt);
+  finishSession(s, finishedAt);
+  return Object.assign(s, { hrZones: { range: [80, 100, 120, 140, 160, 180], ms: [60000, 0, 0, 0, 0] }, hrCoverageMs: 60000 }, changes);
+}
+function overnightLoad() {
+  const start = new Date(2026, 11, 17, 23, 59).getTime();
+  const midnight = new Date(2026, 11, 18).getTime();
+  return zoneSession(start, midnight + 60000, {
+    hrZones: { range: [80, 100, 120, 140, 160, 180], ms: [60000, 60000, 0, 0, 0] },
+    hrCoverageMs: 120000,
+    hrDays: [[start, 0, 0, 0, 0, 0, 0], [midnight, 60000, 60000, 0, 0, 0, 0]],
+  });
+}
+
+test('saved Load Stats show actual total AU, measured below-zone zero and genuine overnight dates only', () => {
+  const h = harness();
+  const s = overnightLoad();
+  const pages = h.historyPages(s);
+  const load = pages.find(page => page.title === 'Zone load');
+  assert.ok(load.rows.includes('Total · 3 AU'));
+  const daily = pages.find(page => page.title === 'Daily zone load');
+  assert.deepEqual(daily.rows, ['2026-12-17 · 1 AU', '2026-12-18 · 2 AU']);
+  s.hrZones.ms = [0, 0, 0, 0, 0];
+  delete s.hrDays;
+  const zero = h.historyPages(s).find(page => page.title === 'Zone load');
+  assert.ok(zero.rows.includes('Total · 0 AU'));
+  assert.ok(zero.rows.includes('Measured below zone 1'));
+  s.hrZones.ms = [1000, 0, 0, 0, 0];
+  assert.ok(h.historyPages(s).find(page => page.title === 'Zone load').rows.includes('Total · <0.1 AU'));
+  s.hrZones.ms = [0, 0, 0, 0, 0];
+  s.hrCoverageMs = 0;
+  assert.equal(h.historyPages(s).some(page => page.title === 'Zone load'), false);
+  s.hrCoverageMs = 120000;
+  s.hrZones.range = [80, 80, 120, 140, 160, 180];
+  assert.equal(h.historyPages(s).some(page => page.title === 'Zone load'), false);
+});
+
+test('genuine measured daily AU Stats page at five rows and malformed breakdown keeps only the legacy total', () => {
+  const h = harness();
+  const start = new Date(2026, 11, 10, 12).getTime();
+  const checkpoints = Array.from({ length: 6 }, (_, i) => [new Date(2026, 11, 10 + i, 12).getTime(), i * 60000, i * 60000, 0, 0, 0, 0]);
+  const s = zoneSession(start, checkpoints.at(-1)[0] + 60000, {
+    hrZones: { range: [80, 100, 120, 140, 160, 180], ms: [360000, 0, 0, 0, 0] }, hrCoverageMs: 360000, hrDays: checkpoints,
+  });
+  const daily = h.historyPages(s).filter(page => page.title === 'Daily zone load');
+  assert.deepEqual(daily.map(page => page.rows.length), [5, 1]);
+  assert.ok(daily.flatMap(page => page.rows).every(row => row.endsWith('1 AU')));
+  for (const page of h.historyPages(s).filter(page => ['Zone load', 'Daily zone load'].includes(page.title))) {
+    assert.ok(page.rows.every(row => row.length <= 29), page.rows.join(' / '));
+  }
+  s.hrDays[1][1] = -1;
+  const fallback = h.historyPages(s);
+  assert.equal(fallback.some(page => page.title === 'Daily zone load'), false);
+  assert.ok(fallback.find(page => page.title === 'Zone load').rows.includes('Total · 6 AU'));
+});
+
+test('watch load reads only twelve saved logs on explicit open and caches formatted pages without private history', t => {
+  const now = new Date(2026, 11, 18, 12).getTime();
+  t.mock.method(Date, 'now', () => now);
+  const h = harness();
+  const index = [];
+  for (let i = 0; i < 14; i++) {
+    const s = zoneSession(now - (i + 1) * 3600000, now - (i + 1) * 3600000 + 120000, { notes: 'PRIVATE MEMO', trace: [[0, 120, 1, 37, -122]], gps: { pins: [{ lat: 37, lon: -122 }] } });
+    index.push({ id: String(s.startedAt), mode: s.mode, count: 0 });
+    h.data.set('session-' + s.startedAt, JSON.stringify(s));
+  }
+  h.data.set('history', JSON.stringify(index));
+  assert.equal(h.reads.saved.length, 0);
+  h.p.view = 'history';
+  const writes = h.calls.length;
+  h.p.openHistoryLoad();
+  assert.equal(h.p.view, 'historyLoad');
+  assert.equal(h.reads.saved.length, 12);
+  assert.equal(h.reads.index, 1);
+  assert.equal(h.calls.length, writes);
+  assert.ok(h.p.historyLoad.pages[0].rows.includes('7d · 12 AU · 12/12'));
+  const snapshot = JSON.stringify(h.p.historyLoad);
+  for (const value of ['PRIVATE MEMO', 'gps', 'pins', 'trace', 'hrZones', 'startedAt']) assert.equal(snapshot.includes(value), false);
+  h.click('Next'); h.click('Next'); h.click('Next');
+  assert.equal(h.reads.saved.length, 12);
+  assert.equal(h.reads.index, 1);
+  assert.ok(h.p.historyLoad.pages.every(page => page.rows.length <= 5));
+});
+
+test('empty watch load is one clear page while bad saved records and overlaps are disclosed honestly', t => {
+  const now = new Date(2026, 11, 18, 12).getTime();
+  t.mock.method(Date, 'now', () => now);
+  const h = harness();
+  h.p.view = 'history';
+  h.p.openHistoryLoad();
+  assert.equal(h.p.historyLoad.pages.length, 1);
+  assert.ok(h.p.historyLoad.pages[0].rows.includes('No retained watch logs'));
+  assert.deepEqual(h.p.buttons.map(button => button.text), ['Back']);
+  assert.equal(h.p.buttons[0].y, 394);
+  assert.equal(h.p.buttons[0].x + h.p.buttons[0].w / 2, 240);
+  assert.equal(h.p.fields.find(field => field.y === 83).text, 'Watch-only retained logs');
+  h.click('Back');
+  const s = zoneSession(now - 3600000, now - 3480000);
+  const duplicate = zoneSession(s.startedAt + 1000, s.finishedAt + 1000, { hrCoverageMs: 30000,
+    hrZones: { range: [80, 100, 120, 140, 160, 180], ms: [30000, 0, 0, 0, 0] } });
+  const missing = zoneSession(now - 7200000, now - 7080000, { hrZones: null });
+  for (const saved of [s, duplicate, missing]) h.store.saveHistory(saved);
+  const index = h.store.loadIndex();
+  index.push({ id: 'broken', mode: 'Indoor' });
+  h.data.set('history', JSON.stringify(index));
+  h.p.openHistoryLoad();
+  const rows = h.p.historyLoad.pages.flatMap(page => page.rows);
+  assert.ok(rows.includes('7d · 1 AU · 1/2'));
+  assert.ok(rows.includes('1 overlap omitted in 42d'));
+  assert.ok(rows.includes('1 unreadable/invalid log'));
+  assert.ok(rows.includes('1 unmeasured in 42d'));
+  assert.ok(rows.includes('1 partial / 0 unknown HR'));
+});
+
+test('overnight watch totals and daily rows use actual observed days without duplicating session counts', t => {
+  const now = new Date(2026, 11, 18, 12).getTime();
+  t.mock.method(Date, 'now', () => now);
+  const h = harness();
+  h.store.saveHistory(overnightLoad());
+  h.p.view = 'history';
+  h.p.openHistoryLoad();
+  assert.ok(h.p.historyLoad.pages[0].rows.includes('7d · 3 AU · 1/1'));
+  const rows = h.p.historyLoad.pages.slice(2).flatMap(page => page.rows);
+  assert.ok(rows.includes('2026-12-17 · 1 AU · 1/1'));
+  assert.ok(rows.includes('2026-12-18 · 2 AU · 1/1'));
+});
+
+test('load opening cancels during a lost-focus read and stale paging callbacks cannot revive closed data', () => {
+  const h = harness();
+  h.saved();
+  const load = h.store.loadSaved;
+  h.store.loadSaved = id => {
+    h.p.focusLost = true;
+    h.p.closeHistoryLoad();
+    return load(id);
+  };
+  h.p.view = 'history';
+  h.p.openHistoryLoad();
+  assert.equal(h.p.view, 'history');
+  assert.equal(h.p.historyLoad, null);
+  h.p.focusLost = false;
+  h.store.loadSaved = load;
+  h.p.openHistoryLoad();
+  const next = h.p.buttons.find(button => button.text === 'Next').action;
+  h.p.closeHistoryLoad();
+  h.p.view = 'home';
+  next();
+  assert.equal(h.p.view, 'home');
+  assert.equal(h.p.historyLoad, null);
+});
+
+
+test('single observed date stays explicit even across midnight and only overnight fallback has unavailable split', () => {
+  const h = harness();
+  const start = new Date(2026, 11, 17, 23, 58).getTime();
+  const nextDay = new Date(2026, 11, 18, 0, 1).getTime();
+  const s = zoneSession(start, nextDay, { hrDays: [[start, 0, 0, 0, 0, 0, 0]] });
+  assert.equal(loadDays(s)[0].fallback, undefined);
+  let page = h.historyPages(s).find(page => page.title === 'Zone load');
+  assert.ok(page.rows.includes('Observed 2026-12-17'));
+  assert.equal(page.rows.some(row => row.includes('unavailable')), false);
+  delete s.hrDays;
+  page = h.historyPages(s).find(page => page.title === 'Zone load');
+  assert.ok(page.rows.includes('Daily split unavailable'));
+  s.finishedAt = start + 60000;
+  page = h.historyPages(s).find(page => page.title === 'Zone load');
+  assert.ok(page.rows.includes('Observed 2026-12-17'));
+});
+
+test('watch rolling windows show 7d prior 7d and 42d measured totals and scope partial coverage over all retained logs', t => {
+  const now = new Date(2026, 11, 18, 12).getTime();
+  t.mock.method(Date, 'now', () => now);
+  const h = harness();
+  for (const [ago, zone] of [[1, 0], [8, 1], [30, 2], [60, 0]]) {
+    const startedAt = now - ago * 86400000;
+    const ms = [0, 0, 0, 0, 0]; ms[zone] = 60000;
+    h.store.saveHistory(zoneSession(startedAt, startedAt + 120000, { hrZones: { range: [80, 100, 120, 140, 160, 180], ms } }));
+  }
+  h.p.view = 'history';
+  h.p.openHistoryLoad();
+  assert.ok(h.p.historyLoad.pages[0].rows.includes('7d · 1 AU · 1/1'));
+  assert.ok(h.p.historyLoad.pages[0].rows.includes('Prior 7d · 2 AU · 1/1'));
+  assert.ok(h.p.historyLoad.pages[0].rows.includes('42d · 6 AU · 3/3'));
+  const scope = h.p.historyLoad.pages[1];
+  assert.equal(scope.title, 'All retained HR coverage');
+  assert.ok(scope.rows.includes('4 partial / 0 unknown HR'));
+  for (const page of h.p.historyLoad.pages) {
+    assert.ok(page.rows.length <= 5);
+    assert.ok(page.rows.every(row => row.length <= 29), page.rows.join(' / '));
+  }
+});
+
+test('missing index remains empty while malformed JSON nonarrays and read failures show unavailable', () => {
+  const h = harness();
+  assert.deepEqual(h.store.loadIndex(), []);
+  assert.deepEqual(h.store.loadIndex(null), []);
+  h.p.view = 'history';
+  h.p.openHistoryLoad();
+  assert.ok(h.p.historyLoad.pages[0].rows.includes('No retained watch logs'));
+  for (const raw of ['{broken', '{}', 'null', '123', '"invalid"']) {
+    h.data.set('history', raw);
+    if (raw === '{broken') {
+      assert.deepEqual(h.store.loadIndex(), [], 'normal callers retain their existing fallback');
+      assert.equal(h.store.loadIndex(null), null);
+    }
+    h.p.closeHistoryLoad();
+    h.p.view = 'history';
+    h.p.openHistoryLoad();
+    assert.equal(h.p.historyLoad.pages.length, 1);
+    assert.ok(h.p.historyLoad.pages[0].rows.includes('Load unavailable'));
+    assert.deepEqual(h.p.buttons.map(button => button.text), ['Back']);
+    assert.equal(h.p.fields.find(field => field.y === 83).text, 'Watch-only retained logs');
+    assert.equal(h.p.historyLoad.pages[0].rows.includes('No retained watch logs'), false);
+    assert.equal(h.data.get('history'), raw);
+  }
+  h.fail.read = 'history';
+  assert.deepEqual(h.store.loadIndex(), []);
+  assert.equal(h.store.loadIndex(null), null);
+  h.p.closeHistoryLoad();
+  h.p.view = 'history';
+  h.p.openHistoryLoad();
+  assert.ok(h.p.historyLoad.pages[0].rows.includes('Load unavailable'));
+  assert.equal(h.calls.length, 0);
 });

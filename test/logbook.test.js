@@ -16,6 +16,7 @@ import * as outdoor from '../common/outdoor.js';
 import { toByteArray, fromByteArray } from 'base64-js';
 import * as courseHelpers from '../setting/courses.js';
 import * as loadData from '../common/load.js';
+import * as loadComparison from '../common/load-comparison.js';
 import * as recoveryData from '../common/recovery.js';
 import * as cropData from '../common/crop.js';
 import * as pauseData from '../common/pause-view.js';
@@ -53,7 +54,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...liveMap, ...outdoor, ...areaSettings, ...areas, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
   const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers }, 'courseView');
   const routeEditor = load('../setting/route-editor.js', { ...native, ...areaSettings, ...areas, ...grades, ...session, ...outdoor }, 'routeEditor');
-  const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...recoveryData }, '({sessionPerformance, trainingView})');
+  const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...loadComparison, ...recoveryData }, '({sessionPerformance, trainingView})');
   const periodsView = load('../setting/periods.js', { ...native, ...periodData, ...workouts, ...programData, ...analytics, ...breakdownData, ...session, ...grades }, 'periodsView');
   const cropView = load('../setting/crop-view.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...cropData, ...track, formatDistance }, 'cropView');
   const inProgressView = load('../setting/in-progress.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...pauseData, ...outdoor, ...track, attemptView, locatedPauses }, 'inProgressView');
@@ -2210,5 +2211,50 @@ test('imported zero or excluded mapped climbs do not claim included climbs or me
     assert.ok(output.includes('No included mapped climbs. Other active time is unclassified.'));
     assert.equal(output.some(value => value.includes('Included climbs were explicitly mapped')), false);
     assert.equal(output.some(value => value.includes('0 falls')), false);
+  }
+});
+
+
+test('selected session load context receives complete history while retaining recorded AU and separate climb totals', () => {
+  const store = storage(), current = Date.now();
+  for (let i = 1; i <= 8; i++) {
+    const s = session.createSession('Outdoor', current - i * 86400000);
+    s.hrZones = { range: [90, 110, 130, 150, 170, 190], ms: [60000 * i, 0, 0, 0, 0] };
+    s.hrCoverageMs = 60000 * i;
+    session.finishSession(s, s.startedAt + 600000); companion.saveClimb(store, s);
+  }
+  const selected = session.createSession('Outdoor', current - 600000);
+  selected.hrZones = { range: [90, 110, 130, 150, 170, 190], ms: [600000, 0, 0, 0, 0] };
+  selected.hrCoverageMs = 600000; session.finishSession(selected, current);
+  companion.saveClimb(store, selected);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: selected.startedAt }));
+  const labels = texts(page(store)), expected = loadComparison.compareLoad(selected, companion.readHistory(store));
+  assert.ok(labels.includes(`Load context · ${expected.band} relative to earlier Outdoor sessions`));
+  assert.ok(labels.some(label => label.startsWith('8 prior measured Outdoor sessions · 42 calendar days · quartiles ')));
+  assert.ok(labels.includes('10 AU'));
+});
+
+
+test('selected Logbook records disclose overlap omission using the exact retained history reference', () => {
+  for (const measured of [true, false]) {
+    const store = storage(), startedAt = Date.now() - 1200000;
+    const accepted = session.createSession('Outdoor', startedAt);
+    accepted.hrZones = { range: [90, 110, 130, 150, 170, 190], ms: [120000, 0, 0, 0, 0] };
+    accepted.hrCoverageMs = 120000; session.finishSession(accepted, startedAt + 600000);
+    const dropped = session.createSession('Outdoor', startedAt + 1000);
+    if (measured) {
+      dropped.hrZones = { range: [90, 110, 130, 150, 170, 190], ms: [60000, 0, 0, 0, 0] };
+      dropped.hrCoverageMs = 60000;
+    }
+    session.finishSession(dropped, startedAt + 601000);
+    companion.saveClimb(store, accepted); companion.saveClimb(store, dropped);
+    store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: dropped.startedAt }));
+    const raw = store.getItem(companion.historyKey), ui = page(store);
+    const notice = 'Another Outdoor session overlaps. This activity is left out of zone load totals.';
+    assert.ok(texts(ui).includes(notice));
+    assert.equal(texts(ui).includes('1 AU'), measured);
+    assert.equal(store.getItem(companion.historyKey), raw);
+    store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: accepted.startedAt }));
+    assert.equal(texts(ui).includes(notice), false);
   }
 });

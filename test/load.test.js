@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { zoneLoad, loadTrends, validZoneRange, validZoneStats } from '../common/load.js';
+import { zoneLoad, loadDays, trainingSources, loadTrends, validZoneRange, validZoneStats } from '../common/load.js';
 
 const range=[50,90,130,170,210,250];
 const measured=(startedAt,load,mode='Outdoor',extra={})=>({session:{mode,startedAt,finishedAt:startedAt+60000,phase:'finished',hrZones:{range:range.slice(),ms:[load*60000,0,0,0,0]},...extra}});
@@ -136,4 +136,222 @@ test('calendar windows advance by local dates across daylight-saving changes', (
   assert.equal(result.days[41].date,'2026-03-08');
   assert.equal(result.base.average,null);
   assert.equal(result.ratio,null);
+});
+
+
+function overnight(start, midnight, end) {
+  return { mode: 'Outdoor', phase: 'finished', startedAt: start, finishedAt: end, pausedMs: 0,
+    hrZones: { range: range.slice(), ms: [30000, 30000, 0, 0, 0] }, hrCoverageMs: 60000,
+    hrDays: [[start, 0, 0, 0, 0, 0, 0], [midnight, 30000, 30000, 0, 0, 0, 0]] };
+}
+
+test('day checkpoints conserve zones and coverage across midnight without estimating gaps', () => {
+  const midnight = new Date(2026, 2, 8).getTime();
+  const session = overnight(midnight - 30000, midnight, midnight + 30000);
+  const before = JSON.stringify(session);
+  assert.deepEqual(loadDays(session), [
+    { date: '2026-03-07', ms: [30000, 0, 0, 0, 0], load: 0.5, coverageMs: 30000 },
+    { date: '2026-03-08', ms: [0, 30000, 0, 0, 0], load: 1, coverageMs: 30000 },
+  ]);
+  assert.equal(JSON.stringify(session), before);
+  const days = loadTrends([{ session }], midnight + 60000);
+  assert.equal(days.current.sessions, 1);
+  assert.equal(days.current.measured, 1);
+  assert.equal(days.days[40].sessions, 1);
+  assert.equal(days.days[41].sessions, 1);
+  assert.equal(days.current.load, 1.5);
+  assert.equal(days.firstMeasurement, '2026-03-07');
+});
+
+test('DST local days, skipped observation days and below-zone measurements remain measured', () => {
+  for (const [month, day] of [[2, 8], [10, 1]]) {
+    const start = new Date(2026, month, day).getTime();
+    const next = new Date(2026, month, day + 1).getTime();
+    const session = overnight(start, next, next + 30000);
+    session.hrDays[1][1] = next - start;
+    session.hrDays[1][2] = 0;
+    session.hrCoverageMs = next - start + 30000;
+    session.hrZones.ms = [0, 30000, 0, 0, 0];
+    const rows = loadDays(session);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].coverageMs, next - start);
+    assert.equal(rows[0].load, 0);
+    assert.equal(rows[0].fallback, undefined);
+  }
+  const start = new Date(2026, 5, 1, 12).getTime();
+  const later = new Date(2026, 5, 3, 12).getTime();
+  const session = overnight(start, later, later + 30000);
+  assert.deepEqual(loadDays(session).map(row => row.date), ['2026-06-01', '2026-06-03']);
+});
+
+test('malformed checkpoints fall back wholly and identify fallback rows', () => {
+  const midnight = new Date(2026, 5, 2).getTime();
+  const good = overnight(midnight - 30000, midnight, midnight + 30000);
+  const mutations = [
+    s => { delete s.hrDays; },
+    s => { s.hrDays = []; },
+    s => { s.hrDays[1] = null; },
+    s => { s.hrDays[1] = {}; },
+    s => { delete s.hrDays[1]; },
+    s => { delete s.hrDays[1][3]; },
+    s => { s.hrDays[0][1] = 1; },
+    s => { s.hrDays[1][1] = Infinity; },
+    s => { s.hrDays[1][2] = -1; },
+    s => { s.hrDays[1][0] = s.finishedAt; },
+    s => { s.hrDays[1][0] = s.startedAt; },
+    s => { s.hrDays[1][0] = midnight - 1; }, // duplicate local date
+    s => { s.hrDays[1][0] += 0.5; },
+    s => { s.hrDays[1][1] = 0; },
+    s => { s.hrDays[1][2] = 30001; },
+    s => { s.hrCoverageMs = 60001; }, // more coverage than wall time
+    s => { delete s.hrCoverageMs; },
+    s => { s.hrDays = Array(367).fill(s.hrDays[0]); },
+  ];
+  for (const mutate of mutations) {
+    const session = JSON.parse(JSON.stringify(good));
+    mutate(session);
+    const result = loadDays(session);
+    assert.equal(result.length, 1);
+    assert.equal(result[0].fallback, true);
+    assert.equal(result[0].date, '2026-06-01');
+    assert.equal(result[0].load, zoneLoad(session));
+    assert.deepEqual(result[0].ms, good.hrZones.ms);
+  }
+  assert.deepEqual(loadDays({ startedAt: midnight }), []);
+  const legacy = { ...good }; delete legacy.hrDays; delete legacy.hrCoverageMs;
+  assert.equal(loadDays(legacy)[0].coverageMs, null);
+  const copy = loadDays(legacy); copy[0].ms[0] = 999;
+  assert.equal(legacy.hrZones.ms[0], 30000);
+});
+
+test('partial windows allocate only measured days and count a session once per summary', () => {
+  const now = new Date(2026, 5, 15, 12).getTime();
+  const edge = localOffset(now, -6, 0);
+  const session = overnight(edge - 30000, edge, edge + 30000);
+  const trend = loadTrends([{ session }], now);
+  assert.equal(trend.previous.load, 0.5);
+  assert.equal(trend.current.load, 1);
+  assert.equal(trend.previous.sessions, 1);
+  assert.equal(trend.current.sessions, 1);
+  assert.equal(trend.base.sessions, 1);
+  const windowStart = localOffset(now, -41, 0);
+  const crossing = overnight(windowStart - 30000, windowStart, windowStart + 30000);
+  const partial = loadTrends([{ session: crossing }], now);
+  assert.equal(partial.base.load, 1);
+  assert.equal(partial.base.sessions, 1);
+  assert.equal(partial.firstMeasurement, localDayForTest(windowStart - 30000));
+});
+
+function localDayForTest(at) {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function recording(start, end, extra = {}) {
+  return { session: { mode: 'Outdoor', phase: 'finished', startedAt: start, finishedAt: end, ...extra } };
+}
+
+test('source selection prioritizes measurement, coverage, active duration and earlier start', () => {
+  const start = new Date(2026, 5, 15).getTime(), now = start + 100000;
+  const raw = recording(start, start + 60000);
+  const measuredShort = measured(start + 1000, 0.01);
+  assert.deepEqual(trainingSources([raw, measuredShort], now).sessions, [measuredShort.session]);
+  const larger = measured(start + 2000, 0.02);
+  assert.deepEqual(trainingSources([measuredShort, larger], now).sessions, [larger.session]);
+  const longer = recording(start + 3000, start + 90000, { hrZones: { range, ms: [1200, 0, 0, 0, 0] } });
+  assert.deepEqual(trainingSources([larger, longer], now).sessions, [longer.session]);
+  const earlier = recording(start + 2000, start + 89000, { hrZones: { range, ms: [1200, 0, 0, 0, 0] } });
+  assert.deepEqual(trainingSources([longer, earlier], now).sessions, [earlier.session]);
+  const covered = recording(start + 4000, start + 10000, { hrZones: { range, ms: [0, 0, 0, 0, 0] }, hrCoverageMs: 3000 });
+  assert.deepEqual(trainingSources([earlier, covered], now).sessions, [covered.session]);
+  const excluded = { ...covered, trainingExcluded: true };
+  assert.deepEqual(trainingSources([raw, excluded], now).sessions, [raw.session]);
+});
+
+test('greedy selection rejects conflicts only against accepted sources, touching and cross modes survive', () => {
+  const start = new Date(2026, 5, 15).getTime(), now = start + 100000;
+  const a = recording(start, start + 10000);
+  const b = recording(start + 9000, start + 19000);
+  const c = recording(start + 18000, start + 28000);
+  const touch = recording(start + 28000, start + 38000);
+  const indoor = recording(start, start + 10000, { mode: 'Indoor' });
+  const result = trainingSources([b, c, a, touch, indoor], now);
+  assert.deepEqual(result.duplicates, [b.session]);
+  assert.ok(result.sessions.includes(a.session));
+  assert.ok(result.sessions.includes(c.session));
+  assert.ok(result.sessions.includes(touch.session));
+  assert.ok(result.sessions.includes(indoor.session));
+  assert.equal(trainingSources([a, indoor], now, 'Indoor').sessions[0], indoor.session);
+});
+
+test('fully located pauses leave real holes, unknown or partial pause timing uses wall bounds', () => {
+  const start = new Date(2026, 5, 15).getTime(), now = start + 100000;
+  const pausing = recording(start, start + 90000, { pausedMs: 30000, pauses: [[start + 30000, start + 60000]] });
+  const hole = recording(start + 30000, start + 60000);
+  assert.equal(trainingSources([pausing, hole], now).sessions.length, 2);
+  const unknown = recording(start, start + 90000, { pausedMs: 30000 });
+  assert.deepEqual(trainingSources([unknown, hole], now).duplicates, [hole.session]);
+  const partial = recording(start, start + 90000, { pausedMs: 30000, pauses: [[start + 30000, start + 40000]] });
+  assert.deepEqual(trainingSources([partial, hole], now).duplicates, [hole.session]);
+  const crosses = recording(start + 25000, start + 35000);
+  assert.deepEqual(trainingSources([pausing, crosses], now).duplicates, [crosses.session]);
+  const many = recording(start, start + 90000, { pausedMs: 30000,
+    pauses: [[start + 10000, start + 20000], [start + 30000, start + 40000], [start + 50000, start + 60000]] });
+  const secondHole = recording(start + 30000, start + 40000);
+  assert.equal(trainingSources([many, secondHole], now).sessions.length, 2);
+});
+
+test('invalid bounds, future, fully paused and excluded sources cannot suppress valid sessions', () => {
+  const start = new Date(2026, 5, 15).getTime(), now = start + 100000;
+  const valid = recording(start, start + 60000);
+  const bad = [null, {}, recording(start, start), recording(start, now + 1),
+    recording(start, start + 60000, { pausedMs: -1 }),
+    recording(start, start + 60000, { pausedMs: NaN }),
+    recording(start, start + 60000, { pausedMs: 60000 }),
+    recording(NaN, start + 60000), recording(start, start + 60000, { phase: 'paused' })];
+  const before = JSON.stringify(valid);
+  assert.deepEqual(trainingSources([...bad, valid], now).sessions, [valid.session]);
+  assert.equal(JSON.stringify(valid), before);
+  const result = loadTrends([valid], now);
+  assert.equal(result.firstMeasurement, null);
+  assert.equal(result.current.sessions, 1);
+  assert.equal(result.current.load, null);
+});
+
+test('through uses known overnight days even when the recording finishes after the displayed date', () => {
+  const midnight = new Date(2026, 5, 15).getTime();
+  const session = overnight(midnight - 30000, midnight, midnight + 30000);
+  const duplicate = recording(midnight - 20000, midnight + 20000);
+  const later = recording(midnight + 60000, midnight + 70000);
+  const now = midnight + 100000;
+  const trend = loadTrends([{ session }, duplicate, later], now, 'all', midnight - 1000);
+  assert.equal(trend.days[41].date, '2026-06-14');
+  assert.equal(trend.current.load, 0.5);
+  assert.equal(trend.current.sessions, 1);
+  assert.equal(trend.duplicates, 1);
+  assert.equal(trend.firstMeasurement, '2026-06-14');
+  assert.equal(loadTrends([{ session }], now, 'all', now + 86400000).days[41].date, '2026-06-15');
+  assert.equal(loadTrends([{ session }], now, 'all', NaN).days[41].date, '2026-06-15');
+});
+
+
+test('eligibility starts at the first measured day and duplicate counts respect the displayed window', () => {
+  const now = new Date(2026, 5, 15, 12).getTime();
+  const startedAt = localOffset(now, -50);
+  const observedAt = localOffset(now, -2);
+  const session = recording(startedAt, observedAt + 60000, {
+    hrZones: { range, ms: [60000, 0, 0, 0, 0] }, hrCoverageMs: 60000,
+    hrDays: [[observedAt, 0, 0, 0, 0, 0, 0]]
+  }).session;
+  const result = loadTrends([{ session }], now);
+  assert.equal(result.firstMeasurement, localDayForTest(observedAt));
+  assert.equal(result.ratio, null);
+  const outside = recording(localOffset(now, -60), localOffset(now, -59));
+  const oldCopy = recording(localOffset(now, -60) + 1, localOffset(now, -59) - 1);
+  assert.equal(loadTrends([outside, oldCopy], now).duplicates, 0);
+  const nextDay = localOffset(now, -1, 0);
+  const futureOfThrough = recording(nextDay, nextDay + 60000);
+  const duplicate = recording(nextDay + 1, nextDay + 59000);
+  assert.equal(loadTrends([futureOfThrough, duplicate], now, 'all', nextDay - 1).duplicates, 0);
+  assert.equal(loadTrends([futureOfThrough, duplicate], now).duplicates, 1);
 });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Decoder, Stream } from '@garmin/fitsdk';
 import { encodeSession, encodeGPX } from '../.tools/fit.js';
 import { createSession, setPhase, recordSample, recordTrace, pauseSession, resumeSession, finishSession } from '../common/session.js';
+import { loadDays } from '../common/load.js';
 import { cropBounds, cropSession } from '../common/crop.js';
 
 const start = Date.UTC(2026, 2, 1, 12);
@@ -238,4 +239,56 @@ test('crop rejects malformed recorded travel without a null dereference or mutat
     assert.throws(() => cropSession(s, start + 24000), /Invalid recorded travel laps/);
     assert.equal(JSON.stringify(s), before);
   }
+});
+
+
+function dayOutdoor() {
+  const midnight = new Date(2026, 2, 2).getTime();
+  const offset = midnight - 20000 - start;
+  const s = JSON.parse(JSON.stringify(outdoor()), (_, value) =>
+    typeof value === 'number' && value >= start && value <= start + 40000 ? value + offset : value);
+  s.hrDays = [[s.startedAt + 11000, 0, 0, 0, 0, 0, 0], [midnight, 3000, 2000, 1000, 0, 0, 0]];
+  return s;
+}
+
+test('crop retains complete measured day references strictly before its chosen totals checkpoint without mutation', () => {
+  const s = dayOutdoor(), before = structuredClone(s);
+  assert.equal(loadDays(s).length, 2); assert.ok(!loadDays(s)[0].fallback);
+  const cutAtMidnight = cropSession(s, s.startedAt + 24000);
+  assert.deepEqual(cutAtMidnight.hrDays, [s.hrDays[0]]);
+  assert.equal(cutAtMidnight.hrCoverageMs, 3000);
+  assert.equal(loadDays(cutAtMidnight).length, 1); assert.ok(!loadDays(cutAtMidnight)[0].fallback);
+  const after = cropSession(s, s.startedAt + 29000);
+  assert.deepEqual(after.hrDays, s.hrDays);
+  assert.equal(after.hrCoverageMs, 6000);
+  assert.deepEqual(loadDays(after).map(day => day.coverageMs), [3000, 3000]);
+  assert.notEqual(after.hrDays, s.hrDays); assert.notEqual(after.hrDays[0], s.hrDays[0]);
+  after.hrDays[0][0]++;
+  assert.deepEqual(s, before);
+  assert.equal(cropSession(s, s.startedAt + 10000).hrDays, undefined);
+});
+
+test('crop omits all damaged day references including invalid earlier rows and future tails instead of partial salvage', () => {
+  for (const damage of [s => s.hrDays[0][1] = 1, s => s.hrDays[0][2] = NaN,
+    s => s.hrDays[0] = null, s => s.hrDays[0].pop(), s => delete s.hrDays[0][3],
+    s => s.hrDays[1][0] = s.finishedAt, s => s.hrDays[1][1] = 14000,
+    s => s.hrDays.push([s.finishedAt + 1000, 13000, 8000, 5000, 0, 0, 0]),
+    s => s.hrDays.push([s.startedAt + 30000, 6000, 3000, NaN, 0, 0, 0]),
+    s => s.hrDays.push(null), s => s.hrDays = Array(367).fill(s.hrDays[0]), s => s.hrDays = []]) {
+    const s = dayOutdoor(); damage(s); const before = structuredClone(s);
+    const cropped = cropSession(s, s.startedAt + 24000);
+    assert.equal(Object.hasOwn(cropped, 'hrDays'), false);
+    assert.equal(loadDays(cropped)[0].fallback, true);
+    assert.deepEqual(s, before);
+  }
+});
+
+test('crop omits day references with missing checkpoint coverage or zones and keeps legacy omission unchanged', () => {
+  const s = dayOutdoor(); s.descentCuts.forEach(row => { row[13] = null; });
+  const cropped = cropSession(s, s.startedAt + 16000);
+  assert.equal(cropped.hrCoverageMs, undefined); assert.equal(cropped.hrDays, undefined);
+  const noZones = outdoor({ zones: false }); noZones.hrDays = [[noZones.startedAt, 0, 0, 0, 0, 0, 0]];
+  assert.equal(cropSession(noZones, noZones.startedAt + 24000).hrDays, undefined);
+  const legacy = outdoor();
+  assert.equal(Object.hasOwn(cropSession(legacy, legacy.startedAt + 24000), 'hrDays'), false);
 });

@@ -4,12 +4,12 @@ import { deleteNote } from './notes.js';
 export const storage = new LocalStorage();
 const LIMIT = 12;
 
-function read(key, fallback) {
+function read(key, fallback, onError = fallback) {
   try {
     const value = storage.getItem(key);
     return value ? JSON.parse(value) : fallback;
   } catch (_) {
-    return fallback;
+    return onError;
   }
 }
 
@@ -18,7 +18,7 @@ export function saveCurrent(session) {
   if (session) storage.setItem('current', JSON.stringify(session));
   else storage.removeItem('current');
 }
-export function loadIndex() { return read('history', []); }
+export function loadIndex(onError = []) { return read('history', [], onError); }
 export function loadSaved(id) {
   if (!loadIndex().some(item => String(item.id) === String(id))) return null;
   return read(`session-${id}`, null);

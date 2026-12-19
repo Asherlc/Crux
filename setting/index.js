@@ -772,7 +772,7 @@ AppSettingsPage({
           const hang = hangboard ? hangProgress(session, session.finishedAt ?? Date.now()) : null;
           const holds = paginate(hang ? hangIntervals(session.plan).filter(interval => interval.startMs < hang.elapsedMs) : [], 'holdPage');
           const totals = getTotals(session, session.finishedAt);
-          const performance = sessionPerformance(session);
+          const performance = sessionPerformance(session, history);
           const cropControls = cropView(storage, selected, refreshLogbook(session.startedAt));
           const tools = [
             activityDetails(storage, selected, refreshLogbook(session.startedAt), () => setView({ selected: null, editAttemptKey: null, editRoute: null })),

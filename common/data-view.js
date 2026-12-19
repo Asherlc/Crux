@@ -25,6 +25,46 @@ function dateDay(now) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function recordHrDays(session, state, from, to, zone) {
+  const coverage = session.hrCoverageMs, totals = session.hrZones.ms;
+  if (!Number.isSafeInteger(session.startedAt) || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) ||
+      from < session.startedAt || to <= from || !Number.isFinite(coverage) || coverage < 0) { delete session.hrDays; return; }
+  let rows = session.hrDays;
+  if (rows === undefined) {
+    if (coverage !== 0) return;
+    for (const value of totals) if (value !== 0) return;
+    rows = session.hrDays = [[from, 0, 0, 0, 0, 0, 0]];
+  }
+  if (!Array.isArray(rows) || !rows.length || rows.length > 366) { delete session.hrDays; return; }
+  let last = rows[rows.length - 1];
+  if (!Array.isArray(last) || last.length !== 7 || !Number.isSafeInteger(last[0]) || last[0] < session.startedAt || last[0] > from) { delete session.hrDays; return; }
+  let sum = 0;
+  for (let i = 1; i < 7; i++) {
+    if (!Number.isFinite(last[i]) || last[i] < 0 || last[i] > (i === 1 ? coverage : totals[i - 2]) ||
+        (rows.length === 1 && last[i] !== 0)) { delete session.hrDays; return; }
+    if (i > 1) sum += last[i];
+  }
+  if (sum > last[1]) { delete session.hrDays; return; }
+  let at = from;
+  while (at < to) {
+    if (state.hrDayAt !== last[0] || !Number.isFinite(state.hrDayEnd)) {
+      const midnight = new Date(last[0]);
+      midnight.setHours(24, 0, 0, 0);
+      state.hrDayAt = last[0]; state.hrDayEnd = midnight.getTime();
+    }
+    if (!Number.isFinite(state.hrDayEnd) || state.hrDayEnd <= last[0]) { delete session.hrDays; return; }
+    if (at >= state.hrDayEnd) {
+      if (rows.length >= 366 || dateDay(at) <= dateDay(last[0])) { delete session.hrDays; return; }
+      const elapsed = at - from;
+      last = [at, coverage + elapsed];
+      for (let i = 0; i < 5; i++) last.push(totals[i] + (i === zone ? elapsed : 0));
+      rows.push(last);
+      continue;
+    }
+    at = Math.min(to, state.hrDayEnd);
+  }
+}
+
 export const dataViews = {
   initDataSensors(api) {
     this.dataSensors = {};
@@ -381,12 +421,14 @@ export const dataViews = {
         && state.zonePausedMs === (Number.isFinite(s.pausedMs) ? s.pausedMs : 0)) {
       const midpoint = (state.zoneHr + hr) / 2;
       const elapsed = this.hrAt - state.zoneAt;
-      if (Number.isFinite(s.hrCoverageMs)) s.hrCoverageMs += elapsed;
+      let index = -1;
       if (midpoint >= s.hrZones.range[0]) {
-        let index = 0;
+        index = 0;
         while (index < 4 && midpoint >= s.hrZones.range[index + 1]) index += 1;
-        s.hrZones.ms[index] += elapsed;
       }
+      recordHrDays(s, state, state.zoneAt, this.hrAt, index);
+      if (Number.isFinite(s.hrCoverageMs)) s.hrCoverageMs += elapsed;
+      if (index >= 0) s.hrZones.ms[index] += elapsed;
     }
     if (valid && Number.isFinite(state.zoneAt) && this.hrAt <= state.zoneAt) {
       return;

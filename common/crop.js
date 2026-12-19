@@ -1,4 +1,5 @@
 import { recordedLaps } from './session.js';
+import { loadDays } from './load.js';
 import { locatedPauses } from './navigation.js';
 
 function finite(value) { return Number.isFinite(value); }
@@ -141,6 +142,14 @@ export function cropSession(session, until) {
   }
   if (checkpoint[12] === null || checkpoint[13] === null || !session.hrZones || !Array.isArray(session.hrZones.range)) delete result.hrCoverageMs;
   else result.hrCoverageMs = checkpoint[13];
+  delete result.hrDays;
+  if (Array.isArray(session.hrDays) && session.hrDays.length > 0 && session.hrDays.length <= 366 && result.hrCoverageMs > 0) {
+    const days = loadDays(session);
+    if (days.length && !days[0].fallback) {
+      const kept = session.hrDays.filter(row => row[0] < checkpoint[0] && row[1] < result.hrCoverageMs);
+      if (kept.length) result.hrDays = kept.map(row => row.slice());
+    }
+  }
   if (checkpoint[14] === null) delete result.calorieDelta;
   else result.calorieDelta = checkpoint[14];
 

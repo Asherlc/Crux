@@ -2,14 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { recoverySummary } from '../common/recovery.js';
-import { zoneLoad, loadTrends } from '../common/load.js';
+import { zoneLoad, loadTrends, loadDays, trainingSources } from '../common/load.js';
+import { compareLoad, loadSeries } from '../common/load-comparison.js';
 import { localDay } from '../common/analytics.js';
 
 const source = readFileSync(new URL('../setting/performance.js', import.meta.url), 'utf8');
-const { sessionPerformance, trainingView } = new Function('View', 'Text', 'recoverySummary', 'zoneLoad', 'loadTrends', 'localDay',
+const { sessionPerformance, trainingView } = new Function('View', 'Text', 'recoverySummary', 'zoneLoad', 'loadTrends', 'loadDays', 'trainingSources', 'compareLoad', 'loadSeries', 'localDay',
   source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {sessionPerformance, trainingView};')(
   (props, children) => ({type:'View',props,children}), (props, children) => ({type:'Text',props,children}),
-  recoverySummary, zoneLoad, loadTrends, localDay);
+  recoverySummary, zoneLoad, loadTrends, loadDays, trainingSources, compareLoad, loadSeries, localDay);
 const range = [90,110,130,150,170,190];
 const now = () => new Date(2026,4,15,18).getTime();
 const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...(tree.children || []).flatMap(nodes)];
@@ -93,12 +94,15 @@ test('training periods use independent latest-seven, previous-seven and all-42 s
   assert.ok(labels.includes('Latest 7 days'));assert.ok(labels.includes('Previous 7 days'));assert.ok(labels.includes('All 42 days'));
   for(const value of [trend.current.load,trend.previous.load,trend.base.load])assert.ok(labels.includes(`${value} AU`));
   assert.ok(labels.includes('Latest-week / 42-day daily average · 3×'));assert.equal(JSON.stringify(history),before);
-  history.push(entry(2,null));labels=texts(trainingView(history,'Outdoor',now()));assert.equal(labels.some(s=>s.startsWith('Latest-week /')),false);
+  const missing = entry(2,null); missing.session.startedAt += 900000; missing.session.finishedAt += 900000;
+  history.push(missing);labels=texts(trainingView(history,'Outdoor',now()));assert.equal(labels.some(s=>s.startsWith('Latest-week /')),false);
   assert.ok(labels.includes('2 sessions · 1 measured'));assert.ok(labels.some(s=>s.endsWith('partial coverage')));
 });
 
 test('daily native bars and counts distinguish missing HR, actual zero, partial days and no recorded sessions', () => {
-  const history=[entry(3,null),entry(2,0),entry(1,2),entry(1,null)];const tree=trainingView(history,'all',now()),labels=texts(tree),daily=panels(tree)[0];
+  const history=[entry(3,null),entry(2,0),entry(1,2),entry(1,null)];
+  history[3].session.startedAt += 900000; history[3].session.finishedAt += 900000;
+  const tree=trainingView(history,'all',now()),labels=texts(tree),daily=panels(tree)[0];
   assert.equal(daily.children.length,43);assert.ok(labels.includes(`${localDay(history[0].session.startedAt)} · Unavailable`));
   assert.ok(labels.includes(`${localDay(history[1].session.startedAt)} · 0 AU`));assert.ok(labels.includes('2 sessions · 1 measured · partial coverage'));
   const marks=daily.children.slice(1);assert.ok(marks.some(n=>n.props.style.height==='1px'));
@@ -160,8 +164,9 @@ test('maximum saved samples and large history keep native widgets bounded and re
   let tree=sessionPerformance(s);assert.equal(dots(tree).length,121);assert.ok(nodes(tree).length<170);
   const history=Array.from({length:500},(_,i)=>entry(i%42,i%3,'Outdoor'));
   history.forEach(e=>{e.session.recovery=recovery(e.session.startedAt);});tree=trainingView(history,'all',now());
-  assert.equal(panels(tree).length,2);assert.ok(texts(tree).includes('Latest 12 of 500 measured sessions · signed BPM drop'));
-  assert.equal(dots(tree).length,24);assert.ok(nodes(tree).length<400,nodes(tree).length);
+  assert.equal(panels(tree).length,3);assert.ok(texts(tree).includes('Latest 12 of 500 measured sessions · signed BPM drop'));
+  const comparisonDots = loadSeries(history, now(), 'all').flatMap(point => [point.recent, point.base]).filter(Number.isFinite).length;
+  assert.equal(dots(tree).length,24 + comparisonDots);assert.ok(nodes(tree).length<400,nodes(tree).length);
   assert.doesNotMatch(JSON.stringify(tree),/https?:|<svg|canvas|sensor|Training Effect score/);
 });
 
@@ -192,4 +197,120 @@ test('partial-window wording allows later sync completion and all new visible pr
   s.recovery=recovery(s.startedAt);labels=texts(sessionPerformance(s));assert.ok(labels.includes('2-minute recovery window'));assert.ok(labels.includes('Drop · +30 bpm'));
   const history=[entry(1)];history[0].session.recovery=s.recovery;
   assert.equal([...labels,...texts(trainingView(history,'all',now()))].some(s=>s.includes(';')),false);
+});
+
+
+test('session comparison labels observed same-mode quartiles without changing AU or giving advice', t => {
+  t.mock.method(Date, 'now', now);
+  const history = Array.from({ length: 8 }, (_, i) => entry(i + 1, i + 1));
+  history.push(entry(1, 100, 'Boulder'));
+  for (const load of [0, 4, 10]) {
+    const selected = entry(0, load).session;
+    const expected = compareLoad(selected, history), before = JSON.stringify([selected, history]);
+    const labels = texts(sessionPerformance(selected, history));
+    assert.ok(labels.includes(`Load context · ${expected.band} relative to earlier Outdoor sessions`));
+    assert.ok(labels.includes(`${expected.count} prior measured Outdoor sessions · 42 calendar days · quartiles ${Math.round(expected.low * 10) / 10}–${Math.round(expected.high * 10) / 10} AU`));
+    assert.ok(labels.includes(`${load} AU`));
+    assert.equal(JSON.stringify([selected, history]), before);
+  }
+  const labels = texts(sessionPerformance(entry(0).session, history.slice(0, 5)));
+  assert.ok(labels.includes('Load context needs 6 earlier Outdoor sessions with HR load in 42 days · 5 available'));
+  assert.equal(texts(sessionPerformance(entry(0).session)).some(label => label.startsWith('Load context')), false);
+});
+
+function overnight(days = 2) {
+  const startedAt = new Date(2026, 4, 1, 23, 59).getTime();
+  const checkpoints = [[startedAt, 0, 0, 0, 0, 0, 0]];
+  for (let i = 1; i < days; i++) checkpoints.push([new Date(2026, 4, 1 + i).getTime(), i * 60000, i * 60000, 0, 0, 0, 0]);
+  return { mode: 'Outdoor', phase: 'finished', startedAt, finishedAt: checkpoints.at(-1)[0] + 60000,
+    hrZones: { range: range.slice(), ms: [days * 60000, 0, 0, 0, 0] }, hrCoverageMs: days * 60000, hrDays: checkpoints };
+}
+
+test('overnight load shows actual day AU and coverage, bounds latest seven and explains unsplit legacy fallback', () => {
+  const measured = overnight(), rows = loadDays(measured), before = JSON.stringify(measured);
+  let labels = texts(sessionPerformance(measured));
+  assert.ok(labels.includes('Measured load by day · 2 days'));
+  for (const day of rows) assert.ok(labels.includes(`${day.date} · ${day.load} AU · HR coverage 1m 0s`));
+  assert.equal(labels.some(label => label.startsWith('Daily split unavailable')), false);
+  assert.equal(JSON.stringify(measured), before);
+  const long = overnight(12); labels = texts(sessionPerformance(long));
+  assert.ok(labels.includes('Measured load by day · latest 7 of 12 days'));
+  assert.equal(labels.filter(label => /^2026-05-\d\d · .*HR coverage/.test(label)).length, 7);
+  delete measured.hrDays; labels = texts(sessionPerformance(measured));
+  assert.ok(labels.includes('Daily split unavailable · older or incomplete breakdown uses the session start date.'));
+  assert.ok(labels.some(label => label.startsWith('2026-05-01 · 2 AU')));
+});
+
+test('six weekly dots use helper values, zeroes stay measured and missing averages have no dot or connecting line', () => {
+  const history = Array.from({ length: 70 }, (_, i) => entry(i, i % 3));
+  const expected = loadSeries(history, now(), 'Outdoor'), tree = trainingView(history, 'Outdoor', now());
+  const comparison = nodes(tree).find(node => node.type === 'View' && node.children?.some(child => child.type === 'Text' && child.children[0] === 'Rolling load averages'));
+  assert.ok(comparison);
+  assert.equal(expected.length, 6);
+  assert.equal(dots(comparison).length, expected.flatMap(point => [point.recent, point.base]).filter(Number.isFinite).length);
+  for (const point of expected) {
+    assert.ok(texts(comparison).some(label => label.startsWith(point.date + ' · 7d ')));
+  }
+  assert.ok(texts(comparison).includes('Lime · rolling 7 days / cyan · rolling 42 days'));
+  assert.ok(texts(comparison).some(label => label.includes('No interpolation')));
+  assert.equal(nodes(comparison).some(node => node.props.style?.transform?.includes('rotate')), false);
+  const zero = Array.from({ length: 70 }, (_, i) => entry(i, 0));
+  assert.ok(texts(trainingView(zero, 'Outdoor', now())).some(label => label.includes('7d 0 / 42d 0')));
+  const missing = trainingView([entry(0, null)], 'Outdoor', now());
+  assert.equal(texts(missing).includes('Rolling load averages'), false);
+});
+
+test('same-mode active overlaps disclose duplicates while distinct partial sessions retain daily counts', () => {
+  const measured = entry(1, 1), duplicate = entry(1, null);
+  const labels = texts(trainingView([measured, duplicate], 'Outdoor', now()));
+  assert.ok(labels.includes('1 overlapping duplicate omitted from zone load'));
+  assert.ok(labels.includes('1 session · 1 measured'));
+  assert.equal(labels.some(label => label.includes('partial coverage')), false);
+  assert.ok(labels.some(label => label.includes('Each activity counts on its measured days')));
+  duplicate.session.startedAt += 900000; duplicate.session.finishedAt += 900000;
+  const separate = texts(trainingView([measured, duplicate], 'Outdoor', now()));
+  assert.equal(separate.some(label => label.includes('duplicate omitted')), false);
+  assert.ok(separate.includes('2 sessions · 1 measured · partial coverage'));
+});
+
+
+test('ordinary same-date recordings omit daily breakdown and legacy split warnings', () => {
+  const labels = texts(sessionPerformance(session()));
+  assert.equal(labels.some(label => label.startsWith('Measured load by day')), false);
+  assert.equal(labels.some(label => label.startsWith('Daily split unavailable')), false);
+});
+
+
+test('overnight zero load, unknown coverage and malformed splits keep measured and missing values distinct', () => {
+  const zero = overnight(); zero.hrZones.ms = [0, 0, 0, 0, 0];
+  zero.hrDays = zero.hrDays.map(row => [row[0], row[1], 0, 0, 0, 0, 0]);
+  let labels = texts(sessionPerformance(zero));
+  assert.ok(labels.includes('2026-05-01 · 0 AU · HR coverage 1m 0s'));
+  assert.ok(labels.includes('2026-05-02 · 0 AU · HR coverage 1m 0s'));
+  const malformed = overnight(); malformed.hrDays[1][2] = -1;
+  labels = texts(sessionPerformance(malformed));
+  assert.ok(labels.some(label => label.startsWith('Daily split unavailable')));
+  assert.ok(labels.includes('2026-05-01 · 2 AU · HR coverage 2m 0s'));
+  delete malformed.hrCoverageMs;
+  labels = texts(sessionPerformance(malformed));
+  assert.ok(labels.includes('2026-05-01 · 2 AU · HR coverage Unavailable'));
+});
+
+
+test('selected overlapping recordings disclose zone-load omission even without HR while keeping observed data', t => {
+  t.mock.method(Date, 'now', now);
+  const accepted = entry(1, 2), measured = entry(1, 1), missing = entry(1, null);
+  const notice = 'Another Outdoor session overlaps. This activity is left out of zone load totals.';
+  const history = [accepted, measured, missing], before = JSON.stringify(history);
+  assert.ok(texts(sessionPerformance(measured.session, history)).includes(notice));
+  assert.ok(texts(sessionPerformance(measured.session, history)).includes('1 AU'));
+  assert.ok(texts(sessionPerformance(missing.session, history)).includes(notice));
+  assert.equal(texts(sessionPerformance(missing.session, history)).includes('Zone load estimate'), false);
+  assert.equal(texts(sessionPerformance(accepted.session, history)).includes(notice), false);
+  assert.equal(JSON.stringify(history), before);
+  const excluded = { ...measured, trainingExcluded: true };
+  assert.equal(texts(sessionPerformance(excluded.session, [accepted, excluded])).includes(notice), false);
+  const other = entry(1, 2, 'Boulder');
+  assert.equal(texts(sessionPerformance(measured.session, [other, measured])).includes(notice), false);
+  assert.equal(texts(sessionPerformance(measured.session, [measured])).includes(notice), false);
 });

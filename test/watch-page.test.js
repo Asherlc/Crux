@@ -30,7 +30,7 @@ import { liveViews } from '../common/live.js';
 import { pinKinds, validatePinDetails } from '../common/live-map.js';
 import { courseTracking } from '../common/course-tracking.js';
 import { startRecovery, appendRecovery, recoverySummary } from '../common/recovery.js';
-import { zoneLoad, validZoneStats } from '../common/load.js';
+import { zoneLoad, validZoneStats, loadDays, loadTrends, trainingSources } from '../common/load.js';
 import { pauseViews } from '../common/pause-view.js';
 import { createHeart as realHeart } from '../common/heart.js';
 import { strapViews } from '../common/strap-view.js';
@@ -525,9 +525,18 @@ function page(audio = {}) {
     if (audio.failSave === true || (typeof audio.failSave === 'function' && audio.failSave())) throw Error('Save failed');
     current = JSON.parse(JSON.stringify(value)); checkpoints.push(current);
   };
-  const loadSaved = id => !deleted.has(String(id)) && records.has(id) ? JSON.parse(JSON.stringify(records.get(id))) : null;
-  const loadIndex = () => (audio.index || Array.from(records.values()).filter(s => s && typeof s === 'object' && s.phase === 'finished')
-    .map(s => ({ id: String(s.startedAt), mode: s.mode, count: s.attempts.length }))).filter(s => !deleted.has(String(s.id)));
+  const historyReads = { index: 0, saved: 0 };
+  const loadSaved = id => {
+    historyReads.saved++;
+    return !deleted.has(String(id)) && records.has(id) ? JSON.parse(JSON.stringify(records.get(id))) : null;
+  };
+  const loadIndex = (onError = []) => {
+    historyReads.index++;
+    const index = audio.loadIndex ? audio.loadIndex(onError) : audio.index || Array.from(records.values())
+      .filter(s => s && typeof s === 'object' && s.phase === 'finished')
+      .map(s => ({ id: String(s.startedAt), mode: s.mode, count: s.attempts.length }));
+    return Array.isArray(index) ? index.filter(s => !s || !deleted.has(String(s.id))) : index;
+  };
   const deleteSaved = (id, expected) => {
     if (audio.deleteSaved) return audio.deleteSaved(id, expected);
     const s = records.get(id);
@@ -546,9 +555,9 @@ function page(audio = {}) {
       startRecovery, appendRecovery, recoverySummary, loadSaved, saveHistory);
   const ui = { prop: { TEXT: 'text', MORE: 'more' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, align: {}, deleteWidget() {},
     createWidget: audio.createWidget || (() => ({ setProperty() {}, clear() {}, setPaint() {}, drawLine() {}, drawText() {} })) };
-  const historyViews = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps',
+  const historyViews = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
     historySource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn historyViews;')(
-      ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps);
+      ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources);
   const compassViews = new Function('Compass', 'ui', 'validFix', 'rangeTo', 'formatDistance', compassSource.replace(/^import .*;\n/gm, '').replace('export const compassViews', 'const compassViews') + '\nreturn compassViews;')(
     audio.Compass || class { start() {} stop() {} getStatus() { return true; } getDirectionAngle() { return 45; } }, ui, validFix, rangeTo, formatDistance);
   const storage = { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
@@ -628,7 +637,7 @@ function page(audio = {}) {
     audio.offKey || (() => {}), audio.onDigitalCrown || (() => {}), audio.offDigitalCrown || (() => {}), 'HOME', createButtonFocus, backActions, styles, updateAttempt, placesViews, placeKinds, bookViews, nearbyBook, markTravelLap, preferCrag, boulderGrades);
   const messages = [];
   return Object.assign(definition, {
-    alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
+    alive: true, view: 'summary', writes, messages, records, checkpoints, historyReads, widgets: [], dynamic: {},
     request: audio.request,
     syncStatus: (_, message) => messages.push(message),
     renderSyncStatus: definition.syncStatus,
@@ -2739,12 +2748,12 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   }
 });
 
-test('0.24.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.25.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.24.0');
+  assert.equal(pkg.version, '0.25.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 24, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 25, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -5339,4 +5348,115 @@ test('crag priority is shared across map phone and selected sector routes withou
   assert.deepEqual(p.startRouteMatches(point, ['Chosen'], false).map(route => route.name), ['Chosen']);
   assert.deepEqual(reads, [['Chosen'], ['Chosen']]);
   p.onDestroy();
+});
+
+
+test('watch Logbook Load is explicit in both variants, fits beside More sessions and returns to the same list without tick reads', t => {
+  const now = new Date(2026, 11, 18, 12).getTime();
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    for (const count of [0, 1, 7]) {
+      const h = inputDevice({ extension });
+      const p = h.p;
+      p.workoutForeground = extension;
+      for (let i = 0; i < count; i++) {
+        const s = createSession('Indoor', now - (i + 1) * 3600000);
+        finishSession(s, s.startedAt + 120000);
+        s.hrCoverageMs = 60000;
+        s.hrZones = { range: [80, 100, 120, 140, 160, 180], ms: [60000, 0, 0, 0, 0] };
+        p.records.set(String(s.startedAt), s);
+      }
+      p.historyPage = count > 3 ? 1 : 0;
+      p.show('history');
+      assert.equal(p.historyReads.saved, 0);
+      const load = p.widgets.find(widget => widget.type === 'button' && widget.spec.text === 'Load');
+      assert.ok(load);
+      const row = p.widgets.filter(widget => widget.type === 'button' && widget.spec.y === 318).map(widget => widget.spec);
+      assert.deepEqual(row.map(button => button.text), count > 3 ? ['More sessions', 'Load'] : ['Load']);
+      if (count <= 3) assert.equal(load.spec.x + load.spec.w / 2, 240);
+      for (const button of row) {
+        for (const x of [button.x, button.x + button.w]) {
+          for (const y of [button.y, button.y + button.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
+        }
+      }
+      const listPage = p.historyPage;
+      const writes = p.writes.length;
+      if (extension) click(p, 'Load');
+      else { focusLabel(h, 'Load'); h.key('SELECT'); }
+      assert.equal(p.view, 'historyLoad');
+      assert.equal(p.historyReads.saved, count);
+      assert.equal(p.writes.length, writes);
+      const reads = { ...p.historyReads };
+      p.tick(); p.tick();
+      assert.deepEqual(p.historyReads, reads);
+      if (count) click(p, 'Next');
+      for (const widget of p.widgets.filter(widget => widget.type === 'button')) {
+        for (const x of [widget.spec.x, widget.spec.x + widget.spec.w]) {
+          for (const y of [widget.spec.y, widget.spec.y + widget.spec.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
+        }
+      }
+      if (extension) p.back();
+      else {
+        focusLabel(h, count ? 'Next' : 'Back');
+        h.key('BACK');
+        assert.equal(p.view, 'historyLoad', 'first BACK clears button focus');
+        h.key('BACK');
+      }
+      assert.equal(p.view, 'history');
+      assert.equal(p.historyPage, listPage);
+      assert.equal(p.historyLoad, null);
+      click(p, 'Load');
+      const late = p.widgets.find(widget => widget.type === 'button' && widget.spec.text === (count ? 'Next' : 'Back'));
+      p.onPause();
+      assert.equal(p.historyLoad, null);
+      late.spec.click_func();
+      p.onResume();
+      assert.equal(p.view, 'history');
+      assert.equal(p.historyPage, listPage);
+      click(p, 'Load');
+      p.onDestroy();
+      assert.equal(p.historyLoad, null);
+    }
+  }
+});
+
+
+test('Logbook and Load distinguish first-run from malformed indexes and keep Back usable with null entries in both variants', () => {
+  const storeSource = readFileSync(new URL('../common/store.js', import.meta.url), 'utf8')
+    .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+  for (const extension of [false, true]) {
+    for (const raw of [undefined, '{broken', '{}', 'null', '[null]', 'read failure']) {
+      const store = new Function('LocalStorage', 'deleteNote', storeSource + '\nreturn { loadIndex };')(
+        class {
+          getItem(key) {
+            assert.equal(key, 'history');
+            if (raw === 'read failure') throw Error('Storage read failed');
+            return raw;
+          }
+        }, () => assert.fail('Read-only view deleted audio'),
+      );
+      const { p } = inputDevice({ extension, loadIndex: value => store.loadIndex(value) });
+      p.workoutForeground = extension;
+      assert.doesNotThrow(() => p.show('history'));
+      const text = () => p.widgets.filter(widget => widget.type === 'text').map(widget => widget.spec.text).join(' ');
+      if (raw === undefined) assert.ok(text().includes('Your climbs start here'));
+      else {
+        assert.equal(text().includes('Your climbs start here'), false);
+        assert.match(text(), /unavailable|unreadable/);
+      }
+      assert.ok(p.widgets.some(widget => widget.type === 'button' && widget.spec.text === 'Load'));
+      assert.ok(p.widgets.some(widget => widget.type === 'button' && widget.spec.text === 'Back'));
+      const writes = p.writes.length;
+      assert.doesNotThrow(() => click(p, 'Load'));
+      assert.equal(p.view, 'historyLoad');
+      if (raw === undefined) assert.ok(text().includes('No retained watch logs'));
+      else if (raw !== '[null]') assert.ok(text().includes('Load unavailable'));
+      assert.doesNotThrow(() => click(p, 'Back'));
+      assert.equal(p.view, 'history');
+      click(p, 'Back');
+      assert.equal(p.view, 'home');
+      assert.equal(p.writes.length, writes);
+      p.onDestroy();
+    }
+  }
 });
