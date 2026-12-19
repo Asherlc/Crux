@@ -5,7 +5,8 @@ import { grades, boulderGrades, outdoorGrades, systemsByDiscipline } from '../co
 import { heartBuckets, analyze, localDay, phaseSections, difficultyRows, travelDistanceSummary } from '../common/analytics.js';
 import { attemptKeys, editAttempt, resetAttempt } from '../common/companion.js';
 import { styles } from '../common/session.js';
-import { trackView, trackPhases } from './track.js';
+import { trackView, trackPhases, effortProfile } from './track.js';
+import { effortView } from './effort.js';
 import { gradeBreakdown } from '../common/breakdown.js';
 import { periodsView } from './periods.js';
 import { attemptView } from './attempt.js';
@@ -109,8 +110,9 @@ const recordedMetrics = session => {
   ]);
 };
 
-const heartGraph = session => {
-  const graph = heartBuckets(session);
+const heartGraph = (session, retained) => {
+  const graph = heartBuckets(retained === undefined ? session : { startedAt: session.startedAt, finishedAt: session.finishedAt,
+    trace: retained ? retained.samples.map(sample => [sample.time, sample.bpm]) : [] });
   return View({}, [
     heading('Heart rate over time'),
     ...(graph.min === null ? [text(session.trace?.length ? 'No heart-rate samples in this trace.' : 'No recorded trace. Legacy sessions retain summary HR only.')] : [
@@ -765,10 +767,18 @@ AppSettingsPage({
           const session = selected.session;
           const detail = detailTools, detailRevision = (detail.revision || 0) + 1;
           detail.revision = detailRevision;
+          const currentDetail = () => {
+            if (detailTools !== detail || detail.revision !== detailRevision) return false;
+            try {
+              const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+              return !!latest && (!latest.tab || latest.tab === 'Logbook') && latest.selected === session.startedAt;
+            } catch (_) { return false; }
+          };
           const changeDetail = changes => {
-            const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-            if (detailTools !== detail || detail.revision !== detailRevision || (latest.tab && latest.tab !== 'Logbook') || latest.selected !== session.startedAt) return;
+            if (!currentDetail()) return;
+            if ('phase' in changes && changes.phase !== detail.phase) detail.effortPosition = null;
             Object.assign(detail, changes);
+            detail.revision++;
             refreshLogbook(session.startedAt)();
           };
           const imported = session.imported;
@@ -788,7 +798,8 @@ AppSettingsPage({
           const stats = aggregate([selected], 'all', 'all', session.finishedAt);
           const attempts = paginate(session.attempts, 'attemptPage');
           const pageKeys = attemptKeys(session).slice(attempts.offset, attempts.offset + attempts.items.length);
-          const reviewKeys = attempts.items.map((a, index) => JSON.stringify([session.startedAt, attempts.offset + index, a.startedAt, a.finishedAt]));
+          const reviewKey = (attempt, index) => JSON.stringify([session.startedAt, index, attempt.startedAt, attempt.finishedAt]);
+          const reviewKeys = attempts.items.map((a, index) => reviewKey(a, attempts.offset + index));
           const ranges = session.mode === 'Outdoor' ? pitchRanges(session.attempts) : [];
           const difficulty = session.mode === 'Outdoor' ? difficultyRows(session) : [];
           const excluded = paginate(selected.excluded || [], 'excludedPage');
@@ -798,8 +809,26 @@ AppSettingsPage({
           const profileIndex = reviewIndex >= 0 ? attempts.offset + reviewIndex : editedIndex >= 0 ? attempts.offset + editedIndex : attempts.offset;
           const profile = session.mode === 'Outdoor' && session.attempts.length ? pitchProfile(session, difficulty, profileIndex) : null;
           const phases = session.mode === 'Outdoor' && !imported ? trackPhases(session) : [];
-          if (!phases.includes(detail.phase)) detail.phase = null;
-          const terrain = trackView(session, detail.phase);
+          if (!phases.includes(detail.phase)) {
+            if (detail.phase != null) detail.effortPosition = null;
+            detail.phase = null;
+          }
+          const retained = effortProfile(session);
+          const effort = detail.phase ? effortProfile(session, detail.phase) : retained;
+          if (!effort) { detail.effortOpen = false; detail.effortPosition = null; }
+          else {
+            const initial = effort.peak >= 0 ? effort.peak : effort.high;
+            detail.effortPosition = Math.max(0, Math.min(effort.samples.length - 1, Number.isInteger(detail.effortPosition) ? detail.effortPosition : initial));
+          }
+          const inspected = detail.effortOpen && effort ? effort.samples[detail.effortPosition] : null;
+          const terrain = inspected ? trackView(session, detail.phase, inspected.index) : trackView(session, detail.phase);
+          const effortPanel = inspected ? effortView(session, effort, detail.effortPosition,
+            offset => { if (Number.isInteger(offset)) changeDetail({ effortPosition: offset }); },
+            index => {
+              if (!currentDetail() || !detail.effortOpen || !Number.isInteger(index) || index < 0 || !session.attempts[index]) return;
+              detail.revision++;
+              setView({ attemptPage: Math.floor(index / 5), reviewAttemptKey: reviewKey(session.attempts[index], index), editAttemptKey: null, editRoute: null });
+            }, selected.routes) : null;
           const breakdown = !hangboard && detail.breakdown ? gradeBreakdown(session.attempts) : [];
           const breakdownPage = Math.max(0, Math.min(detail.breakdownPage || 0, Math.ceil(breakdown.length / 5) - 1));
           const longest = Math.max(1, ...session.attempts.map(a => a.duration || 0));
@@ -844,7 +873,9 @@ AppSettingsPage({
               text(`Gain ${measure(section.gainM, 'm')} · loss ${measure(section.lossM, 'm')} · distance ${measure(section.distanceM, 'm')}`),
               text(`HR average ${measure(section.avgHR, 'bpm')} · max ${measure(section.maxHR, 'bpm')}`),
             ]))] : []),
-            heartGraph(session),
+            heartGraph(session, retained),
+            ...(effort ? [button(detail.effortOpen ? 'Close effort' : 'Inspect effort', () => changeDetail({ effortOpen: !detail.effortOpen, effortPosition: null }))] : []),
+            ...(effortPanel ? [effortPanel] : []),
             ...(travelDistance ? [
               heading('3D travel'),
               text(`Travel ${measure(travelDistance.distanceM, 'm')} · horizontal reference ${measure(travelDistance.horizontalM, 'm')}`),

@@ -506,7 +506,7 @@ test('phone previous-climb edits wrap expanded boulder ladders in Indoor and Bou
   const unrelatedViews = {
     activityDetails: hidden, compareView: hidden, lapsView: hidden, inspectorView: hidden,
     sessionPerformance: hidden, cropView: hidden, journalView: hidden, courseView: hidden,
-    trackView: hidden, trackPhases: () => [],
+    trackView: hidden, effortProfile: hidden, trackPhases: () => [],
   };
   for (const mode of ['Indoor', 'Boulder']) {
     for (const [system, grade, next] of [['Australian', '12/14', '16'], ['UIAA', 'IV+', 'IV/V'], ['UIAA', 'XI+', 'XII-'], ['Ewbank', '12', '12/14']]) {

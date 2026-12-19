@@ -4,6 +4,7 @@ import { drawTrack } from './journal-map.js';
 import { timelineHTML } from './journal-share.js';
 import { mountPoster } from './poster-view.js';
 import { mountFlight } from './flight-view.js';
+import { mountEffort } from './effort.js';
 
 const JSON_LIMIT = 48 * 1024 * 1024;
 const MEDIA_LIMIT = 32 * 1024 * 1024;
@@ -40,6 +41,28 @@ export function mount(root = document) {
     element.type = 'button'; element.addEventListener('click', callback); return element;
   };
   let project = null, anchors = [], selected = -1, selectedKey = 'session', dirty = false, operation = 0, shown = 20;
+  let effortVersion = 0, effortSlot = null, syncEffort = null;
+  function highlightEffort() {
+    const map = $('journal-map');
+    const previous = map.querySelector('[data-effort-current="true"]');
+    if (previous) previous.removeAttribute('data-effort-current');
+    if (effortSlot === null) return;
+    const marker = map.querySelector(`[data-kind="trace-point"][data-key="track:${effortSlot}"]`);
+    if (marker) marker.setAttribute('data-effort-current', 'true');
+  }
+  function clearEffort() {
+    effortVersion++; effortSlot = null; syncEffort = null;
+    $('journal-effort').replaceChildren(); $('journal-effort').hidden = true;
+    highlightEffort();
+  }
+  function openEffort() {
+    const version = effortVersion;
+    syncEffort = mountEffort($('journal-effort'), project.session, sample => {
+      if (!project || version !== effortVersion) return;
+      effortSlot = sample && sample.geo && Number.isInteger(sample.index) ? sample.index : null;
+      highlightEffort();
+    });
+  }
   const urls = new Set();
   let shareCleanup = null, shareOpener = null;
   const shareActions = { photo: 'custom-photo', summary: 'data-summary', flight: 'flight-open' };
@@ -96,6 +119,7 @@ export function mount(root = document) {
   }
   const validate = value => readProject(value);
   function commit(next, unsaved) {
+    clearEffort();
     closeShare(); pausePreview(); project = next; anchors = anchorsFor(project.session);
     selected = project.items.length ? 0 : -1; selectedKey = selected >= 0 ? project.items[selected].key : 'session';
     dirty = unsaved; shown = 20; hideCoverPayload();
@@ -103,7 +127,7 @@ export function mount(root = document) {
     $('journal-notes').value = typeof project.session.journal?.notes === 'string' ? project.session.journal.notes : '';
     $('journal-json').value = ''; $('memo-json').value = '';
     $('start').hidden = true; $('editor').hidden = false; $('new-journal').hidden = false;
-    render(); $('session-title').focus();
+    render(); openEffort(); $('session-title').focus();
   }
   async function openJSON(read) {
     await work('Reading your journal locally…', async current => {
@@ -136,7 +160,13 @@ export function mount(root = document) {
     })); savedState();
   }
   function renderMap() {
-    const hasMap = drawTrack($('journal-map'), project.session, anchors, project.items, selectedKey, key => place(key));
+    const version = effortVersion;
+    const hasMap = drawTrack($('journal-map'), project.session, anchors, project.items, selectedKey, key => {
+      if (!project || version !== effortVersion) return;
+      if (/^track:\d+$/.test(key) && typeof syncEffort === 'function') syncEffort(Number(key.slice(6)));
+      place(key);
+    });
+    highlightEffort();
     $('journal-map').hidden = !hasMap; $('map-empty').hidden = hasMap;
     const anchor = anchors.find(a => a.key === selectedKey);
     $('map-selection').textContent = anchor ? anchor.label : '';
@@ -326,7 +356,7 @@ export function mount(root = document) {
   });
   $('new-journal').addEventListener('click', () => {
     if (project && !win.confirm('Close this journal? Save a portable project first. This page has no autosave.')) return;
-    ++operation; closeShare(); pausePreview(); project = null; anchors = []; selected = -1; dirty = false;
+    ++operation; clearEffort(); closeShare(); pausePreview(); project = null; anchors = []; selected = -1; dirty = false;
     $('share-track').checked = false;
     asyncIds.forEach(id => { $(id).disabled = false; });
     $('journal-json').value = ''; $('memo-json').value = ''; $('journal-notes').value = ''; $('media-caption').value = '';
@@ -336,6 +366,6 @@ export function mount(root = document) {
     $('journal-json').focus(); status('Journal closed. Open a saved project or import another session.');
   });
   win.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
-  win.addEventListener('pagehide', () => { closeShare(); pausePreview(); urls.forEach(url => URL.revokeObjectURL(url)); urls.clear(); });
+  win.addEventListener('pagehide', event => { if (!event.persisted) clearEffort(); closeShare(); pausePreview(); urls.forEach(url => URL.revokeObjectURL(url)); urls.clear(); });
   return { openJSON };
 }

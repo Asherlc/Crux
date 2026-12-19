@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as companion from '../common/companion.js';
 import * as pitchGrades from '../common/pitch-grades.js';
+import { effortProfile as buildEffortProfile } from '../setting/track.js';
 import { readImports } from '../common/import.js';
 import * as analytics from '../common/analytics.js';
 import * as workouts from '../common/workouts.js';
@@ -50,9 +51,10 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
     return new Function(...Object.keys(dependencies), source + `\nreturn ${name};`)(...Object.values(dependencies));
   };
   const livePinView = load('../setting/pins.js', { ...native, ...liveMap, ...outdoor }, 'livePinView');
-  const track = load('../setting/track.js', { ...native, ...outdoor, locatedPauses }, '({liveTrackView, trackView, trackModel, trackPhases})');
+  const track = load('../setting/track.js', { ...native, ...outdoor, locatedPauses }, '({liveTrackView, trackView, trackModel, trackPhases, effortProfile, effortAttempt})');
   if (!trackView) trackView = track.trackView;
   const { liveTrackView } = track;
+  const effortView = extensions.effortView || load('../setting/effort.js', { ...native, ...track }, 'effortView');
   const liveView = load('../setting/live.js', { ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
   const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...pitchGrades, ...liveMap, ...outdoor, ...areaSettings, ...areas, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
   const courseView = load('../setting/course-view.js', { ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers, courseHills }, 'courseView');
@@ -74,7 +76,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const calendarView = load('../setting/calendar.js', { ...calendarDeps, ...notes, calendarActions }, 'calendarView');
   const importView = load('../setting/import.js', { ...native, readImports, ...companion }, 'importView');
   const pitchGradesView = load('../setting/pitch-grades.js', { ...native, ...companion, ...pitchGrades, ...outdoor }, 'pitchGradesView');
-  const dependencies = { pitchGradesView, ...pitchGrades, importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, programView, scheduleView, calendarView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
+  const dependencies = { effortView, effortProfile: track.effortProfile, pitchGradesView, ...pitchGrades, importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, programView, scheduleView, calendarView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -2395,4 +2397,225 @@ test('pitch confirmation cannot write after its native entry page is hidden or s
     assert.equal(store.getItem(companion.historyKey), before);
     assert.ok(!ui.render().some(node => node.props.label === 'Confirm pitch grades'));
   }
+});
+
+
+function effortActivity(mode = 'Outdoor', startedAt = 100000) {
+  const climb = smallActivity(startedAt, mode);
+  climb.finishedAt = startedAt + 40000;
+  climb.trace = [[0, 100, 0, 37, -122], [2, null, null, null, null], [4, 140, -5, 37.0001, -122],
+    [7, 120, 12, 37.0002, -122], [12, null, 30, null, null], [20, 110, -20, 37.0003, -122]];
+  climb.tracePhases = ['approach', null, 'climb', 'climb', 'descent', 'descent'];
+  climb.traceHrSources = ['watch', null, 'strap', 'watch', null, 'watch'];
+  return climb;
+}
+
+function timedEffort(startedAt = 100000) {
+  const climb = session.createSession('Outdoor', startedAt, { system: 'YDS', grade: '5.9' });
+  for (let i = 0; i < 7; i++) {
+    session.startAttempt(climb, startedAt + i * 10000 + 1000, { system: 'YDS', grade: '5.9', style: 'Redpoint', pitchCount: i === 6 ? 3 : 1 });
+    session.finishAttempt(climb, startedAt + i * 10000 + 3000);
+  }
+  session.finishSession(climb, startedAt + 70000);
+  climb.trace = Array.from({ length: 7 }, (_, i) => [i * 10 + 2, 100 + i * 10, i, 37 + i / 10000, -122]);
+  climb.tracePhases = Array(7).fill('climb');
+  return climb;
+}
+
+test('native effort inspector is opt-in in all modes, defaults to measured peak and keeps raw history untouched', () => {
+  for (const mode of ['Outdoor', 'Indoor', 'Boulder', 'Hangboard']) {
+    const store = storage(), climb = effortActivity(mode), trackCalls = [];
+    companion.saveClimb(store, climb);
+    store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+    const raw = store.getItem(companion.historyKey);
+    const ui = page(store, (...args) => { trackCalls.push(args); return null; });
+    let nodes = ui.render();
+    assert.ok(nodes.some(node => node.props.label === 'Inspect effort'));
+    assert.ok(!texts(ui).includes('Effort profile'));
+    assert.equal(trackCalls.at(-1).length, 2);
+    ui.click('Inspect effort');
+    assert.ok(texts(ui).includes('Effort profile'));
+    assert.ok(texts(ui).includes('Sample 2 of 5 · Elapsed 0:00:04 (h:m:s)'));
+    assert.ok(texts(ui).includes('HR 140 bpm · Strap'));
+    assert.ok(texts(ui).includes('Altitude -5 m'));
+    assert.equal(trackCalls.at(-1)[2], 2);
+    ui.click('High point');
+    assert.ok(texts(ui).includes('Sample 4 of 5 · Elapsed 0:00:12 (h:m:s)'));
+    assert.ok(texts(ui).includes('HR unavailable'));
+    assert.ok(texts(ui).includes('Altitude 30 m'));
+    ui.click('Close effort');
+    nodes = ui.render();
+    assert.ok(!nodes.some(node => node.props.label === 'Next sample'));
+    assert.equal(trackCalls.at(-1).length, 2);
+    assert.equal(store.getItem(companion.historyKey), raw);
+    assert.ok(!/effortOpen|effortPosition|trace|altitude/.test(store.getItem('crux.view')));
+  }
+});
+
+test('effort phase changes reset to phase peak while the HR overview stays full-session and markers use original slots', () => {
+  const store = storage(), climb = effortActivity(), calls = [];
+  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+  const ui = page(store, (...args) => { calls.push(args); return null; });
+  ui.click('Inspect effort'); ui.click('High point');
+  assert.ok(texts(ui).includes('Altitude 30 m'));
+  assert.equal(calls.at(-1)[2], 4);
+  ui.click('Track · Climb');
+  assert.ok(texts(ui).includes('Sample 1 of 2 · Elapsed 0:00:04 (h:m:s)'));
+  assert.deepEqual(calls.at(-1).slice(1), ['climb', 2]);
+  ui.click('Track · Descent');
+  assert.ok(texts(ui).includes('Sample 2 of 2 · Elapsed 0:00:20 (h:m:s)'));
+  assert.deepEqual(calls.at(-1).slice(1), ['descent', 5]);
+  assert.ok(texts(ui).includes('100–140 bpm · 2s buckets · mean per bucket'));
+  ui.click('High point');
+  assert.ok(texts(ui).includes('Sample 1 of 2 · Elapsed 0:00:12 (h:m:s)'));
+  assert.deepEqual(calls.at(-1).slice(1), ['descent', 4]);
+  ui.click('Track · Overall');
+  assert.ok(texts(ui).includes('Sample 2 of 5 · Elapsed 0:00:04 (h:m:s)'));
+  assert.deepEqual(calls.at(-1).slice(1), [null, 2]);
+});
+
+test('real track highlights selected effort only when open and filtering to GPS-only phase hides inspection', () => {
+  const store = storage(), climb = effortActivity();
+  climb.trace.push([30, null, null, 37.0004, -122]); climb.tracePhases.push('prep'); climb.traceHrSources.push(null);
+  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+  const ui = page(store);
+  const selectedMarkers = () => ui.render().filter(node => node.props.style?.border === '2px solid #ffffff');
+  ui.click('Inspect effort');
+  assert.equal(selectedMarkers().length, 2);
+  assert.ok(ui.render().some(node => node.props.style?.width === '1px' && node.props.style?.backgroundColor === '#ffffff'
+    && node.props.style?.left === '14.8%'));
+  ui.click('Track · Preparation');
+  assert.ok(!ui.render().some(node => node.props.label === 'Inspect effort' || node.props.label === 'Close effort'));
+  assert.ok(!texts(ui).includes('Effort profile'));
+  assert.ok(texts(ui).includes('Preparation terrain'));
+  ui.click('Track · Overall');
+  assert.ok(ui.render().some(node => node.props.label === 'Inspect effort'));
+  assert.ok(!texts(ui).includes('Effort profile'));
+  assert.equal(selectedMarkers().length, 0);
+});
+
+test('effort review uses effective absolute climb identity across pages, preserves edits and shows edited route name', () => {
+  const store = storage(), climb = timedEffort(), reviewed = [];
+  companion.saveClimb(store, climb);
+  const keys = companion.attemptKeys(climb);
+  companion.editAttempt(store, climb.startedAt, keys[0], { excluded: true });
+  companion.editAttempt(store, climb.startedAt, keys[6], { grade: '5.10b' });
+  companion.nameRoute(store, climb.startedAt, climb.attempts[6].routeIndex, { name: 'Phone route name' });
+  store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt, editAttemptKey: keys[6] }));
+  const raw = store.getItem(companion.historyKey);
+  const ui = page(store, null, (value, index) => { reviewed.push([value.attempts[index].grade, index]); return { type: 'Text', props: {}, children: ['Effort review result'] }; });
+  ui.click('Inspect effort');
+  assert.ok(texts(ui).includes('Climb 6 · Phone route name'));
+  assert.ok(texts(ui).includes('YDS 5.10b · Redpoint'));
+  ui.click('Review climb 6');
+  const view = JSON.parse(store.getItem('crux.view'));
+  const effective = companion.readHistory(store)[0].session;
+  assert.equal(view.attemptPage, 1);
+  assert.equal(view.editAttemptKey, null);
+  assert.deepEqual(JSON.parse(view.reviewAttemptKey), [climb.startedAt, 5, effective.attempts[5].startedAt, effective.attempts[5].finishedAt]);
+  assert.ok(texts(ui).includes('Effort review result'));
+  assert.deepEqual(reviewed.at(-1), ['5.10b', 5]);
+  assert.equal(effective.attempts[5].pitchCount, 3);
+  assert.equal(store.getItem(companion.historyKey), raw);
+});
+
+test('same-tree and stale effort controls cannot reopen or review after phase close tab entry or revision changes', () => {
+  for (const leave of ['phase', 'close', 'tab', 'entry', 'render', 'removed', 'invalid view', 'null view']) {
+    const store = storage(), climb = timedEffort();
+    companion.saveClimb(store, climb); companion.saveClimb(store, timedEffort(300000));
+    store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+    const ui = page(store);
+    ui.click('Inspect effort');
+    const nodes = ui.render();
+    const move = nodes.find(node => node.props.label === 'Previous sample').props.onClick;
+    const review = nodes.find(node => node.props.label === 'Review climb 7').props.onClick;
+    if (leave === 'phase') nodes.find(node => node.props.label === 'Track · Climb').props.onClick();
+    if (leave === 'close') nodes.find(node => node.props.label === 'Close effort').props.onClick();
+    if (leave === 'tab') store.setItem('crux.view', JSON.stringify({ tab: 'Trends', selected: climb.startedAt }));
+    if (leave === 'entry') store.setItem('crux.view', JSON.stringify({ selected: 300000 }));
+    if (leave === 'render') ui.render();
+    if (leave === 'invalid view') store.setItem('crux.view', 'broken');
+    if (leave === 'null view') store.setItem('crux.view', 'null');
+    if (leave === 'removed') { companion.deleteActivity(store, climb.startedAt, climb.finishedAt); ui.render(); }
+    const before = store.getItem('crux.view'), raw = store.getItem(companion.historyKey);
+    move(); review();
+    assert.equal(store.getItem('crux.view'), before, leave);
+    assert.equal(store.getItem(companion.historyKey), raw, leave);
+  }
+});
+
+test('effort selection resets on new entry and crop, with no leaked controls for missing measurements', () => {
+  const store = storage(), first = trimmableSession(100000), second = effortActivity('Indoor', 300000);
+  companion.saveClimb(store, first); companion.saveClimb(store, second);
+  store.setItem('crux.view', JSON.stringify({ selected: first.startedAt }));
+  const ui = page(store); ui.click('Inspect effort'); ui.click('Next sample');
+  const stale = ui.render().find(node => node.props.label === 'Previous sample').props.onClick;
+  companion.cropEntry(store, first.startedAt, first.finishedAt, first.startedAt + 10000);
+  assert.ok(ui.render().some(node => node.props.label === 'Inspect effort'));
+  assert.ok(!texts(ui).includes('Effort profile'));
+  const croppedView = store.getItem('crux.view'); stale(); assert.equal(store.getItem('crux.view'), croppedView);
+  store.setItem('crux.view', JSON.stringify({ selected: second.startedAt }));
+  assert.ok(!texts(ui).includes('Effort profile'));
+  ui.click('Inspect effort'); assert.ok(texts(ui).includes('Sample 2 of 5 · Elapsed 0:00:04 (h:m:s)'));
+  second.trace = [[0, null, null, null, null], [10, 0, null, null, null]];
+  companion.saveClimb(store, second);
+  assert.ok(!ui.render().some(node => node.props.label === 'Inspect effort' || node.props.label === 'Close effort'));
+  assert.ok(!texts(ui).includes('Effort profile'));
+});
+
+test('altitude-only zero and negative measurements offer inspection while no-value traces do not', () => {
+  const store = storage(), climb = effortActivity('Indoor');
+  climb.trace = [[0, null, -10, null, null], [5, null, 0, null, null], [10, null, 0, null, null]];
+  delete climb.tracePhases; delete climb.traceHrSources;
+  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+  const ui = page(store); ui.click('Inspect effort');
+  assert.ok(texts(ui).includes('Sample 2 of 3 · Elapsed 0:00:05 (h:m:s)'));
+  assert.ok(texts(ui).includes('Altitude 0 m')); assert.ok(texts(ui).includes('HR unavailable'));
+  assert.ok(!ui.render().some(node => node.props.label === 'Peak HR'));
+  assert.ok(texts(ui).includes('No heart-rate samples in this trace.'));
+});
+
+test('imported overview and effort peak exclude located-pause readings without altering summary HR', () => {
+  const store = storage(), row = importedActivity(undefined, false);
+  row.pausedMs = 5000; row.pauses = [[row.startedAt + 10000, row.startedAt + 15000]];
+  row.trace = [[0, 100, 0, 45, -120], [5, 140, -1, 45.001, -120], [12, 210, 200, 45.002, -120], [20, 130, 5, 45.003, -120]];
+  row.maxHeartRate = 210; row.avgHeartRate = 155;
+  companion.importActivities(store, { activities: [row] });
+  store.setItem('crux.view', JSON.stringify({ selected: row.startedAt }));
+  const ui = page(store);
+  assert.ok(texts(ui).includes('100–140 bpm · 2s buckets · mean per bucket'));
+  assert.ok(texts(ui).includes('HR average 155 bpm · max 210 bpm'));
+  ui.click('Inspect effort');
+  assert.ok(texts(ui).includes('Sample 2 of 3 · Elapsed 0:00:05 (h:m:s)'));
+  assert.ok(texts(ui).includes('HR 140 bpm · source unavailable'));
+  assert.ok(texts(ui).includes('Heart rate · 100–140 bpm'));
+  assert.ok(!texts(ui).some(value => /HR 210|100–210/.test(value)));
+});
+
+test('imports with unknown pause locations inspect actual dots but suppress climb matching', () => {
+  const store = storage(), row = importedActivity(undefined, false);
+  row.pausedMs = 5000;
+  companion.importActivities(store, { activities: [row] });
+  store.setItem('crux.view', JSON.stringify({ selected: row.startedAt }));
+  const ui = page(store); ui.click('Inspect effort');
+  assert.ok(texts(ui).includes('Pause timing unavailable. Climb matching is unavailable.'));
+  assert.ok(texts(ui).includes('Sample 2 of 2 · Elapsed 0:00:20 (h:m:s)'));
+  assert.ok(!ui.render().some(node => /^Review climb \d+$/.test(node.props.label || '')));
+});
+
+
+test('effort parent reuses the retained overall profile and existing history read without caching measurements', () => {
+  const store = storage(), climb = effortActivity(), profiles = [];
+  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
+  let reads = 0;
+  const ui = page(store, null, null, {
+    effortProfile: (value, phase = null) => { profiles.push(phase); return buildEffortProfile(value, phase); },
+    readHistory: value => { reads++; return companion.readHistory(value); },
+  });
+  ui.render(); assert.deepEqual(profiles, [null]); assert.equal(reads, 1);
+  ui.click('Inspect effort'); profiles.length = 0; reads = 0;
+  ui.render(); assert.deepEqual(profiles, [null]); assert.equal(reads, 1);
+  ui.click('Track · Descent'); profiles.length = 0; reads = 0;
+  ui.render(); assert.deepEqual(profiles, [null, 'descent']); assert.equal(reads, 1);
+  assert.ok(!/samples|bpm|effortPosition/.test(store.getItem('crux.view')));
 });

@@ -3860,12 +3860,12 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   }
 });
 
-test('0.32.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.33.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.32.0');
+  assert.equal(pkg.version, '0.33.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 32, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 33, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }

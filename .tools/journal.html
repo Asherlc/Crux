@@ -568,6 +568,78 @@ label.field-label {
   margin-bottom: 24px;
 }
 
+#journal-map [data-kind="trace-point"][data-effort-current="true"] {
+  stroke: var(--lime);
+  stroke-width: 4;
+  r: 7;
+  paint-order: stroke fill;
+  vector-effect: non-scaling-stroke;
+}
+
+#journal-effort {
+  min-width: 0;
+  margin-bottom: 24px;
+}
+
+#journal-effort h2, #journal-effort h3 {
+  margin-bottom: 12px;
+}
+
+#journal-effort #effort-chart {
+  display: block;
+  width: 100%;
+  height: 310px;
+  margin: 14px 0;
+}
+
+#journal-effort .hint {
+  font-size: .85rem;
+  color: var(--muted);
+  margin: 8px 0;
+}
+
+#journal-effort .effort-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 12px 0;
+  font-size: .85rem;
+}
+
+#journal-effort .effort-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#journal-effort .effort-legend svg {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+#journal-effort input[type="range"] {
+  width: 100%;
+  min-height: 44px;
+}
+
+#journal-effort button {
+  min-height: 44px;
+  margin: 4px 8px 4px 0;
+}
+
+#journal-effort #effort-detail {
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+  margin-top: 12px;
+}
+
+@media (max-width: 600px) {
+  #journal-effort { padding: 16px; }
+  #journal-effort button { width: 100%; margin-right: 0; }
+}
+
 .notes-panel textarea {
   min-height: 120px;
 }
@@ -1297,6 +1369,7 @@ footer pre {
               Choose an anchor to explore. Select media below to place it on the map.
             </p>
           </section>
+          <section id="journal-effort" class="panel" aria-label="Recorded effort" hidden></section>
           <section class="panel notes-panel">
             <div class="section-head">
               <h2>
