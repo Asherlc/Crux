@@ -1,4 +1,4 @@
-# Crux 0.14.0
+# Crux 0.15.0
 
 Crux is a Zepp OS climbing logbook with watch recording and phone review in its Zepp settings. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
 
@@ -13,10 +13,11 @@ rtk proxy npm run build
 rtk proxy npm run fit
 rtk proxy npm run terrain
 rtk proxy npm run journal
+rtk proxy npm run planner
 rtk proxy npm run preview -- --target "Amazfit T-Rex 3"
 ```
 
-Normal build/preview clear `dist/`. Generate the standalone `dist/Crux-FIT.html`, `dist/Crux-Terrain.html` and `dist/Crux-Journal.html` **after build**, and copy them elsewhere before preview or regenerate afterward. Tests are noninteractive. Keep preview running and computer/phone on the same Wi-Fi. Enable Zepp developer mode through Profile → Settings → About by tapping the Zepp icon seven times, then scan the preview QR code. See [watch preview instructions](https://docs.zepp.com/docs/guides/quick-start/preview/).
+Normal build/preview clear `dist/`. Generate the standalone `dist/Crux-FIT.html`, `dist/Crux-Terrain.html`, `dist/Crux-Journal.html` and `dist/Crux-Planner.html` **after build**, and copy them elsewhere before preview or regenerate afterward. Tests are noninteractive. Keep preview running and computer/phone on the same Wi-Fi. Enable Zepp developer mode through Profile → Settings → About by tapping the Zepp icon seven times, then scan the preview QR code. See [watch preview instructions](https://docs.zepp.com/docs/guides/quick-start/preview/).
 
 **Normal Crux**, temporary development app ID **1142837**, runs from the watch app list and records its own logbook.
 
@@ -29,7 +30,7 @@ rtk proxy npm run preview:workout -- --target "Amazfit T-Rex 3"
 
 It requires **API 3.6+ and compatible firmware offering Workout Extensions**. Install each app separately. On a real watch, add/open the extension inside a supported native climbing Workout. Start the native workout and the Crux session separately. Save/finish Crux and stop/save the native workout separately too. Their clocks and records are independent.
 
-Update the watch app and its Zepp phone settings/side component together for 0.14.0 (code 14). Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard and optional training fields. Existing climbing sessions, annotations and plans retain their meaning. HR source labels, descent cropping, pause sharing, Resume later, recovery, zone load, courses, waypoints, Journal edits, pin tools, Hangboard and Live maps require matching components. Keep exports before replacing or clearing app data.
+Update the watch app and its Zepp phone settings/side component together for 0.15.0 (code 15). Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard and optional training fields. Existing climbing sessions, annotations and plans retain their meaning. Programs, schedule prompts, HR source labels, descent cropping, pause sharing, Resume later, recovery, zone load, courses, waypoints, Journal edits, pin tools, Hangboard and Live maps require matching components. Keep exports before replacing or clearing app data.
 
 The extension collects Crux samples and reads available native workout fields only while focused. Leaving its page stops Crux collection. Returning starts a new measurement interval. Normal Crux and Crux Workout have independent watch and phone-settings storage, including history, workouts and areas. Configure the app you actually use. Neither can retroactively write a Crux session into native Zepp activity history. See the [official Workout Extension guide](https://docs.zepp.com/docs/guides/workout-extension/quick-start/) for compatibility and focus restrictions.
 
@@ -140,9 +141,21 @@ Workout settings offer an editor, named library, grade preferences and calendar.
 
 In phone Workout Editor → Repeated sets, select the first exercise, choose End at N, adjust More/Fewer set runs and choose Apply set. A set repeats two or more adjacent exercises for 2–10 passes per round, including the first pass. Sets cannot overlap. Edits affect fixed numbered positions. With four exercises ordered warm-up, A, B, cool-down, repeating positions 2–3 ×3 gives warm-up, A, B, A, B, A, B, cool-down in each round. The watch displays the expanded steps for one round. The limits remain eight source exercises and ten rounds. Update both phone and watch components together to use sets.
 
-Set onsight-grade preferences per discipline/scale. They seed new exercises. Saved plans keep their grades. On watch setup, sync grades explicitly. For Indoor/Bouldering, load today’s/default workout or open the library, fetch the phone list, download a named plan and choose Use workout. Downloads remain usable offline. Dated plans are separate copies, up to 16 local dates. Later library/default edits do not change them. Repetitions advance only for matching discipline/grade rules and minimum time, regardless of send style. Automatic progress remains the default. At rest, open Options → Auto / wrist lock → Workout, or Tracking controls → Workout in the extension. Auto advance switches between automatic progress and manual confirmation of each qualifying repetition. Finish pause optionally pauses after the final target. Use Skip rep or Advance, return to the previous rep, or Undo within five seconds. On normal Crux, BACK confirms a waiting rep. The Undo button appears when eligible. Manual advancement never adds an attempt. Real-watch validation is still required.
+Set onsight-grade preferences per discipline/scale. They seed new exercises. Saved plans keep their grades. On watch setup, sync grades explicitly. For Indoor/Boulder, load the eligible day’s workout from the phone or open the library, fetch the phone list, download a named plan and choose Use workout. Downloads remain usable offline. Calendar one-offs remain independent copies for up to 16 local dates. Later library/default edits do not change those snapshots. Repetitions advance only for matching discipline/grade rules and minimum time, regardless of send style. Automatic progress remains the default. At rest, open Options → Auto / wrist lock → Workout, or Tracking controls → Workout in the extension. Auto advance switches between automatic progress and manual confirmation of each qualifying repetition. Finish pause optionally pauses after the final target. Use Skip rep or Advance, return to the previous rep, or Undo within five seconds. On normal Crux, BACK confirms a waiting rep. The Undo button appears when eligible. Manual advancement never adds an attempt. Real-watch validation is still required.
 
 [COROS structured workout controls](https://support.coros.com/hc/en-us/articles/360044426251-How-to-Follow-Structured-Workouts-on-COROS-Watches) define the comparison scope for automatic and manual progress. Crux uses its own grade and repetition rules. COROS proprietary training algorithms are unavailable.
+
+## Programs and schedules
+
+In phone **Workout → Programs**, keep up to twelve templates of 1–16 weeks, with seven slots per week relative to the start date. Add week goals, open days, named rest/notes or workout snapshots copied from the named library. In **Workout → Schedule**, select a saved program and start date, then **Start program → Confirm start**. Its independent active copy keeps the saved version after template edits. Apply an edited template with **Replace or restart program** and confirm replacement. **Leave program → Confirm leave** keeps Calendar one-offs. Resync the watch after either change.
+
+Review **Workout → Schedule** for dated work. **Calendar** one-offs win over a program on the same date. An open day can use the stored default through the existing phone workout load. A named rest/note day blocks that default. Workout and Hangboard snapshots keep their existing grade, repetitions, sets and timed-hold rules.
+
+On watch, open **Indoor** or **Bouldering → Workout → Calendar → Sync phone**. Hangboard uses **Preview → Calendar**. After the first download, **More** offers **Sync phone** and **Clear watch**. The fourteen cached days can prompt offline when opening an eligible mode. Select a compatible workout, press **Use**, then begin explicitly. Rest/note days offer no workout, and open days can still use the phone-loaded default. Outdoor has no program prompt. Sync again after program or Calendar changes and when cached coverage runs out. Dates follow each device’s local calendar, so check phone/watch clocks and time zones. Normal Crux and Crux Workout keep separate programs and schedules. Plan transfer carries no activity history.
+
+Completion review chooses the best matching finished session with the same plan on the scheduled local date. Sync finished sessions to the phone for review. Skipping or manually advancing workout steps can move playback ahead without completing the recorded work. Hangboard completion describes timed holds and cannot confirm actual hanging. Partial or missing recordings stay incomplete.
+
+To import, open **Workout → Programs → Import and export**, paste into **Paste program JSON**, then **Validate program JSON → Use imported program → Save program**. The kit’s optional **Crux-Example-0.15.0.json** is a separate example file supplied outside npm builds. **Export current program** or a saved program’s export action provides **Program JSON**. **Export named workouts** provides **Named workouts JSON** for the desktop tool. In offline **Crux-Planner.html**, import or paste the program and library, edit locally, then **Download program** or copy JSON back to the phone. Review snapshots before saving or replacing. There is no cloud account, automatic upload or hosted plan link. [COROS training plans](https://support.coros.com/hc/en-us/articles/360048955151-Creating-and-Using-Training-Plans) and [Training Hub](https://support.coros.com/hc/en-us/articles/4412176269844-COROS-Training-Hub-Manual) define comparison scope.
 
 ## Journal and local media
 
@@ -224,7 +237,9 @@ Watch retention is 12 saved sessions plus the current one. Phone retention is 10
 
 Storage failure, app removal or clearing data can lose records. There is no cloud backup. Review sensor estimates and keep exported files private. Optional hardware, native workout fields and firmware behavior vary by device. Real-watch validation remains necessary for route matching, workout controls and sensor behavior. COROS proprietary training algorithms are unavailable.
 
-## Paired-watch checks for 0.14
+## Paired-watch checks for 0.15
+
+Try program start/restart/leave, template edits and independent named-workout copies. Check Calendar override, open-day default and rest-day blocking, then sync fourteen days and open each eligible mode offline. Test cache expiry, resync after edits, local midnight/time-zone differences and separate app/extension storage. Compare best same-date completion with manual skips, partial attempts and early Hangboard finishes. Reopen shared JSON in Crux-Planner.html and verify the program and workout snapshots survive round trips without history or private session data.
 
 With a compatible standard BLE HR strap, check discovery, five-device retention, selection, rename/forget, reconnect and optional battery failure. Compare foreground source labels in Signals, every activity mode, Recovery, Live and Inspect timeline. Test contact loss, stale data beyond five seconds, disconnection and reconnection with fallback and strap-only enabled. Verify background watch HR with fallback, suppressed HR under strap-only, focus loss and reopen, plus concurrent phone/native workout connections. Confirm strap names and addresses remain absent from phone/session exports. Record real-device/API limitations before relying on the feature.
 

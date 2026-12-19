@@ -3,6 +3,7 @@ import * as ble from '@zos/ble';
 import { createStrap } from './strap.js';
 import { createHeart } from './heart.js';
 import { strapViews } from './strap-view.js';
+import { scheduleViews } from './schedule-view.js';
 import { HeartRate, Barometer, Vibrator, Geolocation, Accelerometer, Gyroscope, Battery, BodyTemperature, Calorie, Workout } from '@zos/sensor';
 import { motionSample, consumeMotion } from './motion.js';
 import { BasePage } from '@zeppos/zml/base-page';
@@ -79,6 +80,7 @@ return BasePage({
   ...pauseViews,
   ...historyViews,
   ...strapViews,
+  ...scheduleViews,
   build() {
     this.alive = true;
     this.isWorkout = Boolean(workout);
@@ -258,6 +260,8 @@ return BasePage({
     }
   },
   onPause() {
+    this.scheduleResumeView = this.view === 'schedule' && this.scheduleContext ? this.scheduleContext.origin : null;
+    this.cancelSchedule();
     this.focusLost = true;
     this.closePause(); this.breakExitId = null; this.breakExiting = false;
     this.closeRecovery(); this.recoverySyncId = null;
@@ -305,6 +309,8 @@ return BasePage({
     this.detector = {};
     this.lastInteraction = Date.now();
     if (this.view === 'straps') this.view = 'home';
+    if (this.view === 'schedule') this.view = ['workout', 'setup', 'hangSetup'].includes(this.scheduleResumeView) ? this.scheduleResumeView : 'home';
+    this.scheduleResumeView = null;
     if (this.timer == null) this.timer = setInterval(() => this.tick(), 1000);
     this.screenPower();
     this.render();
@@ -730,6 +736,7 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState(keepRecovery = false) {
+    this.cancelSchedule();
     this.closePause(); this.breakExitId = null; this.breakExiting = false;
     if (!keepRecovery) this.closeRecovery();
     this.cancelSavedCourses();
@@ -850,13 +857,13 @@ return BasePage({
       text, text_size: size, color, align_h: ui.align.CENTER_H, align_v: ui.align.CENTER_V });
     if (key) this.dynamic[key] = widget;
   },
-  button(text, y, action, primary = false, x = 78, w = 324) {
+  button(text, y, action, primary = false, x = 78, w = 324, size = 24) {
     const view = this.view;
     const vertical = Math.max(Math.abs(y - 240), Math.abs(y + 52 - 240));
     const half = Math.sqrt(Math.max(0, 240 * 240 - vertical * vertical)) - 3;
     x = Math.max(x, Math.ceil(240 - half));
     w = Math.min(w, Math.floor(240 + half) - x);
-    const button = this.add(ui.widget.BUTTON, { x, y, w, h: 52, radius: 20, text, text_size: 24,
+    const button = this.add(ui.widget.BUTTON, { x, y, w, h: 52, radius: 20, text, text_size: size,
       normal_color: primary ? C.lime : C.slate, press_color: 0x526947,
       color: primary ? C.bg : C.white, click_func: () => {
         if (!this.alive || this.focusLost || this.locked || this.view !== view || !this.widgets.includes(button)) return;
@@ -866,6 +873,11 @@ return BasePage({
       } });
   },
   show(view) {
+    if (this.view === 'workout' && view !== 'workout') {
+      this.planRequest = null;
+      this.loadingPlan = false;
+    }
+    if (this.view === 'schedule' && view !== 'schedule') this.cancelSchedule();
     if (view === 'straps' && this.session) return;
     if (this.view === 'straps' && view !== 'straps') this.closeStraps();
     if (this.view === 'breaks' && view !== 'breaks') this.pauseConsent = null;
@@ -893,6 +905,7 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'schedule') { this.backSchedule(); return; }
     if (this.view === 'straps') { this.backStraps(); return; }
     if (this.view === 'historyStats') { this.show('summary'); return; }
     if (this.view === 'historyDelete') { this.show(this.historyDeletePartial ? 'history' : 'historyStats'); return; }
@@ -971,6 +984,7 @@ return BasePage({
       return;
     }
     if (this.view === 'home') this.home();
+    else if (this.view === 'schedule') this.scheduleView();
     else if (this.view === 'straps') this.strapsView();
     else if (this.view === 'savedCourses') this.savedCoursesView();
     else if (this.view === 'recovery') this.recoveryView();
@@ -1037,7 +1051,7 @@ return BasePage({
         this.setup = { mode, discipline, system: systemsByDiscipline[discipline][0] };
         this.loadActivityProfile(mode);
         this.defaultGrade(true);
-        this.show('setup');
+        if (!this.offerSchedule()) this.show('setup');
       }, index === 0, index === 3 ? 245 : 78, index === 3 ? 155 : 324);
     });
     this.button('Hangboard', 316, () => this.openHangSetup(), false, 80, 150);
@@ -1535,7 +1549,9 @@ return BasePage({
       this.text(`${step.open ? 'Manual open climb' : step.climbSeconds ? 'Climb ' + step.climbSeconds + 's' : 'Open climb'} · Rest ${step.restSeconds}s`, 224, 19, C.muted);
     } else this.text('Load from Zepp settings', 137, 24, C.muted);
     this.text(this.planNotice || '', 258, 18, C.coral, 'planNotice');
-    this.button(this.planRequest && this.planRequest.setup === this.setup ? 'Loading…' : 'Load workout', 294, () => this.loadWorkout(), true);
+    const calendar = !this.session && ['Indoor', 'Boulder'].includes(this.setup.mode);
+    this.button(this.planRequest && this.planRequest.setup === this.setup ? 'Loading…' : 'Load workout', 294, () => this.loadWorkout(), true, calendar ? 80 : 78, calendar ? 150 : 324, calendar ? 22 : 24);
+    if (calendar) this.button('Calendar', 294, () => this.openSchedule(), false, 245, 155);
     this.button('Library', 357, () => this.openLibrary(), false, 80, 150);
     this.button('Clear', 357, () => { delete this.setup.plan; this.render(); }, false, 245, 155);
     this.button('Back', 417, () => this.show('setup'), false, 180, 120);
@@ -2100,6 +2116,7 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.cancelSchedule();
     this.alive = false;
     this.closePause(); this.breakExitId = null; this.breakExiting = false;
     this.closeRecovery(); this.recoverySyncId = null;

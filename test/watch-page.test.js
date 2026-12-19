@@ -10,7 +10,7 @@ import { validFix, nearbyRoutes, rangeTo } from '../common/outdoor.js';
 import { autoSample, autoEnabled } from '../common/watch.js';
 import { routeMatches, routeKey, routeSignature, mergedRouteMatches } from '../common/watch-gps.js';
 import { applyPlan } from '../common/watch.js';
-import { targets, validatePlan } from '../common/workouts.js';
+import { targets, validatePlan, localDate } from '../common/workouts.js';
 import { detect } from '../common/detection.js';
 import { recordPressure } from '../common/pressure.js';
 import { activityFields, validateActivity, activityKey, readActivity, shortcutActions } from '../common/activity.js';
@@ -29,6 +29,8 @@ import { zoneLoad, validZoneStats } from '../common/load.js';
 import { pauseViews } from '../common/pause-view.js';
 import { createHeart as realHeart } from '../common/heart.js';
 import { strapViews } from '../common/strap-view.js';
+import { scheduleViews as realScheduleViews } from '../common/schedule-view.js';
+import { validateSchedule, shiftDay } from '../common/program.js';
 
 // Capture the stock Page definition without requiring device-only @zos modules.
 const source = readFileSync(new URL('../common/climb-page.js', import.meta.url), 'utf8');
@@ -57,6 +59,26 @@ function click(p, label) {
 }
 function hangPlan(options = {}) {
   return validatePlan({ exercises: [{ discipline: 'hangboard', name: 'Hang', climbSeconds: 2, restSeconds: 1, reps: 2, ...options }], rounds: 1 });
+}
+function calendarPlan(mode) {
+  return mode === 'Hangboard' ? hangPlan({ name: 'Calendar hang', climbSeconds: 7 }) :
+    { discipline: mode === 'Boulder' ? 'boulder' : 'lead', system: mode === 'Boulder' ? 'V' : 'YDS', grade: mode === 'Boulder' ? 'V3' : '5.10a', reps: 3, restSeconds: 20 };
+}
+function calendarCache(mode) {
+  const days = Array(14).fill(null);
+  days[2] = { name: 'Today training', plan: calendarPlan(mode), week: 2, goal: 'Controlled movement' };
+  return validateSchedule({ start: shiftDay(localDate(), -2), days });
+}
+function calendarDevice(mode, extension, schedule, options = {}) {
+  const workout = () => {}; workout.reset = () => {};
+  const requests = [];
+  const p = page({ ...options, schedule, workout: extension ? workout : null,
+    createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; }
+  });
+  p.render = p.renderPage;
+  p.request = data => { requests.push(data); return options.request ? options.request(data) : Promise.resolve({}); };
+  p.build(); click(p, mode === 'Boulder' ? 'Bouldering' : mode);
+  return { p, requests };
 }
 
 function recoveryDevice(mode = 'Indoor', extension = false, options = {}) {
@@ -166,11 +188,13 @@ function page(audio = {}) {
   let definition;
   const writes = [];
   const records = new Map();
+  if (audio.schedule !== undefined) records.set('climb-schedule', typeof audio.schedule === 'string' ? audio.schedule : JSON.stringify(audio.schedule));
   if (audio.selection) records.set('climb-straps', JSON.stringify({ devices: [audio.selection], selected: audio.selection.address }));
   const deleted = new Set();
   const checkpoints = [];
   const createStrap = audio.createStrap || (() => ({ tick() {}, stop() {} }));
   const createHeart = audio.createHeart || realHeart;
+  const scheduleViews = audio.scheduleViews || realScheduleViews;
   let current = audio.current || null;
   const saveHistory = value => { const saved = JSON.parse(JSON.stringify(value)); writes.push(saved); records.set(String(value.startedAt), saved); };
   const saveCurrent = value => {
@@ -235,7 +259,7 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews',
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'stopCue', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews',
     source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -270,7 +294,7 @@ function page(audio = {}) {
     displayViews, compassViews,
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
-    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews);
+    audio.wallFix || wallFix, audio.stopCue || (() => {}), finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, widgets: [], dynamic: {},
@@ -513,6 +537,38 @@ test('new setup can load a workout while an old request is pending', async () =>
   assert.equal(p.setup.grade, 'V3');
   assert.equal(p.loadingPlan, false);
   assert.equal(p.planRequest, null);
+});
+
+test('leaving workout invalidates slow phone requests before Calendar selection on the same setup', async () => {
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder', 'Hangboard']) for (const fail of [false, true]) {
+    const workout = () => {}; workout.reset = () => {};
+    const p = page({ workout: extension ? workout : null });
+    p.view = 'workout'; p.setup = { mode };
+    const selected = mode === 'Hangboard' ? hangPlan({ name: 'Calendar hang', climbSeconds: 7 }) :
+      { discipline: mode === 'Boulder' ? 'boulder' : 'lead', system: mode === 'Boulder' ? 'V' : 'YDS', grade: mode === 'Boulder' ? 'V3' : '5.10a', reps: 3, restSeconds: 20 };
+    const stale = mode === 'Hangboard' ? hangPlan({ name: 'Phone hang', climbSeconds: 30 }) : { ...selected, reps: 9 };
+    const replies = [];
+    p.request = () => new Promise((resolve, reject) => replies.push({ resolve, reject }));
+    const setup = p.setup, old = p.loadWorkout();
+    p.show('schedule'); assert.equal(p.planRequest, null); assert.equal(p.loadingPlan, false);
+    assert.equal(p.acceptPlan(selected), true); p.show('workout');
+    assert.equal(p.setup, setup);
+    const current = p.loadWorkout(), token = p.planRequest;
+    if (fail) replies[0].reject(Error('Disconnected')); else replies[0].resolve({ plan: stale });
+    await old;
+    assert.deepEqual(p.setup.plan, validatePlan(selected));
+    assert.equal(p.planRequest, token); assert.equal(p.loadingPlan, true); assert.equal(p.planNotice, '');
+    replies[1].resolve({ plan: selected }); await current;
+    assert.deepEqual(p.setup.plan, validatePlan(selected)); assert.equal(p.planRequest, null); assert.equal(p.loadingPlan, false);
+  }
+  for (const destination of ['library', 'setup']) {
+    const p = page(); p.view = 'workout'; p.setup = { mode: 'Boulder' };
+    let reply; p.request = () => new Promise(resolve => { reply = resolve; });
+    const pending = p.loadWorkout(); p.show(destination);
+    assert.equal(p.planRequest, null); assert.equal(p.loadingPlan, false);
+    p.show('workout'); reply({ plan: { discipline: 'boulder', system: 'V', grade: 'V1', reps: 1, restSeconds: 0 } }); await pending;
+    assert.equal(p.setup.plan, undefined);
+  }
 });
 
 test('live current ascent starts unknown, preserves current grade, and shows falls', () => {
@@ -1590,12 +1646,152 @@ test('strap battery and paused standalone exit release ownership and ignore late
   p.onDestroy();
 });
 
-test('0.14.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('real cached calendar offers today in both variants and all three modes, with explicit Use and Back', t => {
+  t.mock.method(Date, 'now', () => 1000);
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder', 'Hangboard']) {
+    const cache = calendarCache(mode), { p, requests } = calendarDevice(mode, extension, cache);
+    assert.equal(p.setup.mode, mode); assert.equal(p.session, null); assert.equal(p.foreground(), true);
+    assert.equal(p.view, 'schedule'); assert.equal(p.scheduleIndex, 2); assert.equal(p.scheduleContext.prompt, true);
+    assert.ok(p.widgets.some(w => w.spec.text === 'Today training'));
+    assert.equal(requests.length, 0); assert.equal(p.checkpoints.length, 0); assert.equal(p.writes.length, 0);
+    if (mode === 'Hangboard') assert.equal(p.setup.plan.exercises[0].climbSeconds, 10);
+    else assert.equal(p.setup.plan, undefined);
+    const staleUse = p.widgets.find(w => w.spec.text === 'Use').spec.click_func;
+    p.back(); assert.equal(p.view, mode === 'Hangboard' ? 'hangSetup' : 'setup'); assert.equal(p.scheduleContext, null);
+    staleUse(); assert.equal(p.view, mode === 'Hangboard' ? 'hangSetup' : 'setup');
+    click(p, mode === 'Hangboard' ? 'Preview' : 'Workout'); click(p, 'Calendar');
+    assert.equal(p.scheduleContext.origin, 'workout'); assert.equal(p.scheduleContext.prompt, false);
+    click(p, 'Use'); assert.equal(p.view, 'workout'); assert.equal(p.session, null);
+    assert.deepEqual(p.setup.plan, validatePlan(calendarPlan(mode))); assert.equal(p.scheduleContext, null);
+    assert.equal(requests.length, 0); assert.equal(p.checkpoints.length, 0); assert.equal(p.writes.length, 0);
+    assert.deepEqual(JSON.parse(p.records.get('climb-schedule')), cache);
+    p.onDestroy();
+  }
+});
+
+test('real calendar does not offer open/rest/incompatible/expired days or Outdoor/active sessions', t => {
+  t.mock.method(Date, 'now', () => 1000);
+  for (const extension of [false, true]) {
+    for (const day of [null, { name: 'Rest day' }, { name: 'Hang only', plan: hangPlan() }]) {
+      const cache = calendarCache('Boulder'); cache.days[2] = day;
+      const { p, requests } = calendarDevice('Boulder', extension, cache);
+      assert.equal(p.view, 'setup'); assert.equal(p.scheduleContext, undefined); assert.equal(requests.length, 0);
+      p.onDestroy();
+    }
+    const cache = calendarCache('Boulder'); cache.start = shiftDay(localDate(), -14);
+    const expired = calendarDevice('Boulder', extension, cache).p;
+    assert.equal(expired.view, 'setup'); expired.onDestroy();
+    const outdoor = calendarDevice('Outdoor', extension, calendarCache('Indoor')).p;
+    assert.equal(outdoor.view, 'setup'); assert.equal(outdoor.offerSchedule(), false); outdoor.onDestroy();
+    const active = recoveryDevice('Indoor', extension).p;
+    active.records.set('climb-schedule', JSON.stringify(calendarCache('Indoor')));
+    assert.equal(active.offerSchedule(), false); active.openSchedule(); assert.equal(active.view, 'live'); active.onDestroy();
+  }
+});
+
+test('real calendar focus round trips restore the origin and invalidate prompt actions and pending sync', async t => {
+  t.mock.method(Date, 'now', () => 1000);
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder', 'Hangboard']) for (const preview of [false, true]) for (const syncing of [false, true]) {
+    let reply;
+    const cache = calendarCache(mode), original = JSON.stringify(cache);
+    const { p, requests } = calendarDevice(mode, extension, cache, { request(data) {
+      assert.equal(data.method, 'climbSchedule'); return new Promise(resolve => { reply = resolve; });
+    } });
+    if (preview) {
+      p.back(); click(p, mode === 'Hangboard' ? 'Preview' : 'Workout'); click(p, 'Calendar');
+    }
+    const origin = preview ? 'workout' : mode === 'Hangboard' ? 'hangSetup' : 'setup';
+    const staleUse = p.widgets.find(w => w.spec.text === 'Use').spec.click_func;
+    if (syncing) { click(p, 'More'); click(p, 'Sync phone'); assert.ok(p.scheduleRequest); }
+    p.onPause(); assert.equal(p.scheduleContext, null); assert.equal(p.scheduleRequest, null);
+    staleUse(); assert.equal(p.session, null);
+    p.onResume(); assert.equal(p.view, origin); assert.equal(p.scheduleResumeView, null);
+    assert.ok(p.widgets.some(w => w.type === 'button' && w.spec.text === (preview ? 'Calendar' : 'Begin session')));
+    staleUse(); assert.equal(p.view, origin);
+    if (!preview) click(p, mode === 'Hangboard' ? 'Preview' : 'Workout');
+    click(p, 'Calendar');
+    const context = p.scheduleContext;
+    if (syncing) {
+      const replacement = validateSchedule({ start: localDate(), days: Array(14).fill(null) });
+      reply({ schedule: replacement }); await flushPromises();
+    }
+    assert.equal(p.scheduleContext, context); assert.equal(p.records.get('climb-schedule'), original);
+    staleUse(); assert.equal(p.view, 'schedule');
+    click(p, 'Use'); assert.equal(p.view, 'workout'); assert.deepEqual(p.setup.plan, validatePlan(calendarPlan(mode)));
+    assert.equal(requests.length, syncing ? 1 : 0); assert.equal(p.session, null);
+    assert.equal(p.writes.length, 0); assert.equal(p.checkpoints.length, 0);
+    p.onDestroy();
+  }
+  const { p } = calendarDevice('Indoor', false, calendarCache('Indoor'));
+  p.scheduleContext = null; p.onPause(); p.onResume();
+  assert.equal(p.view, 'home'); assert.ok(p.widgets.some(w => w.spec.text === 'Indoor')); p.onDestroy();
+});
+
+test('real Calendar Use wins over a pending phone workout after returning to the same preview', async t => {
+  t.mock.method(Date, 'now', () => 1000);
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder', 'Hangboard']) {
+    let reply;
+    const { p, requests } = calendarDevice(mode, extension, calendarCache(mode), { request(data) {
+      assert.equal(data.method, 'climbPlan'); return new Promise(resolve => { reply = resolve; });
+    } });
+    p.back(); click(p, mode === 'Hangboard' ? 'Preview' : 'Workout');
+    const setup = p.setup;
+    click(p, mode === 'Hangboard' ? 'Phone today' : 'Load workout'); assert.equal(p.loadingPlan, true);
+    click(p, 'Calendar'); assert.equal(p.planRequest, null); assert.equal(p.loadingPlan, false);
+    click(p, 'Use'); assert.equal(p.view, 'workout'); assert.equal(p.setup, setup);
+    const selected = JSON.stringify(p.setup.plan);
+    const stale = mode === 'Hangboard' ? hangPlan({ name: 'Slow phone result', climbSeconds: 30 }) : { ...calendarPlan(mode), reps: 9 };
+    reply({ plan: stale }); await flushPromises();
+    assert.equal(JSON.stringify(p.setup.plan), selected); assert.equal(p.planNotice, 'Workout loaded');
+    assert.equal(p.planRequest, null); assert.equal(p.loadingPlan, false); assert.equal(requests.length, 1);
+    assert.equal(p.session, null); p.onDestroy();
+  }
+});
+
+test('Calendar preserves load/library/template controls and fits all pre-start previews without appearing during tracking', t => {
+  t.mock.method(Date, 'now', () => 1000);
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder', 'Hangboard']) {
+    let opens = 0, cancels = 0;
+    const workout = () => {}; workout.reset = () => {};
+    const p = page({ workout: extension ? workout : null,
+      createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; }, scheduleViews: {
+      offerSchedule() { return false; },
+      openSchedule() { opens++; this.show('schedule'); }, scheduleView() {}, backSchedule() {}, cancelSchedule() { cancels++; }
+    } });
+    p.render = p.renderPage; p.build(); click(p, mode === 'Boulder' ? 'Bouldering' : mode);
+    assert.equal(p.view, mode === 'Hangboard' ? 'hangSetup' : 'setup');
+    click(p, mode === 'Hangboard' ? 'Preview' : 'Workout');
+    const labels = p.widgets.filter(w => w.type === 'button').map(w => w.spec.text);
+    for (const label of mode === 'Hangboard' ? ['Phone today', 'Library', 'Template', 'Calendar', 'Begin session'] : ['Load workout', 'Library', 'Clear', 'Calendar', 'Back']) assert.ok(labels.includes(label), label);
+    const buttons = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
+    const calendar = buttons.find(b => b.text === 'Calendar');
+    assert.equal(calendar.y, mode === 'Hangboard' ? 393 : 294);
+    if (mode !== 'Hangboard') {
+      const load = buttons.find(b => b.text === 'Load workout');
+      assert.equal(load.w, 150); assert.equal(load.text_size, 22); assert.equal(load.h, 52);
+    }
+    for (const b of buttons) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.text);
+    for (let i = 0; i < buttons.length; i++) for (let j = i + 1; j < buttons.length; j++) {
+      const a = buttons[i], b = buttons[j];
+      assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.text}/${b.text}`);
+    }
+    click(p, 'Calendar'); assert.equal(opens, 1); assert.equal(p.view, 'schedule');
+    p.onPause(); assert.equal(cancels, 1);
+    p.onDestroy(); assert.equal(cancels, 2);
+    const active = recoveryDevice(mode, extension).p;
+    active.setup = { mode, discipline: active.session.discipline, plan: active.session.plan };
+    active.workoutView();
+    assert.equal(active.widgets.some(w => w.spec.text === 'Calendar'), false);
+    active.onDestroy();
+  }
+});
+
+test('0.15.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.14.0');
+  assert.equal(pkg.version, '0.15.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 14, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 15, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
   }

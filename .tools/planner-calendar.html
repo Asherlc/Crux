@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Crux · Training planner</title>
+  <style>
+    :root {
+      --navy: #11222e;
+      --lime: #c7f06b;
+      --paper: #f6f3eb;
+      --white: #fffdf8;
+      --ink: #13252e;
+      --muted: #52656c;
+      --line: #d5dcd1;
+      font: 16px/1.5 system-ui, sans-serif;
+      color: var(--ink);
+      background: var(--paper);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    [hidden] { display: none !important; }
+    button, input, textarea, select { font: inherit; min-width: 0; max-width: 100%; }
+    button {
+      min-height: 44px;
+      cursor: pointer;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 10px 14px;
+      background: var(--white);
+      color: var(--ink);
+      font-weight: 650;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    button:hover { border-color: #315448; background: #edf1e3; }
+    button:disabled { opacity: .45; cursor: default; }
+    button[aria-pressed=true] { border-color: var(--navy); box-shadow: inset 0 0 0 2px var(--navy); }
+    .primary { background: var(--lime); border-color: var(--lime); }
+    .danger { color: #923b27; }
+    .quiet { background: transparent; }
+    button:focus-visible, input:focus-visible, select:focus-visible,
+    textarea:focus-visible, summary:focus-visible, a:focus-visible {
+      outline: 3px solid #4c7860;
+      outline-offset: 3px;
+    }
+    input, textarea, select {
+      display: block;
+      width: 100%;
+      border: 1px solid #a5b4ac;
+      border-radius: 8px;
+      background: var(--white);
+      padding: 10px;
+      color: var(--ink);
+    }
+    textarea { resize: vertical; }
+    label { display: block; font-weight: 650; margin: 12px 0 6px; }
+    h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
+    h1 { font-size: 1.55rem; letter-spacing: -.04em; line-height: 32px; }
+    h1 span { color: var(--lime); }
+    h2 { font-size: 1.35rem; letter-spacing: -.025em; }
+    h3 { font-size: 1.12rem; }
+    .muted, small { color: var(--muted); }
+    header { background: var(--navy); color: var(--paper); padding: 12px 20px; }
+    .topbar {
+      max-width: 1400px;
+      margin: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .topbar nav { display: flex; flex-wrap: wrap; gap: 18px; }
+    .topbar a { color: var(--paper); font-size: .85rem; text-underline-offset: 4px; }
+    main { max-width: 1440px; margin: auto; padding: 12px 20px 50px; }
+    .panel {
+      background: var(--white);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 16px;
+      min-width: 0;
+    }
+    .metadata {
+      display: grid;
+      grid-template-columns: 1.3fr 1fr 1fr;
+      gap: 16px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      align-items: start;
+    }
+    .metadata > * { min-width: 0; }
+    .metadata label { margin: 0 0 4px; font-size: .85rem; }
+    .metadata details { margin: 24px 0 0; }
+    .metadata details[open] { margin-top: 0; }
+    .metadata summary { font-size: .85rem; }
+    .metadata textarea { margin-top: 8px; }
+    .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+    .actions > * { min-width: 0; max-width: 100%; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .toolbar .actions { margin-top: 0; }
+    .week-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+    .week-list button { min-height: 32px; font-size: .8rem; padding: 4px 10px; }
+    .week-goal { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
+    .week-goal label { flex-shrink: 0; margin: 0; font-size: .85rem; }
+    .week-goal input { max-width: 650px; }
+    .calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
+    .day {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: start;
+      gap: 12px;
+      min-height: 205px;
+      text-align: left;
+      padding: 14px 12px;
+      border-top: 4px solid var(--line);
+    }
+    .day.workout { border-top-color: #749d39; background: #f0f6df; }
+    .day.rest { border-top-color: #78a8b7; background: #f0f5f6; }
+    .day-date { font-size: .74rem; color: var(--muted); font-weight: 600; }
+    .day strong { font-size: 1.04rem; line-height: 1.3; }
+    .day-detail { font-size: .78rem; font-weight: 400; line-height: 1.5; }
+    .edit-panel { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 20px; }
+    .edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+    .edit-grid > * { min-width: 0; }
+    .edit-grid p { font-size: .9rem; margin-top: 12px; }
+    .placement { margin: 12px 0; color: #315448; font-weight: 650; }
+    .interchange { margin-top: 24px; display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+    .interchange section { scroll-margin-top: 16px; }
+    .interchange p { margin: 12px 0; font-size: .9rem; }
+    .interchange textarea { font: 12px/1.5 ui-monospace, monospace; min-height: 115px; }
+    summary { cursor: pointer; font-weight: 700; }
+    details { margin-top: 18px; }
+    .export { margin-top: 24px; }
+    .export p { margin-top: 10px; max-width: 800px; }
+    #output { margin-top: 20px; }
+    #output-json { font: 12px/1.5 ui-monospace, monospace; min-height: 160px; }
+    #preview-hint { display: block; margin-top: 6px; font-size: .8rem; }
+    #preview-hint:empty { display: none; }
+    #status {
+      position: sticky;
+      bottom: 0;
+      background: var(--navy);
+      color: var(--lime);
+      padding: 14px 20px;
+      min-height: 52px;
+      margin: 0;
+    }
+    #status[data-error=true] { color: #ffb8a8; }
+    #save-state { font-size: .8rem; color: var(--muted); margin-bottom: 8px; }
+    footer { max-width: 1440px; margin: 0 auto; padding: 0 20px 26px; color: var(--muted); font-size: .85rem; }
+    @media (max-width: 1000px) {
+      .calendar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .day { min-height: 180px; }
+    }
+    @media (max-width: 700px) {
+      .metadata, .interchange, .edit-grid { grid-template-columns: minmax(0, 1fr); }
+      .metadata details, .metadata details[open] { margin-top: 0; }
+      .calendar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .toolbar { align-items: start; }
+      .actions button { flex: 1 1 auto; }
+      .week-goal { align-items: stretch; flex-direction: column; gap: 4px; }
+    }
+    @media (max-width: 380px) {
+      .calendar { grid-template-columns: minmax(0, 1fr); }
+      .day { min-height: 145px; }
+      main { padding: 12px 14px 40px; }
+      .actions { gap: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="topbar">
+      <h1><span>crux</span> / Training planner</h1>
+      <nav aria-label="Import and export">
+        <a href="#library-import">Import library</a>
+        <a href="#program-import">Open program</a>
+        <a href="#export">Save program</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <section class="panel metadata" aria-label="Program details">
+      <div>
+        <label for="program-name">Program name</label>
+        <input id="program-name" maxlength="40">
+      </div>
+      <div>
+        <label for="preview-date">Start date preview · optional</label>
+        <input id="preview-date" type="date" min="0001-01-01" max="9999-12-31">
+        <small id="preview-hint"></small>
+      </div>
+      <details>
+        <summary>Description · optional</summary>
+        <textarea id="description" aria-label="Program description" maxlength="240" rows="3"></textarea>
+      </details>
+    </section>
+    <section class="panel" aria-labelledby="week-title">
+      <div class="toolbar">
+        <h2 id="week-title"></h2>
+        <div class="actions">
+          <button id="previous-week" type="button">Previous week</button>
+          <button id="next-week" type="button">Next week</button>
+        </div>
+      </div>
+      <nav id="week-list" class="week-list" aria-label="Choose a week"></nav>
+      <div class="week-goal">
+        <label for="week-goal">Week goal</label>
+        <input id="week-goal" maxlength="80" placeholder="A focus for these seven days">
+      </div>
+      <div id="calendar" class="calendar" aria-label="Weekly training days"></div>
+      <div class="actions">
+        <button id="add-week" type="button">Add week</button>
+        <button id="duplicate-week" type="button">Duplicate week</button>
+        <button id="remove-week" type="button" class="danger">Remove week</button>
+      </div>
+      <section class="edit-panel" aria-labelledby="selected-title">
+        <h3 id="selected-title"></h3>
+        <p id="placement" class="placement" role="status"></p>
+        <button id="cancel-transfer" type="button" hidden>Cancel placement</button>
+        <div class="edit-grid">
+          <div>
+            <label for="workout-select">Workout from your library</label>
+            <select id="workout-select"></select>
+            <p id="library-empty" class="muted">Use Import library above to load your phone workouts.</p>
+            <button id="assign-workout" type="button" class="primary">Assign workout</button>
+            <p id="day-summary"></p>
+          </div>
+          <div>
+            <label for="day-name">Day name or short rest note</label>
+            <input id="day-name" maxlength="40" placeholder="Rest, easy movement, or your own label">
+            <div class="actions">
+              <button id="save-day-name" type="button">Save day name</button>
+              <button id="rest-day" type="button">Mark rest or note</button>
+              <button id="open-day" type="button">Leave open</button>
+            </div>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="move-day" type="button">Move selected day</button>
+          <button id="copy-day" type="button">Copy selected day</button>
+        </div>
+        <p class="muted">Choose Move or Copy, then a destination day, changing weeks if needed.
+          On desktop, drag to move or hold Ctrl or Alt while dropping to copy.</p>
+      </section>
+    </section>
+    <div class="interchange">
+      <section id="library-import" class="panel">
+        <h2>Workout library</h2>
+        <p>Export the named workout library from phone Programs and load its JSON array here.</p>
+        <label for="library-file">Open library JSON</label>
+        <input id="library-file" type="file" accept=".json,application/json">
+        <details>
+          <summary>Paste library JSON</summary>
+          <label for="library-json">Library array</label>
+          <textarea id="library-json" spellcheck="false"></textarea>
+          <button id="open-library" type="button">Load library</button>
+        </details>
+        <p class="muted">Up to 100 workouts and 512 KiB. Assigned workouts remain independent snapshots.</p>
+      </section>
+      <section id="program-import" class="panel">
+        <h2>Open a program</h2>
+        <p>Continue a program from phone Programs or a previous download. Invalid imports keep your work.</p>
+        <label for="program-file">Open program JSON</label>
+        <input id="program-file" type="file" accept=".json,application/json">
+        <details>
+          <summary>Paste program JSON</summary>
+          <label for="program-json">Canonical program JSON</label>
+          <textarea id="program-json" spellcheck="false"></textarea>
+          <button id="open-program" type="button">Open program</button>
+        </details>
+        <p class="muted">1–16 weeks with seven relative days each. The phone chooses your real start date.</p>
+      </section>
+    </div>
+    <section id="export" class="panel export">
+      <h2>Keep your program</h2>
+      <p>Download for later or copy the compact JSON into phone Programs. Dates are only a preview.</p>
+      <p id="save-state">Empty program · no autosave</p>
+      <div class="actions">
+        <button id="download-program" class="primary" type="button">Download program</button>
+        <button id="copy-program" type="button">Copy program JSON</button>
+      </div>
+      <section id="output" hidden>
+        <label for="output-json">Portable program JSON</label>
+        <textarea id="output-json" readonly spellcheck="false"></textarea>
+      </section>
+    </section>
+  </main>
+  <footer>Crux · Offline training planner · No accounts, network requests, uploads or autosave</footer>
+  <p id="status" role="status" aria-live="polite">Choose a day or import your own program.</p>
+  <noscript>This local planner needs JavaScript enabled.</noscript>
+  <script><!--SCRIPT--></script>
+</body>
+</html>

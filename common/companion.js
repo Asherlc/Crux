@@ -5,6 +5,8 @@ import { getTotals, styles } from './session.js';
 import { validFix } from './outdoor.js';
 import { validatePinDetails } from './live-map.js';
 import { cropSession } from './crop.js';
+import { readActive, scheduledDay } from './programs.js';
+import { shiftDay, validateSchedule } from './program.js';
 
 export const historyKey = 'crux.history';
 export const planKey = 'crux.plan';
@@ -388,9 +390,24 @@ export function clearScheduledPlan(storage, date) {
   storage.setItem(calendarKey, JSON.stringify(calendar));
 }
 
+function activeForSchedule(storage) {
+  try { return readActive(storage); }
+  catch (_) { return null; } // A damaged active copy must not hide one-offs or the default.
+}
+
 export function readPlan(storage, now = Date.now()) {
   const calendar = readCalendar(storage);
-  return calendar[localDate(now)] || readDefaultPlan(storage);
+  const today = localDate(now);
+  if (Object.prototype.hasOwnProperty.call(calendar, today)) return calendar[today];
+  const day = scheduledDay(activeForSchedule(storage), calendar, today);
+  return day === null ? readDefaultPlan(storage) : day.plan || null;
+}
+
+export function readSchedule(storage, now = Date.now()) {
+  const start = localDate(now);
+  const calendar = readCalendar(storage);
+  const active = readActive(storage);
+  return validateSchedule({ start, days: Array.from({ length: 14 }, (_, index) => scheduledDay(active, calendar, shiftDay(start, index))) });
 }
 
 export function validateRange(range) {

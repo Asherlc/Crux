@@ -16,6 +16,9 @@ import { logbookView, activityDetails } from './logbook.js';
 import { compareView } from './compare.js';
 import { lapsView } from './laps.js';
 import { inspectorView } from './inspector.js';
+import { programView } from './programs.js';
+import { scheduleView } from './schedule.js';
+import { readActive, scheduledDay } from '../common/programs.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
@@ -24,7 +27,7 @@ import { targets, localDate } from '../common/workouts.js';
 import { readDefaultPlan, readCalendar, schedulePlan, clearScheduledPlan } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
 import { readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors } from './areas.js';
-import { readHistory, nameRoute, setEffort, sessionLoad, routeHardest, aggregate, getTotals, readPlan, validatePlan, planKey } from '../common/companion.js';
+import { readHistory, nameRoute, setEffort, sessionLoad, routeHardest, aggregate, getTotals, validatePlan, planKey } from '../common/companion.js';
 
 const viewKey = 'crux.view';
 const draftKey = 'crux.planDraft';
@@ -114,6 +117,8 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
+      if (view.tab !== 'Workout' || view.workoutSection !== 'Programs') programView(storage, null);
+      if (view.tab !== 'Workout' || view.workoutSection !== 'Schedule') scheduleView(storage);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) resetDetailTools(storage);
       if (view.savedPins || (view.tab && view.tab !== 'Logbook')) logbookView(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) cropView(storage, null);
@@ -122,6 +127,10 @@ AppSettingsPage({
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) journalView(storage, null);
       const setView = changes => storage.setItem(viewKey, JSON.stringify({ ...view, reviewAttemptKey: null, confirmExcludeKey: null, confirmNewHangboard: false, setEnd: null, setRuns: null, ...changes }));
       const refreshJournal = changes => setView({ ...changes, journalRedraw: !JSON.parse(storage.getItem(viewKey) || '{}').journalRedraw });
+      const refreshWorkout = section => () => {
+        const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+        if (latest.tab === 'Workout' && latest.workoutSection === section) storage.setItem(viewKey, JSON.stringify({ ...latest, workoutRedraw: !latest.workoutRedraw }));
+      };
       const refreshLogbook = selectedAt => () => {
         try {
           const latest = JSON.parse(storage.getItem(viewKey) || '{}');
@@ -291,9 +300,27 @@ AppSettingsPage({
         const hangEditor = view.planKind === 'Hangboard';
         const draftKey = hangEditor ? 'crux.hangboardDraft' : 'crux.planDraft';
         const saved = readDefaultPlan(storage);
-        const active = readPlan(storage);
         const calendar = readCalendar(storage);
         const section = view.workoutSection || 'Editor';
+        const today = localDate();
+        let program = null, damagedProgram = false;
+        try { program = readActive(storage); }
+        catch (_) { damagedProgram = true; }
+        const slot = scheduledDay(program, calendar, today);
+        const active = slot === null ? saved : slot.plan || null;
+        let activeSource;
+        if (Object.prototype.hasOwnProperty.call(calendar, today)) {
+          activeSource = 'Today uses a scheduled one-off workout.';
+        } else if (slot?.plan) {
+          activeSource = `Today follows the program workout ${slot.name}.`;
+        } else if (slot) {
+          activeSource = 'Today’s program rest or note day has no workout target.';
+        } else if (saved) {
+          activeSource = 'The saved default applies because today has no one-off workout or program day.';
+        } else {
+          activeSource = 'No workout target is active today.';
+        }
+        if (damagedProgram) activeSource += ' Open Schedule to leave the damaged program or choose a replacement.';
         const summary = plan => {
           if (!plan) return 'None';
           const checked = validatePlan(plan);
@@ -304,7 +331,10 @@ AppSettingsPage({
           ).join('\n');
         };
         let body;
-        if (section === 'Library') {
+        if (section === 'Programs' || section === 'Schedule') {
+          const panel = section === 'Programs' ? programView(storage, refreshWorkout('Programs')) : scheduleView(storage, refreshWorkout('Schedule'), history);
+          body = panel ? [panel] : [];
+        } else if (section === 'Library') {
           try {
             const library = readLibrary(storage);
             const page = paginate(library, 'libraryPage');
@@ -504,9 +534,9 @@ AppSettingsPage({
         }
         content = card([
           heading('Workout'),
-          text(`Active today (${localDate()}): ${summary(active)}`),
-          text(calendar[localDate()] ? 'Today’s scheduled copy is active.' : 'The saved default is active today.'),
-          chips(['Editor', 'Library', 'Grades', 'Calendar'], section, workoutSection => setView({ workoutSection })),
+          text(`Active today (${localDate()}) · ${summary(active)}`),
+          text(activeSource),
+          chips(['Editor', 'Library', 'Grades', 'Calendar', 'Programs', 'Schedule'], section, workoutSection => setView({ workoutSection })),
           ...(section === 'Editor' ? [
             row([
               button('Climbing editor', () => setView({ planKind: 'Climbing', exerciseIndex: 0, confirmNewHangboard: false })),
@@ -523,7 +553,7 @@ AppSettingsPage({
             ] : []),
           ] : []),
           ...body,
-          text('On the watch, open Workout and tap Load workout for today’s plan, or load a named workout from its library.'),
+          text('On the watch, open Workout and tap Load workout for today’s phone target, or load a named workout from its library. Schedule lists dated and program days. Open days use the saved default when available.'),
         ]);
       } else if (view.tab === 'Trends') {
         let range = null;

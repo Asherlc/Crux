@@ -20,6 +20,9 @@ import * as cropData from '../common/crop.js';
 import * as pauseData from '../common/pause-view.js';
 import { formatDistance, locatedPauses } from '../common/navigation.js';
 import { savePaused, clearPaused } from '../setting/in-progress.js';
+import * as programData from '../common/program.js';
+import * as programStorage from '../common/programs.js';
+import * as watchData from '../common/watch.js';
 
 function storage() {
   const values = new Map();
@@ -51,7 +54,9 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
   const lapsView = load('../setting/laps.js', { ...native, ...hangboard, locatedPauses }, 'lapsView');
   const inspectorView = load('../setting/inspector.js', { ...native, ...outdoor, locatedPauses }, 'inspectorView');
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
-  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...logbook, lapsView, inspectorView, compareView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, cropView, inProgressView, ...extensions,
+  const programView = load('../setting/programs.js', { ...native, ...programData, ...programStorage, ...training }, 'programView');
+  const scheduleView = load('../setting/schedule.js', { ...native, ...programData, ...programStorage, ...companion, ...watchData, ...hangboard, ...workouts }, 'scheduleView');
+  const dependencies = { ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, lapsView, inspectorView, compareView, programView, scheduleView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, cropView, inProgressView, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -71,6 +76,123 @@ function page(storage, trackView = () => null, attemptView = null, extensions = 
   };
   return { render, click, input };
 }
+
+test('Workout integrates real Programs and Schedule while preserving editor drafts and guarding actions after tab leave', () => {
+  const store = storage();
+  const legacy = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
+  const editorDraft = JSON.stringify({ exercises: [legacy], rounds: 2 });
+  store.setItem('crux.planDraft', editorDraft);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Programs' }));
+  training.saveWorkout(store, 'Routes', legacy);
+  const ui = page(store);
+  const fields = ui.render();
+  const name = fields.find(node => node.props.label === 'Program name (1–40 characters)').props.onChange;
+  const save = fields.find(node => node.props.label === 'Save program').props.onClick;
+  const before = store.getItem('crux.view');
+  name('B'); name('Bl'); name('Block');
+  assert.equal(store.getItem('crux.view'), before);
+  save(); assert.equal(programStorage.readPrograms(store)[0].name, 'Block');
+  ui.click('Assign named workout'); ui.click('Use workout Routes');
+  assert.ok(texts(ui).includes('Routes · 1 exercise · 1 round'));
+  ui.click('Save program');
+  const confirm = ui.render().find(node => node.props.label === 'Confirm program overwrite').props.onClick;
+  ui.click('Live'); ui.render(); confirm();
+  assert.equal(programStorage.readPrograms(store)[0].weeks[0].days[0], null);
+  ui.click('Workout'); ui.render();
+  assert.ok(texts(ui).includes('Routes · 1 exercise · 1 round'));
+  assert.ok(!ui.render().some(node => node.props.label === 'Confirm program overwrite'));
+  ui.click('Save program'); ui.click('Confirm program overwrite');
+  ui.click('Schedule');
+  assert.ok(ui.render().some(node => node.props.label === 'Start date (YYYY-MM-DD)'));
+  ui.input('Start date (YYYY-MM-DD)', workouts.localDate());
+  ui.click('Start program'); ui.click('Confirm start');
+  assert.equal(programStorage.readActive(store).program.name, 'Block');
+  assert.ok(texts(ui).includes('Today follows the program workout Routes.'));
+  ui.click('Leave program');
+  const leave = ui.render().find(node => node.props.label === 'Confirm leave').props.onClick;
+  ui.click('Logbook'); ui.render(); leave();
+  assert.equal(programStorage.readActive(store).program.name, 'Block');
+  assert.equal(store.getItem('crux.planDraft'), editorDraft);
+});
+
+test('Workout explains today precedence for program rest, workout, open day and calendar overrides', () => {
+  const store = storage(), today = workouts.localDate();
+  const legacy = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
+  store.setItem(companion.planKey, JSON.stringify(legacy));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Programs' }));
+  const ui = page(store);
+  assert.ok(texts(ui).includes('The saved default applies because today has no one-off workout or program day.'));
+  const days = Array(7).fill(null);
+  days[0] = { name: 'Rest' };
+  programStorage.startProgram(store, { name: 'Block', description: '', weeks: [{ goal: '', days }] }, today);
+  assert.equal(companion.readPlan(store), null);
+  assert.ok(texts(ui).includes('Today’s program rest or note day has no workout target.'));
+  companion.schedulePlan(store, [today], { ...legacy, reps: 7 });
+  assert.equal(companion.readPlan(store).reps, 7);
+  assert.ok(texts(ui).includes('Today uses a scheduled one-off workout.'));
+  companion.clearScheduledPlan(store, today);
+  days[0] = null;
+  programStorage.startProgram(store, { name: 'Open', description: '', weeks: [{ goal: '', days }] }, today, true);
+  assert.deepEqual(companion.readPlan(store), legacy);
+  assert.ok(texts(ui).includes('The saved default applies because today has no one-off workout or program day.'));
+});
+
+test('Workout summary reads each source once and derives the same target as the companion', () => {
+  const store = storage(), today = workouts.localDate();
+  const plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
+  store.setItem(companion.planKey, JSON.stringify(plan));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Programs' }));
+  const days = Array(7).fill(null);
+  const calls = { saved: 0, calendar: 0, active: 0, day: 0 };
+  const ui = page(store, undefined, undefined, {
+    readPlan: () => { throw Error('Summary must reuse existing sources'); },
+    readDefaultPlan: value => { calls.saved++; return companion.readDefaultPlan(value); },
+    readCalendar: value => { calls.calendar++; return companion.readCalendar(value); },
+    readActive: value => { calls.active++; return programStorage.readActive(value); },
+    scheduledDay: (...args) => { calls.day++; return programStorage.scheduledDay(...args); },
+  });
+  for (const day of [null, { name: 'Rest' }, { name: 'Routes', plan }]) {
+    days[0] = day;
+    programStorage.startProgram(store, { name: 'Block', description: '', weeks: [{ goal: '', days }] }, today, true);
+    for (const oneOff of [false, true]) {
+      if (oneOff) companion.schedulePlan(store, [today], { ...plan, reps: 7 });
+      for (const key of Object.keys(calls)) calls[key] = 0;
+      const nodes = ui.render();
+      assert.deepEqual(calls, { saved: 1, calendar: 1, active: 1, day: 1 });
+      const activeText = nodes.find(node => node.type === 'Text' && node.children[0]?.startsWith('Active today')).children[0];
+      const expected = companion.readPlan(store);
+      if (expected) assert.ok(activeText.includes(`${expected.reps} reps`));
+      else assert.ok(activeText.endsWith('None'));
+      if (oneOff) companion.clearScheduledPlan(store, today);
+    }
+  }
+});
+
+test('damaged active program keeps one-off/default fallback and provides Schedule repair without rewriting the copy', () => {
+  const store = storage(), today = workouts.localDate();
+  const plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
+  store.setItem(companion.planKey, JSON.stringify(plan));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Programs' }));
+  const ui = page(store);
+  for (const damaged of ['{', JSON.stringify({ start: today, program: { name: 'Broken' } })]) {
+    store.setItem(programStorage.activeProgramKey, damaged);
+    assert.deepEqual(companion.readPlan(store), plan);
+    assert.ok(texts(ui).join('\n').includes('The saved default applies because today has no one-off workout or program day.'));
+    assert.ok(texts(ui).join('\n').includes('Open Schedule to leave the damaged program or choose a replacement.'));
+    companion.schedulePlan(store, [today], { ...plan, reps: 7 });
+    assert.equal(companion.readPlan(store).reps, 7);
+    assert.ok(texts(ui).join('\n').includes('Today uses a scheduled one-off workout.'));
+    assert.ok(texts(ui).join('\n').includes('7 reps'));
+    assert.equal(store.getItem(programStorage.activeProgramKey), damaged);
+    companion.clearScheduledPlan(store, today);
+  }
+  store.removeItem(companion.planKey);
+  assert.equal(companion.readPlan(store), null);
+  assert.ok(texts(ui).join('\n').includes('No workout target is active today.'));
+  ui.click('Schedule');
+  assert.ok(ui.render().some(node => node.props.label === 'Leave damaged program'));
+  assert.equal(store.getItem(programStorage.activeProgramKey), JSON.stringify({ start: today, program: { name: 'Broken' } }));
+});
 
 test('native paginated phone editors change effective data and exported JSON, then reset to watch', () => {
   const store = storage();

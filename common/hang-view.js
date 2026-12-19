@@ -24,7 +24,7 @@ export const hangViews = {
     this.hangOptions = { name: 'Hang', climbSeconds: 10, reps: 6, restSeconds: 50 };
     this.setup = { mode: 'Hangboard', discipline: 'hangboard' };
     this.setHangTemplate();
-    this.show('hangSetup');
+    if (!this.offerSchedule()) this.show('hangSetup');
   },
   setHangTemplate() {
     this.setup.plan = validatePlan({ exercises: [{ discipline: 'hangboard', ...this.hangOptions }], rounds: 1 });
@@ -68,7 +68,8 @@ export const hangViews = {
     this.button('Phone today', 270, () => this.loadWorkout(), false, 80, 155);
     this.button('Library', 270, () => this.openLibrary(), false, 245, 155);
     this.button('Begin session', 330, () => this.beginHang(), true);
-    this.button('Template', 393, () => this.returnHangTemplate(), false, 140, 200);
+    this.button('Template', 393, () => this.returnHangTemplate(), false, 125, 110, 22);
+    if (!this.session) this.button('Calendar', 393, () => this.openSchedule(), false, 245, 110, 22);
   },
   returnHangTemplate() {
     this.setHangTemplate(); this.show('hangSetup');
