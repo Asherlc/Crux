@@ -1,4 +1,5 @@
 Crux.xcodeproj/
+Phone-Info.plist
 Watch-Info.plist
 CruxCore/.build/
 CruxCore/.swiftpm/
