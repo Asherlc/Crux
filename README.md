@@ -57,9 +57,22 @@ The first build downloads and verifies the pinned QuickJS-NG source. Only the en
 Start a bouldering or indoor lead session on one device. The other device shows the latest companion update when connected. Both options below are off by default.
 
 - **Auto detect** uses relative altitude and movement to start and finish attempts. Set the grade before climbing. Review each detection as a Flash, Redpoint or Attempt, or discard a false detection. Manual controls stay available if motion access or a barometer is unavailable. Treat ascent and lead falls as estimates for the logbook.
-- **Apple Health** requests workout access and reads available heart rate and active energy. Watch and iOS 26+ use live climbing workouts. On earlier iOS versions Crux saves the workout with pause events at the end. For wrist-down recording, enable Apple Health on the Watch. If permission is denied, Crux keeps a local log.
+- **Apple Health** requests workout access and reads available heart rate. Watch and iOS 26+ use live climbing workouts. On earlier iOS versions Crux saves the workout with pause events at the end. For wrist-down recording, enable Apple Health on the Watch. If permission is denied, Crux keeps a local log.
 
 Each transition saves the session locally. While recording, sensor-only changes are checkpointed every 15 seconds and when leaving the foreground. Finished sessions transfer to the paired app through WatchConnectivity. The receiving device keeps the original Crux JSON and does not write another Health workout. Open a logbook entry and tap **Sync session** to retry a transfer or send an older session.
+
+### Automatic App Store release
+
+CI tests the shared package and archives the iPhone app with its embedded Watch app without signing. On pushes to `main`, once both the Zepp and Apple jobs pass, the App Store job signs that commit, exports the IPA and submits the processed build for automatic release after Apple approval. Zepp releases still use version tags.
+
+To enable delivery, prepare the following in order.
+
+1. Create the iOS listing for `com.asherlc.crux` with version `1.0` in App Store Connect. Complete its metadata, privacy, screenshots for both devices, review information, availability and compliance requirements.
+2. Use an Apple Distribution certificate with HealthKit-enabled App Store profiles for `com.asherlc.crux` and `com.asherlc.crux.watchkitapp`. Keep the GitHub `app-store-connect` environment restricted to the `main` branch.
+3. Set environment variables `APPLE_TEAM_ID`, `APPSTORE_ISSUER_ID`, `APPSTORE_API_KEY_ID` and environment secrets `APPSTORE_API_PRIVATE_KEY` (the P8 contents), `APPSTORE_CERTIFICATES_FILE_BASE64` (the distribution P12) and `APPSTORE_CERTIFICATES_PASSWORD`. The API key needs permission to download profiles, upload builds and submit for review.
+4. Set **repository** Actions variable `ASC_APP_ID` to the numeric Crux app ID last. Until set, the release job is skipped. Rerun the latest main push workflow or push to main to publish. Remove the variable to disable future releases.
+
+The first submission uses the prepared 1.0 listing. Later releases use `1.0.<CI run number>` and copy the live version’s text. Each retry gets a new build number. An existing review or unrelated draft defers publication until a subsequent run. If validation fails after staging, correct the listing and rerun the original main workflow while its commit is still current.
 
 ### Verify an Apple build
 

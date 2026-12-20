@@ -7,6 +7,10 @@ final class RecordingTests: XCTestCase {
         let core = try CruxCore()
         var json = try core.start(mode: "Boulder", now: 0, automatic: true)
         for (i, height) in [2, 2.1, 2.8, 3.7, 4, 2.2, 2.1, 2].enumerated() {
+            if i == 3 {
+                json = try core.pause(json, now: 3100)
+                json = try core.resume(json, now: 3500)
+            }
             json = try core.sample(json, now: Int64(i + 1) * 1000, grade: "V3", altitude: height, heartRate: 125)
         }
         let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])

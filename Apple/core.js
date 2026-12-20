@@ -24,7 +24,9 @@ function edit(change) {
   return (json, now, value) => {
     const record = session.restoreSession(json);
     change(record, Number(now), value);
-    delete record.appleDetector;
+    // Keep climb history over short pauses. The shared detector handles long
+    // sample gaps and restores the baseline from the current attempt.
+    if (change !== session.pauseSession && change !== session.resumeSession) delete record.appleDetector;
     return session.serializeSession(record);
   };
 }

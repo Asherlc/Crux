@@ -26,7 +26,7 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
     func authorize() async throws {
         guard HKHealthStore.isHealthDataAvailable() else { throw HKError(.errorHealthDataUnavailable) }
         let workout = HKObjectType.workoutType()
-        try await store.requestAuthorization(toShare: [workout], read: [heart, HKQuantityType(.activeEnergyBurned)])
+        try await store.requestAuthorization(toShare: [workout], read: [heart])
         guard store.authorizationStatus(for: workout) == .sharingAuthorized else {
             throw HKError(.errorAuthorizationDenied)
         }
@@ -52,8 +52,9 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
                 live.delegate = self
                 builder = collector
                 collector.delegate = self
+                collector.shouldCollectWorkoutEvents = true
+                collector.dataSource = HKLiveWorkoutDataSource(healthStore: store, workoutConfiguration: live.workoutConfiguration)
                 if !recovering {
-                    collector.dataSource = HKLiveWorkoutDataSource(healthStore: store, workoutConfiguration: configuration)
                     live.startActivity(with: date)
                     try await collector.beginCollection(at: date)
                 } else if paused && live.state == .running {

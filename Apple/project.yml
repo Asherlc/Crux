@@ -4,7 +4,8 @@ packages:
     path: CruxCore
 settings:
   CODE_SIGN_ENTITLEMENTS: Crux.entitlements
-  INFOPLIST_KEY_NSHealthShareUsageDescription: Crux uses heart rate and active energy during your climbing workout.
+  INFOPLIST_KEY_NSHealthShareUsageDescription: Crux uses heart rate during your climbing workout.
+  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   INFOPLIST_KEY_NSHealthUpdateUsageDescription: Crux saves your climbing workouts to Apple Health.
   INFOPLIST_KEY_NSMotionUsageDescription: Crux uses changes in altitude and movement to detect climbs and estimate ascent.
   GENERATE_INFOPLIST_FILE: YES
@@ -24,6 +25,7 @@ targets:
         embed: true
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.asherlc.crux
+      PROVISIONING_PROFILE_SPECIFIER: "$(CRUX_PHONE_PROFILE)"
       TARGETED_DEVICE_FAMILY: "1"
       INFOPLIST_KEY_UILaunchScreen_Generation: YES
       INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
@@ -40,6 +42,7 @@ targets:
       - package: CruxCore
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.asherlc.crux.watchkitapp
+      PROVISIONING_PROFILE_SPECIFIER: "$(CRUX_WATCH_PROFILE)"
       INFOPLIST_KEY_WKCompanionAppBundleIdentifier: com.asherlc.crux
       INFOPLIST_KEY_WKApplication: YES
   CruxWatchTests:

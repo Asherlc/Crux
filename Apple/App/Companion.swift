@@ -17,6 +17,7 @@ struct LiveStatus: Codable {
 
 @MainActor @Observable
 final class Companion: NSObject, WCSessionDelegate {
+    nonisolated private static let imports = DispatchGroup()
     private weak var book: Logbook?
     private var pending = Set<URL>()
     private(set) var remote: LiveStatus?
@@ -38,6 +39,9 @@ final class Companion: NSObject, WCSessionDelegate {
             .combineLatest(session.publisher(for: \.hasContentPending))
         for await (state, pending) in delivery.values {
             if state == .activated && !pending { break }
+        }
+        await withCheckedContinuation { continuation in
+            imports.notify(queue: .main) { continuation.resume() }
         }
     }
     #endif
@@ -147,7 +151,11 @@ final class Companion: NSObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
         // The incoming URL expires when this callback returns.
         let data = try? Data(contentsOf: file.fileURL)
-        Task { @MainActor in _ = importSession(data) }
+        Self.imports.enter()
+        Task { @MainActor in
+            _ = importSession(data)
+            Self.imports.leave()
+        }
     }
 
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
