@@ -100,6 +100,20 @@ test('week navigation selects visible days and pending moves keep their source a
   assert.equal((await h.output()).weeks[1].days[2].name, 'Visible note');
 });
 
+test('imported legacy Hangboard library entries cannot be assigned to a program day', async () => {
+  const h = harness();
+  const hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
+  await h.open('library', [{ name: 'Holds', plan: hang }, { name: 'Routes', plan: plan() }]);
+  h.$('workout-select').value = '0'; await h.$('workout-select').emit('change');
+  assert.equal(h.$('assign-workout').disabled, true);
+  await h.click('assign-workout');
+  assert.equal((await h.output()).weeks[0].days[0], null);
+  h.$('workout-select').value = '1'; await h.$('workout-select').emit('change');
+  assert.equal(h.$('assign-workout').disabled, false);
+  await h.click('assign-workout');
+  assert.equal((await h.output()).weeks[0].days[0].plan.discipline, 'lead');
+});
+
 test('workout choice survives day changes and bad select values never assign a default', async () => {
   const h = harness(); await h.open('library', [{ name: 'A', plan: plan() }, { name: 'B', plan: { ...plan(), grade: '5.9' } }]);
   h.$('workout-select').value = '1'; await h.$('workout-select').emit('change');

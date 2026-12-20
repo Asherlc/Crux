@@ -233,6 +233,12 @@ test('Hangboard has timed holds and hold time with no synthetic climbing metrics
   assert.match(h.text(), /Timed holds have no grade or send matrix/);
 });
 
+test('fresh activity history omits empty timed hold metrics', t => {
+  const h = harness(t, [activity('2026-12-15', 'Indoor')]);
+  assert.doesNotMatch(h.text(), /Timed holds|Hold time/);
+  assert.doesNotMatch(h.text(), /Timed hold sessions/);
+});
+
 test('all actual modes filter finished effective entries and exclude future data and excluded load', t => {
   const history = ['Indoor', 'Boulder', 'Outdoor', 'Hangboard'].map(mode => activity('2026-12-15', mode, { zone: 1 }));
   history.push(activity('2026-12-19'), activity('2026-12-16', 'Outdoor', { zone: 2, excluded: true }));

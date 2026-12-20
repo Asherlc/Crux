@@ -151,7 +151,7 @@ test('initial seed applies only present valid mode controls, preserves false and
       p.activityMode = mode;
       p.activityProfile = { controls: { auto: false, ...outdoorControls } };
       const original = JSON.stringify(p.activityProfile);
-      const expected = { ...p.setup, ...controlDefaults(mode, p.activityProfile.controls, workout) };
+      const expected = { ...p.setup, ...(mode === 'Outdoor' ? { autoPitchStart: true } : {}), ...controlDefaults(mode, p.activityProfile.controls, workout) };
       p.seedControls();
       assert.deepEqual(p.setup, expected);
       assert.equal(JSON.stringify(p.activityProfile), original);

@@ -37,7 +37,7 @@ import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
 import { readLibrary, readWorkout, saveWorkout, removeWorkout, readPreferences, setPreference, newExercise, preferenceDisciplines, libraryKey, preferencesKey } from '../common/training.js';
 import { targets, localDate, validDate } from '../common/workouts.js';
-import { readDefaultPlan, readCalendar, schedulePlan, clearScheduledPlan } from '../common/companion.js';
+import { readDefaultPlan, readCalendar, schedulePlan, clearScheduledPlan, isHangPlan } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
 import { readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors, readDestination, saveDestination, removeDestination, setDestinationAutoRefresh, regionDownloadedAtKey } from './areas.js';
 import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, getTotals, validatePlan, planKey } from '../common/companion.js';
@@ -71,8 +71,6 @@ const measure = (value, unit) => Number.isFinite(value) ? `${Math.round(value)} 
 const ascent = (value, count = 0, attempts = 0) => attempts > 0 && count === 0 ? 'Unavailable' : measure(value, 'm') + (count < attempts ? ' (partial)' : '');
 const volume = stats => `${stats.indoorAttempts} indoor/boulder attempts · ${stats.outdoorPitches} outdoor pitches`;
 const sendRate = stats => stats.attempts ? `${Math.round(stats.sends / stats.attempts * 100)}%` : '—';
-const isHangPlan = plan => Boolean(plan && plan.exercises && plan.exercises[0]?.discipline === 'hangboard');
-const newHangExercise = () => ({ discipline: 'hangboard', name: 'Hold', climbSeconds: 10, reps: 3, restSeconds: 60, category: 'Training' });
 const hangTotals = entries => entries.reduce((total, { session }) => {
   if (session.mode !== 'Hangboard') return total;
   const progress = hangProgress(session, session.finishedAt ?? Date.now());
@@ -136,7 +134,7 @@ AppSettingsPage({
       const setView = changes => {
         if (((changes.tab && changes.tab !== view.tab) || (changes.workoutSection && changes.workoutSection !== view.workoutSection)) && !('calendarDate' in changes)) changes = { ...changes, calendarDate: null };
         if ((changes.tab && changes.tab !== 'Logbook') || ('selected' in changes && changes.selected !== calendarReturn?.startedAt)) calendarReturn = null;
-        storage.setItem(viewKey, JSON.stringify({ ...view, reviewAttemptKey: null, confirmExcludeKey: null, confirmNewHangboard: false, setEnd: null, setRuns: null, ...changes }));
+        storage.setItem(viewKey, JSON.stringify({ ...view, reviewAttemptKey: null, confirmExcludeKey: null, setEnd: null, setRuns: null, ...changes }));
       };
       const refreshJournal = changes => setView({ ...changes, journalRedraw: !JSON.parse(storage.getItem(viewKey) || '{}').journalRedraw });
       const refreshWorkout = section => () => {
@@ -478,9 +476,9 @@ AppSettingsPage({
           ...(view.mapsOpen ? [courseView(storage, { history }, refreshAreas)] : []),
         ])]);
       } else if (view.tab === 'Workout') {
-        const hangEditor = view.planKind === 'Hangboard';
-        const draftKey = hangEditor ? 'crux.hangboardDraft' : 'crux.planDraft';
+        const draftKey = 'crux.planDraft';
         const saved = readDefaultPlan(storage);
+        const activeDefault = isHangPlan(saved) ? null : saved;
         const calendar = readCalendar(storage);
         const section = view.workoutSection || 'Editor';
         const today = localDate();
@@ -488,15 +486,19 @@ AppSettingsPage({
         try { program = readActive(storage); }
         catch (_) { damagedProgram = true; }
         const slot = scheduledDay(program, calendar, today);
-        const active = slot === null ? saved : slot.plan || null;
+        const active = slot === null ? activeDefault : isHangPlan(slot.plan) ? null : slot.plan || null;
         let activeSource;
-        if (Object.prototype.hasOwnProperty.call(calendar, today)) {
+        if (Object.prototype.hasOwnProperty.call(calendar, today) && isHangPlan(calendar[today])) {
+          activeSource = 'Today’s legacy Hangboard workout is unavailable in Crux.';
+        } else if (Object.prototype.hasOwnProperty.call(calendar, today)) {
           activeSource = 'Today uses a scheduled one-off workout.';
+        } else if (slot?.plan && isHangPlan(slot.plan)) {
+          activeSource = 'Today’s legacy Hangboard program workout is unavailable in Crux.';
         } else if (slot?.plan) {
           activeSource = `Today follows the program workout ${slot.name}.`;
         } else if (slot) {
           activeSource = 'Today’s program rest or note day has no workout target.';
-        } else if (saved) {
+        } else if (activeDefault) {
           activeSource = 'The saved default applies because today has no one-off workout or program day.';
         } else {
           activeSource = 'No workout target is active today.';
@@ -537,11 +539,10 @@ AppSettingsPage({
               text(`${library.length}/100 saved. Names are unique after trimming, up to 40 characters.`),
               ...page.items.map(item => View({ style: { marginBottom: '12px' } }, [
                 text(item.name), text(summary(item.plan)),
-                row([
+                row(isHangPlan(item.plan) ? [button('Remove ' + item.name, () => act(() => removeWorkout(storage, item.name)))] : [
                   button('Load ' + item.name, () => {
-                    const hangboard = isHangPlan(item.plan);
-                    storage.setItem(hangboard ? 'crux.hangboardDraft' : 'crux.planDraft', JSON.stringify(item.plan));
-                    setView({ workoutSection: 'Editor', exerciseIndex: 0, libraryName: item.name, planKind: hangboard ? 'Hangboard' : 'Climbing' });
+                    storage.setItem('crux.planDraft', JSON.stringify(item.plan));
+                    setView({ workoutSection: 'Editor', exerciseIndex: 0, libraryName: item.name });
                   }),
                   button('Schedule ' + item.name, () => {
                     const latest = JSON.parse(storage.getItem(viewKey) || '{}');
@@ -594,7 +595,7 @@ AppSettingsPage({
             action();
           };
           const panel = calendarView(storage, {
-            history, active: program, calendar, saved, summary, scheduleName: view.scheduleName || null, initialDate: view.calendarDate || undefined,
+            history, active: program, calendar, saved: activeDefault, summary, scheduleName: view.scheduleName || null, initialDate: view.calendarDate || undefined,
             chooseLibrary: date => navigateCalendar(() => { if (validDate(date)) setView({ workoutSection: 'Library', calendarDate: date }); }),
             useDefault: () => navigateCalendar(() => setView({ scheduleName: null })),
             openEntry: (startedAt, date) => navigateCalendar(() => {
@@ -607,16 +608,17 @@ AppSettingsPage({
         } else {
           try {
             let expectedDraft = storage.getItem(draftKey);
-            const initial = JSON.parse(expectedDraft || 'null') || (saved && isHangPlan(saved) === hangEditor ? saved : null) || { exercises: [hangEditor ? newHangExercise() : newExercise(storage)], rounds: 1 };
+            const parsedDraft = JSON.parse(expectedDraft || 'null');
+            const initial = (parsedDraft && !isHangPlan(parsedDraft) ? parsedDraft : null) || (saved && !isHangPlan(saved) ? saved : null) || { exercises: [newExercise(storage)], rounds: 1 };
             let draft = initial.exercises ? initial : { exercises: [{ ...initial, offset: 0, climbSeconds: 0 }], rounds: 1 };
-            if (draft.exercises.some(value => (value.discipline === 'hangboard') !== hangEditor)) throw new Error('Use separate homogeneous climbing and Hangboard drafts. Load the plan from its library to select the matching editor.');
+            if (isHangPlan(draft)) throw new Error('Hangboard plans cannot be edited in Crux.');
             const index = Math.max(0, Math.min(view.exerciseIndex || 0, draft.exercises.length - 1));
             const selected = draft.exercises[index];
             const currentEditor = () => {
               try {
                 const latest = JSON.parse(storage.getItem(viewKey) || '{}');
                 return latest.tab === 'Workout' && (!latest.workoutSection || latest.workoutSection === 'Editor') &&
-                  (latest.planKind === 'Hangboard') === hangEditor && storage.getItem(draftKey) === expectedDraft;
+                  storage.getItem(draftKey) === expectedDraft;
               } catch (_) { return false; }
             };
             const update = (changes, redraw = true) => {
@@ -631,8 +633,8 @@ AppSettingsPage({
             const saveDraft = action => { if (currentEditor()) act(() => action(draft)); };
             const edit = changes => update({ exercises: draft.exercises.map((value, i) => i === index ? { ...value, ...changes } : value) });
             const ladders = selected.discipline === 'boulder' ? boulderGrades : grades;
-            const scale = hangEditor ? [] : ladders[selected.system];
-            const rank = hangEditor ? 0 : Math.max(0, scale.indexOf(selected.grade));
+            const scale = ladders[selected.system];
+            const rank = Math.max(0, scale.indexOf(selected.grade));
             const move = delta => {
               const exercises = draft.exercises.slice();
               [exercises[index], exercises[index + delta]] = [exercises[index + delta], exercises[index]];
@@ -656,8 +658,8 @@ AppSettingsPage({
             let resolved = 'Save requires valid fields.';
             try { resolved = summary(draft); } catch (error) { resolved = error.message; }
             body = [
-              heading(hangEditor ? 'Hangboard plan editor' : 'Climbing plan editor'),
-              text(`Saved default: ${summary(saved)}`),
+              heading('Climbing plan editor'),
+              text(`Saved default: ${summary(activeDefault)}`),
               TextInput({ label: 'Workout description (optional, up to 240 characters)', multiline: true, value: draft.description || '', onChange: value => update({ description: String(value) }, false) }),
               text('Optional workout notes · up to 240 characters including line breaks. Clear to omit. Correct invalid notes before saving.'),
               TextInput({ label: 'Rounds (1–10)', value: String(draft.rounds), onChange: value => update({ rounds: Number(value) }) }),
@@ -669,7 +671,6 @@ AppSettingsPage({
                   const next = { ...exercise }; if (value === 'Unspecified') delete next.category; else next.category = value; return next;
                 }); update({ exercises });
               }),
-              ...(hangEditor ? [TextInput({ label: 'Grip / exercise name (1–24 characters)', value: selected.name, onChange: name => edit({ name }) })] : [
               chips(['lead', 'top-rope', 'boulder'], selected.discipline, discipline => act(() => {
                 const reference = newExercise(storage, discipline);
                 edit({ discipline, system: reference.system, grade: reference.grade });
@@ -692,15 +693,14 @@ AppSettingsPage({
               ...(!selected.anyGrade && !selected.open ? [
                 TextInput({ label: 'Offset from reference / saved onsight (−10 to +10 rungs)', value: String(selected.offset), onChange: value => edit({ offset: Number(value) }) }),
               ] : []),
-              ]),
               ...(!selected.open ? [
                 TextInput({ label: 'Repetitions (1–99)', value: String(selected.reps), onChange: value => edit({ reps: Number(value) }) }),
-                TextInput({ label: hangEditor ? 'Hold seconds (1–3600)' : 'Climb target seconds (0 count only, up to 3600)', value: String(selected.climbSeconds), onChange: value => edit({ climbSeconds: Number(value) }) }),
+                TextInput({ label: 'Climb target seconds (0 count only, up to 3600)', value: String(selected.climbSeconds), onChange: value => edit({ climbSeconds: Number(value) }) }),
               ] : []),
               TextInput({ label: 'Rest between repetitions / exercises (0–900 seconds)', value: String(selected.restSeconds), onChange: value => edit({ restSeconds: Number(value) }) }),
               row([
                 ...(draft.exercises.length < 8 ? [
-                  button('Add exercise', () => act(() => { update({ exercises: [...draft.exercises, hangEditor ? newHangExercise() : newExercise(storage, selected.discipline)] }); setView({ exerciseIndex: draft.exercises.length }); })),
+                  button('Add exercise', () => act(() => { update({ exercises: [...draft.exercises, newExercise(storage, selected.discipline)] }); setView({ exerciseIndex: draft.exercises.length }); })),
                   button('Duplicate exercise', () => { update({ exercises: [...draft.exercises, { ...selected }] }); setView({ exerciseIndex: draft.exercises.length }); }),
                 ] : []),
                 ...(index > 0 ? [button('Move earlier', () => move(-1))] : []),
@@ -729,7 +729,7 @@ AppSettingsPage({
                 text('Selections change the plan only when you tap Apply set.'),
               ] : [text('Select an ungrouped exercise with an ungrouped following exercise to create a set.')]),
               text(`Resolved targets: ${resolved}`),
-              text(hangEditor ? 'Timed holds use a fixed plan timeline, up to 500 holds. No automatic climb detection.' : 'Offset is captured from the reference grade and clamped within its scale. Send success is not required.'),
+              text('Offset is captured from the reference grade and clamped within its scale. Send success is not required.'),
               row([
                 button('Save default', () => saveDraft(value => storage.setItem(planKey, JSON.stringify(validatePlan(value))))),
                 button('Clear default', () => act(() => { storage.setItem(planKey, 'null'); setView({}); })),
@@ -753,21 +753,6 @@ AppSettingsPage({
           text(`Active today (${localDate()}) · ${summary(active)}`),
           text(activeSource),
           chips(['Editor', 'Library', 'Grades', 'Calendar', 'Programs', 'Schedule'], section, workoutSection => setView({ workoutSection, ...(workoutSection === 'Library' ? { calendarDate: null } : {}) })),
-          ...(section === 'Editor' ? [
-            row([
-              button('Climbing editor', () => setView({ planKind: 'Climbing', exerciseIndex: 0, confirmNewHangboard: false })),
-              ...(storage.getItem('crux.hangboardDraft') ? [button('Resume Hangboard draft', () => setView({ planKind: 'Hangboard', exerciseIndex: 0, confirmNewHangboard: false }))] : []),
-              button('New Hangboard plan', () => setView({ confirmNewHangboard: true })),
-            ]),
-            ...(view.confirmNewHangboard ? [
-              text('Start a new Hangboard draft? This replaces only the Hangboard draft. Your climbing draft, saved workouts, default and calendar are kept.'),
-              button('Confirm new Hangboard', () => act(() => {
-                storage.setItem('crux.hangboardDraft', JSON.stringify(validatePlan({ exercises: [newHangExercise()], rounds: 1 })));
-                setView({ planKind: 'Hangboard', exerciseIndex: 0, confirmNewHangboard: false, libraryName: '' });
-              })),
-              button('Cancel new Hangboard', () => setView({ confirmNewHangboard: false })),
-            ] : []),
-          ] : []),
           ...body,
           text('On the watch, open Workout and tap Load workout for today’s phone target, or load a named workout from its library. Schedule lists dated and program days. Open days use the saved default when available.'),
         ]);
@@ -790,7 +775,7 @@ AppSettingsPage({
         const trendControls = [
           heading('Trends'),
           text('Activities excluded from training keep their activity counts and skip training totals.'),
-          chips(['all', 'Indoor', 'Boulder', 'Outdoor', 'Hangboard'], mode, mode => changeTrend({ mode, trendPage: 0, zoneSet: -1 })),
+          chips(['all', 'Indoor', 'Boulder', 'Outdoor', ...(history.some(entry => entry.session.mode === 'Hangboard') ? ['Hangboard'] : [])], mode, mode => changeTrend({ mode, trendPage: 0, zoneSet: -1 })),
           ...(view.periods || view.rollingTraining ? [button('Back to activity trends', () => changeTrend({ periods: false, rollingTraining: false }))] : []),
           ...(!view.periods ? [button('Compare periods', () => changeTrend({ periods: true, rollingTraining: false }))] : []),
           ...(!view.rollingTraining ? [button('Show rolling training', () => changeTrend({ periods: false, rollingTraining: true }))] : []),

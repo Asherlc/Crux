@@ -29,6 +29,7 @@ export function grades(system) {
 }
 
 export function start(mode, now, automatic, health, settings = '{}', plan = '') {
+  if (mode === 'Hangboard') throw new Error('Hangboard workouts are no longer supported');
   const system = mode === 'Boulder' ? 'V' : 'YDS';
   const record = plan ? JSON.parse(trainingStart(plan, now)) : session.createSession(mode, Number(now), { system });
   const options = JSON.parse(settings);
@@ -36,6 +37,7 @@ export function start(mode, now, automatic, health, settings = '{}', plan = '') 
   if (options.lowMoves !== undefined) record.lowTraverse = Boolean(options.lowMoves);
   if (options.leadFalls !== undefined) record.leadFalls = Boolean(options.leadFalls);
   if (mode === 'Outdoor') {
+    if (options.autoPitchStart !== undefined) record.autoPitchStart = Boolean(options.autoPitchStart);
     if (options.pitchAutoFinish !== undefined) record.autoPitchFinish = Boolean(options.pitchAutoFinish);
     record.discipline = recordingDisciplines.Outdoor[0];
   }
@@ -70,7 +72,10 @@ function validGrade(system, grade, discipline) {
 export const settings = edit((record, now, value) => {
   const options = JSON.parse(value);
   record.leadFalls = Boolean(options.leadFalls);
-  if (record.mode === 'Outdoor') record.autoPitchFinish = Boolean(options.pitchAutoFinish);
+  if (record.mode === 'Outdoor') {
+    if (options.autoPitchStart !== null && options.autoPitchStart !== undefined) record.autoPitchStart = Boolean(options.autoPitchStart);
+    record.autoPitchFinish = Boolean(options.pitchAutoFinish);
+  }
   if (record.mode === 'Boulder' || record.discipline === 'boulder') record.lowTraverse = Boolean(options.lowMoves);
 });
 
@@ -93,7 +98,7 @@ function edit(change) {
   };
 }
 
-function begin(record, now, grade, linked, point = null) {
+function begin(record, now, grade, linked, point = null, sampledAt = now) {
   const selected = record.selectedRoute;
   const pitch = nextRoutePitch(record);
   const system = pitch?.system || record.system;
@@ -112,7 +117,7 @@ function begin(record, now, grade, linked, point = null) {
     current.point = { lat: point.lat, lon: point.lon };
   }
   if (validBelayAltitude(record.appleAltitude) &&
-      Number.isFinite(record.appleAltitudeAt) && now >= record.appleAltitudeAt && now - record.appleAltitudeAt <= 5000) {
+      Number.isFinite(record.appleAltitudeAt) && sampledAt >= record.appleAltitudeAt && sampledAt - record.appleAltitudeAt <= 5000) {
     session.recordSample(record, { altitude: record.appleAltitude });
     if (record.mode === 'Outdoor' && (!pitch || selected.route.pitches.length === 1)) {
       record.appleBelay = { at: record.appleAltitudeAt, last: record.appleAltitude, since: null };
@@ -222,10 +227,12 @@ export function sample(json, time, grade, reading) {
       motionSample(window, 'accel', at, { x, y, z });
       motionSample(window, 'gyro', at, { x: gx, y: gy, z: gz });
     }
-    if (record.auto) record.grade = grade;
+    if (record.auto || (record.mode === 'Outdoor' && record.autoPitchStart === true)) record.grade = grade;
     record.appleDetector ??= {};
-    autoSample(record, record.appleDetector, now, validAltitude, detectClimb, consumeMotion(window, now));
-    if (previousPhase !== 'climb' && record.phase === 'climb' && ['Outdoor', 'Boulder'].includes(record.mode) && validFix(point)) {
+    autoSample(record, record.appleDetector, now, validAltitude, detectClimb, consumeMotion(window, now), record.mode === 'Outdoor' ? startedAt => {
+      begin(record, startedAt, grade, false, point, now);
+    } : undefined);
+    if (previousPhase !== 'climb' && record.phase === 'climb' && record.mode === 'Boulder' && validFix(point)) {
       record.current.point = { lat: point.lat, lon: point.lon };
     }
     if (record.phase === 'rest') {

@@ -14,7 +14,7 @@ const shown = value => value ? String(value) : 'Off';
 
 const controlRows = [
   ['auto', 'Detector', false], ['autoLock', 'Wrist lock', false],
-  ['autoPitchFinish', 'Pitch finish', false], ['leadFalls', 'Lead falls', false],
+  ['autoPitchStart', 'Pitch start', false], ['autoPitchFinish', 'Pitch finish', false], ['leadFalls', 'Lead falls', false],
   ['backClimb', 'BACK climb', 'Normal'], ['backOther', 'BACK other', 'Normal']
 ];
 const controlValues = {};
@@ -59,6 +59,7 @@ function writeProfile(mode, profile) {
 export const displayViews = {
   seedControls() {
     if (this.session || !this.setup || this.activityMode !== this.setup.mode) return;
+    if (this.setup.mode === 'Outdoor') this.setup.autoPitchStart = true;
     Object.assign(this.setup, controlDefaults(this.setup.mode, this.activityProfile && this.activityProfile.controls, this.isWorkout));
   },
   setActivityProfile(profile, mode) {

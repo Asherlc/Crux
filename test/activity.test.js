@@ -177,7 +177,7 @@ test('back actions and all control values validate strictly without consent or u
 });
 
 test('control defaults filter actual session fields by mode and workout while preserving false', () => {
-  const values = { auto: false, autoLock: false, autoPitchFinish: true, leadFalls: false,
+  const values = { auto: false, autoLock: false, autoPitchStart: true, autoPitchFinish: true, leadFalls: false,
     startPhase: 'approach', backClimb: 'Pin tools', backOther: 'Off', gpsEnabled: true,
     pauseSync: true, pressureAlert: true, livePhone: true, attempts: [], startedAt: 1234 };
   const before = JSON.stringify(values);
@@ -185,9 +185,9 @@ test('control defaults filter actual session fields by mode and workout while pr
   assert.deepEqual(controlDefaults('Indoor', values, true), { auto: false, leadFalls: false });
   assert.deepEqual(controlDefaults('Boulder', values), { auto: false, autoLock: false });
   assert.deepEqual(controlDefaults('Boulder', values, true), { auto: false });
-  assert.deepEqual(controlDefaults('Outdoor', values), { autoLock: false, autoPitchFinish: true, leadFalls: false,
+  assert.deepEqual(controlDefaults('Outdoor', values), { autoLock: false, autoPitchStart: true, autoPitchFinish: true, leadFalls: false,
     backClimb: 'Pin tools', backOther: 'Off' });
-  assert.deepEqual(controlDefaults('Outdoor', values, true), { autoPitchFinish: true, leadFalls: false });
+  assert.deepEqual(controlDefaults('Outdoor', values, true), { autoPitchStart: true, autoPitchFinish: true, leadFalls: false });
   assert.equal(JSON.stringify(values), before);
   const copied = controlDefaults('Outdoor', values); copied.leadFalls = true; assert.equal(values.leadFalls, false);
   for (const mode of ['Hangboard', 'outdoor', 'Running', '', null, undefined]) assert.deepEqual(controlDefaults(mode, values), {});

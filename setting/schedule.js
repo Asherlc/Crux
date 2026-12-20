@@ -1,6 +1,6 @@
 import { shiftDay, dayIndex } from '../common/program.js';
 import { readPrograms, readActive, startProgram, leaveProgram, scheduledDay, activeProgramKey } from '../common/programs.js';
-import { readHistory, readCalendar } from '../common/companion.js';
+import { readHistory, readCalendar, isHangPlan } from '../common/companion.js';
 import { completion } from '../common/calendar.js';
 import { validDate, localDate } from '../common/workouts.js';
 
@@ -32,7 +32,7 @@ export function scheduleView(storage, refresh = () => {}, history) {
   };
   let programs, active, activeRaw = null, calendar;
   try {
-    programs = readPrograms(storage);
+    programs = readPrograms(storage).filter(program => program.weeks.every(week => week.days.every(day => !day?.plan || !isHangPlan(day.plan))));
     try { active = readActive(storage); }
     catch (error) {
       activeRaw = storage.getItem(activeProgramKey);

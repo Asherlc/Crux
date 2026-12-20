@@ -128,12 +128,12 @@ export function applyPlan(session, now) {
 
 // The detector owns its mutable state; session edits always retain their objects.
 export function autoEnabled(session) {
-  return session.mode === 'Outdoor' ? Boolean((session.autoPitchFinish === undefined ? session.auto : session.autoPitchFinish) ||
+  return session.mode === 'Outdoor' ? Boolean(session.autoPitchStart === true || (session.autoPitchFinish === undefined ? session.auto : session.autoPitchFinish) ||
     (session.leadFalls === undefined ? session.auto : session.leadFalls)) : Boolean(session.auto ||
       (session.mode === 'Indoor' && session.leadFalls === true && session.phase === 'climb' && session.current && session.current.discipline === 'lead'));
 }
 
-export function autoSample(session, state, now, altitude, detect, motion) {
+export function autoSample(session, state, now, altitude, detect, motion, startOutdoorPitch) {
   if (!autoEnabled(session) || !Number.isFinite(altitude) || !['rest', 'climb'].includes(session.phase)) return {};
   const progress = applyPlan(session, now);
   if (progress && progress.awaiting) return {};
@@ -144,12 +144,17 @@ export function autoSample(session, state, now, altitude, detect, motion) {
   if (!kind) return {};
   const result = detect(state, now, altitude, kind, motion, session.current,
     kind === 'boulder' && session.auto && session.lowTraverse === true);
-  if (result.start && session.auto && session.phase === 'rest' && session.mode !== 'Outdoor') {
+  const outdoorStart = session.mode === 'Outdoor' && discipline === 'rock' && session.autoPitchStart === true;
+  const ordinaryStart = session.mode !== 'Outdoor' && session.auto === true;
+  if (result.start && session.phase === 'rest' && (outdoorStart || ordinaryStart)) {
     const startedAt = Math.max(session.phaseStartedAt, Math.min(now, result.startedAt));
-    const attempt = startAttempt(session, startedAt, { discipline, system: session.system, grade: session.grade });
-    attempt.startAltitude = result.base;
-    attempt.highestAltitude = altitude;
-    attempt.auto = true;
+    if (outdoorStart && startOutdoorPitch) startOutdoorPitch(startedAt);
+    else startAttempt(session, startedAt, { discipline, system: session.system, grade: session.grade });
+    if (session.current) {
+      session.current.startAltitude = result.base;
+      session.current.highestAltitude = altitude;
+      session.current.auto = true;
+    }
   }
   const falls = kind === 'lead' && (session.leadFalls === undefined ? session.auto : session.leadFalls);
   const finish = session.mode === 'Outdoor' ? (session.autoPitchFinish === undefined ? session.auto : session.autoPitchFinish) : session.auto;

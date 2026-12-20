@@ -75,8 +75,10 @@ public final class CruxCore {
         return try call("configure", json, String(now), String(decoding: data, as: UTF8.self))
     }
 
-    public func settings(_ json: String, leadFalls: Bool, pitchAutoFinish: Bool, lowMoves: Bool, now: Int64) throws -> String {
-        let data = try JSONSerialization.data(withJSONObject: ["leadFalls": leadFalls, "pitchAutoFinish": pitchAutoFinish, "lowMoves": lowMoves])
+    public func settings(_ json: String, leadFalls: Bool, pitchAutoFinish: Bool, autoPitchStart: Bool? = nil, lowMoves: Bool, now: Int64) throws -> String {
+        var options: [String: Any] = ["leadFalls": leadFalls, "pitchAutoFinish": pitchAutoFinish, "lowMoves": lowMoves]
+        if let autoPitchStart { options["autoPitchStart"] = autoPitchStart }
+        let data = try JSONSerialization.data(withJSONObject: options)
         return try call("settings", json, String(now), String(decoding: data, as: UTF8.self))
     }
 

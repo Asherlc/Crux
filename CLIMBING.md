@@ -1,6 +1,6 @@
 # Crux climbing review
 
-Crux supports manual climbing sessions from start through grade and send review. Outdoor begins at rest/belay and tracks climbing and rest; pitch linking, route suggestions and optional single-pitch auto-finish support the session. This is a feature comparison, not a claim of full parity with COROS. Real-wall accuracy remains unmeasured.
+Crux supports climbing sessions from start through grade and send review. Outdoor begins at rest/belay and detects pitch starts by default for new sessions, with an independent opt-out. Pitch linking, route suggestions and optional single-pitch auto-finish support the session. This is a feature comparison, not a claim of full parity with COROS. Real-wall accuracy remains unmeasured.
 
 This comparison uses the climbing workflows in the COROS guides below. General navigation, terrain editing, media capture and general fitness tools are outside the assessment. **Ready** means the workflow is implemented and has automated coverage in Crux. **Partial** identifies a specific missing step. **Field check** means software tests exercise the behavior but cannot establish sensor accuracy or usability on the wall. The table does not imply complete feature parity.
 
@@ -23,11 +23,11 @@ Compared with [COROS Outdoor Climb](https://support.coros.com/hc/en-us/articles/
 
 | Task | Assessment | Experience in Crux |
 | --- | --- | --- |
-| Start at the wall and track pitches | Ready | Standalone Outdoor and Outdoor Workout sessions begin at rest/belay. Track climbing and rest/belay with pause and finish. Outdoor starts remain manual; optional lowering detection can finish a single pitch. |
+| Start at the wall and track pitches | Ready | Standalone Outdoor and Outdoor Workout sessions begin at rest/belay. New sessions detect pitch starts by default, with manual starts and an independent opt-out. Track climbing and rest/belay with pause and finish. Optional lowering detection can finish a single pitch. |
 | Find a crag and route offline | Partial | Fresh GPS finds candidates within 150 m. The watch prioritizes the selected crag, sorts ties by distance and can filter by first grade. Full names, estimated range and shared-point warnings aid selection. Identical coordinates still need your judgment. |
 | Get names and grades without a phone | Partial | Downloaded sectors are available offline. Use **Outdoor → Routes → Sync region** for the saved destination; manually downloaded sectors remain available too. Single-grade personal references remain YDS. |
 | Locate a route against a steep wall | Field check | Jump filtering helps with isolated bad fixes. Reflections can still move the apparent position. Crux can display a supported host GPS mode but cannot switch it automatically. |
-| Finish a single pitch | Field check | Outdoor starts are manual. Optional auto-finish looks for a return to starting height. Linked climbs and multipitch guides have guards against early closure. |
+| Finish a single pitch | Field check | Optional auto-finish looks for a return to starting height. Linked climbs and multipitch guides have guards against early closure. |
 | Belay, continue or change line | Field check | A known guide prefills the next pitch. Otherwise a stable elevated stop can suggest linking the next effort. Transition follows the suggestion. New route overrides it. Short or traversing pitches may require manual input. |
 | Link pitches and correct grades | Ready | Watch and phone accept ordered grades for groups of 2–64 pitches and recompute the hardest grade. One linked effort keeps its own total duration and result. |
 

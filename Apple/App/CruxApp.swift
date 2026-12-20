@@ -55,9 +55,10 @@ struct Recorder: View {
     @AppStorage("lowMoves") private var lowMoves = false
     @AppStorage("leadFalls") private var leadFalls = false
     @AppStorage("pitchAutoFinish") private var pitchAutoFinish = false
+    @AppStorage("autoPitchStart") private var autoPitchStart = true
 
     private var sessionSettings: String {
-        "{\"lowMoves\":\(lowMoves),\"leadFalls\":\(leadFalls),\"pitchAutoFinish\":\(pitchAutoFinish)}"
+        "{\"lowMoves\":\(lowMoves),\"leadFalls\":\(leadFalls),\"pitchAutoFinish\":\(pitchAutoFinish),\"autoPitchStart\":\(autoPitchStart)}"
     }
     @State private var importingArea = false
 
@@ -83,9 +84,10 @@ struct Recorder: View {
             locked = autoLock && book.active?.session.phase == "climb"
         }
         .sensoryFeedback(.warning, trigger: book.metricAlert) { _, new in new != nil }
-        .onChange(of: lowMoves) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, lowMoves: lowMoves) }
-        .onChange(of: leadFalls) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, lowMoves: lowMoves) }
-        .onChange(of: pitchAutoFinish) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, lowMoves: lowMoves) }
+        .onChange(of: lowMoves) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
+        .onChange(of: leadFalls) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
+        .onChange(of: pitchAutoFinish) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
+        .onChange(of: autoPitchStart) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: autoPitchStart, lowMoves: lowMoves) }
         #if os(watchOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -172,12 +174,15 @@ struct Recorder: View {
                 }
             if !book.areaNames.isEmpty { Text("Saved areas: " + book.areaNames.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary) }
             #endif
+            Text("New Outdoor sessions detect pitch starts by default. Turn Outdoor pitch auto-start off to start manually.")
+                .font(.footnote).foregroundStyle(.secondary)
             if automatic {
-                Text("Indoor and bouldering sessions detect starts automatically. Start outdoor pitches manually.")
+                Text("Indoor and bouldering follow Auto detection.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Toggle("Lead fall estimates", isOn: $leadFalls)
             Toggle("Outdoor pitch auto-finish", isOn: $pitchAutoFinish)
+            Toggle("Outdoor pitch auto-start", isOn: $autoPitchStart)
             Toggle("Boulder low moves", isOn: $lowMoves)
             if automatic {
                 Text("Set the grade before climbing. Review detected climbs before saving.")

@@ -94,7 +94,8 @@ export function programView(storage, refresh = () => {}) {
     if (state.picker) {
       try {
         const library = readLibrary(storage);
-        children.push(...page(library, 'libraryPage', 'workouts', item => View({}, [text(item.name), text(summary(item)),
+        const climbing = library.filter(item => (item.plan.exercises || [item.plan]).every(exercise => exercise.discipline !== 'hangboard'));
+        children.push(...page(climbing, 'libraryPage', 'workouts', item => View({}, [text(item.name), text(summary(item)),
           button('Use workout ' + item.name, () => act(() => {
             const latest = readLibrary(storage).find(value => value.name === item.name);
             if (!latest || JSON.stringify(latest.plan) !== JSON.stringify(item.plan)) throw Error('Workout changed. Choose it again.');

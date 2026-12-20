@@ -51,6 +51,44 @@ final class CruxCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testOutdoorDefaultsToIndependentAutomaticPitchStart() async throws {
+        let core = try CruxCore()
+        var raw = try core.start(mode: "Outdoor", now: 0)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+        XCTAssertEqual(object["autoPitchStart"] as? Bool, true)
+        XCTAssertNil(object["autoPitchFinish"])
+        XCTAssertEqual(object["auto"] as? Bool, false)
+        for (index, altitude) in [0.0, 0.1, 1.0, 3.2, 3.5].enumerated() {
+            raw = try core.sample(raw, now: Int64(index) * 1000, grade: "5.9", altitude: altitude,
+                                  point: ["lat": 37.0, "lon": -122.0])
+        }
+        let detected = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+        let current = try XCTUnwrap(detected["current"] as? [String: Any])
+        XCTAssertEqual(current["startedAt"] as? Int, 2000)
+        XCTAssertEqual(current["grade"] as? String, "5.9")
+        XCTAssertEqual(current["auto"] as? Bool, true)
+        XCTAssertNotNil(current["point"] as? [String: Double])
+
+        var off = try core.start(mode: "Outdoor", now: 0, settings: #"{"autoPitchStart":false,"pitchAutoFinish":true,"leadFalls":true}"#)
+        for (index, altitude) in [0.0, 0.1, 1.0, 3.2, 3.5].enumerated() {
+            off = try core.sample(off, now: Int64(index) * 1000, grade: "5.9", altitude: altitude)
+        }
+        let manual = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(off.utf8)) as? [String: Any])
+        XCTAssertNil(manual["current"] as? [String: Any])
+
+        var guided = try core.start(mode: "Outdoor", now: 0)
+        guided = try core.selectRoute(guided, route: #"{"name":"Guide","point":{"lat":37,"lon":-122},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"},{"discipline":"rock","system":"YDS","grade":"5.9"}]}"#)
+        for (index, altitude) in [0.0, 0.1, 1.0, 3.2, 3.5].enumerated() {
+            guided = try core.sample(guided, now: Int64(index) * 1000, grade: "5.10a", altitude: altitude)
+        }
+        let guidedSession = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(guided.utf8)) as? [String: Any])
+        let guidedCurrent = try XCTUnwrap(guidedSession["current"] as? [String: Any])
+        XCTAssertEqual(guidedCurrent["grade"] as? String, "5.8")
+        XCTAssertEqual(guidedCurrent["routeName"] as? String, "Guide")
+        XCTAssertNotEqual(guidedCurrent["linkedPitch"] as? Bool, true)
+    }
+
+    @MainActor
     func testZoneLoad() async throws {
         let core = try CruxCore()
         XCTAssertNil(try core.zoneLoad("{}"))
@@ -137,16 +175,11 @@ final class CruxCoreTests: XCTestCase {
     }
 
     @MainActor
-    func testHangboardProgressPauseAndValidation() async throws {
+    func testLegacyHangboardPlanRemainsReadableButCannotStart() async throws {
         let core = try CruxCore()
         let plan = #"{"exercises":[{"discipline":"hangboard","name":"20 mm edge","climbSeconds":7,"restSeconds":53,"reps":2}],"rounds":1}"#
         let valid = try core.trainingPlan(plan)
-        var session = try core.trainingStart(valid, now: 1000)
-        XCTAssertEqual(try core.trainingProgress(session, now: 2000)?.stage, "Ready")
-        session = try core.pause(session, now: 3000)
-        XCTAssertEqual(try core.trainingProgress(session, now: 9000)?.stage, "Ready")
-        session = try core.resume(session, now: 13000)
-        XCTAssertEqual(try core.trainingProgress(session, now: 18000)?.stage, "Hang")
+        XCTAssertThrowsError(try core.trainingStart(valid, now: 1000))
         XCTAssertThrowsError(try core.trainingPlan(#"{"exercises":[{"discipline":"hangboard","name":"","climbSeconds":7,"restSeconds":10,"reps":2}]}"#))
     }
 

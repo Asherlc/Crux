@@ -22,14 +22,14 @@ function format(key, value) {
   if (key === 'ascentM') return number(value) + ' m';
   return number(value);
 }
-function metrics(mode) {
+function metrics(mode, hasHangboard) {
   const result = [['sessions', 'Sessions'], ['days', 'Active days'], ['activeMs', 'Activity time']];
   if (mode !== 'Hangboard') {
     result.push(['climbMs', 'Climbing time'], ['attempts', 'Climb entries'], ['sends', 'Sends']);
     if (mode === 'all') result.push(['indoorAttempts', 'Indoor / Boulder attempts']);
     if (mode === 'all' || mode === 'Outdoor') result.push(['outdoorPitches', 'Outdoor pitches']);
   }
-  if (mode === 'all' || mode === 'Hangboard') result.push(['holds', 'Timed holds'], ['hangMs', 'Hold time']);
+  if ((mode === 'all' || mode === 'Hangboard') && hasHangboard) result.push(['holds', 'Timed holds'], ['hangMs', 'Hold time']);
   result.push(['zoneLoad', 'Zone load estimate']);
   if (mode !== 'Hangboard') result.push(['distanceM', 'Recorded distance']);
   return result;
@@ -96,7 +96,8 @@ export function periodsView(storage, history, mode = 'all', refresh = () => {}) 
   let series = null;
   try { series = periodSeries(history, mode, state.unit, state.end, now); }
   catch (_) { state.endError = dateError; }
-  const choices = metrics(mode);
+  const hasHangboard = history.some(entry => entry.session.mode === 'Hangboard');
+  const choices = metrics(mode, hasHangboard);
   const trendScales = mode === 'Hangboard' || !series ? [] : [...new Set(series.flatMap(stats =>
     Object.keys(stats.hardest).filter(scale => gradeRank(scale, stats.hardest[scale]) >= 0)))];
   const chartChoices = [...choices, ...(trendScales.length ? [['hardest', 'Hardest sent']] : [])];
@@ -187,7 +188,7 @@ export function periodsView(storage, history, mode = 'all', refresh = () => {}) 
     ...(mode === 'Hangboard' ? [] : [text(`Send rate · A ${rate(a.sends, a.attempts)} / B ${rate(b.sends, b.attempts)} · Δ ${rateChange(a, b)}`), text(`Ascent samples · A ${a.ascentCount}/${a.attempts} climb entries · B ${b.ascentCount}/${b.attempts} climb entries`, C.muted),
       text(`Recorded distance · A ${a.gpsSessions}/${a.sessions} sessions · B ${b.gpsSessions}/${b.sessions} sessions`, C.muted)]),
     text(`Recorded zone load · A ${a.zoneSessions}/${a.zoneEligible} sessions · B ${b.zoneSessions}/${b.zoneEligible} sessions`, C.muted),
-    ...(mode === 'all' || mode === 'Hangboard' ? [text(`Timed hold sessions · A ${a.hangSessions}/${a.sessions} · B ${b.hangSessions}/${b.sessions}`, C.muted)] : []),
+    ...(hasHangboard && (mode === 'all' || mode === 'Hangboard') ? [text(`Timed hold sessions · A ${a.hangSessions}/${a.sessions} · B ${b.hangSessions}/${b.sessions}`, C.muted)] : []),
     text((mode === 'Hangboard' ? 'Zone totals include recorded portions only.' : 'Ascent, distance and zone totals include reported portions only.') + ' Missing measurements stay unavailable.', C.muted)]));
   if (a.zoneSessions || b.zoneSessions) children.push(panel([text('Recorded zone times · A / B', C.cyan),
     ...Array.from({ length: 5 }, (_, i) => text(`Zone ${i + 1} · ${a.zoneSessions ? duration(a.zonesMs[i]) : 'Unavailable'} / ${b.zoneSessions ? duration(b.zonesMs[i]) : 'Unavailable'}`)),

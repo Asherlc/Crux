@@ -8,25 +8,19 @@ import XCTest
 
 final class WorkoutPresetTests: XCTestCase {
     @MainActor
-    func testHangboardPresetRoundTripsEditedFields() async throws {
+    func testHangboardPlanCannotBecomeAnEditablePreset() async throws {
         let core = try CruxCore()
         let raw = #"{"exercises":[{"discipline":"hangboard","name":"20 mm edge","climbSeconds":7,"restSeconds":53,"reps":6,"category":"Training"}],"rounds":3,"description":"Keep this note"}"#
-        var preset = try XCTUnwrap(WorkoutPreset(validatedPlan: core.trainingPlan(raw), core: core))
+        XCTAssertNil(WorkoutPreset(validatedPlan: try core.trainingPlan(raw), core: core))
+    }
 
-        XCTAssertEqual(preset.holdName, "20 mm edge")
-        XCTAssertEqual(preset.hangSeconds, 7)
-        XCTAssertEqual(preset.repetitions, 6)
-        XCTAssertEqual(preset.restSeconds, 53)
-        XCTAssertEqual(preset.rounds, 3)
-        preset.holdName = "18 mm edge"
-        preset.hangSeconds = 8
-
+    @MainActor
+    func testDefaultPresetIsClimbing() async throws {
+        let core = try CruxCore()
+        let preset = WorkoutPreset()
         let result = try JSONSerialization.jsonObject(with: Data(preset.plan(core: core).utf8)) as? [String: Any]
         let exercise = try XCTUnwrap((result?["exercises"] as? [[String: Any]])?.first)
-        XCTAssertEqual(exercise["name"] as? String, "18 mm edge")
-        XCTAssertEqual(exercise["climbSeconds"] as? Int, 8)
-        XCTAssertEqual(exercise["category"] as? String, "Training")
-        XCTAssertEqual(result?["description"] as? String, "Keep this note")
+        XCTAssertEqual(exercise["discipline"] as? String, "lead")
     }
 
     @MainActor

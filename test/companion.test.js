@@ -1246,6 +1246,25 @@ test('reschedule copy prioritizes one-offs, creates independent program copies a
   assert.deepEqual(scheduledSnapshot(store), before);
 });
 
+test('legacy Hangboard defaults and calendar entries never become targets or reschedule sources', () => {
+  const store = storage(), hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
+  const date = '2026-03-07', now = new Date(2026, 2, 7, 12).getTime();
+  store.setItem(planKey, JSON.stringify(hang));
+  assert.deepEqual(JSON.parse(store.getItem(planKey)), hang);
+  assert.equal(readPlan(store, now), null);
+  assert.ok(readSchedule(store, now).days.every(day => day === null));
+  store.setItem(calendarKey, JSON.stringify({ [date]: hang, '2026-03-08': scheduledWorkout('V2') }));
+  assert.equal(readPlan(store, now), null);
+  const schedule = readSchedule(store, now);
+  assert.ok(schedule.days[0] && !Object.hasOwn(schedule.days[0], 'plan'));
+  assert.equal(schedule.days[1].plan.grade, 'V2');
+  assert.deepEqual(readCalendar(store)[date], hang);
+  assert.throws(() => schedulePlan(store, ['2026-03-09'], hang), /Hangboard/);
+  assert.throws(() => reschedulePlan(store, date, '2026-03-09', 'move'), /Hangboard/);
+  clearScheduledPlan(store, date);
+  assert.equal(Object.hasOwn(readCalendar(store), date), false);
+});
+
 test('reschedule move uses exactly one calendar write at full capacity and supports explicit replacement', () => {
   const { store, writes } = rescheduleFixture();
   const dates = Array.from({ length: 16 }, (_, i) => shiftDay(firstDate, i));

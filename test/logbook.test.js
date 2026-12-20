@@ -1174,67 +1174,42 @@ function hangSession(startedAt = 1000, paused = false) {
   return climb;
 }
 
-test('explicit Hangboard creation keeps the climbing draft and confirms replacement of only its own draft', () => {
+test('Workout ignores stale Hangboard drafts and keeps the climbing draft intact', () => {
   const store = storage();
   const climbing = setPlan(3);
+  const hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
   store.setItem('crux.planDraft', JSON.stringify(climbing));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout' }));
-  const ui = page(store);
-  ui.click('New Hangboard plan'); ui.click('Cancel new Hangboard');
-  assert.equal(store.getItem('crux.hangboardDraft'), undefined);
-  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')), climbing);
-  ui.click('New Hangboard plan'); ui.click('Confirm new Hangboard');
-  ui.input('Grip / exercise name (1–24 characters)', '  Edge  ');
-  ui.input('Hold seconds (1–3600)', '12');
-  ui.input('Repetitions (1–99)', '2');
-  ui.input('Rest between repetitions / exercises (0–900 seconds)', '8');
-  ui.click('Warm up'); ui.click('Add exercise');
-  assert.ok(JSON.parse(store.getItem('crux.hangboardDraft')).exercises.every(value => value.discipline === 'hangboard'));
-  for (const label of ['Grade target', 'Use saved onsight', 'Lead', 'Bouldering']) assert.ok(!ui.render().some(node => node.props.label === label));
-  ui.input('Grip / exercise name (1–24 characters)', 'Jug');
-  ui.click('Move earlier');
-  assert.equal(JSON.parse(store.getItem('crux.hangboardDraft')).exercises[0].name, 'Jug');
-  ui.click('End at 2'); ui.click('Apply set');
-  ui.click('Save default');
-  assert.equal(companion.readDefaultPlan(store).exercises[1].name, 'Edge');
-  assert.deepEqual(companion.readDefaultPlan(store).sets, [{ start: 1, end: 2, repeats: 2 }]);
-  ui.input('Workout name (1–40 characters)', 'Board circuit'); ui.click('Save named workout');
-  assert.equal(training.readWorkout(store, 'Board circuit').exercises[0].discipline, 'hangboard');
-  ui.click('Climbing editor');
-  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')), climbing);
-  assert.ok(ui.render().some(node => node.props.label === '✓ Grade target'));
-  ui.click('Library'); ui.click('Load Board circuit');
-  assert.equal(JSON.parse(store.getItem('crux.view')).planKind, 'Hangboard');
-  ui.click('Library'); ui.click('Schedule Board circuit');
-  ui.input('Dates (YYYY-MM-DD, comma separated)', '2026-12-18'); ui.click('Schedule selected plan');
-  assert.equal(companion.readCalendar(store)['2026-12-18'].exercises[0].name, 'Jug');
-  ui.click('Editor'); ui.click('New Hangboard plan'); ui.click('Cancel new Hangboard');
-  assert.equal(JSON.parse(store.getItem('crux.hangboardDraft')).exercises[0].name, 'Jug');
-  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')), climbing);
-});
-
-test('Hangboard saves validate timed-only homogeneous plans and keep compact summaries', () => {
-  const store = storage();
-  const plan = { exercises: Array.from({ length: 8 }, (_, i) => ({ discipline: 'hangboard', name: 'Grip ' + i, climbSeconds: 10, reps: 1, restSeconds: 0 })), sets: [{ start: 1, end: 8, repeats: 10 }], rounds: 1 };
-  store.setItem('crux.hangboardDraft', JSON.stringify(plan));
+  store.setItem('crux.hangboardDraft', JSON.stringify(hang));
   store.setItem('crux.view', JSON.stringify({ tab: 'Workout', planKind: 'Hangboard' }));
   const ui = page(store);
-  const summary = ui.render().filter(node => node.type === 'Text').flatMap(node => node.children).find(value => typeof value === 'string' && value.startsWith('Resolved targets:'));
-  assert.equal(summary.split('\n').length, 10);
-  assert.ok(summary.includes('Grip 0')); assert.ok(summary.includes('Exercises 1–8 ×10 per round'));
-  ui.click('Save default');
-  const saved = store.getItem(companion.planKey);
-  for (const [label, value] of [['Hold seconds (1–3600)', '0'], ['Hold seconds (1–3600)', '3601'], ['Grip / exercise name (1–24 characters)', ' ']]) {
-    store.setItem('crux.hangboardDraft', JSON.stringify(plan));
-    ui.input(label, value); ui.click('Save default');
-    assert.equal(store.getItem(companion.planKey), saved);
-  }
-  store.setItem('crux.hangboardDraft', JSON.stringify({ ...plan, rounds: 10 }));
-  ui.click('Save default'); // 800 holds exceeds the shared bound
-  assert.equal(store.getItem(companion.planKey), saved);
-  store.setItem('crux.hangboardDraft', JSON.stringify({ exercises: [hangPlan().exercises[0], setPlan().exercises[0]], rounds: 1 }));
-  assert.ok(ui.render().some(node => node.children.some(value => typeof value === 'string' && value.includes('homogeneous'))));
-  assert.equal(store.getItem(companion.planKey), saved);
+  assert.ok(texts(ui).includes('Climbing plan editor'));
+  assert.ok(!texts(ui).some(value => /New Hangboard|Grip \/ exercise|Hold seconds/.test(value)));
+  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')), climbing);
+  ui.input('Workout name (1–40 characters)', 'Kept climbing'); ui.click('Save named workout');
+  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')), climbing);
+  assert.deepEqual(JSON.parse(store.getItem('crux.hangboardDraft')), hang);
+});
+
+test('Schedule excludes stored programs containing legacy Hangboard targets', () => {
+  const store = storage();
+  programStorage.saveProgram(store, { name: 'Legacy holds', weeks: [{ days: [
+    { name: 'Hangs', plan: hangPlan() }, null, null, null, null, null, null,
+  ] }] });
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Schedule' }));
+  const ui = page(store), labels = texts(ui);
+  assert.ok(labels.includes('No saved programs yet.'));
+  assert.ok(!labels.some(value => typeof value === 'string' && /Start program|Replace or restart program/.test(value)));
+  assert.equal(programStorage.readPrograms(store).length, 1);
+});
+
+test('Workout does not present a saved legacy Hangboard default as an active target', () => {
+  const store = storage();
+  store.setItem(companion.planKey, JSON.stringify(hangPlan()));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout' }));
+  const labels = texts(page(store));
+  assert.ok(labels.some(label => typeof label === 'string' && /^Active today \(.*\) · None$/.test(label)));
+  assert.ok(labels.includes('Saved default: None'));
+  assert.ok(labels.includes('No workout target is active today.'));
 });
 
 test('Hangboard list and detail show fixed timed holds and actual HR, notes, effort and FIT without climb editors', () => {

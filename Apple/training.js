@@ -17,12 +17,12 @@ export function trainingStart(json, now) {
   const plan = validatePlan(JSON.parse(json));
   const first = targets(plan)[0];
   const hangboard = first.discipline === 'hangboard';
-  const session = createSession(hangboard ? 'Hangboard' : 'Indoor', Number(now), { system: first.system || 'YDS' });
+  if (hangboard) throw new Error('Hangboard workouts are no longer supported');
+  const session = createSession('Indoor', Number(now), { system: first.system || 'YDS' });
   session.plan = plan;
   session.planStartedAt = Number(now);
   session.planManual = false;
-  if (hangboard) session.discipline = 'hangboard';
-  else Object.assign(session, { discipline: first.discipline, grade: first.grade });
+  Object.assign(session, { discipline: first.discipline, grade: first.grade });
   return JSON.stringify(session);
 }
 export function trainingMove(json, now, action) {

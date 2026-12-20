@@ -153,6 +153,7 @@ export const styles = ['Onsight', 'Flash', 'Redpoint', 'Repeat', 'Attempt'];
 export function createSession(mode, now, options = {}) {
   if (!modes[mode]) throw new Error('Invalid session mode');
   return { mode, startedAt: now, finishedAt: null, phase: 'rest', phaseStartedAt: now, pausedAt: null, pausedMs: 0,
+    ...(mode === 'Outdoor' ? { autoPitchStart: options.autoPitchStart !== false } : {}),
     attempts: [], current: null, discipline: options.discipline || modes[mode][0], system: options.system || null, grade: options.grade || null,
     durations: { approach: 0, prep: 0, descent: 0 }, phaseStats: {}, hrSum: 0, hrCount: 0, hrMax: null };
 }

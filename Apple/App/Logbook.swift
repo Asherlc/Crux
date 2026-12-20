@@ -426,9 +426,9 @@ final class Logbook {
         save { try $0.nextPitch(entry.json, grade: grade, now: $1, point: point) }
     }
 
-    func settings(leadFalls: Bool, pitchAutoFinish: Bool, lowMoves: Bool) {
+    func settings(leadFalls: Bool, pitchAutoFinish: Bool, autoPitchStart: Bool?, lowMoves: Bool) {
         guard let active else { return }
-        save { try $0.settings(active.json, leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, lowMoves: lowMoves, now: $1) }
+        save { try $0.settings(active.json, leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: autoPitchStart, lowMoves: lowMoves, now: $1) }
         if let active = self.active { startSensors(active) }
     }
 

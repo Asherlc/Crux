@@ -55,8 +55,9 @@ test('automatic boulder climb accounts for baseline and begins rest without repl
   assert.equal(totals.climb + totals.rest, totals.totalDuration);
 });
 
-test('auto skips disabled, paused and invalid samples; Outdoor never starts or ends linked pitches', () => {
+test('auto skips disabled, paused and invalid samples; Outdoor opt-out never starts or ends linked pitches', () => {
   const s = createSession('Outdoor', 0, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+  s.autoPitchStart = false;
   let calls = 0;
   const emitStart = () => { calls++; return { start: true, base: 100, startedAt: 1000 }; };
   autoSample(s, {}, 2000, 105, emitStart);

@@ -37,27 +37,15 @@ struct TrainingView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                     Button("Reset to create a preset workout") { readOnlyPlan = nil; loadedWorkout = nil; preset = WorkoutPreset(); name = "My workout" }
                 } else {
-                    Picker("Workout type", selection: $preset.type) {
-                        Text("Hangboard").tag("Hangboard")
-                        Text("Climbing").tag("Climbing")
+                    Picker("Discipline", selection: $preset.discipline) {
+                        ForEach(["lead", "top-rope", "boulder"], id: \.self) { Text($0.capitalized).tag($0) }
                     }
-                    if preset.type == "Hangboard" {
-                        TextField("Hold name", text: $preset.holdName)
-                        Stepper("Hang · \(preset.hangSeconds) sec", value: $preset.hangSeconds, in: 1...3600)
-                        Stepper("Rest · \(preset.restSeconds) sec", value: $preset.restSeconds, in: 0...900)
-                        Stepper("Repetitions · \(preset.repetitions)", value: $preset.repetitions, in: 1...99)
-                        Stepper("Rounds · \(preset.rounds)", value: $preset.rounds, in: 1...10)
-                    } else {
-                        Picker("Discipline", selection: $preset.discipline) {
-                            ForEach(["lead", "top-rope", "boulder"], id: \.self) { Text($0.capitalized).tag($0) }
-                        }
-                        Picker("Grade", selection: $preset.grade) {
-                            ForEach(climbingGrades, id: \.self) { Text($0).tag($0) }
-                        }
-                        Stepper("Climbs · \(preset.repetitions)", value: $preset.repetitions, in: 1...99)
-                        Stepper("Rest · \(preset.restSeconds) sec", value: $preset.restSeconds, in: 0...900)
-                        Stepper("Rounds · \(preset.rounds)", value: $preset.rounds, in: 1...10)
+                    Picker("Grade", selection: $preset.grade) {
+                        ForEach(climbingGrades, id: \.self) { Text($0).tag($0) }
                     }
+                    Stepper("Climbs · \(preset.repetitions)", value: $preset.repetitions, in: 1...99)
+                    Stepper("Rest · \(preset.restSeconds) sec", value: $preset.restSeconds, in: 0...900)
+                    Stepper("Rounds · \(preset.rounds)", value: $preset.rounds, in: 1...10)
                 }
                 Button("Validate and start") { if let plan = currentPlan() { start(plan) } }
                 Button(loadedWorkout != nil && workoutName == loadedWorkout?.name ? "Save changes" : "Save as new workout") {
@@ -74,13 +62,15 @@ struct TrainingView: View {
                     HStack {
                         Text(item.date)
                         Spacer()
-                        Button("Run") { start(item.plan) }
+                        if !item.isHangboard {
+                            Button("Run") { start(item.plan) }
+                        }
                         Button { scheduledChoice = item.date } label: { Image(systemName: "ellipsis.circle") }
                         .accessibilityLabel("Workout actions")
                         .confirmationDialog(item.date, isPresented: Binding(
                             get: { scheduledChoice == item.date },
                             set: { if !$0 { scheduledChoice = nil } })) {
-                            Button("Send to companion") { book.companion.sendPlan(item.plan, date: item.date) }
+                            if !item.isHangboard { Button("Send to companion") { book.companion.sendPlan(item.plan, date: item.date) } }
                             Button("Remove", role: .destructive) { removeScheduled(item.date) }
                         }
                     }.buttonStyle(.borderless)
@@ -112,8 +102,8 @@ struct TrainingView: View {
                         HStack {
                             VStack(alignment: .leading) { Text(item.name); Text("\(item.weeks) weeks").font(.caption).foregroundStyle(.secondary) }
                             Spacer()
-                            Button("Start") { startProgram(item.json, replace: false) }
-                            if activeProgram != nil { Button("Replace") { requestReplacement(item.json) } }
+                            if !item.hasHangboard { Button("Start") { startProgram(item.json, replace: false) } }
+                            if activeProgram != nil && !item.hasHangboard { Button("Replace") { requestReplacement(item.json) } }
                             Button { programChoice = item } label: { Image(systemName: "ellipsis.circle") }
                                 .confirmationDialog(item.name, isPresented: Binding(
                                     get: { programChoice?.name == item.name },
@@ -139,8 +129,10 @@ struct TrainingView: View {
                         }
                         Spacer()
                         if let plan = item.plan {
-                            Button("Run") { start(plan) }
-                            Button("Send") { book.companion.sendPlan(plan, name: item.name, date: item.date) }
+                            if !item.isHangboard {
+                                Button("Run") { start(plan) }
+                                Button("Send") { book.companion.sendPlan(plan, name: item.name, date: item.date) }
+                            }
                         }
                     }.buttonStyle(.borderless)
                 }
@@ -196,6 +188,7 @@ struct TrainingView: View {
     }
 
     private func start(_ raw: String) {
+        guard let value = try? JSONSerialization.jsonObject(with: Data(raw.utf8)), !isHangboardPlan(value) else { book.error = "Hangboard workouts are no longer supported."; return }
         guard book.active == nil else { book.error = "Finish the active session before starting another."; return }
         Task {
             await book.startTraining(raw)
@@ -204,6 +197,23 @@ struct TrainingView: View {
     }
 
     private var workoutName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func isHangboardPlan(_ value: Any) -> Bool {
+        guard let object = value as? [String: Any],
+              let exercises = object["exercises"] as? [[String: Any]] else { return false }
+        return exercises.contains { ($0["discipline"] as? String)?.lowercased() == "hangboard" }
+    }
+
+    private func isHangboardProgram(_ object: [String: Any]) -> Bool {
+        guard let weeks = object["weeks"] as? [[String: Any]] else { return false }
+        return weeks.contains { week in
+            guard let days = week["days"] as? [Any] else { return false }
+            return days.contains { day in
+                guard let row = day as? [String: Any], let plan = row["plan"] else { return false }
+                return isHangboardPlan(plan)
+            }
+        }
+    }
 
     private func editLibrary(_ name: String, _ plan: String?, replace: Bool = false) {
         do {
@@ -276,6 +286,7 @@ struct TrainingView: View {
     }
 
     private func startProgram(_ raw: String, replace: Bool) {
+        guard let value = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any], !isHangboardProgram(value) else { book.error = "Programs with hangboard workouts can’t be started."; return }
         do {
             activeProgramJSON = try book.core.startTrainingProgram(activeProgramJSON, program: raw,
                 date: localDay(programStart), replace: replace)
@@ -318,7 +329,7 @@ struct TrainingView: View {
             guard let name = row["name"] as? String, let weeks = row["weeks"] as? [[String: Any]],
                   let data = try? JSONSerialization.data(withJSONObject: row),
                   let json = String(data: data, encoding: .utf8) else { return nil }
-            return ProgramItem(name: name, weeks: weeks.count, json: json)
+            return ProgramItem(name: name, weeks: weeks.count, json: json, hasHangboard: isHangboardProgram(row))
         }
     }
 
@@ -345,7 +356,7 @@ struct TrainingView: View {
             let week = value["week"] as? Int
             let goal = value["goal"] as? String
             let summary = oneOff ? "One-off workout" : [week.map { "Week \($0)" }, goal, plan == nil ? "Rest" : name].compactMap { $0 }.joined(separator: " · ")
-            return ProgramDayItem(date: date, name: name, summary: summary, plan: plan)
+            return ProgramDayItem(date: date, name: name, summary: summary, plan: plan, isHangboard: value["plan"].map(isHangboardPlan) ?? false)
         }
     }
 
@@ -360,7 +371,7 @@ struct TrainingView: View {
         let validated = try book.core.trainingLibrary(libraryJSON)
         let rows = try JSONSerialization.jsonObject(with: Data(validated.utf8)) as? [[String: Any]] ?? []
         return try rows.compactMap { row in
-            guard let name = row["name"] as? String, let value = row["plan"] else { return nil }
+            guard let name = row["name"] as? String, let value = row["plan"], !isHangboardPlan(value) else { return nil }
             let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
             return WorkoutItem(name: name, plan: String(decoding: data, as: UTF8.self))
         }
@@ -404,23 +415,20 @@ struct TrainingView: View {
         return rows.keys.sorted().compactMap { date in
             guard let value = rows[date], let data = try? JSONSerialization.data(withJSONObject: value),
                   let plan = String(data: data, encoding: .utf8) else { return nil }
-            return ScheduledItem(date: date, plan: plan)
+            return ScheduledItem(date: date, plan: plan, isHangboard: isHangboardPlan(value))
         }
     }
 }
 
 private struct WorkoutItem { let name, plan: String }
-private struct ScheduledItem { let date, plan: String; var id: String { date } }
-private struct ProgramItem { let name: String; let weeks: Int; let json: String }
+private struct ScheduledItem { let date, plan: String; let isHangboard: Bool; var id: String { date } }
+private struct ProgramItem { let name: String; let weeks: Int; let json: String; let hasHangboard: Bool }
 private struct ActiveProgram { let name, start: String }
-private struct ProgramDayItem { let date, name, summary: String; let plan: String? }
+private struct ProgramDayItem { let date, name, summary: String; let plan: String?; let isHangboard: Bool }
 
 @MainActor
 struct WorkoutPreset {
-    var type = "Hangboard"
-    var holdName = "20 mm edge"
-    var hangSeconds = 7
-    var restSeconds = 53
+    var restSeconds = 90
     var repetitions = 6
     var rounds = 3
     var discipline = "lead"
@@ -441,16 +449,9 @@ struct WorkoutPreset {
         restSeconds = rest
         category = exercise["category"] as? String
         description = object["description"] as? String
-        if mode == "hangboard" {
-            guard let hold = exercise["name"] as? String, let seconds = exercise["climbSeconds"] as? Int else { return nil }
-            holdName = hold
-            hangSeconds = seconds
-        } else {
-            guard let value = exercise["grade"] as? String else { return nil }
-            type = "Climbing"
-            discipline = mode
-            grade = value
-        }
+        guard mode != "hangboard", let value = exercise["grade"] as? String else { return nil }
+        discipline = mode
+        grade = value
         // Only expose controls if they can reproduce every setting in the validated plan.
         guard let rebuilt = try? plan(core: core),
               let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
@@ -460,18 +461,12 @@ struct WorkoutPreset {
     func plan(core: CruxCore) throws -> String {
         var exercise: [String: Any] = ["restSeconds": restSeconds, "reps": repetitions]
         exercise["category"] = category
-        if type == "Hangboard" {
-            exercise["discipline"] = "hangboard"
-            exercise["name"] = holdName
-            exercise["climbSeconds"] = hangSeconds
-        } else {
-            let choices = try core.choices(mode: "Indoor", discipline: discipline)
-            exercise["discipline"] = discipline
-            exercise["system"] = choices.systems.first
-            exercise["grade"] = grade
-            exercise["climbSeconds"] = 0
-            exercise["offset"] = 0
-        }
+        let choices = try core.choices(mode: "Indoor", discipline: discipline)
+        exercise["discipline"] = discipline
+        exercise["system"] = choices.systems.first
+        exercise["grade"] = grade
+        exercise["climbSeconds"] = 0
+        exercise["offset"] = 0
         var object: [String: Any] = ["exercises": [exercise], "rounds": rounds]
         object["description"] = description
         return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)

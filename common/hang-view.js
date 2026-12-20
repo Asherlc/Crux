@@ -1,95 +1,14 @@
 import { hangProgress } from './hangboard.js';
-import { targets, validatePlan } from './workouts.js';
-import { createSession, pauseSession, finishSession } from './session.js';
+import { pauseSession, finishSession } from './session.js';
 import { playCue, stopCue } from './cues.js';
 
-const names = ['Hang', 'Repeaters', 'Open hand', 'Half crimp'];
-const choices = { climbSeconds: [5, 7, 10, 15, 20, 30, 45, 60], reps: [1, 2, 3, 4, 5, 6, 8, 10], restSeconds: [0, 5, 10, 20, 30, 45, 50, 60, 90, 120] };
 function clock(ms) {
   const seconds = Math.ceil(Math.max(0, ms) / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 const shortName = name => name.length > 12 ? name.slice(0, 12) + '…' : name;
-const count = (n, label) => `${n} ${label}${n === 1 ? '' : 's'}`;
 
 export const hangViews = {
-  openHangSetup() {
-    if (this.session) return;
-    this.closePhone();
-    this.saved = null;
-    this.activityProfile = null;
-    this.hangPhone = false;
-    this.hangSound = false;
-    this.hangOptions = { name: 'Hang', climbSeconds: 10, reps: 6, restSeconds: 50 };
-    this.setup = { mode: 'Hangboard', discipline: 'hangboard' };
-    this.setHangTemplate();
-    if (!this.offerSchedule()) this.show('hangSetup');
-  },
-  setHangTemplate() {
-    this.setup.plan = validatePlan({ exercises: [{ discipline: 'hangboard', ...this.hangOptions }], rounds: 1 });
-    this.planNotice = ''; this.previewStep = 0;
-  },
-  hangSetup() {
-    const o = this.hangOptions;
-    this.text('HANGBOARD', 38, 26);
-    this.button(o.name, 84, () => { o.name = names[(names.indexOf(o.name) + 1) % names.length]; this.setHangTemplate(); this.render(); });
-    [['climbSeconds', 'Hang'], ['reps', 'Reps'], ['restSeconds', 'Rest']].forEach(([key, label], i) => {
-      this.button(`${label}: ${o[key]}${key === 'reps' ? '' : 's'}`, 145 + i * 61, () => { this.hangSetting = key; this.show('hangEdit'); });
-    });
-    this.button('Begin session', 328, () => this.beginHang(), true, 80, 195);
-    this.button('Preview', 328, () => this.show('workout'), false, 285, 115);
-    this.button('Options', 390, () => this.show('hangControls'), false, 117, 140);
-    this.button('Back', 390, () => this.show('home'), false, 267, 96);
-  },
-  hangEdit() {
-    const key = this.hangSetting;
-    const values = choices[key];
-    this.text(key === 'climbSeconds' ? 'HANG SECONDS' : key === 'restSeconds' ? 'REST SECONDS' : 'REPETITIONS', 88, 25);
-    this.text(String(this.hangOptions[key]), 160, 48);
-    [-1, 1].forEach((delta, i) => this.button(delta < 0 ? '−' : '+', 250, () => {
-      const index = values.indexOf(this.hangOptions[key]);
-      this.hangOptions[key] = values[Math.max(0, Math.min(values.length - 1, index + delta))];
-      this.setHangTemplate(); this.render();
-    }, false, 100 + i * 150, 130));
-    this.button('Done', 334, () => this.show('hangSetup'), true, 140, 200);
-  },
-  hangPreview() {
-    const plan = this.setup.plan;
-    const steps = targets(plan);
-    const index = (this.previewStep || 0) % steps.length;
-    const step = steps[index];
-    this.text('HANGBOARD PLAN', 35, 24);
-    this.previewControls(78, steps.length, index);
-    this.text(shortName(step.name), 140, 25);
-    this.text(`${count(step.reps, 'rep')} · Hang ${step.climbSeconds}s`, 180, 22);
-    this.text(`Rest ${step.restSeconds}s${step.category ? ' · ' + step.category : ''}`, 214, 18);
-    this.text(this.planNotice || '', 242, 16);
-    this.button('Phone today', 270, () => this.loadWorkout(), false, 80, 155);
-    this.button('Library', 270, () => this.openLibrary(), false, 245, 155);
-    this.button('Begin session', 330, () => this.beginHang(), true);
-    this.button('Template', 393, () => this.returnHangTemplate(), false, 125, 110, 22);
-    if (!this.session) this.button('Calendar', 393, () => this.openSchedule(), false, 245, 110, 22);
-  },
-  returnHangTemplate() {
-    this.setHangTemplate(); this.show('hangSetup');
-  },
-  beginHang() {
-    if (this.session || !this.alive || !this.foreground() || this.setup.mode !== 'Hangboard') return;
-    const plan = validatePlan(this.setup.plan);
-    if (!targets(plan).every(step => step.discipline === 'hangboard')) return;
-    if (!this.hasHistorySpace()) return;
-    this.resetSessionState();
-    this.livePhone = Boolean(this.hangPhone);
-    this.phoneStatus = this.livePhone ? 'Waiting for phone' : 'Phone live off';
-    const now = Date.now();
-    this.session = createSession('Hangboard', now, { discipline: 'hangboard' });
-    this.session.plan = plan;
-    this.session.hangSound = Boolean(this.hangSound);
-    this.session.hangCheckpointAt = now;
-    this.loadDataFields();
-    this.hangCue = null; this.hangTickAt = null;
-    this.persist(); this.show('live');
-  },
   freezeHang(now, recovery = false) {
     const s = this.session;
     if (!s || s.mode !== 'Hangboard' || s.phase !== 'rest') return;
@@ -173,21 +92,19 @@ export const hangViews = {
     Object.keys(labels).forEach(key => { if (this.dynamic[key]) this.dynamic[key].setProperty(this.dataTextProperty, labels[key]); });
   },
   hangControls() {
-    const s = this.session, setup = this.setup;
+    const s = this.session;
     this.text('HANGBOARD', 58, 26);
-    this.button(`Live phone: ${(s ? this.livePhone : this.hangPhone) ? 'On' : 'Off'}`, 130, () => this.show('phone'));
-    this.button(`Sound: ${(s ? s.hangSound : this.hangSound) ? 'On' : 'Off'}`, 195, () => {
-      if (s) { s.hangSound = !s.hangSound; this.persist(); }
-      else this.hangSound = !this.hangSound;
-      if (!(s ? s.hangSound : this.hangSound)) stopCue();
+    this.button(`Live phone: ${this.livePhone ? 'On' : 'Off'}`, 130, () => this.show('phone'));
+    this.button(`Sound: ${s.hangSound ? 'On' : 'Off'}`, 195, () => {
+      s.hangSound = !s.hangSound; this.persist();
+      if (!s.hangSound) stopCue();
       this.render();
     }, false, 80, 155, 20);
     this.button('Voice', 195, () => {
-      if (this.alive && this.foreground() && this.view === 'hangControls' && this.session === s && this.setup === setup
-          && (s || setup).mode === 'Hangboard') this.show('voice');
+      if (this.alive && this.foreground() && this.view === 'hangControls' && this.session === s && s.mode === 'Hangboard') this.show('voice');
     }, false, 245, 155, 20);
-    if (s) this.button('Save & finish', 260, () => this.show('finish'));
-    this.button('Back', 335, () => this.show(s ? 'live' : 'hangSetup'), true);
+    this.button('Save & finish', 260, () => this.show('finish'));
+    this.button('Back', 335, () => this.show('live'), true);
   },
   finishHang() {
     const s = this.session;

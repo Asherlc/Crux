@@ -128,7 +128,7 @@ test('rest, open, incompatible and all fourteen days can be browsed offline', t 
   h.click('Later');
   assert.match(h.text(), /Recovery[\s\S]*Week 2 · Easy week[\s\S]*Rest or note day/);
   h.click('Later');
-  assert.match(h.text(), /Open Hangboard to use/);
+  assert.match(h.text(), /Rest or note day/);
   assert.equal(h.has('Use'), false);
   for (let i = 2; i < 13; i++) h.click('Later');
   assert.equal(h.has('Later'), false);
@@ -138,10 +138,9 @@ test('rest, open, incompatible and all fourteen days can be browsed offline', t 
   assert.equal(h.calls.length, 0);
 });
 
-test('Hangboard, Boulder and climbing previews retain reps, rounds and discipline', t => {
+test('Boulder and climbing previews retain reps, rounds and discipline', t => {
   const h = harness(t);
   for (const [mode, plan, expected] of [
-    ['Hangboard', hang, /Edge[\s\S]*2 reps · 3 rounds · 7s work \/ 20s rest/],
     ['Boulder', boulder, /V3 · Boulder[\s\S]*2 reps · 1 round/],
     ['Indoor', { ...lead, discipline: 'top-rope' }, /5.9 · Top rope[\s\S]*1 rep · 1 round/]
   ]) {
@@ -165,11 +164,6 @@ test('prompt titles and Back origins follow browsing and mode', t => {
   assert.doesNotMatch(h.text(), /TODAY’S WORKOUT/);
   h.click('Back');
   assert.equal(h.page.view, 'setup');
-  h.page.setup = { mode: 'Hangboard' };
-  h.records.set(KEY, JSON.stringify(calendar(localDate(), hang)));
-  h.page.offerSchedule();
-  h.click('Back');
-  assert.equal(h.page.view, 'hangSetup');
   h.page.view = 'workout';
   h.page.openSchedule();
   h.click('Back');
@@ -513,18 +507,18 @@ test('More describes only a calendar actually saved on the watch', t => {
 });
 
 test('incompatible plans name a mode that can use the complete workout', t => {
-  const h = harness(t);
   const mixed = { exercises: [lead, boulder], rounds: 2 };
   for (const [mode, plan, destination] of [
     ['Boulder', mixed, 'Indoor'],
-    ['Indoor', hang, 'Hangboard'],
-    ['Hangboard', boulder, 'Boulder'],
-    ['Hangboard', lead, 'Indoor']
+    ['Indoor', hang, null]
   ]) {
+    const h = harness(t);
     h.page.setup = { mode };
     h.records.set(KEY, JSON.stringify(calendar(localDate(), plan)));
     h.page.openSchedule();
-    assert.match(h.text(), new RegExp('Open ' + destination + ' to use'));
+    if (destination) assert.match(h.text(), new RegExp('Open ' + destination + ' to use'));
+    else assert.match(h.text(), /Rest or note day/);
+    assert.doesNotMatch(h.text(), /Open Hangboard to use/);
     assert.equal(h.has('Use'), false);
     assertLayout(h.page);
   }
@@ -532,8 +526,9 @@ test('incompatible plans name a mode that can use the complete workout', t => {
 
 test('synced maximum workout labels retain reps rounds and complete rest seconds', async t => {
   const h = harness(t, { cache: false });
-  for (const [mode, reps, rounds] of [['Indoor', 99, 10], ['Hangboard', 50, 10], ['Hangboard', 99, 5]]) {
-    const exercise = mode === 'Hangboard' ? { discipline: 'hangboard', name: 'Twenty four letter edge' } : lead;
+  for (const [reps, rounds] of [[99, 10], [50, 10], [99, 5]]) {
+    const mode = 'Indoor';
+    const exercise = lead;
     const plan = { exercises: [{ ...exercise, reps, climbSeconds: 3600, restSeconds: 900 }], rounds };
     h.page.setup = { mode };
     h.page.openSchedule();

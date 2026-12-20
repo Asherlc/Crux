@@ -86,7 +86,7 @@ final class RecordingTests: XCTestCase {
     @MainActor
     func testOutdoorManualStartAndLinkedNextPitch() async throws {
         let core = try CruxCore()
-        var json = try core.start(mode: "Outdoor", now: 0, automatic: true)
+        var json = try core.start(mode: "Outdoor", now: 0, automatic: true, settings: #"{"autoPitchStart":false}"#)
         let initial = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         XCTAssertEqual(initial["phase"] as? String, "rest")
         XCTAssertNil(initial["current"] as? [String: Any])
@@ -117,7 +117,7 @@ final class RecordingTests: XCTestCase {
         XCTAssertTrue(choices.styles.contains("Onsight"))
         var json = try core.start(mode: "Indoor", now: 0)
         json = try core.configure(json, discipline: "lead", system: "French", grade: "6a", now: 1)
-        json = try core.settings(json, leadFalls: true, pitchAutoFinish: false, lowMoves: false, now: 2)
+        json = try core.settings(json, leadFalls: true, pitchAutoFinish: false, autoPitchStart: nil, lowMoves: false, now: 2)
         json = try core.startAttempt(json, grade: "6a", now: 1000)
         for (i, height) in [0.0, 1.0, 3.2, 3.5, 6.0, 3.0, 4.6, 0.0, 0.0].enumerated() {
             json = try core.sample(json, now: Int64(i + 2) * 1000, grade: "6a", altitude: height)
