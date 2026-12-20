@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Encoder, Profile } from '@garmin/fitsdk';
 import { readFit } from '../.tools/read-fit.js';
-import { encodeSession } from '../.tools/fit.js';
+import { encodeSession } from '../common/fit.js';
 
 const start = Date.UTC(2026, 11, 18, 12);
 const date = offset => new Date(start + offset);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Decoder, Stream } from '@garmin/fitsdk';
-import { encodeSession, encodeGPX } from '../.tools/fit.js';
+import { encodeSession, encodeGPX } from '../common/fit.js';
 import { createSession, setPhase, recordSample, recordTrace, markTravelLap, pauseSession, resumeSession, finishSession } from '../common/session.js';
 import { loadDays } from '../common/load.js';
 import { cropBounds, cropSession } from '../common/crop.js';

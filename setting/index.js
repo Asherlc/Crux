@@ -1,3 +1,4 @@
+import { fitUploadView } from './fit-upload.js';
 import { connectionsView } from './connections.js';
 import { recordedMetrics, zoneDistributionView } from './zones.js';
 import { pitchLabels, pitchRanges } from '../common/pitch-grades.js';
@@ -218,6 +219,8 @@ AppSettingsPage({
       let content;
       if (view.tab === 'Watch') {
         content = card([activityView(storage),
+          button(view.fitUpload ? 'Hide FIT sync' : 'FIT sync', () => setView({ fitUpload: !view.fitUpload })),
+          ...(view.fitUpload ? [fitUploadView(storage)] : []),
           button(view.connections ? 'Hide Field room' : 'Field room', () => setView({ connections: !view.connections })),
           ...(view.connections ? [connectionsView(storage)] : [])]);
       } else if (view.tab === 'Areas') {

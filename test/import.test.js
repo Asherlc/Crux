@@ -4,7 +4,7 @@ import { readImports } from '../common/import.js';
 import { getTotals, recordedLaps, serializeSession, restoreSession } from '../common/session.js';
 import { importActivities, readHistory } from '../common/companion.js';
 import { bytes } from '../common/areas.js';
-import { encodeSession, encodeGPX } from '../.tools/fit.js';
+import { encodeSession, encodeGPX } from '../common/fit.js';
 import { Decoder, Stream } from '@garmin/fitsdk';
 
 const at = Date.UTC(2026, 11, 18, 12);

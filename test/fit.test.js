@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
 import { Decoder, Stream, Encoder, Profile } from "@garmin/fitsdk";
-import { encodeSession, encodeGPX, decodeVoiceMemo } from "../.tools/fit.js";
+import { encodeSession, encodeGPX, decodeVoiceMemo } from "../common/fit.js";
 
 import { readFit } from "../.tools/read-fit.js";
 import { readImports } from "../common/import.js";
@@ -914,4 +914,32 @@ test("real Mountain 3D distance mark retains measured lap distance and SDK dista
   assert.ok(Math.abs(marked.totalDistance - s.travelLaps[0].distanceM) < 0.01);
   assert.equal(marked.totalAscent, undefined);
   assert.ok(Math.abs(messages.sessionMesgs[0].totalDistance - s.phaseStats.approach.distanceM) < 0.01);
+});
+
+test("FIT climbing splits preserve exact grades, results, falls and paused attempt time", () => {
+  const attempts = [["V", "V5"], ["YDS", "5.10a"], ["Font", "6B+"], ["French", "6b+"], ["Ice", "WI3"]]
+    .map(([system, grade], i) => ({ system, grade, send: i !== 0, falls: i === 0 ? 2 : 0,
+      startedAt: start + i * 10000, finishedAt: start + i * 10000 + 9000 }));
+  const { messages } = decode({ ...session(), mode: "Outdoor", attempts, pausedMs: 2000, pauses: [[start + 1000, start + 3000]] });
+  const splits = messages.splitMesgs;
+  assert.equal(splits.length, 5);
+  assert.equal(splits[0].splitType, "climbActive");
+  assert.equal(splits[0].totalTimerTime, 7);
+  assert.equal(splits[0].totalElapsedTime, 9);
+  assert.equal(splits[0].startTime.getTime(), start);
+  assert.equal(splits[0].endTime.getTime(), start + 9000);
+  assert.equal(splits[0].climbGradeVermin, "v5");
+  assert.equal(splits[0].climbSend, 0);
+  assert.equal(splits[0].status, "climbAttempted");
+  assert.equal(splits[0].numFalls, 2);
+  assert.equal(splits[1].climbSend, 1);
+  assert.equal(splits[1].status, "climbCompleted");
+  assert.equal(splits[1].numFalls, 0);
+  assert.equal(splits[1].climbGradeYds, "510a");
+  assert.equal(splits[2].climbGradeFont, "6bPlus");
+  assert.equal(splits[3].climbGradeFrench, "6bPlus");
+  assert.equal(splits[4].climbGradeValue, undefined);
+  assert.equal(splits[4].climbGradingScale, undefined);
+  assert.equal(decode(session()).messages.splitMesgs, undefined);
+  assert.equal(decode({ ...session(), attempts, pausedMs: 0, imported: { format: "FIT", sourceSamples: 2 } }).messages.splitMesgs, undefined);
 });

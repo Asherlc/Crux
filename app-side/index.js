@@ -1,3 +1,5 @@
+import './text-encoder.js';
+import { uploadSavedFit } from './fit-upload.js';
 import { forward } from '../setting/connections.js';
 import { savePaused, clearPaused } from '../setting/in-progress.js';
 import { receiveLive, clearLive, isLiveTab } from '../setting/live.js';
@@ -19,7 +21,15 @@ function connected(service, action, session) {
   } catch (_) {}
 }
 
+// Local saves must succeed even when the destination is offline or settings are unavailable.
+async function syncFit(service, session) {
+  try {
+    if (service.settings.getItem('crux.fit.config')) await uploadSavedFit(service, fetch, session);
+  } catch (_) { /* The upload queue handles retries independently of watch sync. */ }
+}
+
 AppSideService(BaseSideService({
+  onInit() { syncFit(this); },
   onRequest(req, reply) {
     if (req && req.method === 'climbLive') {
       const response = receiveLive(this, req.frame);
@@ -47,7 +57,10 @@ AppSideService(BaseSideService({
       else if (req.method === 'climbGrades') data = { preferences: readPreferences(this.settings) };
       else data = { plan: readPlan(this.settings) };
       reply(null, data);
-      if (req.method === 'saveClimb') connected(this, 'save', req.session);
+      if (req.method === 'saveClimb') {
+        syncFit(this, req.session);
+        connected(this, 'save', req.session);
+      }
     } catch (error) {
       if (req.method === 'saveClimb' && ['full', 'verify'].includes(error.code)) reply(null, { ok: false, reason: error.code });
       else reply({ message: error.message || String(error) });
@@ -55,6 +68,7 @@ AppSideService(BaseSideService({
   },
   onDestroy() { this.liveDestroyed = true; clearLive(this); },
   async onSettingsChange({ key, newValue }) {
+    if (key === 'crux.fit.retry' && newValue && this.settings.getItem(key) === newValue) return syncFit(this);
     if (key === 'crux.connection.request' && newValue && this.settings.getItem(key) === newValue) {
       try {
         const { role } = JSON.parse(newValue);

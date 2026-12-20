@@ -27,11 +27,11 @@ export async function uploadFit(bytes, startedAt, partner, env = process.env, se
     }
     if (partner === 'webhook') {
       const url = new URL(env.CRUX_FIT_URL);
-      if (url.protocol !== 'https:' || url.username || url.password || !env.CRUX_FIT_TOKEN) throw Error();
+      if (url.protocol !== 'https:' || url.username || url.password || url.hash || !env.CRUX_FIT_TOKEN) throw Error();
       stage = 'partner upload';
-      await request(url, { method: 'POST', headers: { 'Content-Type': 'application/fit',
+      const response = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream',
         Authorization: 'Bearer ' + env.CRUX_FIT_TOKEN }, body: bytes });
-      return 'uploaded';
+      return response.status === 202 ? 'processing' : 'uploaded';
     }
     if (partner !== 'strava' || !env.STRAVA_CLIENT_ID || !env.STRAVA_CLIENT_SECRET) throw Error();
     const path = env.STRAVA_TOKEN_FILE;

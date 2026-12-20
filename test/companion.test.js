@@ -441,7 +441,7 @@ test('outdoor rock edits and history round trips retain expanded grades while in
 
 
 import { analyze, difficultyRows } from '../common/analytics.js';
-import { encodeSession, encodeGPX } from '../.tools/fit.js';
+import { encodeSession, encodeGPX } from '../common/fit.js';
 import { Decoder, Stream } from '@garmin/fitsdk';
 
 function measuredSession() {
