@@ -36,6 +36,7 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
         busy = true
         defer { busy = false }
         do {
+            // HKLiveWorkoutBuilder is available on watchOS and from iOS 26.
             if #available(iOS 26, *) {
                 let live: HKWorkoutSession
                 if recovering {
@@ -85,6 +86,8 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
         guard builder != nil else { return }
         busy = true
         if let session {
+            // The live builder collects pause/resume events from the session.
+            // Only the offline builder needs the saved intervals replayed.
             session.stopActivity(with: date)
         } else {
             Task { await finish(at: date, pauses: pauses) }

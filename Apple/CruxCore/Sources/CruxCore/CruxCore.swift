@@ -33,6 +33,8 @@ public final class CruxCore {
             JS_FreeRuntime(runtime)
             throw EngineError("Cannot create QuickJS context")
         }
+        // Finish initializing before evaluation so deinit owns both pointers
+        // even if evaluating the bundle throws.
         self.runtime = runtime
         self.context = context
         let result = JS_Eval(context, source, source.utf8.count, "core.js", JS_EVAL_TYPE_GLOBAL)

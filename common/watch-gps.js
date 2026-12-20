@@ -101,13 +101,15 @@ export function countLabel(count, singular, plural = singular + 's') {
 
 export function routeMatches(routes, point) {
   if (!validFix(point) || !Array.isArray(routes)) return [];
-  return routes.filter(route => usableRoute(route) && rangeTo(point, route.point).metres <= 150)
-    .map((route, index) => {
-      const system = route.pitches[0].system;
-      let rank = -1;
-      route.pitches.forEach(p => { if (p.system === system) rank = Math.max(rank, gradeRank(p.system, p.grade)); });
-      return { route, system, rank, index };
-    }).sort((a, b) => a.system.localeCompare(b.system) || b.rank - a.rank || a.index - b.index)
+  return routes.flatMap((route, index) => {
+    if (!usableRoute(route)) return [];
+    const range = rangeTo(point, route.point).metres;
+    if (range > 150) return [];
+    const system = route.pitches[0].system;
+    let rank = -1;
+    route.pitches.forEach(p => { if (p.system === system) rank = Math.max(rank, gradeRank(p.system, p.grade)); });
+    return [{ route, system, rank, range, index }];
+  }).sort((a, b) => a.system.localeCompare(b.system) || b.rank - a.rank || a.range - b.range || a.index - b.index)
     .map(item => item.route);
 }
 

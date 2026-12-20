@@ -238,6 +238,7 @@ return BasePage({
       this.altAt = valid ? now : null;
       this.lastAltitude = valid ? sample.altitude : null;
       if (!valid) delete clean.altitude;
+      if (this.belay) this.observeBelay(now, this.lastAltitude);
     }
     if (this.session && this.session.phase !== 'finished') {
       recordSample(this.session, clean);
@@ -843,6 +844,7 @@ return BasePage({
     try { if (this.barometer) this.barometer.onChange(this.altListener); } catch (_) { this.sensorNotice = 'Altitude: use manual'; }
   },
   stopTrackingSensors() {
+    this.belay = null;
     this.clearMountain();
     this.reminderUntil = 0;
     this.lapNoticeUntil = 0;
@@ -901,6 +903,7 @@ return BasePage({
     this.motionWindow = {};
   },
   resetSessionState(keepRecovery = false) {
+    this.belay = null;
     this.ratingDraft = null;
     this.closePitchGrades();
     this.clearMountain();
@@ -1173,7 +1176,10 @@ return BasePage({
     if (this.view === 'pressure') { this.show(this.pressureReturn); return; }
     if (this.view === 'outdoorMore') { this.show('outdoorControls'); return; }
     if (this.view === 'routePrompt') {
-      if (this.routePrompt && this.routePrompt.picker && this.routePrompt.level === 'routes') {
+      if (this.routePrompt && this.routePrompt.selected) {
+        this.routePrompt.selected = null;
+        this.routeNotice = ''; this.render();
+      } else if (this.routePrompt && this.routePrompt.picker && this.routePrompt.level === 'routes') {
         this.routePrompt.level = 'sectors'; this.routePrompt.page = this.routePrompt.pickerPage || 0;
         this.routeNotice = ''; this.render();
       } else { this.routePrompt = null; this.show('live'); }
@@ -1620,7 +1626,34 @@ return BasePage({
     const s = this.session;
     if (!s || this.locked || !this.foreground() || ['paused', 'finished'].includes(s.phase)) return;
     if (s.phase === 'rest') this.refreshPitchPrefill();
-    if (s.phase === 'climb' || s.phase === 'rest') this.toggleClimb();
+    if (s.phase === 'climb' || s.phase === 'rest') this.toggleClimb(true);
+  },
+  // A high stop can suggest a belay. Never infer from a saved ascent or a single high reading.
+  observeBelay(now, altitude) {
+    const b = this.belay;
+    const s = this.session;
+    if (altitude === null || now < b.at || now - b.at > 5000 ||
+        Math.abs(altitude - b.last) > 2 + (now - b.at) * 0.005) { this.belay = null; return; }
+    b.at = now; b.last = altitude;
+    if (s.phase === 'rest') {
+      if (!b.ready || Math.abs(altitude - b.height) > 3) this.belay = null;
+      return;
+    }
+    if (s.current !== b.attempt) { this.belay = null; return; }
+    if (altitude - b.attempt.startAltitude < 6 || altitude < b.attempt.highestAltitude - 2) {
+      b.since = null;
+    } else if (b.since === null || Math.abs(altitude - b.height) > 1.5) {
+      b.since = now;
+      b.height = altitude;
+    }
+  },
+  atBelay(now, transition = false) {
+    const s = this.session, b = this.belay;
+    if (!b || !b.ready || this.nextPitch || s.phase !== 'rest' || s.attempts[s.attempts.length - 1] !== b.attempt ||
+        s.discipline !== b.attempt.discipline || s.phaseStartedAt !== b.attempt.finishedAt ||
+        now < b.at || now - b.at > 5000 || (s.selectedRoute && s.selectedRoute.routeIndex !== b.attempt.routeIndex)) return false;
+    return Boolean(transition || (s.backOther || s.backShortcut) === 'Transition' ||
+      (s.autoPitchFinish === undefined ? s.auto : s.autoPitchFinish));
   },
   refreshPitchPrefill() {
     const s = this.session;
@@ -1657,6 +1690,9 @@ return BasePage({
     this.attachRoute(a, a.linkedPitch);
     this.stampAttemptPoint();
     if (Number.isFinite(this.lastAltitude) && this.lastAltitude >= -500 && this.lastAltitude <= 9000 && Number.isFinite(this.altAt) && now >= this.altAt && now - this.altAt <= 5000) recordSample(s, { altitude: this.lastAltitude });
+    this.belay = s.mode === 'Outdoor' && Number.isFinite(a.startAltitude) &&
+      (!s.selectedRoute || s.selectedRoute.route.pitches.length === 1)
+      ? { attempt: a, at: this.altAt, last: a.startAltitude, since: null } : null;
     this.nextPitch = false;
     this.pitchPrefill = { discipline: s.discipline, system: s.system, grade: s.grade };
     this.resetDetector(); this.persist(); this.show('live');
@@ -1696,7 +1732,7 @@ return BasePage({
             const label = suffix ? `${name.slice(0, name.length - suffix[0].length).trim().slice(0, Math.max(0, 24 - suffix[0].length))} ${suffix[0]}` : name.slice(0, 26);
             return { name, label };
           }), localChoice: picker && routes.length > 0, level: picker ? 'sectors' : 'routes', scope: picker ? [] : names,
-          local: true, routes: this.routeEntries(routes), bookRows, page: 0 };
+          local: true, routes: this.routeEntries(routes, bookRows), bookRows, page: 0 };
         this.show('routePrompt'); return;
       }
       if (bookRows.length) {
@@ -1707,8 +1743,21 @@ return BasePage({
     }
     this.commitRouteStart(null, switching);
   },
-  routeEntries(routes) {
-    return routes.map(route => ({ key: routeKey(route), signature: routeSignature(route), name: route.name, grade: route.pitches[0].grade }));
+  routeEntries(routes, bookRows) {
+    const position = row => row.point.lat + ',' + row.point.lon;
+    const local = new Set(routes.map(routeKey));
+    const points = new Set(bookRows.filter(row => !local.has(routeKey(row))).map(position));
+    const shared = new Set();
+    for (const route of routes) {
+      const key = position(route);
+      if (points.has(key)) shared.add(key);
+      points.add(key);
+    }
+    return routes.map(route => {
+      const first = route.pitches[0];
+      return { key: routeKey(route), signature: routeSignature(route), name: route.name, grade: first.grade,
+        system: first.system, shared: shared.has(position(route)) };
+    });
   },
   promptCurrent(prompt) {
     return this.routePrompt === prompt && this.session === prompt.session && this.session.current === prompt.current && this.session.phase === prompt.phase;
@@ -1720,7 +1769,8 @@ return BasePage({
     prompt.pickerPage = prompt.page;
     prompt.scope = name === null ? [] : [name];
     prompt.local = name === null;
-    prompt.routes = this.routeEntries(this.startRouteMatches(fix, prompt.scope, prompt.local));
+    prompt.routes = this.routeEntries(this.startRouteMatches(fix, prompt.scope, prompt.local), prompt.bookRows);
+    prompt.gradeOnly = false;
     prompt.level = 'routes'; prompt.page = 0;
     this.routeNotice = prompt.routes.length ? '' : 'No routes / sector unavailable';
     this.render();
@@ -1748,28 +1798,65 @@ return BasePage({
     this.routePrompt = null;
     this.startPitch(now, false);
   },
+  selectNearby(prompt, entry, confirm) {
+    if (!this.promptCurrent(prompt) || prompt.level !== 'routes' || !prompt.routes.includes(entry)) return;
+    const fix = this.liveFix();
+    const route = fix && this.startRouteMatches(fix, prompt.scope, prompt.local)
+      .find(value => routeKey(value) === entry.key && routeSignature(value) === entry.signature);
+    if (!route) { this.routeNotice = 'Route / fix changed · cancel'; this.render(); return; }
+    if (confirm) { this.commitRouteStart(route, prompt.switching); return; }
+    prompt.selected = { entry, count: route.pitches.length, range: rangeTo(fix, route.point) };
+    this.routeNotice = '';
+    this.render();
+  },
+  nearbyDetail(prompt) {
+    const { entry, count, range } = prompt.selected;
+    this.text(entry.shared ? 'SHARED GPS' : 'CHECK ROUTE', 40, 20, entry.shared ? C.coral : C.cyan);
+    this.routeTitle(entry.name);
+    this.text(entry.system + ' ' + entry.grade + (count > 1 ? ' · P1 of ' + count : ''), 222, 21);
+    const bearing = range.metres > 5 ? ' · ' + Math.round(range.bearing) % 360 + '° true' : '';
+    this.text('≈' + Math.round(range.metres) + ' m' + bearing, 258, 18, C.muted);
+    this.text(this.routeNotice || (entry.shared ? 'Check the name and grade' : 'From selection fix'), 290, 16, C.muted);
+    this.button('Start route', 327, () => this.selectNearby(prompt, entry, true), true, 80, 155, 21, true);
+    this.button('Unlisted', 327, () => {
+      if (this.promptCurrent(prompt)) this.commitRouteStart(null, prompt.switching);
+    }, false, 245, 155);
+    this.button('Back', 392, () => this.back(), false, 155, 170);
+  },
   routePromptView() {
     const prompt = this.routePrompt;
+    if (prompt.selected) { this.nearbyDetail(prompt); return; }
     const picking = prompt.level === 'sectors';
-    const choices = picking ? [...(prompt.localChoice ? [{ name: null, label: 'Map / history' }] : []), ...prompt.names] : prompt.routes;
+    const matches = !picking && prompt.routes.length > 3 ? prompt.routes.filter(entry =>
+      entry.system === prompt.session.system && entry.grade === prompt.session.grade) : [];
+    const filter = matches.length > 0 && matches.length < prompt.routes.length;
+    const choices = picking ? [...(prompt.localChoice ? [{ name: null, label: 'Map / history' }] : []), ...prompt.names]
+      : filter && prompt.gradeOnly ? matches : prompt.routes;
     const pages = Math.max(1, Math.ceil(choices.length / 3));
-    this.text(picking ? 'NEARBY SECTORS' : 'NEARBY ROUTES', 37, 23, C.cyan);
-    this.text(this.routeNotice || 'Choose or start Unlisted', 76, 16, C.muted);
-    this.text(`${prompt.page + 1} / ${pages} · ${countLabel(choices.length, picking ? 'choice' : 'route')}`, 105, 15, C.muted);
+    const count = (pages > 1 ? `${prompt.page + 1} / ${pages} · ` : '') + countLabel(choices.length, picking ? 'choice' : 'route');
+    if (filter && !this.routeNotice) {
+      this.text(count, 37, 20, C.cyan);
+      this.button(prompt.gradeOnly ? 'All grades' : 'Only ' + prompt.session.grade, 78, () => {
+        prompt.gradeOnly = !prompt.gradeOnly; prompt.page = 0; this.render();
+      }, false, 125, 230, 21);
+    } else {
+      this.text(picking ? 'NEARBY SECTORS' : 'NEARBY ROUTES', 37, 23, C.cyan);
+      this.text(this.routeNotice || 'Choose or start Unlisted', 76, 16, C.muted);
+      this.text(count, 105, 15, C.muted);
+    }
     if (!choices.length) this.text('No routes · Back for sectors', 195, 20, C.muted);
     choices.slice(prompt.page * 3, prompt.page * 3 + 3).forEach((entry, i) => {
       if (picking) {
         this.button(entry.label, 140 + i * 61, () => this.choosePromptSector(prompt, entry.name));
         return;
       }
-      const scope = prompt.scope;
-      this.button(`${entry.name.slice(0, Math.max(8, 24 - entry.grade.length - 3))} · ${entry.grade}`, 140 + i * 61, () => {
-        if (!this.promptCurrent(prompt) || prompt.scope !== scope || prompt.level !== 'routes') return;
-        const fix = this.liveFix();
-        const route = fix && this.startRouteMatches(fix, prompt.scope, prompt.local).find(value => routeKey(value) === entry.key && routeSignature(value) === entry.signature);
-        if (!route) { this.routeNotice = 'Route / fix changed · cancel'; this.render(); return; }
-        this.commitRouteStart(route, prompt.switching);
-      });
+      const chars = Array.from(entry.name);
+      const limit = Math.max(8, 21 - entry.grade.length);
+      const short = chars.length > limit;
+      const name = short ? chars.slice(0, limit - 1).join('').trimEnd() + '…' : entry.name;
+      this.button(name + ' · ' + entry.grade, 140 + i * 61, () => {
+        this.selectNearby(prompt, entry, !short && !entry.shared && prompt.routes.length === 1);
+      }, false, 78, 324, 21, i === 0);
     });
     if (pages > 1) {
       this.button('Prev', 327, () => { prompt.page = (prompt.page + pages - 1) % pages; this.render(); }, false, 80, 95);
@@ -1798,9 +1885,12 @@ return BasePage({
         base: this.lastAltitude, phase: 'idle', riseCount: 0, returnCount: 0, fall: null };
     }
   },
-  toggleClimb() {
+  toggleClimb(transition = false) {
     const s = this.session;
     if (!s || s.mode === 'Hangboard' || this.locked) return;
+    if (this.liveBelay && this.view === 'live' && s.phase === 'rest' && !this.atBelay(Date.now(), transition)) {
+      this.render(); return;
+    }
     if (s.phase === 'rest' && this.planAtRest()) {
       const progress = planProgress(s, Date.now());
       if (progress && progress.awaiting) { this.planMove('next'); return; }
@@ -1812,11 +1902,16 @@ return BasePage({
     else if (s.phase === 'climb') {
       const progress = planProgress(s, now);
       if (progress && !progress.complete && progress.target.open) s.current.manualEnd = true;
+      const b = this.belay;
+      if (b && b.attempt === s.current && b.since !== null && b.at - b.since >= 3000 &&
+          now >= b.at && now - b.at <= 5000) b.ready = true;
+      else this.belay = null;
       finishAttempt(s, now);
       this.persist();
       this.openEdit(s.attempts.length - 1, 'live');
       return;
     } else {
+      if (this.atBelay(now, transition)) { this.startPitch(now, true); return; }
       if (s.mode === 'Outdoor' && !this.nextPitch) { this.requestRouteStart(); return; }
       this.startPitch(now, Boolean(this.nextPitch && s.attempts.length));
       return;
@@ -1865,11 +1960,15 @@ return BasePage({
     const travel = s.mode === 'Outdoor' && ['approach', 'descent'].includes(s.phase);
     const guide = s.mode === 'Outdoor' && ['rest', 'climb'].includes(s.phase) ? guideState(s, s.current || null) : null;
     const guided = guide && guide.total > 1;
+    this.liveBelay = this.atBelay(Date.now());
     this.liveGuideComplete = Boolean(guided && guide.first > guide.total && s.phase === 'rest');
     const guideName = guided ? Array.from(guide.route.name) : [];
     this.liveGuideLabel = guided ? `${guideName.length > 15 ? guideName.slice(0, 14).join('') + '…' : guideName.join('')} · ${guide.first > guide.total ? 'Complete' : 'P' + guide.first + (guide.last > guide.first ? '–' + guide.last : '') + '/' + guide.total}` : '';
     const progress = this.planAtRest() && planProgress(s, Date.now());
-    this.button(s.phase === 'paused' ? 'Resume' : progress && progress.awaiting ? 'Advance rep' : s.phase === 'climb' ? 'End climb' : 'Start climb', 254, () => this.toggleClimb(), true, outdoorClimb || travel || s.phase === 'paused' || guided ? 80 : 78, outdoorClimb || travel || s.phase === 'paused' || guided ? 150 : 324);
+    const split = outdoorClimb || travel || s.phase === 'paused' || guided || this.liveBelay;
+    this.button(s.phase === 'paused' ? 'Resume' : progress && progress.awaiting ? 'Advance rep' : s.phase === 'climb' ? 'End climb' : this.liveBelay ? 'Next pitch' : 'Start climb',
+      254, () => this.toggleClimb(), true, split ? 80 : 78, split ? 150 : 324);
+    if (this.liveBelay) this.button('New route', 254, () => this.requestRouteStart(true), false, 245, 155);
     if (travel) this.button('Lap', 254, () => { if (this.session === s) this.travelLap(); }, false, 245, 155);
     if (guided && s.phase === 'rest') this.button('Guide', 254, () => this.openGuide('live', null), false, 245, 155);
     if (s.phase === 'paused') this.button('Recovery', 254, () => this.openRecovery(s, 'live'), false, 245, 155);
@@ -1900,6 +1999,7 @@ return BasePage({
     if (!s) return;
     if (s.mode === 'Hangboard') { this.updateHang(Date.now()); return; }
     const now = s.phase === 'paused' ? s.pausedAt : Date.now();
+    if (this.liveBelay && !this.atBelay(now)) { this.render(); return; }
     const elapsed = s.current ? now - s.current.startedAt - s.current.pausedMs : now - s.phaseStartedAt;
     const totals = getTotals(s, Date.now());
     const current = s.current;
@@ -1926,6 +2026,9 @@ return BasePage({
       if (s.mode === 'Indoor' && !s.auto) detectorLabel = 'Falls';
     }
     const pitch = current && s.mode === 'Outdoor' ? 'P' + (totals.pitches + 1) : '';
+    if (current && detectorLabel === 'rest') detectorLabel = '';
+    if (s.mode === 'Outdoor' && !current && detectorLabel) detectorLabel = 'Auto';
+    if (this.liveBelay) detectorLabel = 'Belay estimate';
     const values = { clock: pitch && this.dynamic.liveGrade ? pitch + '  ·  ' + clock(elapsed) : clock(elapsed), stats: this.selectedStrap() ? `${heart} · ${height}m · ${count}` : `${heart}   ·   ${height} m   ·   ${count}`,
       detail: this.liveGuideComplete ? this.nextPitch ? `Manual next · ${grade}` : 'Guide complete · New route' : `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${this.dynamic.liveGrade ? '' : grade + '  '}${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${detectorLabel ? ' · ' + detectorLabel : ''}`, falls,
       session: this.reminderText() || (s.phase === 'paused' ? this.recoveryLabel(s) : '') || (workout ? 'Finish Crux + native log separately' : '') || (Date.now() < (this.backgroundNoticeUntil || 0) ? this.backgroundNotice : '') || this.sensorNotice || `Session ${clock(totals.totalDuration)}`,
@@ -2181,6 +2284,7 @@ return BasePage({
     this.button('Approach / prep / descent', 85, () => this.show('outdoorPhases'));
     this.button(this.nextPitch ? 'New route' : 'Next pitch', 141, () => {
       if (!this.session.attempts.length) { this.nextPitch = false; this.show('live'); return; }
+      this.belay = null;
       this.nextPitch = !this.nextPitch;
       if (this.nextPitch) {
         const pitch = nextRoutePitch(this.session);
@@ -2200,6 +2304,7 @@ return BasePage({
     ['approach', 'prep', 'descent', 'rest'].forEach((phase, i) => this.button(phase.toUpperCase(), 109 + i * 58, () => {
       if (this.session.phase === 'climb' || this.session.phase === 'paused') { this.show('live'); return; }
       this.detector = {};
+      this.belay = null;
       setPhase(this.session, phase, Date.now()); this.persist(); this.show('live');
     }));
     this.button('Back', 362, () => this.show('outdoor'), false, 140, 200);
@@ -2445,6 +2550,7 @@ return BasePage({
     }
     const selected = { name: route.name.trim().slice(0, 120), point: { ...route.point },
       pitches: route.pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade })) };
+    this.belay = null;
     this.session.selectedRoute = { route: selected, routeIndex: null };
     Object.assign(this.session, selected.pitches[0]);
     this.setup = { mode: 'Outdoor', ...selected.pitches[0] };

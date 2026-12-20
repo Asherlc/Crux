@@ -98,6 +98,14 @@ function choose(page, state, row) {
 }
 
 export const bookViews = {
+  routeTitle(name) {
+    const length = Array.from(name).length;
+    const size = length <= 10 ? 32 : length <= 14 ? 22 : length > 72 ? 13 : 18;
+    const lines = nameLines(name, length > 72 ? 24 : 18);
+    const height = size + 14;
+    const top = Math.floor(80 + (140 - lines.length * height) / 2);
+    lines.forEach((line, index) => this.text(line, top + index * height, size));
+  },
   openBook(options = {}) {
     if (!ready(this)) return false;
     const auto = Array.isArray(options.rows) && options.rows.length > 0;
@@ -199,12 +207,9 @@ export const bookViews = {
       return;
     }
     if (state.level === 'detail') {
-      const row = state.selected, chars = Array.from(row.name);
+      const row = state.selected;
       this.text(state.guide ? 'LOCAL GUIDE' : 'ROUTE REFERENCE', 40, 23);
-      const size = chars.length <= 14 ? 22 : chars.length > 72 ? 13 : 18, width = chars.length > 72 ? 24 : 18;
-      const lines = nameLines(row.name, width), height = size + 14;
-      const top = Math.floor(80 + (140 - lines.length * height) / 2);
-      lines.forEach((line, index) => this.text(line, top + index * height, size));
+      this.routeTitle(row.name);
       const canUse = state.auto || (this.session ? this.session.mode === 'Outdoor' && this.session.phase === 'rest' : this.setup.mode === 'Outdoor');
       if (state.guide) {
         const pitches = state.guide.pitches, pitch = pitches[state.guidePitch];
