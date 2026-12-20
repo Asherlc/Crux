@@ -64,7 +64,10 @@ export function historyPages(s) {
     }
     if (s.mode === 'Outdoor') {
       pages.push({ title: 'Outdoor phases', rows: [`Routes: ${t.routes}`, `Pitches: ${t.pitches}`,
-        `Approach: ${clock(t.approach)}`, `Preparation: ${clock(t.prep)}`, `Descent: ${clock(t.descent)}`] });
+        `Climb: ${clock(t.climb)}`, `Rest/belay: ${clock(t.rest)}`] });
+      if (t.approach || t.prep || t.descent) pages.push({ title: 'Travel phases', rows: [
+        `Approach: ${clock(t.approach)}`, `Preparation: ${clock(t.prep)}`, `Descent: ${clock(t.descent)}`,
+      ] });
       const trip = phaseSections(s)[0];
       const travel = travelDistanceSummary(s);
       pages.push({ title: 'Outdoor trip', rows: [`${travel ? 'Trip distance' : 'GPS distance'}: ${number(trip.distanceM, ' m')}`,

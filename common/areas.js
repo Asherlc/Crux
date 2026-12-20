@@ -181,7 +181,10 @@ async function request(fetchFn, options) {
   const response = await fetchFn(options);
   const status = response && (response.status !== undefined ? response.status : response.statusCode);
   if (status !== undefined && (!Number.isFinite(status) || status < 200 || status >= 300)) fail('Area download failed HTTP ' + status);
-  const body = response.body;
+  return parseResponseBody(response.body);
+}
+
+function parseResponseBody(body) {
   if (typeof body === 'string') {
     if (bytes(body) > 1024 * 1024) fail('Area response too large. Try a smaller region.');
     return JSON.parse(body);
@@ -281,18 +284,49 @@ export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
     if (!pack.length || pack.length > 6) fail('Pack must contain 1–6 areas');
     return pack.map(validateArea);
   }
-  if (center === undefined && (/^[a-z][a-z0-9+.-]*:/i.test(input) || input.length < 3 || input.length > 60)) fail('Area name must be 3–60 characters (or use HTTPS)');
-  let query = QUERY, variables = { name: input, limit: 6 };
   if (center !== undefined) {
-    if (!record(center) || !validFix({ lat: center.lat, lon: center.lon })) fail('Invalid region center');
-    if (![250, 1000, 5000].includes(radiusM)) fail('Region radius must be 250, 1000, or 5000 m');
-    query = REGION_QUERY;
-    const dy = radiusM / 6371000 * 180 / Math.PI, dx = dy / Math.max(0.01, Math.cos(center.lat * Math.PI / 180));
-    variables = { bbox: [Math.max(-180, center.lon - dx), Math.max(-90, center.lat - dy),
-      Math.min(180, center.lon + dx), Math.min(90, center.lat + dy)] };
+    const requestOptions = regionRequest(center, radiusM);
+    const body = await request(fetchFn, requestOptions);
+    return parseOpenBetaAreas(body, center, radiusM);
   }
-  const body = await request(fetchFn, { url: OPENBETA, method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, variables }) });
+  const body = await request(fetchFn, areaSearchRequest(input));
+  return parseOpenBetaAreas(body, null, 0);
+}
+
+export function areaSearchRequest(input) {
+  if (typeof input !== 'string' || /^[a-z][a-z0-9+.-]*:/i.test(input.trim()) || input.trim().length < 3 || input.trim().length > 60) {
+    fail('Area name must be 3–60 characters');
+  }
+  return { url: OPENBETA, method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query: QUERY, variables: { name: input.trim(), limit: 6 } }) };
+}
+
+export function parseAreaSearchResponse(body) {
+  return parseOpenBetaAreas(parseResponseBody(body), null, 0);
+}
+
+function region(center, radiusM) {
+  if (!record(center) || !validFix({ lat: center.lat, lon: center.lon })) fail('Invalid region center');
+  if (![250, 1000, 5000].includes(radiusM)) fail('Region radius must be 250, 1000, or 5000 m');
+  const dy = radiusM / 6371000 * 180 / Math.PI, dx = dy / Math.max(0.01, Math.cos(center.lat * Math.PI / 180));
+  return { center: { lat: center.lat, lon: center.lon }, radiusM,
+    bbox: [Math.max(-180, center.lon - dx), Math.max(-90, center.lat - dy),
+      Math.min(180, center.lon + dx), Math.min(90, center.lat + dy)] };
+}
+
+export function regionRequest(center, radiusM = 250) {
+  const bounds = region(center, radiusM);
+  const variables = { bbox: bounds.bbox };
+  return { url: OPENBETA, method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query: REGION_QUERY, variables }) };
+}
+
+export function parseRegionResponse(body, center, radiusM = 250) {
+  const bounds = region(center, radiusM);
+  return parseOpenBetaAreas(parseResponseBody(body), bounds.center, bounds.radiusM);
+}
+
+function parseOpenBetaAreas(body, center, radiusM) {
   if (!record(body) || (body.errors && body.errors.length) || !body.data) fail('OpenBeta API error');
   let matched = body.data.areas;
   if (!Array.isArray(matched)) fail('OpenBeta API error');

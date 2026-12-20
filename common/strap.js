@@ -31,7 +31,7 @@ function addressText(data) {
   for (let i = 0; i < 6; i++) text += view[i].toString(16).padStart(2, '0');
   return text;
 }
-function heartRate(data, length) {
+export function heartRate(data, length) {
   const value = viewOf(data);
   if (!value || !Number.isInteger(length) || length < 2 || length > value.length) return null;
   const flags = value[0];

@@ -146,6 +146,8 @@ export function recordedLaps(session) {
 }
 
 export const modes = { Indoor: ['lead', 'top-rope', 'boulder'], Boulder: ['boulder'], Outdoor: outdoorDisciplines, Hangboard: ['hangboard'] };
+// Keep historical disciplines in modes for reading and importing older logs.
+export const recordingDisciplines = { ...modes, Outdoor: ['rock'] };
 export const styles = ['Onsight', 'Flash', 'Redpoint', 'Repeat', 'Attempt'];
 
 export function createSession(mode, now, options = {}) {
@@ -231,6 +233,23 @@ export function resumeSession(session, now) {
   session.pausedAt = null;
   delete session.pausedPhase;
 }
+
+export function recoverOutdoorPhase(session, now) {
+  if (!session || session.mode !== 'Outdoor') return false;
+  const paused = session.phase === 'paused';
+  const phase = paused ? session.pausedPhase : session.phase;
+  if (['approach', 'prep', 'descent'].includes(phase)) {
+    const at = paused ? session.pausedAt : now;
+    if (!Number.isSafeInteger(at) || !Number.isSafeInteger(session.phaseStartedAt) || at < session.phaseStartedAt) return false;
+    // Close the last travel lap at the pause boundary without counting time away.
+    if (paused) resumeSession(session, at);
+    setPhase(session, 'rest', at);
+    if (paused) pauseSession(session, at);
+  } else if (!Object.prototype.hasOwnProperty.call(session, 'startPhase')) return false;
+  delete session.startPhase;
+  return true;
+}
+
 export function finishAttempt(session, now, options = {}) {
   assertPhase(session, 'climb');
   if (options.style && !styles.includes(options.style)) throw new Error('Invalid style');

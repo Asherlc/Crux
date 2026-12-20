@@ -100,7 +100,7 @@ test('activity field picker keeps supported groups for each climbing mode', () =
     if (mode !== 'Indoor') ui.click(mode);
     ui.click('Add page'); ui.click('Edit field 1 · HR now');
     const seen = new Set();
-    const expected = [...new Set(activity.activityFields.filter(field => mode !== 'Indoor' || field.group !== 'Daylight').map(field => field.group))];
+    const expected = [...new Set(activity.currentActivityFields.filter(field => mode !== 'Indoor' || field.group !== 'Daylight').map(field => field.group))];
     while (true) {
       const options = ui.render().filter(node => node.type === 'Button').map(node => node.props.label.replace(/^✓ /, ''));
       if (mode === 'Indoor') assert.ok(!options.includes('Daylight'));
@@ -110,6 +110,16 @@ test('activity field picker keeps supported groups for each climbing mode', () =
     }
     assert.deepEqual([...seen], expected);
   }
+});
+
+test('Outdoor field picker omits retired Approach and Descent fields', () => {
+  const ui = nativePage(storage());
+  ui.click('Outdoor'); ui.click('Add page'); ui.click('Edit field 1 · HR now'); ui.click('Time');
+  const options = ui.render().filter(node => node.type === 'Button').map(node => node.props.label.replace(/^✓ /, ''));
+  assert.ok(!options.includes('Use Approach'));
+  assert.ok(!options.includes('Use Descent'));
+  assert.ok(activity.currentActivityFields.some(field => field.id === 'elapsed'));
+  assert.ok(!activity.currentActivityFields.some(field => ['approach', 'descent'].includes(field.id)));
 });
 
 test('raw legacy draft pages and alerts are stripped only on save, preserving active fields and typed values', () => {
@@ -264,32 +274,30 @@ test('climbing defaults are optional, preserve explicit false and keep mode draf
   assert.deepEqual(activity.readActivity(store, 'Boulder').controls, { auto: true, autoLock: false });
 });
 
-test('Outdoor defaults expose shared BACK actions with distinct Record pitch and Edit last meanings and one picker at a time', () => {
+test('Outdoor defaults omit retired phase controls while retaining supported BACK actions and settings', () => {
   const store = storage(), ui = nativePage(store);
   ui.click('Outdoor'); ui.click('Climbing defaults');
   assert.ok(!ui.render().some(node => node.props.label?.startsWith('Auto detection ·')));
   for (const name of ['Auto lock', 'Pitch finish', 'Lead falls']) {
     ui.click(name + ' · Watch default'); ui.click('Off');
   }
-  ui.click('Starting phase · Watch default'); ui.click('Approach');
+  assert.equal(ui.render().some(node => node.props.label?.startsWith('Starting phase')), false);
   ui.click('Climbing BACK · Watch default');
-  for (const action of activity.backActions.filter(action => action !== 'Lap')) {
+  for (const action of activity.backActions) {
     assert.ok(ui.render().some(node => node.props.label?.replace(/^✓ /, '') === action));
   }
   ui.click('Record pitch');
   ui.click('Other phases BACK · Watch default'); ui.click('Edit last');
   ui.click('Save Outdoor');
   assert.deepEqual(activity.readActivity(store, 'Outdoor').controls, {
-    autoLock: false, autoPitchFinish: false, leadFalls: false, startPhase: 'approach', backClimb: 'Record pitch', backOther: 'Edit last',
+    autoLock: false, autoPitchFinish: false, leadFalls: false, backClimb: 'Record pitch', backOther: 'Edit last',
   });
   const copy = ui.render().flatMap(node => node.children).filter(value => typeof value === 'string').join('\n');
   assert.match(copy, /Normal passes BACK to the system/); assert.match(copy, /Off disables the shortcut/);
   assert.match(copy, /GPS pin drops a pin directly/); assert.match(copy, /Pin tools opens its picker/);
   assert.match(copy, /Record pitch starts the next pitch/); assert.match(copy, /Edit last edits the latest completed pitch/);
   assert.match(copy, /standalone sessions only/);
-  ui.click('Starting phase · Approach'); ui.click('Rest');
   ui.click('Climbing BACK · Record pitch'); ui.click('Normal'); ui.click('Save Outdoor');
-  assert.equal(activity.readActivity(store, 'Outdoor').controls.startPhase, 'rest');
   assert.equal(activity.readActivity(store, 'Outdoor').controls.backClimb, 'Normal');
 });
 
@@ -410,7 +418,10 @@ test('Watch tab mounts native editor and preserves other settings keys', () => {
 });
 
 
-test('phone offers Lap only for other phases and explains Lap and guided Transition', () => {
+test('phone omits retired Lap and Phase menu actions but preserves supported Outdoor settings', () => {
+  assert.deepEqual(activity.validateActivity({ controls: { auto: false, autoLock: true, autoPitchFinish: false,
+    leadFalls: true, startPhase: 'approach', backOther: 'Lap', backClimb: 'Phase menu' } }).controls,
+  { auto: false, autoLock: true, autoPitchFinish: false, leadFalls: true });
   const store = storage();
   const ui = nativePage(store);
   ui.click('Outdoor');
@@ -419,12 +430,12 @@ test('phone offers Lap only for other phases and explains Lap and guided Transit
   assert.equal(ui.render().some(node => node.props.label === 'Lap'), false);
   ui.click('Normal');
   ui.click('Other phases BACK · Watch default');
-  ui.click('Lap');
+  assert.equal(ui.render().some(node => node.props.label === 'Lap' || node.props.label === 'Phase menu'), false);
+  ui.click('Edit last');
   ui.click('Save Outdoor');
-  assert.equal(activity.readActivity(store, 'Outdoor').controls.backOther, 'Lap');
+  assert.equal(activity.readActivity(store, 'Outdoor').controls.backOther, 'Edit last');
   const copy = ui.render().flatMap(node => node.children).join(' ');
-  assert.match(copy, /Lap marks Approach \/ Descent/);
-  assert.match(copy, /Transition advances on a known guide/);
+  assert.match(copy, /Edit last edits the latest completed pitch/);
 });
 
 test('nutrition input is Outdoor only, preserves invalid drafts and omits Off without changing other alerts', () => {

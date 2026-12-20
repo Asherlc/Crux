@@ -8,6 +8,7 @@ settings:
   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   INFOPLIST_KEY_NSHealthUpdateUsageDescription: Crux saves your climbing workouts to Apple Health.
   INFOPLIST_KEY_NSMotionUsageDescription: Crux uses changes in altitude and movement to detect climbs and estimate ascent.
+  INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Crux uses your location for nearby routes, pins and trails when you turn on GPS during Outdoor or Bouldering.
   GENERATE_INFOPLIST_FILE: YES
   INFOPLIST_KEY_CFBundleDisplayName: Crux
   SWIFT_VERSION: "5.0"
@@ -21,6 +22,8 @@ targets:
       path: Phone-Info.plist
       properties:
         ITSAppUsesNonExemptEncryption: false
+        NSBluetoothAlwaysUsageDescription: Crux connects to a heart rate strap when you choose one.
+        NSMicrophoneUsageDescription: Crux records a short audio memo only when you tap Record.
     deploymentTarget: "17.0"
     sources: [App]
     dependencies:
@@ -40,6 +43,8 @@ targets:
       path: Watch-Info.plist
       properties:
         ITSAppUsesNonExemptEncryption: false
+        NSBluetoothAlwaysUsageDescription: Crux connects to a heart rate strap when you choose one.
+        NSMicrophoneUsageDescription: Crux records a short audio memo only when you tap Record.
         WKBackgroundModes: [workout-processing]
     deploymentTarget: "10.0"
     sources: [App]

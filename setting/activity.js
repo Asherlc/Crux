@@ -1,4 +1,4 @@
-import { activityFields, activityKey, readActivity, validateActivity, shortcutActions, backActions, controlDefaults, profileZoneRange } from '../common/activity.js';
+import { currentActivityFields, activityKey, readActivity, validateActivity, shortcutActions, backActions, controlDefaults, profileZoneRange } from '../common/activity.js';
 
 const stateKey = 'crux-activity-editor';
 const modes = ['Indoor', 'Boulder', 'Outdoor'];
@@ -111,24 +111,23 @@ export function activityView(storage) {
   const pageIndex = Math.max(0, Math.min(state.page || 0, draft.pages.length - 1));
   const fields = draft.pages[pageIndex] || [];
   const fieldIndex = Math.max(0, Math.min(state.field || 0, fields.length - 1));
-  const label = id => activityFields.find(field => field.id === id)?.label || id;
+  const label = id => currentActivityFields.find(field => field.id === id)?.label || id;
   const updatePage = next => update({ pages: draft.pages.map((page, index) => index === pageIndex ? next : page) });
   let body;
   if (state.section === 'Climbing defaults') {
     const controls = controlDefaults(mode, draft.controls);
     const fields = mode === 'Outdoor' ? [
       ['autoLock', 'Auto lock'], ['autoPitchFinish', 'Pitch finish'], ['leadFalls', 'Lead falls'],
-      ['startPhase', 'Starting phase'], ['backClimb', 'Climbing BACK'], ['backOther', 'Other phases BACK'],
+      ['backClimb', 'Climbing BACK'], ['backOther', 'Other phases BACK'],
     ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock'], ...(mode === 'Indoor' ? [['leadFalls', 'Lead falls']] : [])];
-    const values = field => field.startsWith('back') ? ['Watch default', ...backActions.filter(action => field !== 'backClimb' || action !== 'Lap')] : field === 'startPhase' ? ['Watch default', 'Rest', 'Approach'] : ['Watch default', 'On', 'Off'];
-    const label = field => controls[field] === undefined ? 'Watch default' : typeof controls[field] === 'boolean' ? controls[field] ? 'On' : 'Off' : field === 'startPhase' ? controls[field] === 'rest' ? 'Rest' : 'Approach' : controls[field];
+    const values = field => field.startsWith('back') ? ['Watch default', ...backActions] : ['Watch default', 'On', 'Off'];
+    const label = field => controls[field] === undefined ? 'Watch default' : typeof controls[field] === 'boolean' ? controls[field] ? 'On' : 'Off' : controls[field];
     body = [
       title('Climbing defaults'),
       text('Optional starting settings for this mode. Watch default leaves a setting unspecified. Save, then use Display > Load phone on the watch.'),
       text('Auto lock engages after 10 seconds. Auto lock and BACK choices apply to standalone sessions only.'),
       ...(mode === 'Outdoor' ? [
         text('Normal passes BACK to the system. Off disables the shortcut. GPS pin drops a pin directly and Pin tools opens its picker.'),
-        text('Lap marks Approach / Descent. Transition advances on a known guide.'),
         text('Record pitch starts the next pitch. Edit last edits the latest completed pitch without changing the current one.'),
       ] : [text('Auto detection uses motion estimates. Review detected climbs and use Manual when needed.')]),
       ...(mode === 'Indoor' ? [text('Lead climbs only. Watch default follows Auto. On also records fall estimates with manual starts and finishes.')] : []),
@@ -139,7 +138,7 @@ export function activityView(storage) {
           const latest = JSON.parse(storage.getItem(draftKey(mode)) || 'null') || draft;
           const next = controlDefaults(mode, latest.controls);
           if (value === 'Watch default') delete next[field];
-          else next[field] = field.startsWith('back') ? value : field === 'startPhase' ? value.toLowerCase() : value === 'On';
+          else next[field] = field.startsWith('back') ? value : value === 'On';
           update({ controls: Object.keys(next).length ? next : undefined }, { ...latestState, controlField: null });
         }))] : []),
       ]),
@@ -210,7 +209,7 @@ export function activityView(storage) {
       text('Map opens the Maps menu in Outdoor or Bouldering without enabling GPS. Music asks for confirmation before opening the watch Music app and may interrupt tracking.'),
     ];
   } else if (state.section === 'Fields' && fields.length) {
-    const available = activityFields.filter(field => mode === 'Outdoor' || field.group !== 'Daylight' || mode === 'Boulder');
+    const available = currentActivityFields.filter(field => mode === 'Outdoor' || field.group !== 'Daylight' || mode === 'Boulder');
     const groups = [...new Set(available.map(field => field.group))];
     const currentGroup = available.find(field => field.id === fields[fieldIndex])?.group || groups[0];
     const group = groups.includes(state.group) ? state.group : currentGroup;

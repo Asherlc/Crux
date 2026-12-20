@@ -40,7 +40,7 @@ test('zero to six pages each support one to six known field ids', () => {
   assert.deepEqual(validateActivity({ pages: [] }).pages, []);
   const max = Array.from({ length: 6 }, () => ['time', 'day', 'hr', 'grade', 'phase', 'speed']);
   assert.deepEqual(validateActivity({ pages: max }).pages, max);
-  for (const field of activityFields.filter(field => field.group !== 'Mountain')) assert.deepEqual(validateActivity({ pages: [[field.id]] }).pages, [[field.id]]);
+  for (const field of activityFields.filter(field => field.group !== 'Mountain')) assert.deepEqual(validateActivity({ pages: [[field.id]] }).pages, ['approach', 'descent'].includes(field.id) ? [] : [[field.id]]);
   assert.deepEqual(validateActivity({ pages: [['hr', 'hr']] }).pages, [['hr', 'hr']]);
   for (const pages of [null, {}, 'hr', Array(7).fill(['hr']), [[]], [Array(7).fill('hr')], [['unknown']], [[25]], [['HR']], [null], ['hr'], Array(1), [Array(1)]]) {
     assert.throws(() => validateActivity({ pages }), /page|field/i);
@@ -146,29 +146,28 @@ test('optional controls preserve legacy absence, false values and independent fr
     startPhase: 'approach', backClimb: 'Pin tools', backOther: 'Off' };
   const input = { pages: [['hr']], shortcut: 'Data', maxHr: 190, controls };
   const clean = validateActivity(input);
-  assert.deepEqual(clean.controls, controls); assert.notEqual(clean.controls, controls);
-  clean.controls.auto = true; assert.equal(controls.auto, false);
+  assert.deepEqual(clean.controls, { auto: false, autoLock: false, autoPitchFinish: true, leadFalls: false, backClimb: 'Pin tools', backOther: 'Off' }); assert.notEqual(clean.controls, controls);
   for (const mode of ['Indoor', 'Outdoor', 'Boulder']) {
     const cached = readActivity({ getItem: () => JSON.stringify(input) }, mode);
-    assert.deepEqual(cached.controls, controls);
+    assert.deepEqual(cached.controls, clean.controls);
     cached.controls.startPhase = 'rest'; assert.equal(controls.startPhase, 'approach');
   }
+  clean.controls.auto = true; assert.equal(controls.auto, false);
 });
 
 test('back actions and all control values validate strictly without consent or unrelated fields', () => {
-  assert.deepEqual(backActions, ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route', 'Phase menu', 'Lap']);
+  assert.deepEqual(backActions, ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route']);
   for (const key of ['auto', 'autoLock', 'autoPitchFinish', 'leadFalls']) {
     for (const value of [true, false]) assert.equal(validateActivity({ controls: { [key]: value } }).controls[key], value);
     for (const value of [0, 1, 'false', null, undefined, {}, []]) assert.throws(() => validateActivity({ controls: { [key]: value } }), new RegExp(key));
   }
   for (const key of ['backClimb', 'backOther']) {
     for (const action of backActions) {
-      if (key === 'backClimb' && action === 'Lap') assert.throws(() => validateActivity({ controls: { [key]: action } }), /backClimb/);
-      else assert.equal(validateActivity({ controls: { [key]: action } }).controls[key], action);
+      assert.equal(validateActivity({ controls: { [key]: action } }).controls[key], action);
     }
     for (const value of ['', 'off', 'GPS', 'Map', true, 0, null, undefined]) assert.throws(() => validateActivity({ controls: { [key]: value } }), new RegExp(key));
   }
-  for (const startPhase of ['rest', 'approach']) assert.equal(validateActivity({ controls: { startPhase } }).controls.startPhase, startPhase);
+  for (const startPhase of ['rest', 'approach']) assert.equal(validateActivity({ controls: { startPhase } }).controls, undefined);
   for (const startPhase of ['climb', 'prep', 'descent', 'Rest', null, true, 0]) assert.throws(() => validateActivity({ controls: { startPhase } }), /startPhase/);
   for (const key of ['gpsEnabled', 'livePhone', 'liveMap', 'pressureAlert', 'pauseSync', 'shortcut', 'unknown']) {
     assert.throws(() => validateActivity({ controls: { [key]: true } }), /unknown property/);
@@ -187,8 +186,8 @@ test('control defaults filter actual session fields by mode and workout while pr
   assert.deepEqual(controlDefaults('Boulder', values), { auto: false, autoLock: false });
   assert.deepEqual(controlDefaults('Boulder', values, true), { auto: false });
   assert.deepEqual(controlDefaults('Outdoor', values), { autoLock: false, autoPitchFinish: true, leadFalls: false,
-    startPhase: 'approach', backClimb: 'Pin tools', backOther: 'Off' });
-  assert.deepEqual(controlDefaults('Outdoor', values, true), { autoPitchFinish: true, leadFalls: false, startPhase: 'approach' });
+    backClimb: 'Pin tools', backOther: 'Off' });
+  assert.deepEqual(controlDefaults('Outdoor', values, true), { autoPitchFinish: true, leadFalls: false });
   assert.equal(JSON.stringify(values), before);
   const copied = controlDefaults('Outdoor', values); copied.leadFalls = true; assert.equal(values.leadFalls, false);
   for (const mode of ['Hangboard', 'outdoor', 'Running', '', null, undefined]) assert.deepEqual(controlDefaults(mode, values), {});
@@ -202,7 +201,7 @@ test('control defaults skip missing, malformed and inherited values without addi
   const bad = { auto: 'true', autoLock: 0, autoPitchFinish: null, leadFalls: undefined,
     startPhase: 'descent', backClimb: 'Back', backOther: 1, mode: 'Outdoor' };
   assert.deepEqual(controlDefaults('Outdoor', bad), {}); assert.deepEqual(controlDefaults('Indoor', bad), {});
-  assert.deepEqual(controlDefaults('Outdoor', { autoPitchFinish: false, startPhase: 'rest' }), { autoPitchFinish: false, startPhase: 'rest' });
+  assert.deepEqual(controlDefaults('Outdoor', { autoPitchFinish: false, startPhase: 'rest' }), { autoPitchFinish: false });
 });
 
 
@@ -220,9 +219,12 @@ test('nutrition accepts every minute from 5 through 60 and legacy 90 while disab
   }
 });
 
-test('Lap defaults are accepted only for other Outdoor phases and never climbing', () => {
+test('legacy Lap and Phase menu defaults are stripped without losing other profile settings', () => {
   const input = { backOther: 'Lap', backClimb: 'Lap' };
-  assert.deepEqual(controlDefaults('Outdoor', input), { backOther: 'Lap' });
+  assert.deepEqual(controlDefaults('Outdoor', input), {});
+  assert.deepEqual(validateActivity({ pages: [['grade', 'approach', 'descent']], controls: { startPhase: 'approach', backOther: 'Lap', autoPitchFinish: false } }),
+    { pages: [['grade']], autoScroll: 0, alerts: { lowHr: 0, highHr: 0, timeMinutes: 0, distanceM: 0, ascentM: 0 }, controls: { autoPitchFinish: false } });
+  assert.deepEqual(validateActivity({ controls: { backOther: 'Phase menu', backClimb: 'Edit last' } }).controls, { backClimb: 'Edit last' });
   assert.deepEqual(controlDefaults('Outdoor', input, true), {});
   assert.deepEqual(controlDefaults('Indoor', input), {});
   assert.deepEqual(controlDefaults('Boulder', input), {});

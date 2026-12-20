@@ -388,7 +388,7 @@ test('unset Defaults rows show effective Off, Rest and Normal without filling se
       if (mode === 'Outdoor') {
         assert.ok(rows.includes('Pitch finish: Off'));
         assert.ok(rows.includes('Lead falls: Off'));
-        assert.ok(rows.includes('Start: Rest'));
+        assert.ok(!rows.some(text => text.startsWith('Start:')));
         if (!workout) assert.ok(rows.includes('BACK climb: Normal'));
       }
       h.click('Save defaults');

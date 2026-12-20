@@ -116,6 +116,17 @@ test('phase summaries use sensor counts and weighted HR without inventing legacy
   assert.equal(sections.find(value => value.name === 'descent').lossM, null);
 });
 
+test('phase sections keep Overall first, omit empty travel rows and preserve recorded legacy phases', () => {
+  const s = createSession('Outdoor', 0);
+  finishSession(s, 60000);
+  assert.deepEqual(phaseSections(s).map(section => section.name), ['Overall', 'climb', 'rest']);
+  s.durations = { approach: 1000, prep: 0, descent: 0 };
+  assert.deepEqual(phaseSections(s).map(section => section.name), ['Overall', 'approach', 'climb', 'rest']);
+  s.durations = { approach: 0, prep: 0, descent: 0 };
+  s.phaseStats = { approach: {}, prep: {}, descent: {} };
+  assert.deepEqual(phaseSections(s).map(section => section.name), ['Overall', 'approach', 'prep', 'climb', 'rest', 'descent']);
+});
+
 test('most sent grade stays per scale and retains ties in grade order', () => {
   const stats = analyze([{ session: { startedAt: 1, attempts: [{ system: 'YDS', grade: '5.9', style: 'Flash' }, { system: 'YDS', grade: '5.10a', style: 'Onsight' }, { system: 'YDS', grade: '5.15d', style: 'Attempt' }, { system: 'V', grade: 'V1', style: 'Repeat' }] } }]);
   assert.deepEqual(stats.mostSent.YDS.map(value => value.grade), ['5.9', '5.10a']);

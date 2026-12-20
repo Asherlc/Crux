@@ -43,9 +43,12 @@ export function phaseSections(session) {
       avgHR: hrCount ? values.reduce((sum, value) => sum + (value.hrSum || 0), 0) / hrCount : null,
       maxHR: maxima.length ? Math.max(...maxima) : null };
   };
+  const phasesToShow = ['approach', 'prep', 'climb', 'rest', 'descent'].filter(name =>
+    name === 'climb' || name === 'rest' || totals[name] > 0 ||
+    (phases[name] && typeof phases[name] === 'object' && !Array.isArray(phases[name])));
   return [
     { name: 'Overall', duration: totals.totalDuration, ...metrics(['approach', 'prep', 'descent', 'rest', 'climb']) },
-    ...['approach', 'prep', 'climb', 'rest', 'descent'].map(name => ({ name, duration: totals[name], ...metrics([name]) })),
+    ...phasesToShow.map(name => ({ name, duration: totals[name], ...metrics([name]) })),
   ];
 }
 
