@@ -1,4 +1,4 @@
-import { zoneLoad, zonePercent } from '../common/load.js';
+import { zoneLoad, zonePercent, recordedZoneTimes } from '../common/load.js';
 
 const text = (value, style = {}) => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6', ...style } }, [String(value)]);
 const heading = value => Text({ style: { color: '#b9f36b', fontSize: '22px', fontWeight: 'bold', marginBottom: '12px' } }, [value]);
@@ -22,7 +22,7 @@ export function recordedMetrics(session) {
   const children = Number.isFinite(session.calorieDelta) && session.calorieDelta >= 0 ?
     [text(`Estimated recorded energy: ${session.calorieDelta} kcal`), text('Recorded portions only.')] : [];
   if (zoneLoad(session) === null) return View({}, [...children, text('No measured zone times available.')]);
-  const zones = session.hrZones, zoned = sum(zones.ms);
+  const zones = session.hrZones, times = recordedZoneTimes(session), zoned = sum(zones.ms);
   const coverage = Number.isFinite(session.hrCoverageMs) ? session.hrCoverageMs : null;
   const total = coverage === null ? zoned : coverage;
   const sources = { manual: 'Maximum HR', device: 'Watch', reserve: 'HR reserve', custom: 'Custom zones' };
@@ -32,8 +32,9 @@ export function recordedMetrics(session) {
   children.push(heading('Time in heart-rate zones'),
     text(neutral ? 'Measured active time. Gaps excluded. Labels show lower BPM boundaries.' : 'Measured active time from a compatible Zepp watch profile. Gaps excluded. Labels show lower BPM boundaries.'));
   if (source) children.push(text(`Zone model · ${source}`));
-  children.push(text(`Measured time · ${duration(total)} · In zones 1–5 · ${duration(zoned)}`));
-  zones.ms.forEach((ms, i) => children.push(bar(`${neutral ? 'Zone ' + (i + 1) : labels[i]} · ≥${zones.range[i]} bpm`, ms, total)));
+  children.push(text(`Measured time · ${duration(total)} · In zones 1–${times.length} · ${duration(zoned)}`));
+  if (times.length === 6) children.push(text('Load and period totals combine zones 5 and 6.'));
+  times.forEach((ms, i) => children.push(bar(`${neutral ? 'Zone ' + (i + 1) : labels[i]} · ≥${zones.range[i]} bpm`, ms, total)));
   if (coverage !== null) children.push(bar('Below Z1', coverage - zoned, total));
   else children.push(text('Below Z1 time is unknown. Percentages use measured time in zones 1–5.'));
   return View({}, children);

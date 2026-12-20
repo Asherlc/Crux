@@ -1142,3 +1142,20 @@ test('damaged optional fall events and pause rows never break recording or produ
   assert.deepEqual(detectedFalls(null, null), []);
   assert.deepEqual(detectedFalls(s, {}), []);
 });
+
+test('long traces retain brief peaks with original times, source, phases and height extrema', () => {
+  const s = createSession('Outdoor', 0);
+  for (let second = 0; second <= 28800; second++) {
+    const peak = second === 3021;
+    const sample = { heartRate: peak ? 185 : 120, hrSource: peak ? 'strap' : 'watch',
+      altitude: second === 5 ? 420 : second === 15 ? -10 : 12 };
+    recordSample(s, sample);
+    recordTrace(s, second * 1000, sample);
+  }
+  assert.ok(s.trace.length <= 240);
+  const i = s.trace.findIndex(row => row[1] === 185);
+  assert.deepEqual(s.trace[i], [3021, 185, 12, null, null]);
+  assert.equal(s.traceHrSources[i], 'strap');
+  assert.equal(s.tracePhases[i], 'rest');
+  assert.deepEqual(s.trace.filter(row => row[2] !== 12).map(row => row[0]), [5, 15]);
+});

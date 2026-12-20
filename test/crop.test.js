@@ -423,3 +423,12 @@ test('3D crop rejects malformed lengths, impossible counts and recorded upper bo
   legacy.descentCuts[1].push(0, 0);
   assert.equal(cropBounds(legacy), null, 'legacy rows remain exactly 16 columns');
 });
+
+test('a trim cannot carry the original sixth-zone split beyond its checkpoint', () => {
+  const session = outdoor();
+  session.hrZoneSource = 'custom'; session.zone6Ms = 0;
+  const edited = cropSession(session, start + 24000);
+  assert.equal(edited.zone6Ms, undefined);
+  assert.equal(session.zone6Ms, 0);
+  assert.equal(edited.hrZones.ms.length, 5);
+});

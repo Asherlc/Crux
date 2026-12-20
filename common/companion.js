@@ -371,6 +371,34 @@ export function cropEntry(storage, startedAt, expectedEnd, until, now = Date.now
   writeHistory(storage, history, now);
 }
 
+// Verify before acknowledging the watch or clearing an import draft.
+// Restore only malformed data, never replace another valid writer's history.
+function commitHistory(storage, before, entries, now, operation) {
+  if (storage.getItem(historyKey) !== before) throw new Error(`History changed before ${operation.toLowerCase()}. Review again`);
+  let expected, writeError;
+  try { expected = writeHistory(storage, entries, now); } catch (error) { writeError = error; }
+  let actual;
+  try { actual = storage.getItem(historyKey); }
+  catch (_) { throw new Error(`${operation} storage could not be verified. Reopen history before retrying`); }
+  if (writeError || actual !== expected) {
+    if (writeError && actual === before && operation === 'Watch sync') throw writeError;
+    let damaged = false;
+    if (actual !== before && typeof actual === 'string') {
+      try { damaged = !Array.isArray(JSON.parse(actual)); } catch (_) { damaged = true; }
+    }
+    if (damaged) {
+      if (storage.getItem(historyKey) !== actual) throw new Error(`History changed during ${operation.toLowerCase()}. Reopen history`);
+      try {
+        if (before == null && typeof storage.removeItem === 'function') storage.removeItem(historyKey);
+        else storage.setItem(historyKey, before == null ? '[]' : before);
+        if (storage.getItem(historyKey) !== (before == null && typeof storage.removeItem !== 'function' ? '[]' : before)) throw new Error('Restore failed');
+      } catch (_) { throw new Error(`${operation} verification failed and previous history could not be restored`); }
+    }
+    if (actual !== before && !damaged) throw new Error(`History changed during ${operation.toLowerCase()}. Reopen history before retrying`);
+    throw new Error(`${operation} storage verification failed. Previous history kept`);
+  }
+}
+
 export function importActivities(storage, value, now = Date.now()) {
   const sessions = readImports(value);
   const before = storage.getItem(historyKey);
@@ -388,28 +416,7 @@ export function importActivities(storage, value, now = Date.now()) {
   if (active.length + added.length > historyLimit) throw new Error('Activity import exceeds available history capacity');
   const next = active.concat(added).sort((a, b) => b.session.startedAt - a.session.startedAt)
     .concat(history.filter(entry => entry.deletedAt !== undefined));
-  if (storage.getItem(historyKey) !== before) throw new Error('History changed before activity import. Review again');
-  let expected, writeError;
-  try { expected = writeHistory(storage, next, now); } catch (error) { writeError = error; }
-  let actual;
-  try { actual = storage.getItem(historyKey); }
-  catch (_) { throw new Error('Activity import storage could not be verified. Reopen history before retrying'); }
-  if (writeError || actual !== expected) {
-    let damaged = false;
-    if (actual !== before && typeof actual === 'string') {
-      try { damaged = !Array.isArray(JSON.parse(actual)); } catch (_) { damaged = true; }
-    }
-    if (damaged) {
-      if (storage.getItem(historyKey) !== actual) throw new Error('History changed during activity import. Reopen history');
-      try {
-        if (before == null && typeof storage.removeItem === 'function') storage.removeItem(historyKey);
-        else storage.setItem(historyKey, before == null ? '[]' : before);
-        if (storage.getItem(historyKey) !== (before == null && typeof storage.removeItem !== 'function' ? '[]' : before)) throw new Error('Restore failed');
-      } catch (_) { throw new Error('Activity import verification failed and previous history could not be restored'); }
-    }
-    if (actual !== before && !damaged) throw new Error('History changed during activity import. Reopen history before retrying');
-    throw new Error('Activity import storage verification failed. Previous history kept');
-  }
+  commitHistory(storage, before, next, now, 'Activity import');
   return { added: added.length, skipped: sessions.length - added.length };
 }
 
@@ -421,12 +428,18 @@ export function saveClimb(storage, session, now = Date.now()) {
   if ((rated && !validWatchEffort(session.rpe)) || (!rated && 'rpe' in session)) throw new Error('Watch effort must be an own integer from 0 to 10 or absent');
   const watchEffort = rated ? session.rpe : undefined;
   if (rated) { const { rpe, ...original } = session; session = original; }
-  const history = readStoredHistory(storage, now);
+  const before = storage.getItem(historyKey);
+  const history = readStoredHistory(storage, now, false, before ?? null);
   if (history.some(entry => entry.session.imported && Math.floor(entry.session.startedAt / 1000) === Math.floor(session.startedAt / 1000))) {
     throw new Error('Watch sync conflicts with an imported activity in the same second');
   }
   const previous = history.find(entry => entry.session.startedAt === session.startedAt);
   if (previous && previous.deletedAt !== undefined) throw new Error('Session is in trash. Restore or erase it before syncing');
+  if (!previous && history.filter(entry => entry.deletedAt === undefined).length >= historyLimit) {
+    const error = new Error('New sync exceeds the 100-session phone retention limit. Delete an activity before retrying');
+    error.code = 'full';
+    throw error;
+  }
   const entry = { ...previous, session, routes: previous ? previous.routes : {}, edits: previous ? previous.edits : {} };
   if (rated && !session.imported) entry.watchEffort = watchEffort;
   else delete entry.watchEffort;
@@ -455,8 +468,12 @@ export function saveClimb(storage, session, now = Date.now()) {
   const next = history.filter(item => item.deletedAt === undefined && item.session.startedAt !== session.startedAt);
   next.push(entry);
   next.sort((a, b) => b.session.startedAt - a.session.startedAt);
-  if (next.findIndex(item => item.session.startedAt === session.startedAt) >= historyLimit) throw new Error('Session is older than the 100-session phone retention limit');
-  writeHistory(storage, next.slice(0, historyLimit).concat(trash), now);
+  try { commitHistory(storage, before, next.concat(trash), now, 'Watch sync'); }
+  catch (error) {
+    const failure = new Error(error.message || 'Watch sync could not be verified');
+    failure.code = 'verify';
+    throw failure;
+  }
   return { ok: true };
 }
 

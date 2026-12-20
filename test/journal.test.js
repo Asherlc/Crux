@@ -376,3 +376,22 @@ test('watch Ogg Opus is normalized by its real signature on add restore and shar
     assert.throws(() => readProject(value), /128 KiB/);
   }
 });
+
+test('private climb comparison pages measured values, missing data and zeros and clears on close', async () => {
+  const h = harness(), input = project();
+  input.session.attempts = Array.from({ length: 21 }, (_, i) => ({ startedAt: 1000 + i * 100,
+    finishedAt: 1100 + i * 100, duration: 100, system: 'YDS', grade: '5.10a', style: 'Flash',
+    ascentM: i ? null : 0, falls: i ? null : 0, hrSum: 280, hrCount: 2 }));
+  await h.api.openJSON(() => JSON.stringify(input));
+  const rows = h.$('climb-rows').children;
+  assert.equal(rows.length, 20);
+  assert.deepEqual(rows[0].children.map(c => c.textContent), ['1','YDS 5.10a','Flash','0m 0s','0 m','0','140 bpm']);
+  assert.equal(rows[1].children[4].textContent, '—');
+  assert.equal(rows[1].children[5].textContent, '—');
+  await h.click('more-climbs');
+  assert.equal(rows.length, 21);
+  assert.equal(h.$('more-climbs').hidden, true);
+  assert.doesNotMatch(timelineHTML(readProject(input), anchorsFor(input.session), false), /Compare climbs|140 bpm/);
+  await h.click('new-journal');
+  assert.equal(h.$('climb-rows').children.length, 0);
+});

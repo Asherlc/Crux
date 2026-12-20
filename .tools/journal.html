@@ -1229,6 +1229,12 @@ footer pre {
     background: white;
   }
 }
+#climb-review { margin: 1rem 0; overflow-x: auto; }
+#climb-review summary { font-weight: 700; cursor: pointer; padding: .5rem 0; }
+#climb-review table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+#climb-review th, #climb-review td { text-align: right; padding: .65rem; border-bottom: 1px solid #81949c55; white-space: nowrap; }
+#climb-review th:first-child, #climb-review td:first-child { text-align: left; }
+#climb-review tr:hover { background: #67b2b221; }
 </style>
 </head>
 <body>
@@ -1370,6 +1376,14 @@ footer pre {
               Choose an anchor to explore. Select media below to place it on the map.
             </p>
           </section>
+          <details id="climb-review" class="panel" hidden>
+            <summary>Compare climbs</summary>
+            <table>
+              <thead><tr><th>Climb</th><th>Grade</th><th>Style</th><th>Time</th><th>Ascent</th><th>Falls</th><th>Avg HR</th></tr></thead>
+              <tbody id="climb-rows"></tbody>
+            </table>
+            <button id="more-climbs" type="button">Show more climbs</button>
+          </details>
           <section id="journal-effort" class="panel" aria-label="Recorded effort" hidden></section>
           <section class="panel notes-panel">
             <div class="section-head">

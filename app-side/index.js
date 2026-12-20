@@ -32,7 +32,8 @@ AppSideService(BaseSideService({
       else data = { plan: readPlan(this.settings) };
       reply(null, data);
     } catch (error) {
-      reply({ message: error.message || String(error) });
+      if (req.method === 'saveClimb' && ['full', 'verify'].includes(error.code)) reply(null, { ok: false, reason: error.code });
+      else reply({ message: error.message || String(error) });
     }
   },
   onDestroy() { this.liveDestroyed = true; clearLive(this); },

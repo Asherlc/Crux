@@ -1,7 +1,7 @@
 import { mountainValues } from './mountain.js';
 import { getTotals } from './session.js';
 import { activityFields, profileZoneRange } from './activity.js';
-import { zoneLoad, validZoneRange, validZoneStats } from './load.js';
+import { zoneLoad, validZoneRange, validZoneStats, recordedZoneTimes } from './load.js';
 import { freshFix } from './watch-gps.js';
 import { daylight } from './daylight.js';
 
@@ -171,7 +171,7 @@ export const dataViews = {
         ? number(Object.keys(s.phaseStats).reduce((sum, key) => sum + (s.phaseStats[key].lossM || 0), 0), ' m') : '—',
       avgHR: number(avg(s.hrSum, s.hrCount)), maxHR: number(s.hrMax),
       zone: validZoneStats(s) && Number.isFinite(freshHr) && freshHr >= s.hrZones.range[0]
-        ? `Zone ${Math.min(5, s.hrZones.range.filter(boundary => freshHr >= boundary).length)}` : '—',
+        ? `Zone ${Math.min(recordedZoneTimes(s).length, s.hrZones.range.filter(boundary => freshHr >= boundary).length)}` : '—',
       zoneLoad: calculatedZoneLoad === null ? '—' : `${number(calculatedZoneLoad)} AU`,
       approach: clock(totals.approach), descent: clock(totals.descent), vertSpeed: this.nativeValue('vertical_speed'),
       nativeDistance: this.nativeValue('distance'), speed: this.nativeValue('speed'), avgSpeed: this.nativeValue('avg_speed'),
@@ -190,10 +190,13 @@ export const dataViews = {
     if (this.mountainPageCount()) MOUNTAIN_PAGES.forEach(ids => pages.push(ids.map(id => this.row(id, values[id]))));
     if (validZoneStats(s)) {
       const neutral = s.hrZoneSource === 'custom' || s.hrZoneSource === 'reserve';
-      pages.push(['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'].map((name, index) => neutral
-        ? `Z${index + 1} ≥${s.hrZones.range[index]} bpm · ${clock(s.hrZones.ms[index])}`
-        : `${name}: ${clock(s.hrZones.ms[index])}`)
-        .concat([this.row('zoneLoad', values.zoneLoad)]));
+      const times = recordedZoneTimes(s);
+      const names = ['Light', 'Intensive', 'Aerobic', 'Anaerobic', 'VO₂ max'];
+      const rows = times.map((ms, i) => neutral
+        ? `Z${i + 1} ≥${s.hrZones.range[i]} bpm · ${clock(ms)}`
+        : `${names[i]}: ${clock(ms)}`);
+      if (rows.length === 5) rows.push(this.row('zoneLoad', values.zoneLoad));
+      pages.push(rows);
     }
     if (this.hasCoursePage()) {
       const fresh = this.alive !== false && !this.focusLost && (!this.foreground || this.foreground()) &&
@@ -506,6 +509,7 @@ export const dataViews = {
       }
       if (override) {
         s.hrZones = { range: override, ms: [0, 0, 0, 0, 0] };
+        if (this.activityProfile.zone6Start !== undefined) s.zone6Ms = 0;
         s.hrZoneSource = this.activityProfile.zoneStarts !== undefined ? 'custom' : this.activityProfile.restHr !== undefined ? 'reserve' : 'manual';
         s.hrCoverageMs = 0;
       } else if (state.lastZonePoll === null || now - state.lastZonePoll >= 60000) {
@@ -539,6 +543,7 @@ export const dataViews = {
       recordHrDays(s, state, state.zoneAt, this.hrAt, index);
       if (Number.isFinite(s.hrCoverageMs)) s.hrCoverageMs += elapsed;
       if (index >= 0) s.hrZones.ms[index] += elapsed;
+      if (Number.isFinite(s.zone6Ms) && midpoint >= s.hrZones.range[5]) s.zone6Ms += elapsed;
     }
     if (valid && Number.isFinite(state.zoneAt) && this.hrAt <= state.zoneAt) {
       return;

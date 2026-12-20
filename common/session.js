@@ -428,7 +428,16 @@ export function recordTrace(session, now, sample = {}) {
   while (tracePhases.length < trace.length) tracePhases.push(null);
   const seconds = (now - session.startedAt) / 1000;
   const interval = session.traceInterval || 5;
-  if (trace.length && seconds - trace[trace.length - 1][0] < interval) return false;
+  const last = trace.length ? trace[trace.length - 1][0] : -Infinity;
+  const early = (!trace.length || interval <= 5) ? seconds - last < interval :
+    Math.floor((seconds - trace[0][0]) / interval) === Math.floor((last - trace[0][0]) / interval);
+  if (early) {
+    // A new observed peak can land between scheduled rows on long recordings.
+    if (interval <= 5 || hr === null || hr > 254 || hr < session.hrMax) return false;
+    for (let i = trace.length - 1; i >= 0; i--) {
+      if (trace[i][1] >= hr && trace[i][1] <= 254) return false;
+    }
+  }
   const source = traceSource(hr, sample.hrSource);
   let sources = Array.isArray(session.traceHrSources) ? session.traceHrSources : null;
   if (!sources && source !== null) sources = session.traceHrSources = Array(trace.length).fill(null);
@@ -445,13 +454,33 @@ export function recordTrace(session, now, sample = {}) {
   const cuts = session.mode === 'Outdoor' && phase === 'descent' && session.descentCuts;
   if (cuts && cuts.length && now > cuts[cuts.length - 1][0]) cuts.push(descentCut(session, now));
   if (trace.length > 240) {
-    session.trace = trace.filter((_, index) => index % 2 === 0);
-    session.tracePhases = tracePhases.filter((_, index) => index % 2 === 0);
-    if (sources) session.traceHrSources = sources.filter((_, index) => index % 2 === 0);
+    // Keep actual rows, including their time, GPS and source. Never splice a
+    // peak value into another observation to fit the coarser interval.
+    let peak = -1, high = -1, low = -1;
+    for (let i = 0; i < trace.length; i++) {
+      const [, bpm, height] = trace[i];
+      if (bpm > 0 && bpm <= 254 && (peak < 0 || bpm > trace[peak][1])) peak = i;
+      if (!Number.isFinite(height)) continue;
+      if (high < 0 || height > trace[high][2]) high = i;
+      if (low < 0 || height < trace[low][2]) low = i;
+    }
+    // Preserve the regular cadence even when an extra peak survives a pass.
+    const retained = new Set([peak, high, low, trace.length - 1]);
+    let next = trace[0][0];
+    for (let i = 0; i < trace.length; i++) {
+      if (trace[i][0] < next) continue;
+      retained.add(i);
+      next = trace[i][0] + interval * 2;
+      i++; // Also halve sparse traces where every observation already exceeds the interval.
+    }
+    const keep = (_, i) => retained.has(i);
+    session.trace = trace.filter(keep);
+    session.tracePhases = tracePhases.filter(keep);
+    if (sources) session.traceHrSources = sources.filter(keep);
     session.traceInterval = interval * 2;
     if (cuts) {
-      const retained = new Set(session.trace.map(row => Math.round(session.startedAt + row[0] * 1000)));
-      session.descentCuts = cuts.filter((row, index) => index === 0 || retained.has(row[0]));
+      const times = new Set(session.trace.map(row => Math.round(session.startedAt + row[0] * 1000)));
+      session.descentCuts = cuts.filter((row, index) => index === 0 || times.has(row[0]));
     }
   }
   return true;

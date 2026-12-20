@@ -186,7 +186,7 @@ AppSettingsPage({
           refreshLogbook(selectedAt)();
         };
         return View({}, [heading('Voice memo'),
-          text('One explicit audio transfer slot, independent of history. It survives session eviction until you clear or replace it.'),
+          text('One explicit audio transfer slot, independent of history. It stays here until you clear or replace it.'),
           ...(memo ? [text(`${new Date(memo.startedAt).toLocaleString()} · ${memo.pin === 0 ? 'Session' : 'Pin ' + memo.pin}`),
             button('Voice memo', guarded(() => change(!open))),
             ...(open ? [TextInput({ label: 'Voice memo JSON', multiline: true, value: JSON.stringify(memo), onChange: () => {} }),
@@ -871,13 +871,16 @@ AppSettingsPage({
           }
           const inspected = detail.effortOpen && effort ? effort.samples[detail.effortPosition] : null;
           const terrain = inspected ? trackView(session, detail.phase, inspected.index) : trackView(session, detail.phase);
+          const reviewClimb = index => {
+            if (!currentDetail() || !Number.isInteger(index) || index < 0 || !session.attempts[index]) return;
+            detail.revision++;
+            setView({ attemptPage: Math.floor(index / 5), reviewAttemptKey: reviewKey(session.attempts[index], index), editAttemptKey: null, editRoute: null });
+          };
           const effortPanel = inspected ? effortView(session, effort, detail.effortPosition,
             offset => { if (Number.isInteger(offset)) changeDetail({ effortPosition: offset }); },
-            index => {
-              if (!currentDetail() || !detail.effortOpen || !Number.isInteger(index) || index < 0 || !session.attempts[index]) return;
-              detail.revision++;
-              setView({ attemptPage: Math.floor(index / 5), reviewAttemptKey: reviewKey(session.attempts[index], index), editAttemptKey: null, editRoute: null });
-            }, selected.routes) : null;
+            index => { if (detail.effortOpen) reviewClimb(index); }, selected.routes) : null;
+          const ladderFor = a => (a.discipline === 'boulder' ? boulderGrades[a.system] :
+            session.mode === 'Outdoor' && a.discipline === 'rock' ? outdoorGrades[a.system] : grades[a.system]) || [];
           const breakdown = !hangboard && detail.breakdown ? gradeBreakdown(session.attempts) : [];
           const breakdownPage = Math.max(0, Math.min(detail.breakdownPage || 0, Math.ceil(breakdown.length / 5) - 1));
           const longest = Math.max(1, ...session.attempts.map(a => a.duration || 0));
@@ -895,17 +898,10 @@ AppSettingsPage({
             ...(selected.title ? [heading(selected.title)] : []),
             heading(session.mode === 'Outdoor' && session.mountain === true ? 'Mountain' : human(session.mode)), text(new Date(session.startedAt).toLocaleString()),
             ...(session.mode === 'Outdoor' && session.mountain === true ? motionSummary(session.motion) : []),
-            ...tools,
-            ...(imported ? [
-              text(`Imported ${imported.format} activity`),
-              text(`${session.trace.filter(point => point.slice(1).some(value => value !== null)).length} retained of ${imported.sourceSamples} source observations`),
-              text(`Overall distance ${measure(imported.distanceM, 'm')} · overall gain ${measure(imported.gainM, 'm')}`),
-              text(session.attempts.length ? 'Included climbs were explicitly mapped during import. Other active time is unclassified.' : 'No included mapped climbs. Other active time is unclassified.'),
-            ] : []),
             ...(hangboard ? [
               text(hang ? `${hang.done}/${hang.goal} completed timed holds · ${duration(hang.hangMs)} hanging` : 'Hangboard timing unavailable for this plan.'),
               text(`Session ${duration(totals.totalDuration)} · ${hang ? duration(Math.max(0, totals.totalDuration - hang.hangMs)) : 'Unavailable'} ready/rest`),
-            ] : [text(session.mode === 'Outdoor' ? `${totals.routes} routes · ${totals.pitches} pitches · ${totals.sends} sends` : `${session.attempts.length} attempts · ${totals.sends} sends`),
+            ] : [heading(session.mode === 'Outdoor' ? `${totals.routes} routes · ${totals.pitches} pitches · ${totals.sends} sends` : `${session.attempts.length} attempts · ${totals.sends} sends`),
             text(`Hardest sent: ${Object.keys(totals.hardest).map(system => `${system} ${totals.hardest[system]}`).join(' / ') || 'No graded sends'}`),
             text(imported ? `Active ${duration(totals.totalDuration)} · climbing ${duration(totals.climb)} · unclassified ${duration(Math.max(0, totals.totalDuration - totals.climb))}` : `Total ${duration(totals.totalDuration)} · climbing ${duration(totals.climb)} · rest ${duration(totals.rest)}`),
             ...(imported ? [text(`Mapped climb ascent ${ascent(totals.ascentM, totals.ascentCount, session.attempts.length)}`)] : [
@@ -913,6 +909,32 @@ AppSettingsPage({
               text(`Ascent ${ascent(totals.ascentM, totals.ascentCount, session.attempts.length)} · ${totals.falls} falls · longest fall ${measure(totals.maxFallM, 'm')}`),
             ]),
             ]),
+            ...(attempts.items.length ? [
+              heading('Climb sequence'),
+              text('Select a climb to review. Bars show grade within each scale.'),
+              ...attempts.items.map((a, i) => {
+                const ladder = ladderFor(a);
+                const rank = Array.isArray(ladder) ? ladder.indexOf(a.grade) : -1;
+                const grade = a.grade ? [a.system === 'V' ? '' : a.system, a.grade].filter(Boolean).join(' ') : 'Ungraded';
+                const number = attempts.offset + i + 1;
+                return View({ style: { margin: '8px 0' } }, [
+                  button(`#${number} · ${grade} · ${a.style || 'Unknown'}`, () => reviewClimb(number - 1)),
+                  ...(rank < 0 ? [] : [View({ style: { backgroundColor: '#304253', height: '7px', borderRadius: '4px' } }, [
+                    View({ style: { backgroundColor: a.send ? '#b9f36b' : '#ffa46b', height: '7px', borderRadius: '4px',
+                      width: `${100 * (rank + 1) / ladder.length}%` } }, []),
+                  ])]),
+                ]);
+              }),
+              row([...(attempts.offset ? [button('Earlier climbs', () => { if (currentDetail()) setView({ attemptPage: attempts.offset / 5 - 1 }); })] : []),
+                ...(attempts.offset + 5 < session.attempts.length ? [button('Later climbs', () => { if (currentDetail()) setView({ attemptPage: attempts.offset / 5 + 1 }); })] : [])]),
+            ] : []),
+            ...tools,
+            ...(imported ? [
+              text(`Imported ${imported.format} activity`),
+              text(`${session.trace.filter(point => point.slice(1).some(value => value !== null)).length} retained of ${imported.sourceSamples} source observations`),
+              text(`Overall distance ${measure(imported.distanceM, 'm')} · overall gain ${measure(imported.gainM, 'm')}`),
+              text(session.attempts.length ? 'Included climbs were explicitly mapped during import. Other active time is unclassified.' : 'No included mapped climbs. Other active time is unclassified.'),
+            ] : []),
             text(`HR average ${measure(totals.heartRateAvg, 'bpm')} · max ${measure(totals.heartRateMax, 'bpm')}`),
             recordedMetrics(session),
             ...(performance ? [performance] : []),
@@ -1037,7 +1059,7 @@ AppSettingsPage({
                 const key = pageKeys[index];
                 if (!key) return [text('Phone editing unavailable for ambiguous or missing attempt timestamps.')];
                 if (view.editAttemptKey !== key) return [button('Edit', () => setView({ editAttemptKey: key, editRoute: null }))];
-                const ladder = (a.discipline === 'boulder' ? boulderGrades[a.system] : session.mode === 'Outdoor' && a.discipline === 'rock' ? outdoorGrades[a.system] : grades[a.system]) || [];
+                const ladder = ladderFor(a);
                 const rank = ladder.indexOf(a.grade);
                 const pitchOverride = session.mode === 'Outdoor' && Array.isArray(selected.edits[key]?.pitchGrades);
                 const pitchEditor = session.mode === 'Outdoor' ? pitchGradesView(storage, selected, attempts.offset + index, refreshLogbook(session.startedAt)) : null;

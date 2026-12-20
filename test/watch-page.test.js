@@ -36,7 +36,7 @@ import { courseTracking } from '../common/course-tracking.js';
 import { courseHills } from '../common/hills.js';
 import { pitchGradesViews } from '../common/pitch-grades-view.js';
 import { startRecovery, appendRecovery, recoverySummary } from '../common/recovery.js';
-import { zoneLoad, zonePercent, validZoneStats, loadDays, loadTrends, trainingSources } from '../common/load.js';
+import { zoneLoad, zonePercent, recordedZoneTimes, validZoneStats, loadDays, loadTrends, trainingSources } from '../common/load.js';
 import { pauseViews } from '../common/pause-view.js';
 import { createHeart as realHeart } from '../common/heart.js';
 import { strapViews } from '../common/strap-view.js';
@@ -1279,7 +1279,9 @@ test('Mountain travel live rows show measured phase data and restore technical c
     setPhase(p.session, 'rest', Date.now()); p.updateLive();
     assert.match(p.dynamic.detail.value, /Rock/);
     p.toggleClimb(); p.updateLive();
-    assert.match(p.dynamic.detail.value, /5.9.*Rock/);
+    assert.equal(p.dynamic.liveGrade.spec.text, '5.9');
+    assert.match(p.dynamic.clock.value, /^P1  ·  /);
+    assert.match(p.dynamic.detail.value, /Rock/);
     assert.match(p.dynamic.stats.value, /pitches/);
     p.onDestroy();
   }
@@ -1820,9 +1822,9 @@ function page(audio = {}) {
       startRecovery, appendRecovery, recoverySummary, loadSaved, saveHistory);
   const ui = { prop: { TEXT: 'text', MORE: 'more' }, widget: { TEXT: 'text', BUTTON: 'button', CANVAS: 'canvas' }, event: audio.events || {}, align: {}, deleteWidget: audio.deleteWidget || (() => {}),
     createWidget: audio.createWidget || (() => ({ setProperty() {}, clear() {}, setPaint() {}, drawLine() {}, drawText() {} })) };
-  const historyViews = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
+  const historyViews = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'recordedZoneTimes', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
     'motionValues', 'travelDistanceSummary', 'zonePercent', 'detectedFalls', historySource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn historyViews;')(
-      ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary, zonePercent, detectedFalls);
+      ui, getTotals, hangProgress, loadIndex, loadSaved, deleteSaved, recordedZoneTimes, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary, zonePercent, detectedFalls);
   const compassViews = new Function('Compass', 'ui', 'validFix', 'rangeTo', 'formatDistance', compassSource.replace(/^import .*;\n/gm, '').replace('export const compassViews', 'const compassViews') + '\nreturn compassViews;')(
     audio.Compass || class { start() {} stop() {} getStatus() { return true; } getDirectionAngle() { return 45; } }, ui, validFix, rangeTo, formatDistance);
   const storage = nativeStore ? nativeStore.storage : { getItem: key => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
@@ -1866,7 +1868,7 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'finishSession', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'preferCrag', 'boulderGrades', 'Step', 'sampleMountain', 'mountainAlert', 'markDistanceLap', 'phaseSections',
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'finishSession', 'historyLimit', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'preferCrag', 'boulderGrades', 'Step', 'sampleMountain', 'mountainAlert', 'markDistanceLap', 'phaseSections',
     'formatDistance', 'pitchGradesViews', 'maxRoutePitches', 'bookGuide', 'voiceViews', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -1901,7 +1903,7 @@ function page(audio = {}) {
     displayViews, compassViews,
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
-    audio.wallFix || wallFix, finishSession, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState,
+    audio.wallFix || wallFix, finishSession, 12, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState,
     audio.offKey || (() => {}), audio.onDigitalCrown || (() => {}), audio.offDigitalCrown || (() => {}), 'HOME', createButtonFocus, backActions, styles, updateAttempt, placesViews, placeKinds, bookViews, nearbyBook, markTravelLap, preferCrag, boulderGrades,
     audio.Step || class { constructor() { throw Error('Unavailable'); } }, audio.sampleMountain || sampleMountain, audio.mountainAlert || mountainAlert, audio.markDistanceLap || markDistanceLap, phaseSections, formatDistance, pitchGradesViews, maxRoutePitches, bookGuide, voiceViews);
   const messages = [];
@@ -4312,12 +4314,12 @@ test('Indoor falls-off hides detector fall activity and stale tracking controls 
   }
 });
 
-test('0.39.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.40.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.39.0');
+  assert.equal(pkg.version, '0.40.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 39, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 40, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -7256,5 +7258,76 @@ test('Logbook and Load distinguish first-run from malformed indexes and keep Bac
       assert.equal(p.writes.length, writes);
       p.onDestroy();
     }
+  }
+});
+
+test('full or unreadable history blocks a new start in both variants, including Hangboard', () => {
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Hangboard']) {
+    for (const index of [Array.from({ length: 12 }, (_, id) => ({ id })), null, [null]]) {
+      const { p } = inputDevice({ extension, loadIndex: () => index });
+      click(p, mode); click(p, 'Begin session');
+      assert.equal(p.view, 'capacity');
+      assert.ok(!p.session);
+      click(p, 'Back');
+      assert.equal(p.view, 'home');
+    }
+  }
+});
+
+test('failed watch history writes preserve the frozen endpoint until verified retry, then relay phone refusal', async () => {
+  for (const extension of [false, true]) for (const mode of ['Indoor', 'Hangboard']) {
+    const disk = new Map();
+    let fail = true, requests = 0;
+    const { p } = inputDevice({ extension, historyStorage: {
+      getItem: key => disk.get(key), removeItem: key => disk.delete(key),
+      setItem(key, value) { if (!fail || key !== 'history') disk.set(key, value); },
+    } });
+    p.syncStatus = p.renderSyncStatus;
+    p.request = async () => { requests++; return { ok: false, reason: requests === 1 ? 'full' : 'verify' }; };
+    click(p, mode); click(p, 'Begin session');
+    p.show('finish'); click(p, 'Save & finish');
+    assert.equal(p.view, 'saveRetry'); assert.equal(requests, 0);
+    const frozen = JSON.parse(disk.get('current'));
+    assert.equal(frozen.phase, 'finished');
+    p.back(); p.tick(); assert.equal(p.view, 'saveRetry');
+    fail = false; click(p, 'Retry save'); await flushPromises();
+    assert.equal(p.view, 'summary'); assert.equal(p.saved.finishedAt, frozen.finishedAt);
+    assert.equal(disk.has('current'), false); assert.equal(requests, 1);
+    assert.match(p.dynamic.sync.value, /Phone full/); assert.ok(!p.saved.syncedAt);
+    await p.syncSaved(p.saved);
+    assert.match(p.dynamic.sync.value, /Check phone/); assert.ok(!p.saved.syncedAt);
+  }
+});
+
+test('first crown step chooses a route, with explicit shared GPS warning and filters still reachable', () => {
+  for (const extension of [false, true]) for (const delta of [1, -1]) {
+    const rows = ['First', 'Second', 'Third'].map(name => ({ ...bookRow(), name }));
+    const { p, crown } = inputDevice({ extension, realSectors: true, nearbyBook: () => rows });
+    click(p, 'Outdoor');
+    p.mapTarget = { name: 'Offline', point: rows[0].point }; p.mapTargetMode = 'Outdoor';
+    p.openSectors(); click(p, 'OpenBeta'); click(p, 'Target · Offline');
+    if (extension) click(p, p.widgets.find(w => w.type === 'button' && w.spec.text.startsWith('First')).spec.text);
+    else {
+      crown(-delta);
+      assert.ok(focusedButton(p).spec.text.startsWith(delta === 1 ? 'First' : 'Third'));
+      if (delta === 1) {
+        p.buttonFocus.move(-1); assert.equal(focusedButton(p).spec.text, 'Grade');
+        p.buttonFocus.move(1);
+      }
+      p.buttonFocus.press();
+    }
+    assert.ok(p.widgets.some(w => /Shared GPS/.test(w.spec.text)));
+    assert.ok(!p.session);
+  }
+});
+
+test('low moves is a rest-only boulder Auto choice in either app', () => {
+  for (const extension of [false, true]) {
+    const { p } = inputDevice({ extension });
+    click(p, 'Bouldering'); click(p, 'Begin session'); p.show('controls');
+    if (!p.session.auto) click(p, 'Auto: Off');
+    click(p, 'Low moves: Off'); assert.equal(p.session.lowTraverse, true);
+    click(p, 'Auto: On');
+    assert.ok(!p.widgets.some(w => /Low moves/.test(w.spec.text)));
   }
 });

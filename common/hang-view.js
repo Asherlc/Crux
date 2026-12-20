@@ -1,7 +1,6 @@
 import { hangProgress } from './hangboard.js';
 import { targets, validatePlan } from './workouts.js';
 import { createSession, pauseSession, finishSession } from './session.js';
-import { saveHistory, saveCurrent } from './store.js';
 import { playCue, stopCue } from './cues.js';
 
 const names = ['Hang', 'Repeaters', 'Open hand', 'Half crimp'];
@@ -78,6 +77,7 @@ export const hangViews = {
     if (this.session || !this.alive || !this.foreground() || this.setup.mode !== 'Hangboard') return;
     const plan = validatePlan(this.setup.plan);
     if (!targets(plan).every(step => step.discipline === 'hangboard')) return;
+    if (!this.hasHistorySpace()) return;
     this.resetSessionState();
     this.livePhone = Boolean(this.hangPhone);
     this.phoneStatus = this.livePhone ? 'Waiting for phone' : 'Phone live off';
@@ -198,9 +198,7 @@ export const hangViews = {
     s.phase = 'rest'; s.pausedAt = null; delete s.pausedPhase;
     finishSession(s, end);
     this.saveRecovery(s, Date.now());
-    saveHistory(s); saveCurrent(null);
-    this.saved = s; this.session = null; this.resetSessionState(true); this.show('summary');
-    this.syncSaved(s);
+    this.saveFinished();
   },
   hangSummary() {
     const s = this.saved;

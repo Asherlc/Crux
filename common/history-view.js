@@ -5,7 +5,7 @@ import { phaseSections, travelDistanceSummary } from './analytics.js';
 import { motionValues } from './mountain.js';
 import { hangProgress } from './hangboard.js';
 import { loadIndex, loadSaved, deleteSaved } from './store.js';
-import { validZoneStats, zoneLoad, zonePercent, loadDays, loadTrends, trainingSources } from './load.js';
+import { recordedZoneTimes, validZoneStats, zoneLoad, zonePercent, loadDays, loadTrends, trainingSources } from './load.js';
 
 function clock(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '—';
@@ -125,8 +125,12 @@ export function historyPages(s) {
   const zoneMs = zones ? zones.ms.reduce((total, ms) => total + ms, 0) : 0;
   const coverage = zones && Number.isFinite(s.hrCoverageMs) ? s.hrCoverageMs : null;
   if (zones) {
-    pages.push({ title: 'Heart rate zones', rows: zones.ms.map((ms, i) =>
-      `Z${i + 1} ≥${zones.range[i]} bpm · ${zoneTime(ms)} · ${zonePercent(ms, coverage === null ? zoneMs : coverage)}`) });
+    const rows = recordedZoneTimes(s).map((ms, i) =>
+      `Z${i + 1} ≥${zones.range[i]} bpm · ${zoneTime(ms)} · ${zonePercent(ms, coverage === null ? zoneMs : coverage)}`);
+    if (rows.length === 6) {
+      pages.push({ title: 'Heart rate zones · 1/2', rows: rows.slice(0, 3) });
+      pages.push({ title: 'Heart rate zones · 2/2', rows: rows.slice(3) });
+    } else pages.push({ title: 'Heart rate zones', rows });
   }
   const load = zoneLoad(s);
   if (load !== null) {

@@ -35,11 +35,11 @@ test('memo slot accepts strict canonical Base64 and enforces exact audio byte li
   for (const changes of [{ startedAt: -1 }, { startedAt: 0.5 }, { startedAt: '1' }, { startedAt: Number.MAX_SAFE_INTEGER + 1 }, { pin: -1 }, { pin: 13 }, { pin: 1.5 }, { pin: '1' }, { opus: null }]) assert.throws(() => saveMemo(store, { startedAt: 0, pin: 0, opus: 'TQ==', ...changes }));
 });
 
-test('explicit memo transfer replaces only its slot, survives history eviction and is removable', () => {
+test('explicit memo transfer replaces only its slot, survives history writes and is removable', () => {
   const store = storage();
   saveMemo(store, { startedAt: 0, pin: 2, opus: 'TQ==' });
   assert.equal(store.getItem('crux.history'), undefined);
-  for (let i = 1; i <= 101; i++) saveClimb(store, session(i));
+  for (let i = 1; i <= historyLimit; i++) saveClimb(store, session(i));
   assert.equal(readMemo(store).pin, 2);
   saveMemo(store, { startedAt: 5, pin: 0, opus: 'TWFu', extra: 'omitted' });
   assert.deepEqual(readMemo(store), { startedAt: 5, pin: 0, opus: 'TWFu' });
@@ -209,11 +209,69 @@ test('retry and watch edit replace by timestamp and preserve latest phone annota
 test('storage failures and sessions outside retention cannot acknowledge a successful save', () => {
   assert.throws(() => saveClimb({ getItem: () => null, setItem: () => { throw Error('full'); } }, session(1)), /full/);
   const store = storage();
-  for (let i = 1; i <= historyLimit + 1; i++) saveClimb(store, session(i));
+  for (let i = 1; i <= historyLimit; i++) saveClimb(store, session(i));
   assert.equal(readHistory(store).length, historyLimit);
-  assert.throws(() => saveClimb(store, session(1)), /retention/);
-  assert.equal(readHistory(store)[0].session.startedAt, historyLimit + 1);
+  const before = store.getItem(historyKey);
+  assert.throws(() => saveClimb(store, session(historyLimit + 1)), /retention/);
+  assert.equal(store.getItem(historyKey), before);
+  assert.equal(readHistory(store)[0].session.startedAt, historyLimit);
   assert.throws(() => saveClimb(store, { startedAt: 1 }), /finished/);
+});
+
+test('new watch syncs at capacity are rejected before any write and in-place updates still succeed', () => {
+  const store = storage();
+  for (let i = 1; i <= historyLimit; i++) saveClimb(store, session(i), CLOCK);
+  let writes = 0;
+  const checked = { ...store, setItem(key, value) { writes++; store.setItem(key, value); } };
+  const before = store.getItem(historyKey);
+  assert.throws(() => saveClimb(checked, session(historyLimit + 1), CLOCK), /retention/);
+  assert.equal(writes, 0, 'rejected before any write');
+  assert.equal(store.getItem(historyKey), before);
+  assert.equal(readHistory(store, CLOCK).length, historyLimit);
+  assert.equal(readHistory(store, CLOCK).some(entry => entry.session.startedAt === historyLimit + 1), false);
+  // Updating an existing entry at capacity stays in place and keeps phone overrides.
+  const climb = session(historyLimit);
+  nameRoute(store, historyLimit, 1, { name: 'Corner' }, CLOCK);
+  climb.attempts[0].grade = '5.10a';
+  writes = 0;
+  assert.deepEqual(saveClimb(checked, climb, CLOCK), { ok: true });
+  assert.equal(writes, 1);
+  const entry = readHistory(store, CLOCK).find(value => value.session.startedAt === historyLimit);
+  assert.equal(entry.routes[1].name, 'Corner');
+  assert.equal(entry.session.attempts[0].grade, '5.10a');
+  assert.equal(readHistory(store, CLOCK).length, historyLimit);
+});
+
+test('saveClimb verifies exact history readback and never claims rollback on failed writes', () => {
+  for (const failure of ['silent', 'truncate', 'truncateThrow', 'throw', 'read', 'changed']) {
+    const store = storage(); saveClimb(store, session(1), CLOCK);
+    const before = store.getItem(historyKey);
+    let writes = 0;
+    const checked = { ...store, getItem(key) {
+      if (writes && failure === 'read') throw Error('Read unavailable');
+      return store.getItem(key);
+    }, setItem(key, value) {
+      writes++;
+      if (failure === 'throw') throw Error('Full');
+      if (failure === 'silent') return;
+      const truncate = writes === 1 && failure.startsWith('truncate');
+      store.setItem(key, truncate ? value.slice(0, -4) : value);
+      if (truncate && failure === 'truncateThrow') throw Error('Full');
+      if (failure === 'changed') {
+        const update = JSON.parse(store.getItem(key));
+        update[0].notes = 'Concurrent note';
+        store.setItem(key, JSON.stringify(update));
+      }
+    } };
+    assert.throws(() => saveClimb(checked, session(2), CLOCK), failure === 'throw' ? /Full/ : /could not be verified|verification failed|History changed/);
+    assert.equal(writes, failure.startsWith('truncate') ? 2 : 1);
+    if (!['changed', 'read'].includes(failure)) assert.equal(store.getItem(historyKey), before);
+    else assert.notEqual(store.getItem(historyKey), before);
+    if (failure === 'read' || failure === 'changed') assert.equal(readHistory(store, CLOCK)[0].session.startedAt, 2);
+  }
+  const store = storage(); saveClimb(store, session(1), CLOCK);
+  assert.throws(() => saveClimb({ ...store, setItem() {} }, session(2), CLOCK), /verification failed/);
+  assert.equal(readHistory(store, CLOCK).length, 1);
 });
 
 test('aggregate excludes missing and unknown legacy styles from sends and hardest grades', () => {
@@ -843,11 +901,12 @@ test('active and trash capacity are independent and neither delete nor restore s
   assert.throws(() => deleteActivity(store, 200, session(200).finishedAt, CLOCK + 1000), /Trash holds 100/);
   assert.throws(() => restoreActivity(store, 1, CLOCK + 1, CLOCK + 1000), /History holds 100/);
   assert.equal(store.getItem(historyKey), before);
-  saveClimb(store, session(201), CLOCK + 1000);
-  assert.equal(readHistory(store, CLOCK + 1000).some(entry => entry.session.startedAt === 101), false);
+  assert.throws(() => saveClimb(store, session(201), CLOCK + 1000), /retention/);
+  assert.equal(store.getItem(historyKey), before);
+  assert.equal(readHistory(store, CLOCK + 1000).some(entry => entry.session.startedAt === 101), true);
   assert.equal(readDeleted(store, CLOCK + 1000).length, 100);
   eraseActivity(store, 1, CLOCK + 1, CLOCK + 1000);
-  deleteActivity(store, 201, session(201).finishedAt, CLOCK + 1001);
+  deleteActivity(store, 200, session(200).finishedAt, CLOCK + 1001);
   restoreActivity(store, 2, CLOCK + 2, CLOCK + 1001);
   assert.equal(readHistory(store, CLOCK + 1001).length, 100); assert.equal(readDeleted(store, CLOCK + 1001).length, 99);
 });

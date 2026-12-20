@@ -162,7 +162,7 @@ test('empty recording after a successful start never reports a saved memo', () =
   assert.equal(d.hasNote(1), false);
 });
 
-test('watch history retention removes the evicted memo only', () => {
+test('watch rejects overflow and still updates an existing session at capacity', () => {
   const source = readFileSync(new URL('../common/store.js', import.meta.url), 'utf8');
   const values = new Map();
   const removed = [];
@@ -173,9 +173,13 @@ test('watch history retention removes the evicted memo only', () => {
   }
   const { saveHistory } = new Function('LocalStorage', 'deleteNote',
     source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn { saveHistory };')(LocalStorage, (id, pin) => removed.push([id, pin]));
-  for (let i = 1; i <= 13; i++) saveHistory({ startedAt: i, mode: 'Outdoor', attempts: [] });
-  assert.deepEqual(removed, Array.from({ length: 13 }, (_, pin) => ['1', pin]));
-  assert.equal(values.has('session-1'), false);
+  for (let i = 1; i <= 12; i++) saveHistory({ startedAt: i, mode: 'Outdoor', attempts: [] });
+  const full = new Map(values);
+  assert.throws(() => saveHistory({ startedAt: 13, attempts: [] }), /full/);
+  assert.deepEqual(values, full);
+  saveHistory({ startedAt: 1, mode: 'Outdoor', attempts: [{}] });
+  assert.deepEqual(removed, []);
+  assert.equal(JSON.parse(values.get('session-1')).attempts.length, 1);
   assert.equal(JSON.parse(values.get('history')).length, 12);
 });
 
@@ -259,7 +263,7 @@ test('empty pin recordings clean up only their own file', () => {
   assert.equal(d.hasNote(1, 1), false); assert.equal(d.hasNote(1), true); assert.equal(d.hasNote(1, 2), true);
 });
 
-test('history eviction deletes complete audio sets even with no recorded pin metadata', () => {
+test('history capacity preserves complete audio sets even with no recorded pin metadata', () => {
   const d = device();
   for (const id of [1, 2]) {
     d.files.set(`crux-${id}.opus`, 0);
@@ -274,10 +278,11 @@ test('history eviction deletes complete audio sets even with no recorded pin met
   const source = readFileSync(new URL('../common/store.js', import.meta.url), 'utf8');
   const save = new Function('LocalStorage', 'deleteNote', source.replace(/^import .*;\n/gm, '').replace(/export /g, '') +
     '\nreturn saveHistory;')(LocalStorage, d.deleteNote);
-  for (let id = 1; id <= 13; id++) save({ startedAt: id, mode: 'Outdoor', attempts: [] });
-  assert.equal(d.hasNote(1), false);
-  for (let pin = 1; pin <= 12; pin++) assert.equal(d.hasNote(1, pin), false);
+  for (let id = 1; id <= 12; id++) save({ startedAt: id, mode: 'Outdoor', attempts: [] });
+  assert.throws(() => save({ startedAt: 13, mode: 'Outdoor', attempts: [] }), /full/);
+  assert.equal(d.hasNote(1), true);
+  for (let pin = 1; pin <= 12; pin++) assert.equal(d.hasNote(1, pin), true);
   assert.equal(d.hasNote(2), true);
   for (let pin = 1; pin <= 12; pin++) assert.equal(d.hasNote(2, pin), true);
-  assert.equal(d.files.size, 13);
+  assert.equal(d.files.size, 26);
 });

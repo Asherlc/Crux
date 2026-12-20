@@ -142,7 +142,8 @@ export function autoSample(session, state, now, altitude, detect, motion) {
   const kind = discipline === 'boulder' ? 'boulder' : discipline === 'top-rope' ? 'rope' :
     ['lead', 'rock'].includes(discipline) ? 'lead' : session.mode === 'Outdoor' && ['ice', 'mixed', 'alpine', 'aid'].includes(discipline) ? 'rope' : null;
   if (!kind) return {};
-  const result = detect(state, now, altitude, kind, motion, session.current);
+  const result = detect(state, now, altitude, kind, motion, session.current,
+    kind === 'boulder' && session.auto && session.lowTraverse === true);
   if (result.start && session.auto && session.phase === 'rest' && session.mode !== 'Outdoor') {
     const startedAt = Math.max(session.phaseStartedAt, Math.min(now, result.startedAt));
     const attempt = startAttempt(session, startedAt, { discipline, system: session.system, grade: session.grade });

@@ -30,7 +30,7 @@ import { createSession, startAttempt, finishAttempt, finishSession, setPhase,
   pauseSession, resumeSession, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt,
   modes, styles, markTravelLap, markDistanceLap } from './session.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline } from './grades.js';
-import { storage, loadCurrent, saveCurrent, loadIndex, loadSaved, saveHistory } from './store.js';
+import { storage, loadCurrent, saveCurrent, historyLimit, loadIndex, loadSaved, saveHistory } from './store.js';
 import { hasNote, deleteNote, startNote, readMemo } from './notes.js';
 import { startBackground, resumeBackground, stopBackground } from './background.js';
 import { exit, launchApp, SYSTEM_APP_MUSIC } from '@zos/router';
@@ -136,8 +136,10 @@ return BasePage({
     this.loadVoice();
     this.initDataSensors({ Battery, BodyTemperature, Calorie, Workout });
     this.gpsEnabled = Boolean(this.session && this.session.gpsEnabled);
-    if (this.session && this.session.mode === 'Hangboard') this.recoverHang();
-    else if (!workout) this.recoverBackground();
+    if (!this.session || this.session.phase !== 'finished') {
+      if (this.session && this.session.mode === 'Hangboard') this.recoverHang();
+      else if (!workout) this.recoverBackground();
+    }
     this.lastInteraction = Date.now();
     this.initializeNutrition();
     this.nextPitch = Boolean(this.session && this.session.nextPitch && this.session.attempts.length);
@@ -145,7 +147,7 @@ return BasePage({
     this.pitchPrefill = this.nextPitch ? nextRoutePitch(this.session) : initialPitch ?
       { discipline: initialPitch.discipline, system: initialPitch.system, grade: initialPitch.grade } : null;
     this.refreshPitchPrefill();
-    this.view = this.session ? 'live' : 'home';
+    this.view = !this.session ? 'home' : this.session.phase === 'finished' ? 'saveRetry' : 'live';
     this.setup = { mode: 'Indoor', discipline: 'lead', system: 'YDS', grade: '5.9' };
     if (this.session) this.setup = { mode: this.session.mode, mountain: this.session.mountain, discipline: this.session.discipline,
       system: this.session.system || (systemsByDiscipline[this.session.discipline] || [])[0], grade: this.session.grade };
@@ -911,7 +913,7 @@ return BasePage({
     this.unlockArmedAt = null;
   },
   tick() {
-    if (!this.foreground()) return;
+    if (!this.foreground() || this.view === 'saveRetry') return;
     if (this.strap) this.strap.tick(Date.now());
     if (this.heart && this.heart.tick) this.heart.tick(Date.now());
     this.tickRecovery(Date.now());
@@ -1000,7 +1002,7 @@ return BasePage({
       text, text_size: size, color, align_h: ui.align.CENTER_H, align_v: ui.align.CENTER_V });
     if (key) this.dynamic[key] = widget;
   },
-  button(text, y, action, primary = false, x = 78, w = 324, size = 24) {
+  button(text, y, action, primary = false, x = 78, w = 324, size = 24, preferred = false) {
     const view = this.view;
     const vertical = Math.max(Math.abs(y - 240), Math.abs(y + 52 - 240));
     const half = Math.sqrt(Math.max(0, 240 * 240 - vertical * vertical)) - 3;
@@ -1016,7 +1018,7 @@ return BasePage({
         action();
       } };
     const button = this.add(ui.widget.BUTTON, spec);
-    if (this.buttonFocus) this.buttonFocus.add(button, spec, view);
+    if (this.buttonFocus) this.buttonFocus.add(button, spec, view, preferred);
   },
   show(view) {
     if (view !== 'rating') this.ratingDraft = null;
@@ -1053,7 +1055,7 @@ return BasePage({
     if (this.view === 'savedCourses' && view !== 'savedCourses') this.cancelSavedCourses();
     if (['maps', 'map', 'areaRoutes'].includes(this.view) && !['maps', 'map', 'areaRoutes'].includes(view)) this.cancelAreaLoad();
     if (view === 'home' && !this.session && this.setup) { delete this.setup.followCourse; this.endCourse(); }
-    if (this.session && this.session.mode === 'Hangboard' && !['live', 'hangControls', 'finish', 'phone', 'recovery', 'voice'].includes(view)) return;
+    if (this.session && this.session.mode === 'Hangboard' && !['live', 'hangControls', 'finish', 'saveRetry', 'phone', 'recovery', 'voice'].includes(view)) return;
     if (this.view !== view && (this.view === 'voice' || view === 'voice' || (this.session || this.setup) && (this.session || this.setup).mode === 'Hangboard')) this.stopVoice();
     if (this.view === 'ready' && view !== 'ready') this.stopReady();
     if (this.view === 'music' && view !== 'music') { this.musicLaunching = false; this.musicSession = null; }
@@ -1072,6 +1074,8 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.view === 'saveRetry') return;
+    if (this.view === 'capacity') { this.show('home'); return; }
     if (this.view === 'voice') { this.show((this.session || this.setup || {}).mode === 'Hangboard' ? 'hangControls' : 'displayAlerts'); return; }
     if (this.view === 'rating') { this.show('summary'); return; }
     if (['pitchGrades', 'pitchReview'].includes(this.view)) { this.closePitchGrades(); this.show('fields'); return; }
@@ -1208,6 +1212,17 @@ return BasePage({
     else if (this.view === 'menu') this.menu();
     else if (this.view === 'outdoor') this.outdoor();
     else if (this.view === 'finish') this.finishView();
+    else if (this.view === 'capacity') {
+      this.text(this.capacityFull ? 'LOGBOOK FULL' : 'CHECK LOGBOOK', 108, 28, C.coral);
+      this.text(this.capacityFull ? 'Sync and delete one saved log' : 'Cannot read saved logs', 165, 21, C.white);
+      this.text('Session has not started', 200, 21, C.muted);
+      if (this.capacityFull) this.button('Logbook', 260, () => { this.historyPage = 0; this.show('history'); }, true);
+      this.button('Back', 330, () => this.back());
+    } else if (this.view === 'saveRetry') {
+      this.text('SAVE INCOMPLETE', 120, 27, C.coral);
+      this.text('Recording stopped', 180, 23, C.white);
+      this.button('Retry save', 260, () => this.saveFinished(), true);
+    }
     else if (this.view === 'edit') this.editView();
     else if (this.view === 'style') this.styleView();
     else if (this.view === 'fields') this.fieldsView();
@@ -1393,6 +1408,7 @@ return BasePage({
   saveSetup(seed = null) {
     const creating = !this.session;
     if (!this.session) {
+      if (!this.hasHistorySpace()) return;
       const prepared = this.preparedRouteForSetup();
       const follow = ['Outdoor', 'Boulder'].includes(this.setup.mode) && this.setup.followCourse === true;
       this.resetSessionState();
@@ -1744,10 +1760,32 @@ return BasePage({
     const s = this.session;
     if (!s) { this.show('home'); return; }
     if (s.mode === 'Hangboard') { this.hangView(); return; }
-    this.text((s.mountain ? 'Mountain · ' : '') + s.phase.toUpperCase(), 46, 24, C.cyan);
-    this.text('', 88, 60, C.white, 'clock');
-    this.text('', 165, this.selectedStrap() ? 18 : 24, C.white, 'stats');
-    this.text('', 201, 18, C.muted, 'detail');
+    const climbing = s.phase === 'climb' && s.current;
+    const accent = climbing ? C.lime : s.phase === 'paused' || s.phase === 'descent' ? C.coral : C.cyan;
+    const grade = climbing && s.current.grade;
+    const label = (s.mountain ? 'Mountain · ' : '') + s.phase.toUpperCase();
+    this.text(label, 37, s.mountain ? 20 : 24, accent);
+    // One static silhouette per phase. Keep the label readable without color.
+    const icon = this.add(ui.widget.CANVAS, { x: 218, y: 10, w: 44, h: 26 });
+    if (icon && icon.setPaint && icon.drawLine) {
+      icon.setPaint({ color: accent, line_width: 4 });
+      if (s.phase === 'rest' || s.phase === 'paused') {
+        icon.drawLine({ x1: 17, y1: 6, x2: 17, y2: 22 });
+        icon.drawLine({ x1: 27, y1: 6, x2: 27, y2: 22 });
+      } else {
+        const down = s.phase === 'descent';
+        icon.drawLine({ x1: 4, y1: down ? 5 : 21, x2: 17, y2: down ? 21 : 5 });
+        icon.drawLine({ x1: 17, y1: down ? 21 : 5, x2: 30, y2: down ? 5 : 21 });
+        icon.drawLine({ x1: 25, y1: down ? 15 : 11, x2: 31, y2: down ? 21 : 5 });
+        icon.drawLine({ x1: 31, y1: down ? 21 : 5, x2: 41, y2: down ? 8 : 18 });
+      }
+    }
+    if (grade) {
+      this.text(grade, 72, grade.length > 7 ? 38 : 55, C.white, 'liveGrade');
+      this.text('', 137, 23, accent, 'clock');
+    } else this.text('', 81, 60, C.white, 'clock');
+    this.text('', 172, this.selectedStrap() ? 17 : 21, C.white, 'stats');
+    this.text('', 203, 17, C.muted, 'detail');
     this.dynamic.falls = this.add(ui.widget.TEXT, { x: 76, y: 232, w: 328, h: 20,
       text: '', text_size: 17, color: C.coral, align_h: ui.align.CENTER_H, align_v: ui.align.CENTER_V });
     const outdoorClimb = s.mode === 'Outdoor' && s.phase === 'climb';
@@ -1813,8 +1851,9 @@ return BasePage({
           !(s.mode === 'Indoor' && s.leadFalls === false && activity === 'fall')) detectorLabel = activity;
       if (s.mode === 'Indoor' && !s.auto) detectorLabel = 'Falls';
     }
-    const values = { clock: clock(elapsed), stats: this.selectedStrap() ? `${heart} · ${height}m · ${count}` : `${heart}   ·   ${height} m   ·   ${count}`,
-      detail: this.liveGuideComplete ? this.nextPitch ? `Manual next · ${grade}` : 'Guide complete · New route' : `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${grade}  ${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${detectorLabel ? ' · ' + detectorLabel : ''}`, falls,
+    const pitch = current && s.mode === 'Outdoor' ? 'P' + (totals.pitches + 1) : '';
+    const values = { clock: pitch && this.dynamic.liveGrade ? pitch + '  ·  ' + clock(elapsed) : clock(elapsed), stats: this.selectedStrap() ? `${heart} · ${height}m · ${count}` : `${heart}   ·   ${height} m   ·   ${count}`,
+      detail: this.liveGuideComplete ? this.nextPitch ? `Manual next · ${grade}` : 'Guide complete · New route' : `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${this.dynamic.liveGrade ? '' : grade + '  '}${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${detectorLabel ? ' · ' + detectorLabel : ''}`, falls,
       session: this.reminderText() || (s.phase === 'paused' ? this.recoveryLabel(s) : '') || (workout ? 'Finish Crux + native log separately' : '') || (Date.now() < (this.backgroundNoticeUntil || 0) ? this.backgroundNotice : '') || this.sensorNotice || `Session ${clock(totals.totalDuration)}`,
       plan: progress ? progress.complete ? `${progress.done}/${progress.goal} · Complete${progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
         `R${progress.round}/${progress.rounds} S${progress.step} · ${progress.repDone}/${progress.target.reps}${progress.awaiting ? progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ' · Awaiting' : progress.target.open ? ' · Manual' : progress.climbRemaining !== null ? ' · Climb ' + clock(progress.climbRemaining) : progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
@@ -1900,11 +1939,16 @@ return BasePage({
     if (this.session.mode === 'Hangboard') { this.hangControls(); return; }
     const s = this.session;
     this.text('TRACKING CONTROLS', 44, 24, C.cyan);
+    const low = s.auto && s.phase === 'rest' && s.discipline === 'boulder';
     this.button(this.session.mode === 'Outdoor' ? 'Auto pitch / falls' : `Auto: ${this.session.auto ? 'On' : 'Off'}`, 85, () => {
       if (this.session.mode === 'Outdoor') { this.show('pitchControls'); return; }
       this.session.auto = !this.session.auto;
       this.stopMotion(); this.resetDetector(); this.persist(); this.render();
-    });
+    }, false, low ? 80 : 78, low ? 150 : 324);
+    if (low) this.button(`Low moves: ${s.lowTraverse ? 'On' : 'Off'}`, 85, () => {
+      s.lowTraverse = !s.lowTraverse;
+      this.stopMotion(); this.resetDetector(); this.persist(); this.render();
+    }, false, 245, 155, 18);
     if (!workout) {
       this.button('Lock wrist', 141, () => this.lockWrist('manual'), true);
       this.button(`Lock: ${this.session.autoLock ? '10s' : 'Off'}`, 197, () => this.toggleAutoLock(), false, 80, 150);
@@ -2338,6 +2382,28 @@ return BasePage({
     selected.routeIndex = attempt.routeIndex;
     attempt.routeName = selected.route.name;
   },
+  hasHistorySpace() {
+    const index = loadIndex(null);
+    this.capacityFull = Array.isArray(index) && index.length >= historyLimit;
+    if (!this.capacityFull && Array.isArray(index) && index.every(item => item && /^\d+$/.test(item.id))) return true;
+    this.show('capacity');
+    return false;
+  },
+  saveFinished() {
+    const s = this.session;
+    if (!s || s.phase !== 'finished') return;
+    try {
+      saveHistory(s);
+      saveCurrent(null);
+    } catch (_) {
+      try { saveCurrent(s); } catch (_) {}
+      this.show('saveRetry');
+      return;
+    }
+    this.saved = s; this.session = null; this.resetSessionState(true); this.show('summary');
+    this.detector = {};
+    this.syncSaved(s);
+  },
   finishView() {
     this.text('FINISH SESSION?', 100, 29, C.cyan);
     this.text('Save to your logbook', 155, 24, C.muted);
@@ -2350,10 +2416,7 @@ return BasePage({
       if (this.session.phase === 'climb') finishAttempt(this.session, now);
       finishSession(this.session, now);
       this.saveRecovery(this.session, now);
-      saveHistory(this.session); saveCurrent(null);
-      this.saved = this.session; this.session = null; this.resetSessionState(true); this.show('summary');
-      this.detector = {};
-      this.syncSaved(this.saved);
+      this.saveFinished();
     }, true);
     this.button('Keep tracking', 300, () => this.show('live'));
   },
@@ -2636,6 +2699,10 @@ return BasePage({
     this.syncing = true;
     this.syncStatus(session, 'Syncing…');
     return this.request({ method: 'saveClimb', session: JSON.parse(snapshot) }, { timeout: 8000 }).then(reply => {
+      if (reply && reply.ok === false && ['full', 'verify'].includes(reply.reason)) {
+        this.syncStatus(session, reply.reason === 'full' ? 'Phone full · free a slot' : 'Check phone · retry sync');
+        return;
+      }
       if (!reply || reply.ok !== true) throw new Error('Not saved');
       const stored = loadSaved(String(session.startedAt));
       if (!stored) {
@@ -2646,9 +2713,9 @@ return BasePage({
         this.syncStatus(session, 'Edited · sync again');
         return;
       }
-      session.syncedAt = Date.now();
-      stored.syncedAt = session.syncedAt;
+      stored.syncedAt = Date.now();
       saveHistory(stored);
+      session.syncedAt = stored.syncedAt;
       if (this.saved && JSON.stringify(this.saved) === snapshot) {
         this.saved.syncedAt = session.syncedAt;
         this.syncStatus(this.saved, 'Synced');

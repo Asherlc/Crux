@@ -144,6 +144,10 @@ export function mount(root = document) {
     $('journal-notes').value = typeof project.session.journal?.notes === 'string' ? project.session.journal.notes : '';
     $('journal-json').value = ''; $('memo-json').value = '';
     $('start').hidden = true; $('editor').hidden = false; $('new-journal').hidden = false;
+    $('climb-review').open = false;
+    $('climb-review').hidden = !project.session.attempts.length;
+    $('climb-rows').replaceChildren();
+    appendClimbs();
     render(); openEffort(); $('session-title').focus();
   }
   async function openJSON(read) {
@@ -157,6 +161,27 @@ export function mount(root = document) {
       status(`${next.items.length ? 'Project opened' : 'Session opened'}. Add local media or explore the recorded anchors.`);
     });
   }
+  function appendClimbs() {
+    if (!project) return;
+    const body = $('climb-rows'), attempts = project.session.attempts;
+    const first = body.children.length;
+    const label = value => typeof value === 'string' ? value.slice(0, 40) : '';
+    attempts.slice(first, first + 20).forEach((attempt, i) => {
+      const a = attempt || {};
+      const grade = [a.system === 'V' ? '' : label(a.system), label(a.grade)].filter(Boolean).join(' ');
+      const mean = finite(a.hrSum) && finite(a.hrCount) && a.hrCount > 0 ? a.hrSum / a.hrCount : null;
+      const tr = node('tr');
+      const cells = [String(first + i + 1), label(a.grade) ? grade : '—', label(a.style) || '—',
+        finite(a.duration) && a.duration >= 0 ? duration(a.duration) : '—',
+        finite(a.ascentM) && a.ascentM >= 0 ? `${Math.round(a.ascentM)} m` : '—',
+        Number.isInteger(a.falls) && a.falls >= 0 ? String(a.falls) : '—',
+        finite(mean) && mean > 0 ? `${Math.round(mean)} bpm` : '—'];
+      tr.append(...cells.map(value => node('td', '', value)));
+      body.appendChild(tr);
+    });
+    $('more-climbs').hidden = body.children.length >= attempts.length;
+  }
+  $('more-climbs').addEventListener('click', appendClimbs);
   function renderHeader() {
     const s = project.session;
     $('session-mode').textContent = `${s.mode} / field journal`;
@@ -423,7 +448,7 @@ export function mount(root = document) {
     $('journal-json').value = ''; $('memo-json').value = ''; $('journal-notes').value = ''; $('media-caption').value = '';
     $('memo-transcript').hidden = true; $('memo-transcript-text').value = ''; $('transcript-status').textContent = '';
     $('cover-image').removeAttribute('src'); $('download-original').removeAttribute('href');
-    for (const id of ['media-preview', 'media-strip', 'timeline', 'journal-map', 'anchor-select']) $(id).replaceChildren();
+    for (const id of ['media-preview', 'media-strip', 'timeline', 'journal-map', 'anchor-select', 'climb-rows']) $(id).replaceChildren();
     hideCoverPayload(); $('editor').hidden = true; $('start').hidden = false; $('new-journal').hidden = true;
     $('journal-json').focus(); status('Journal closed. Open a saved project or import another session.');
   });

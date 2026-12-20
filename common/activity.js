@@ -122,7 +122,8 @@ function shape(value, keys, label) {
 export function profileZoneRange(profile) {
   if (profile === null || profile === undefined) return null;
   shape(profile, null, 'Activity profile');
-  const { maxHr, restHr, zoneStarts } = profile;
+  const { maxHr, restHr, zoneStarts, zone6Start } = profile;
+  if (zone6Start !== undefined && zoneStarts === undefined) throw new Error('Zone 6 requires custom starts');
   if (zoneStarts !== undefined) {
     if (maxHr !== undefined || restHr !== undefined) throw new Error('Zone starts cannot be combined with maximum or resting HR');
     const message = 'Zone starts must contain five increasing integers from 30 to 240 bpm';
@@ -135,7 +136,11 @@ export function profileZoneRange(profile) {
       }
       range.push(value);
     }
-    return [...range, 254];
+    if (zone6Start === undefined) return [...range, 254];
+    if (!Number.isInteger(zone6Start) || zone6Start <= range[4] || zone6Start > 240) {
+      throw new Error('Zone 6 must start above zone 5 at an integer up to 240 bpm');
+    }
+    return [...range, zone6Start];
   }
   if (maxHr === undefined) {
     if (restHr !== undefined) throw new Error('Resting HR requires maximum HR');
@@ -150,7 +155,7 @@ export function profileZoneRange(profile) {
 }
 
 export function validateActivity(value) {
-  shape(value, ['pages', 'autoScroll', 'alerts', 'shortcut', 'maxHr', 'restHr', 'zoneStarts', 'controls'], 'Activity profile');
+  shape(value, ['pages', 'autoScroll', 'alerts', 'shortcut', 'maxHr', 'restHr', 'zoneStarts', 'zone6Start', 'controls'], 'Activity profile');
   const pages = value.pages === undefined ? [] : value.pages;
   if (!Array.isArray(pages) || pages.length > 6) throw new Error('Activity pages must contain 0–6 pages');
   const canonicalPages = [];
@@ -188,6 +193,7 @@ export function validateActivity(value) {
   const profile = { pages: canonicalPages, autoScroll, alerts };
   const range = profileZoneRange(value);
   if (value.zoneStarts !== undefined) profile.zoneStarts = range.slice(0, 5);
+  if (value.zone6Start !== undefined) profile.zone6Start = value.zone6Start;
   if (value.maxHr !== undefined) profile.maxHr = value.maxHr;
   if (value.restHr !== undefined) profile.restHr = value.restHr;
   if (value.shortcut !== undefined) {

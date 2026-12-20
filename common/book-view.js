@@ -151,7 +151,7 @@ export const bookViews = {
       try { return callback(); }
       catch (_) { if (current(this, state)) { state.notice = 'Selection unavailable · go Back'; this.render(); } }
     };
-    const button = (label, y, callback, primary = false, x = 78, w = 324, size = 24) => this.button(label, y, act(callback), primary, x, w, size);
+    const button = (label, y, callback, primary = false, x = 78, w = 324, size = 24, preferred = false) => this.button(label, y, act(callback), primary, x, w, size, preferred);
     const unlisted = (y = 360, x = 245, w = 155) => button('Unlisted', y, () => choose(this, state, null), false, x, w);
     const footer = next => {
       if (next) button('Next', 360, next, false, 80, 155);
@@ -210,7 +210,7 @@ export const bookViews = {
         const pitches = state.guide.pitches, pitch = pitches[state.guidePitch];
         this.text(canUse ? `${pitches.length} pitches · hardest YDS ${state.guideGrade}`
           : `Preview only · ${pitches.length} pitches · ${state.guideGrade}`, 224, canUse ? 16 : 14);
-        this.text(state.notice || `Book · ≈${row.grade} YDS overall · ≈${Math.round(row.metres)} m`, 258, 13);
+        this.text(state.notice || `${state.sharedPoint ? 'Shared GPS' : 'Book'} · ≈${row.grade} YDS overall · ≈${Math.round(row.metres)} m`, 258, 13);
         button(`P${state.guidePitch + 1}/${pitches.length} · YDS ${pitch.grade} · Next`, 294, () => {
           state.guidePitch = (state.guidePitch + 1) % pitches.length; this.render();
         }, false, 78, 324, 18);
@@ -218,7 +218,7 @@ export const bookViews = {
         this.text(row.grade + ' YDS · ≈' + Math.round(row.metres) + ' m', 224, 22);
         this.text(short(row.location || state.origin, 32), 264, 14);
         this.text(state.notice || (canUse ? 'From ' + short(state.origin, 32) : 'Preview only · Outdoor setup or rest'), 296, 13);
-        this.text('Approximate · overall grade only', 326, 13);
+        this.text(state.sharedPoint ? 'Shared GPS · overall grade only' : 'Approximate · overall grade only', 326, 13);
       }
       if (canUse) button(state.auto ? 'Start route' : this.session ? 'Use route' : 'Prepare route', 360, () => choose(this, state, row), true, 80, 155, !state.auto && !this.session ? 20 : 24);
       if (state.auto) { unlisted(); button('Back', 418, () => this.backBook(), false, 180, 120); }
@@ -250,8 +250,9 @@ export const bookViews = {
       157 + index * 58, () => {
         const guide = this.localBookGuide?.(row) || null;
         if (!current(this, state)) return;
+        state.sharedPoint = state.rows.some(other => other !== row && other.point.lat === row.point.lat && other.point.lon === row.point.lon);
         state.selected = row; reviewGuide(state, guide); state.level = 'detail'; state.notice = ''; this.render();
-      }));
+      }, false, 78, 324, 21, true));
     if (!rows.length) this.text(state.filter || state.grade ? 'No filter matches' : 'No nearby book references', 220, 21);
     this.text(state.notice || `${rows.length} ${rows.length === 1 ? 'reference' : 'references'}${pages > 1 ? ' · ' + (state.page + 1) + '/' + pages : ''}`, 329, 12);
     footer(pages > 1 ? () => { state.page = (state.page + 1) % pages; this.render(); } : null);

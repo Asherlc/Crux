@@ -184,3 +184,30 @@ test('noisy motion without a sustained altitude rise does not start an attempt',
     .map(([seconds, altitude]) => detect(state, seconds * 1000, altitude, 'boulder', motion));
   assert.equal(events.some(event => event.start || event.finish || event.fallM), false);
 });
+
+test('low traverses require opt-in, sustained movement, rise and two low readings', () => {
+  const heights = [0, .3, .5, .5, .4, .1, 0];
+  const run = (enabled, kind, motion, sequence = heights) => {
+    const state = {};
+    return sequence.map((h, i) => detect(state, i * 1000, h, kind, motion, null, enabled)).filter(e => e.start || e.finish);
+  };
+  const moving = { accel: .13, gyro: 14 };
+  const events = run(true, 'boulder', moving);
+  assert.equal(events.length, 2); assert.equal(events[0].start, true); assert.equal(events[1].finish, true);
+  assert.deepEqual(run(false, 'boulder', moving), []);
+  assert.deepEqual(run(true, 'rope', moving), []);
+  assert.deepEqual(run(true, 'boulder', null), []);
+  assert.deepEqual(run(true, 'boulder', moving, [0, .3, .5, 0, 0]), []);
+  assert.deepEqual(run(true, 'boulder', moving, [0, .1, .25, .3, .1, 0]), []);
+});
+
+test('impact supports a two metre lead drop but a single lowering bounce is not a recovery', () => {
+  const run = (altitudes, impact) => {
+    const state = {};
+    return altitudes.map((h, i) => detect(state, i * 1000, h, 'lead',
+      { accel: .13, gyro: 14, impact: impact && i === 5 })).filter(e => e.fallM).map(e => e.fallM);
+  };
+  assert.deepEqual(run([0,1,3,5,8,6,6,4,2,0,0], true), [2]);
+  assert.deepEqual(run([0,1,3,5,8,5,6.6,4,2,0,0], false), []);
+  assert.deepEqual(run([0,1,3,5,8,5,6.6,6.8], false), [3]);
+});

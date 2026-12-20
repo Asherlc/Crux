@@ -350,3 +350,12 @@ test('Indoor leadFalls keeps explicit true or false independent of Auto includin
   assert.deepEqual(controlDefaults('Indoor', Object.create({ leadFalls: true })), {});
   assert.deepEqual(controlDefaults('Indoor', { leadFalls: null }), {});
 });
+
+test('sixth start requires five custom starts and a strict upper threshold', () => {
+  const valid = { ...defaults(), zoneStarts: [90,110,130,150,170], zone6Start: 240 };
+  assert.deepEqual(profileZoneRange(validateActivity(valid)), [90,110,130,150,170,240]);
+  for (const zone6Start of [null, false, '185', 180.5, 170, 241]) {
+    assert.throws(() => validateActivity({ ...valid, zone6Start }));
+  }
+  assert.throws(() => validateActivity({ ...defaults(), maxHr: 200, zone6Start: 185 }));
+});

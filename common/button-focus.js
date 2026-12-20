@@ -35,7 +35,7 @@ export function createButtonFocus(ui) {
   }
 
   return {
-    add(widget, spec, view) {
+    add(widget, spec, view, preferred = false) {
       if (!widget || typeof widget.setProperty !== 'function' || !spec || typeof spec.click_func !== 'function' ||
           !['x', 'y', 'w', 'h'].every(key => Number.isFinite(spec[key]))) return;
       // Re-registering native callbacks during a color update retains the page.
@@ -43,7 +43,7 @@ export function createButtonFocus(ui) {
       PAINT.forEach(key => {
         if (typeof spec[key] === 'number' || typeof spec[key] === 'string') style[key] = spec[key];
       });
-      const entry = { widget, spec: style, click: spec.click_func, view };
+      const entry = { widget, spec: style, click: spec.click_func, view, preferred };
       buttons.push(entry);
       if (!repeat || !repeat.ready) return;
       if (view !== repeat.view) { repeat = null; return; }
@@ -68,9 +68,13 @@ export function createButtonFocus(ui) {
       repeat = null;
       const ordered = visualOrder(buttons);
       const index = ordered.indexOf(focused);
-      const next = index < 0 ? (delta === 1 ? 0 : ordered.length - 1) : (index + delta + ordered.length) % ordered.length;
-      if (!release() || !paint(ordered[next], true)) return false;
-      focused = ordered[next];
+      let next;
+      if (index < 0) {
+        if (delta < 0) ordered.reverse();
+        next = ordered.find(entry => entry.preferred) || ordered[0];
+      } else next = ordered[(index + delta + ordered.length) % ordered.length];
+      if (!release() || !paint(next, true)) return false;
+      focused = next;
       return true;
     },
     press() {

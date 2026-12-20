@@ -2,7 +2,7 @@ import { LocalStorage } from '@zos/storage';
 import { deleteNote } from './notes.js';
 
 export const storage = new LocalStorage();
-const LIMIT = 12;
+export const historyLimit = 12;
 
 function read(key, fallback, onError = fallback) {
   try {
@@ -54,14 +54,19 @@ export function deleteSaved(id, expected) {
 }
 export function saveHistory(session) {
   const id = String(session.startedAt);
-  storage.setItem(`session-${id}`, JSON.stringify(session));
-  const index = loadIndex().filter(item => item.id !== id);
+  const index = loadIndex(null);
+  if (!Array.isArray(index) || index.some(item => !item || !/^\d+$/.test(item.id))) throw Error('History unavailable');
+  const next = index.filter(item => String(item.id) !== id);
+  if (next.length >= historyLimit) throw Error('History full');
   const entry = { id, mode: session.mode, count: session.attempts.length };
   if (session.mode === 'Outdoor' && session.mountain === true) entry.mountain = true;
-  index.unshift(entry);
-  index.slice(LIMIT).forEach(item => {
-    storage.removeItem(`session-${item.id}`);
-    for (let pin = 0; pin <= 12; pin++) deleteNote(item.id, pin);
-  });
-  storage.setItem('history', JSON.stringify(index.slice(0, LIMIT)));
+  next.unshift(entry);
+  writeVerified(`session-${id}`, session);
+  writeVerified('history', next);
+}
+
+function writeVerified(key, value) {
+  const data = JSON.stringify(value);
+  storage.setItem(key, data);
+  if (storage.getItem(key) !== data) throw Error('Watch save not verified');
 }

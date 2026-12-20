@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { dataViews } from '../common/data-view.js';
 import { createSession, startAttempt, finishAttempt, recordSample, pauseSession, resumeSession, finishSession, getTotals, setPhase, markTravelLap, recordTrace } from '../common/session.js';
 import { sampleMountain } from '../common/mountain.js';
-import { validZoneRange, validZoneStats } from '../common/load.js';
+import { validZoneRange, recordedZoneTimes, validZoneStats } from '../common/load.js';
 import { loadDays, zoneLoad } from '../common/load.js';
 import { localDay } from '../common/analytics.js';
 import { activityFields, profileZoneRange } from '../common/activity.js';
@@ -604,8 +604,8 @@ function mountainPage(values = {}) {
   const source = readFileSync(new URL('../common/data-view.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   let calls = 0;
   const p = page({ ...createSession('Outdoor', 0), mountain: true });
-  const views = new Function('getTotals', 'activityFields', 'profileZoneRange', 'zoneLoad', 'validZoneRange', 'validZoneStats', 'mountainValues', source + '\nreturn dataViews;')(
-    getTotals, activityFields, profileZoneRange, zoneLoad, validZoneRange, validZoneStats, (session, state, now) => {
+  const views = new Function('getTotals', 'activityFields', 'profileZoneRange', 'zoneLoad', 'validZoneRange', 'recordedZoneTimes', 'validZoneStats', 'mountainValues', source + '\nreturn dataViews;')(
+    getTotals, activityFields, profileZoneRange, zoneLoad, validZoneRange, recordedZoneTimes, validZoneStats, (session, state, now) => {
       calls++; assert.equal(session, p.session); assert.equal(state, p.mountainState); assert.ok(Number.isFinite(now)); return values;
     });
   Object.assign(p, views); p.mountainState = {}; p.initDataSensors({});
@@ -952,5 +952,25 @@ test('Daylight uses only foreground fresh GPS and shares values with configured 
     p.session.phase = 'paused'; assert.equal(p.displayedDataFields(now)[0], 'Daylight: —');
     p.syncDataPages(now); p.gpsEnabled = false; p.syncDataPages(now);
     assert.equal(p.dataState.page, 0);
+  }
+});
+
+test('a custom sixth zone splits measured time exactly while the five load weights stay frozen', () => {
+  const p = page(createSession('Indoor', 1000));
+  p.initDataSensors({});
+  p.activityProfile = { zoneStarts: [90,110,130,150,170], zone6Start: 185 };
+  for (const [at, bpm] of [[2000,180],[3000,180],[4000,190],[5000,190]]) {
+    p.hr = bpm; p.hrAt = at; p.sampleHrZones(at);
+    p.activityProfile.zone6Start = 205;
+  }
+  assert.deepEqual(p.session.hrZones.ms, [0,0,0,0,3000]);
+  assert.deepEqual(recordedZoneTimes(p.session), [0,0,0,0,1000,2000]);
+  assert.deepEqual(p.dataPages(5000)[5].slice(4), ['Z5 ≥170 bpm · 0:01','Z6 ≥185 bpm · 0:02']);
+  assert.equal(p.dataValues.zone, 'Zone 6');
+  p.hrAt = 14000; p.sampleHrZones(p.hrAt);
+  assert.equal(p.session.zone6Ms, 2000);
+  for (const bad of [undefined, -1, 5000, null]) {
+    p.session.zone6Ms = bad;
+    assert.equal(recordedZoneTimes(p.session), p.session.hrZones.ms);
   }
 });

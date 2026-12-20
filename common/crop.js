@@ -160,6 +160,8 @@ export function cropSession(session, until) {
   }
   if (checkpoint[12] === null || checkpoint[13] === null || !session.hrZones || !Array.isArray(session.hrZones.range)) delete result.hrCoverageMs;
   else result.hrCoverageMs = checkpoint[13];
+  // The original checkpoints contain the combined upper bucket only.
+  delete result.zone6Ms;
   delete result.hrDays;
   if (Array.isArray(session.hrDays) && session.hrDays.length > 0 && session.hrDays.length <= 366 && result.hrCoverageMs > 0) {
     const days = loadDays(session);

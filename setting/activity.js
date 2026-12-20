@@ -23,12 +23,12 @@ function zoneValues(draft) {
     if (typeof value !== 'string') return value;
     if (!/^\d+$/.test(value)) {
       if (value === '' && !required) return undefined;
-      const hint = required ? '.' : label === 'Resting HR' ? ', or blank for the maximum-only model.' : ', or blank to use watch zones.';
+      const hint = required || label === 'Zone 6 start' ? '.' : label === 'Resting HR' ? ', or blank for the maximum-only model.' : ', or blank to use watch zones.';
       throw Error(label + ' requires decimal digits only' + hint);
     }
     return Number(value);
   };
-  return { maxHr: integer(draft.maxHr, 'Maximum HR'), restHr: integer(draft.restHr, 'Resting HR'),
+  return { zone6Start: integer(draft.zone6Start, 'Zone 6 start'), maxHr: integer(draft.maxHr, 'Maximum HR'), restHr: integer(draft.restHr, 'Resting HR'),
     zoneStarts: Array.isArray(draft.zoneStarts) ? draft.zoneStarts.map((value, i) => integer(value, `Zone ${i + 1} start`, true)) : draft.zoneStarts };
 }
 
@@ -110,7 +110,7 @@ export function activityView(storage) {
       try { range = profileZoneRange(zoneValues(latest)); } catch (_) {}
       starts = range ? range.slice(0, 5).map(String) : Array(5).fill('');
     }
-    update({ maxHr: undefined, restHr: undefined, zoneStarts: starts }, { ...latestState, zoneRevision: (latestState.zoneRevision || 0) + 1 });
+    update({ maxHr: undefined, restHr: undefined, zone6Start: undefined, zoneStarts: starts }, { ...latestState, zoneRevision: (latestState.zoneRevision || 0) + 1 });
   });
   const pageIndex = Math.max(0, Math.min(state.page || 0, draft.pages.length - 1));
   const fields = draft.pages[pageIndex] || [];
@@ -155,8 +155,9 @@ export function activityView(storage) {
     else if (draft.maxHr !== undefined && draft.maxHr !== '') model = 'Maximum HR percentages';
     let zonePreview;
     try {
-      const range = profileZoneRange(zoneValues(draft));
-      zonePreview = range ? `Zone starts · ${range.slice(0, 5).join(' · ')} bpm` : 'Use watch-provided zones when available.';
+      const raw = zoneValues(draft);
+      const range = profileZoneRange(raw);
+      zonePreview = range ? `Zone starts · ${range.slice(0, raw.zone6Start === undefined ? 5 : 6).join(' · ')} bpm` : 'Use watch-provided zones when available.';
     } catch (error) { zonePreview = 'Zone preview unavailable · ' + error.message; }
     body = [
       title('Scroll and alerts'),
@@ -173,12 +174,14 @@ export function activityView(storage) {
       title('Heart-rate zones'),
       text(`Model · ${model}`),
       ...(custom ? [
-        text('Five inclusive lower bounds in bpm, 30–240 and strictly increasing. Zone 5 stays open-ended.'),
+        text('Enter five or six increasing starts from 30–240 bpm. Zone 5 stays open-ended if Zone 6 is blank. Load combines zones 5 and 6.'),
         ...Array.from({ length: 5 }, (_, index) => TextInput({ label: `Zone ${index + 1} start (bpm)`, value: String(draft.zoneStarts?.[index] ?? ''),
           onChange: value => changeZones((latest, latestState) => {
             const starts = Array.from({ length: 5 }, (_, i) => latest.zoneStarts?.[i] ?? '');
             starts[index] = String(value); update({ zoneStarts: starts }, latestState);
           }) })),
+        TextInput({ label: 'Zone 6 start (bpm, optional)', value: String(draft.zone6Start ?? ''),
+          onChange: value => changeZones((_, latestState) => update({ zone6Start: String(value) }, latestState)) }),
         button('Maximum / resting HR', () => switchZones('manual')),
       ] : [
         TextInput({ label: 'Maximum HR (bpm, 100–240, blank uses watch zones)', value: String(draft.maxHr ?? ''),

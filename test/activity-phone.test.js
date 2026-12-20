@@ -695,3 +695,20 @@ test('GPS activities can select the next solar event on a custom page', () => {
     assert.deepEqual(activity.readActivity(store, mode).pages, [['sunNext']]);
   }
 });
+
+test('optional sixth custom zone is strictly higher and cleared with watch defaults', () => {
+  const store = storage(), ui = nativePage(store);
+  const label = 'Zone 6 start (bpm, optional)';
+  ui.click('Options'); ui.click('Custom zones'); fillZones(ui, [90,110,130,150,170]);
+  ui.input(label, '185');
+  assert.ok(textValues(ui).includes('Zone starts · 90 · 110 · 130 · 150 · 170 · 185 bpm'));
+  ui.click('Save Indoor');
+  const saved = activity.readActivity(store, 'Indoor');
+  assert.equal(saved.zone6Start, 185);
+  for (const bad of ['170','170.5','2e2','241']) {
+    ui.input(label, bad); ui.click('Save Indoor');
+    assert.deepEqual(activity.readActivity(store, 'Indoor'), saved);
+  }
+  ui.click('Use watch zones'); ui.click('Save Indoor');
+  assert.equal(activity.readActivity(store, 'Indoor').zone6Start, undefined);
+});

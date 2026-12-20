@@ -10,6 +10,15 @@ export function validZoneRange(range) {
   return true;
 }
 
+// Load and day checkpoints always use the original five weights. Only split
+// the upper bucket for display if the recorder measured that split.
+export function recordedZoneTimes(session) {
+  const { ms, range } = session.hrZones;
+  const sixth = session.zone6Ms;
+  if (session.hrZoneSource !== 'custom' || range[5] > 240 || !Number.isFinite(sixth) || sixth < 0 || sixth > ms[4]) return ms;
+  return [...ms.slice(0, 4), ms[4] - sixth, sixth];
+}
+
 export function validZoneStats(session) {
   const zones = session && session.hrZones;
   if (!zones || !validZoneRange(zones.range) || !Array.isArray(zones.ms) || zones.ms.length !== 5) return false;

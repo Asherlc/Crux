@@ -117,6 +117,14 @@ test('side methods return validated names, named plan and preferences and reply 
     assert.equal(responses.length, 1);
     return responses[0];
   };
+  for (const reason of ['full', 'verify']) {
+    new Function(...Object.keys(dependencies), source('../app-side/index.js'))(...Object.values({
+      ...dependencies, saveClimb() { const error = Error('Private detail'); error.code = reason; throw error; },
+    }));
+    assert.deepEqual(call({ method: 'saveClimb', session: {} }), { error: null, data: { ok: false, reason } });
+  }
+  new Function(...Object.keys(dependencies), source('../app-side/index.js'))(...Object.values(dependencies));
+  side.settings = store;
   assert.deepEqual(call({ method: 'climbLibrary' }).data, { names: [] });
   training.saveWorkout(store, 'Circuit', { exercises: [{ ...legacy, anyGrade: true, category: 'Cool down' }], rounds: 3 });
   training.setPreference(store, 'rock', { system: 'YDS', grade: '5.9' });

@@ -3001,3 +3001,49 @@ test('Review climb keeps real detector estimates separate from edited phone fall
   assert.deepEqual(JSON.parse(store.getItem(companion.historyKey))[0].session.attempts[0].fallEvents, original);
   assert.deepEqual(session.detectedFalls(effective, effective.attempts[0]), [{ at: 7000, metres: 2.5 }]);
 });
+
+test('climb sequence pages through effective grades and opens the absolute review without rewriting history', () => {
+  const store = storage(), climb = groupedOutdoor();
+  companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const ui = page(store), saved = store.getItem(companion.historyKey);
+  const rows = () => ui.render().filter(n => n.type === 'Button' && n.props.label.startsWith('#'));
+  assert.equal(rows().length, 5);
+  assert.match(rows()[1].props.label, /^#2 · YDS 5.11b.c · Redpoint/);
+  const stale = rows()[0].props.onClick;
+  ui.click('Later climbs');
+  assert.equal(rows().length, 2);
+  const sixth = rows()[0];
+  stale();
+  sixth.props.onClick();
+  assert.deepEqual(JSON.parse(JSON.parse(store.getItem('crux.view')).reviewAttemptKey), [1000, 5, 12000, 13000]);
+  assert.equal(store.getItem(companion.historyKey), saved);
+});
+
+test('Mountain filter is a subset of Outdoor and preserves stored activity mode', () => {
+  const store = storage(), climb = smallActivity(1000, 'Outdoor');
+  climb.mountain = true;
+  companion.saveClimb(store, climb);
+  companion.saveClimb(store, smallActivity(30000, 'Outdoor'));
+  const ui = page(store);
+  const labels = () => ui.render().filter(n => n.type === 'Button').map(n => n.props.label);
+  ui.click('Filters');
+  ui.click('Mountain');
+  assert.ok(labels().some(t => t.includes(' · Mountain · ')));
+  assert.ok(!labels().some(t => t.includes(' · Outdoor climbing · ')));
+  ui.click('Outdoor climbing');
+  assert.ok(labels().some(t => t.includes(' · Outdoor climbing · ')));
+  assert.ok(labels().some(t => t.includes(' · Mountain · ')));
+  assert.ok(companion.readHistory(store).every(entry => entry.session.mode === 'Outdoor'));
+});
+
+test('phone activity review shows the sixth zone without double-counting the upper bucket', () => {
+  const store = storage(), s = smallActivity(1000, 'Indoor');
+  s.hrZoneSource = 'custom'; s.hrCoverageMs = 3000; s.zone6Ms = 2000;
+  s.hrZones = { range: [90,110,130,150,170,185], ms: [0,0,0,0,3000] };
+  companion.saveClimb(store, s);
+  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  const labels = texts(page(store));
+  assert.ok(labels.includes('Zone 5 · ≥170 bpm · 0m 1s'));
+  assert.ok(labels.includes('Zone 6 · ≥185 bpm · 0m 2s'));
+});

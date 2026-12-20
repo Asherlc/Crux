@@ -10,7 +10,7 @@ import { motionValues, sampleMountain } from '../common/mountain.js';
 import { markDistanceLap } from '../common/session.js';
 import { hangProgress } from '../common/hangboard.js';
 import { validatePlan } from '../common/workouts.js';
-import { validZoneStats, zoneLoad, zonePercent, loadDays, loadTrends, trainingSources } from '../common/load.js';
+import { recordedZoneTimes, validZoneStats, zoneLoad, zonePercent, loadDays, loadTrends, trainingSources } from '../common/load.js';
 
 const storeSource = readFileSync(new URL('../common/store.js', import.meta.url), 'utf8');
 const source = readFileSync(new URL('../common/history-view.js', import.meta.url), 'utf8');
@@ -47,9 +47,9 @@ function harness() {
     '\nreturn {loadIndex,loadSaved,saveHistory,saveCurrent,deleteSaved};')(
       LocalStorage, (id, pin) => { calls.push(['memo', id, pin]); if (fail.memo === pin) return false; memos.delete(`${id}/${pin}`); return true; });
   const ui = { widget: { TEXT: 'text', CANVAS: 'canvas' }, align: {} };
-  const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
+  const { historyViews, historyPages, historyTrace } = new Function('ui', 'getTotals', 'hangProgress', 'loadIndex', 'loadSaved', 'deleteSaved', 'recordedZoneTimes', 'validZoneStats', 'styles', 'gradeBreakdown', 'phaseSections', 'recordedLaps', 'zoneLoad', 'loadDays', 'loadTrends', 'trainingSources',
     'motionValues', 'travelDistanceSummary', 'zonePercent', 'detectedFalls', source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {historyViews,historyPages,historyTrace};')(
-      ui, getTotals, hangProgress, onError => { reads.index++; return store.loadIndex(onError); }, id => { reads.saved.push(id); return store.loadSaved(id); }, store.deleteSaved, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary, zonePercent, detectedFalls);
+      ui, getTotals, hangProgress, onError => { reads.index++; return store.loadIndex(onError); }, id => { reads.saved.push(id); return store.loadSaved(id); }, store.deleteSaved, recordedZoneTimes, validZoneStats, styles, gradeBreakdown, phaseSections, recordedLaps, zoneLoad, loadDays, loadTrends, trainingSources, motionValues, travelDistanceSummary, zonePercent, detectedFalls);
   const p = Object.assign({ alive: true, view: 'summary', fields: [], buttons: [],
     foreground() { return !this.focusLost; },
     text(text, y, size = 26) { this.fields.push({ text, y, size }); },
@@ -879,4 +879,13 @@ test('malformed detector tuples stay hidden through the real helper without dupl
     assert.deepEqual(fallPages(h, s), []);
     assert.equal(JSON.stringify(s), before);
   }
+});
+
+test('six measured zones split over two watch pages without changing weighted load', () => {
+  const h = harness(), s = zoneSession(1000, 61000, { hrZoneSource: 'custom', zone6Ms: 20000 });
+  s.hrZones.ms = [0,0,0,0,60000];
+  const pages = h.historyPages(s).filter(page => page.title.startsWith('Heart rate zones'));
+  assert.deepEqual(pages.map(p => p.rows.length), [3,3]);
+  assert.match(pages[1].rows[2], /Z6 ≥180 bpm · 0:20 · 33%/);
+  assert.equal(zoneLoad(s), 5);
 });
