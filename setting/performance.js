@@ -167,12 +167,36 @@ function recoveryTrend(history, mode, now, days) {
   return View({ style: { marginTop: '18px' } }, children);
 }
 
+function weeklyTarget(trend) {
+  const { days, firstMeasurement, base, current } = trend;
+  if (!firstMeasurement || firstMeasurement > days[0].date || base.sessions !== base.measured || !finite(current.load)) return null;
+  const totals = [];
+  for (let start = 0; start < 35; start += 7) {
+    const week = days.slice(start, start + 7);
+    if (!week.some(day => day.measured > 0)) return null;
+    totals.push(week.reduce((sum, day) => sum + (day.load ?? 0), 0));
+  }
+  totals.sort((a, b) => a - b);
+  const target = totals[2], gap = current.load - target;
+  let projected = current.load, count = 0;
+  while (projected > target && count < 7) projected -= days[35 + count++].load ?? 0;
+  return View({ style: { marginTop: '14px' } }, [
+    heading('Weekly reference target · ' + loadLabel(target)),
+    text('Median of the previous five weeks · range ' + loadLabel(totals[0]) + ' – ' + loadLabel(totals[4]), C.muted),
+    text(gap ? loadLabel(Math.abs(gap)) + (gap > 0 ? ' above target' : ' below target') : 'At target', C.cyan),
+    ...(count ? [text('Without new training, the seven-day total falls to target or lower in ' + count + (count === 1 ? ' day.' : ' days.'))] : []),
+    text('Recorded load only. This cannot predict physical recovery.', C.muted)
+  ]);
+}
+
 export function trainingView(history, mode = 'all', now = Date.now()) {
   const entries = Array.isArray(history) ? history : [];
   const trend = loadTrends(entries, now, mode);
   const children = [heading(`Recorded training · ${mode === 'all' ? 'All modes' : mode}`),
     text('Zone load is an estimate from recorded Crux sessions only. Manual session effort and Zepp Load / Training Effect are separate measures.', C.muted),
     row([periodView('Latest 7 days', trend.current), periodView('Previous 7 days', trend.previous), periodView('All 42 days', trend.base)])];
+  const target = weeklyTarget(trend);
+  if (target) children.push(target);
   if (finite(trend.ratio)) children.push(text(`Latest-week / 42-day daily average · ${number(trend.ratio)}×`, C.cyan));
   if (trend.days.some(day => day.sessions > 0)) children.push(dailyView(trend.days));
   else children.push(text('No recorded sessions in this 42-day window.', C.muted, { marginTop: '12px' }));

@@ -314,3 +314,15 @@ test('selected overlapping recordings disclose zone-load omission even without H
   assert.equal(texts(sessionPerformance(measured.session, [other, measured])).includes(notice), false);
   assert.equal(texts(sessionPerformance(measured.session, [measured])).includes(notice), false);
 });
+
+test('weekly target uses five prior measured weeks and projects the actual days rolling off', () => {
+  const history = [1, 5, 2, 4, 3].map((load, i) => entry(41 - i * 7, load));
+  const show = entries => texts(trainingView(entries, 'Outdoor', now())).join(' ');
+  const above = [...history, entry(6, 4), entry(0, 2)];
+  assert.match(show(above), /Weekly reference target · 3 AU.*3 AU above target.*in 1 day\./);
+  assert.match(show([...history, entry(0, 4)]), /in 7 days/);
+  assert.match(show([...history, entry(0, 0)]), /3 AU below target/);
+  assert.doesNotMatch(show([...above, entry(1, null)]), /Weekly reference/);
+  assert.doesNotMatch(show(above.slice(1)), /Weekly reference/);
+  assert.doesNotMatch(show(history), /Weekly reference/);
+});

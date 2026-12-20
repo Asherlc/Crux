@@ -39,7 +39,7 @@ test('Data ascent distinguishes missing, zero, partial and complete heights incl
 const saved = {};
 function page(session = {}) {
   const target = { session: { ...createSession('Indoor', 0), ...session }, dataStorage: { getItem(key) { return saved[key] || null; }, setItem(key, value) { saved[key] = value; } }, view: 'data', fields: [], buttons: [], widgets: [], dynamic: {}, dataTextProperty: 'text', render() { this.renderCount = (this.renderCount || 0) + 1; }, show(view) { this.view = view; } };
-  target.text = (text, y, size, color, key) => { target.fields.push({ text, y, key }); if (key) target.dynamic[key] = { setProperty: (_, value) => { target.dynamic[key].value = value; } }; };
+  target.text = (text, y, size, color, key) => { target.fields.push({ text, y, key, size }); if (key) target.dynamic[key] = { setProperty: (_, value) => { target.dynamic[key].value = value; } }; };
   target.button = (text, y, fn, primary, x, w) => { const widget = { label: text, setProperty(_, value) { this.label = value; } }; target.widgets.push(widget); target.buttons.push({ text, y, x, w, fn, widget }); };
   return Object.assign(target, dataViews);
 }
@@ -972,5 +972,19 @@ test('a custom sixth zone splits measured time exactly while the five load weigh
   for (const bad of [undefined, -1, 5000, null]) {
     p.session.zone6Ms = bad;
     assert.equal(recordedZoneTimes(p.session), p.session.hrZones.ms);
+  }
+});
+
+test('one- and two-field watch pages put large numbers above their labels', () => {
+  for (const ids of [['grade'], ['nowMaxFall', 'nowFalls']]) {
+    const p = page();
+    p.activityProfile = { pages: [ids], autoScroll: 0 };
+    p.initDataSensors({}); p.dataView();
+    ids.forEach((id, index) => {
+      const value = p.fields.find(f => f.key === 'data' + index);
+      const label = p.fields.find(f => f.text === activityFields.find(item => item.id === id).label);
+      assert.ok(value.size >= 50 && value.y + value.size + 14 <= label.y);
+      assert.ok(label.y + label.size + 14 <= (ids.length === 2 && !index ? 215 : 362));
+    });
   }
 });

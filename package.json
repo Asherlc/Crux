@@ -1,6 +1,6 @@
 {
   "name": "crux",
-  "version": "0.40.0",
+  "version": "0.41.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,7 +14,8 @@
     "preview:workout": "cd .workout && zeus preview --local",
     "planner": "node .tools/build-planner.js",
     "routes": "node .tools/build-routes.js",
-    "catalogue": "node .tools/build-routes.js --catalogue"
+    "catalogue": "node .tools/build-routes.js --catalogue",
+    "connect": "node .tools/connect.js"
   },
   "devDependencies": {
     "@dofek/climbing-catalogue": "file:.tools/vendor/dofek-climbing-catalogue-27a8bcc35.tgz",
@@ -34,5 +35,25 @@
     "@zeppos/zml": "0.0.43",
     "base64-js": "1.5.1",
     "suncalc": "2.1.4"
+  },
+  "overrides": {
+    "vorpal": {
+      "inquirer": {
+        "lodash": "4.18.1"
+      }
+    },
+    "tmp": "0.2.7",
+    "sharp": "0.35.6",
+    "css-what": "8.1.0",
+    "latest-version": {
+      "got": "11.8.6"
+    },
+    "yeoman-environment": "8.12.0",
+    "shelljs": "0.10.0",
+    "minimatch@7": "5.1.9",
+    "minimatch@9": "11.0.19",
+    "minimatch@10": "11.0.19",
+    "tar": "8.1.10",
+    "flat-cache": "4.0.1"
   }
 }

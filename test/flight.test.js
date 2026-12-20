@@ -181,3 +181,15 @@ test('height telemetry distinguishes exact samples from interpolated playback an
   const missing = canvas(500, 281); drawFlight(missing, flightModel(fixture([[0, null, null, 40, 10], [5, null, 0, 40.0001, 10]])), 2.5);
   assert.ok(words(missing).includes('HEIGHT UNAVAILABLE')); assert.ok(words(missing).includes('Unavailable'));
 });
+
+test('each camera axis changes projected geometry without changing telemetry', () => {
+  const scene = flightModel(fixture());
+  const original = canvas();
+  drawFlight(original, scene, 3);
+  for (const camera of [[1, 0, 1], [0, 0.4, 1], [0, 0, 1.5]]) {
+    const ctx = canvas();
+    drawFlight(ctx, scene, 3, 'night', ...camera);
+    assert.notDeepEqual(marker(ctx), marker(original));
+    assert.deepEqual(words(ctx), words(original));
+  }
+});

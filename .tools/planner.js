@@ -1,3 +1,4 @@
+import { editWaypoint } from './terrain.js';
 import { validateArea } from '../common/areas.js';
 import { validFix, rangeTo } from '../common/outdoor.js';
 import { formatDistance } from '../common/navigation.js';
@@ -81,6 +82,14 @@ export function mountPlanner(container, area, apply, L) {
   node('p', container, 'Source · ' + draft.source, 'studio-copy note');
   const status = node('p', container, '', 'studio-copy'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const confirmation = node('div', container, '', 'planner-controls'); confirmation.hidden = true;
+  const stopForm = node('div', container);
+  stopForm.hidden = true;
+  const stopLabel = node('label', stopForm, 'Stop name', 'studio-label');
+  const stopInput = node('input', stopLabel, '', 'studio-control');
+  stopInput.maxLength = 40;
+  const alertLabel = node('label', stopForm, 'Alert at this stop', 'studio-label planner-tile-label');
+  const alert = node('input', alertLabel);
+  alert.type = 'checkbox';
   const actions = node('div', container, '', 'planner-controls');
   let active = true, tiles = null;
   const map = L.map(mapElement, { doubleClickZoom: false, worldCopyJump: false, minZoom: 2, maxZoom: 19 });
@@ -104,11 +113,13 @@ export function mountPlanner(container, area, apply, L) {
     { radius: 5, color: '#d8a6ed', bubblingMouseEvents: false }).addTo(context), place.kind + ' · ' + place.name));
   (draft.contours || []).forEach(c => polyline(c.points, '#a58c67', context, 1));
   draft.routes.forEach(route => L.circleMarker([route.point.lat, route.point.lon], { radius: 5, color: '#ffb166', interactive: false }).addTo(context));
+  let choosing = false, selected = -1;
   const render = () => {
     course.clearLayers();
     polyline(draft.approach, '#35d3b1', course, 3);
     const named = new Set((draft.waypoints || []).map(p => p.index));
-    draft.approach.forEach((p, i) => L.circleMarker(latlng(p), { radius: named.has(i) ? 6 : 3, color: named.has(i) ? '#89b8ff' : '#35d3b1', interactive: false }).addTo(course));
+    draft.approach.forEach((p, i) => L.circleMarker(latlng(p), { radius: i === selected ? 9 : named.has(i) ? 6 : 3,
+      color: i === selected ? '#ffcd65' : named.has(i) ? '#89b8ff' : '#35d3b1', interactive: false }).addTo(course));
     let metres = 0;
     for (let i = 1; i < draft.approach.length; i++) metres += rangeTo({ lon: draft.approach[i - 1][0], lat: draft.approach[i - 1][1] }, { lon: draft.approach[i][0], lat: draft.approach[i][1] }).metres;
     const stops = (draft.waypoints || []).length;
@@ -119,15 +130,50 @@ export function mountPlanner(container, area, apply, L) {
     const center = map.getCenter().wrap();
     coordinates.textContent = 'Map center ' + center.lat.toFixed(6) + ', ' + center.lng.toFixed(6) + ' · latitude, longitude';
   };
+  const pick = button(controls, 'Name stop', () => {
+    if (!active) return;
+    if (draft.approach.length < 2) { status.textContent = 'Draw at least two points first.'; return; }
+    setPicking(!choosing);
+    status.textContent = choosing ? 'Tap the route point to name or edit.' : 'Tap the map to add points.';
+  });
+  function setPicking(value) {
+    choosing = value;
+    selected = -1;
+    stopForm.hidden = true;
+    pick.textContent = choosing ? 'Cancel stop' : 'Name stop';
+    render();
+  }
+  function saveStop(value) {
+    if (!active || !choosing || selected < 0) return;
+    try {
+      draft = editWaypoint(draft, selected, value, alert.checked);
+      setPicking(false);
+      status.textContent = 'Draft updated. Apply when ready.';
+    } catch (error) { status.textContent = error.message; }
+  }
+  button(stopForm, 'Save stop', () => saveStop(stopInput.value));
+  const removeStop = button(stopForm, 'Remove stop', () => saveStop(null));
   const edit = (action, point) => {
     if (!active) return;
-    try { draft = editCourse(draft, action, point); confirmation.hidden = true; render(); status.textContent = 'Draft updated. Apply when ready.'; }
+    try { draft = editCourse(draft, action, point); confirmation.hidden = true; setPicking(false); status.textContent = 'Draft updated. Apply when ready.'; }
     catch (error) { status.textContent = error.message; }
   };
   const click = event => {
     if (!active || !event.latlng) return;
     if (event.originalEvent && event.originalEvent.detail > 1) return;
-    const p = event.latlng.wrap(); edit('add', [p.lng, p.lat, null]);
+    const p = event.latlng.wrap();
+    if (!choosing) return edit('add', [p.lng, p.lat, null]);
+    const distances = draft.approach.map(([lon, lat]) =>
+      rangeTo({ lat: p.lat, lon: p.lng }, { lat, lon })?.metres ?? Infinity);
+    selected = distances.indexOf(Math.min(...distances));
+    if (!Number.isFinite(distances[selected])) return;
+    const stop = draft.waypoints?.find(item => item.index === selected);
+    stopInput.value = stop?.name || '';
+    alert.checked = stop?.alert || false;
+    removeStop.hidden = !stop;
+    stopForm.hidden = false;
+    status.textContent = 'Selected point ' + (selected + 1) + ' · ' + formatDistance(distances[selected]) + ' from tap';
+    render();
   };
   map.on('click', click); map.on('moveend', centerText);
   const all = [...draft.approach, ...draft.routes.map(r => [r.point.lon, r.point.lat]), ...draft.lines.flat(), ...(draft.places || []).map(place => [place.point.lon, place.point.lat]), ...(draft.contours || []).flatMap(c => c.points)];

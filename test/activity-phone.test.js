@@ -1,3 +1,4 @@
+import { validateProgram } from '../common/program.js';
 import { pitchLabels, pitchRanges, pitchResult } from '../common/pitch-grades.js';
 import { readImports } from '../common/import.js';
 import test from 'node:test';
@@ -44,7 +45,9 @@ function nativePage(store, root = false) {
     const pitchGradesView = new Function(...Object.keys(pitchDependencies), source('../setting/pitch-grades.js') + '\nreturn pitchGradesView;')(...Object.values(pitchDependencies));
     const importDependencies = { ...native, ...companion, readImports };
     const importView = new Function(...Object.keys(importDependencies), source('../setting/import.js') + '\nreturn importView;')(...Object.values(importDependencies));
-    const imports = { pitchLabels, pitchRanges, pitchGradesView, importView, ...native, ...companion, ...programStorage, activityView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, calendarView, workoutTransferView, AppSettingsPage: value => { definition = value; } };
+    const connectionDeps = { ...native, ...programStorage, validateProgram };
+    const connectionsView = new Function(...Object.keys(connectionDeps), source('../setting/connections.js') + '\nreturn connectionsView;')(...Object.values(connectionDeps));
+    const imports = { connectionsView, pitchLabels, pitchRanges, pitchGradesView, importView, ...native, ...companion, ...programStorage, activityView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, calendarView, workoutTransferView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {
@@ -711,4 +714,44 @@ test('optional sixth custom zone is strictly higher and cleared with watch defau
   }
   ui.click('Use watch zones'); ui.click('Save Indoor');
   assert.equal(activity.readActivity(store, 'Indoor').zone6Start, undefined);
+});
+
+test('threshold calculator validates rounded starts before applying, keeping raw inputs off the watch', () => {
+  const store = storage(), ui = nativePage(store);
+  ui.click('Options'); ui.click('Custom zones'); ui.click('Use lactate threshold');
+  const input = 'Threshold bpm, then zone percentages';
+  for (const invalid of ['160 60 61', '160 60 65 70 70.1 95', '160 60 70 80 90 151']) {
+    ui.input(input, invalid); ui.click('Calculate starts');
+    assert.equal(activity.readActivity(store, 'Indoor'), null);
+  }
+  ui.input(input, '160 60 75 85 95 100 105'); ui.click('Calculate starts');
+  assert.ok(textValues(ui).includes('Zone starts · 96 · 120 · 136 · 152 · 160 · 168 bpm'));
+  ui.click('Save Indoor');
+  const saved = activity.readActivity(store, 'Indoor');
+  assert.deepEqual(saved.zoneStarts, [96,120,136,152,160]);
+  assert.equal(saved.zone6Start, 168);
+  assert.equal(saved.thresholdInput, undefined);
+});
+
+test('Watch Field room requires explicit opt-in, rejects non-HTTPS, and imports a preview without activation', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Watch' }));
+  const ui = nativePage(store, true);
+  ui.click('Field room');
+  const token = 'p'.repeat(43);
+  ui.input('Group position · private link', 'http://test.local/#' + token);
+  ui.click('Enable Group position');
+  assert.equal(store.getItem('crux.connection.member'), undefined);
+  ui.input('Coach program · private link', 'https://test.local/#' + token);
+  assert.equal(store.getItem('crux.connection.feed'), undefined);
+  ui.click('Enable Coach program');
+  assert.equal(JSON.parse(store.getItem('crux.connection.request')).role, 'feed');
+  assert.equal(JSON.stringify(ui.render()).includes(token), false);
+  store.setItem('crux.connection.preview', JSON.stringify({ program: { name: 'Week', weeks: [{ days: Array(7).fill(null) }] }, comment: 'Ready' }));
+  ui.click('Save as new program');
+  assert.equal(programStorage.readPrograms(store)[0].name, 'Week');
+  assert.equal(programStorage.readActive(store), null);
+  ui.click('Disconnect Coach program');
+  assert.equal(store.getItem('crux.connection.preview'), undefined);
+  assert.equal(store.getItem('crux.connection.feed'), undefined);
 });

@@ -84,7 +84,7 @@ function harness(options = {}) {
   container.ownerDocument = doc;
   const model = { duration: 100, points: [{ time: 0 }, { time: 100 }], segments: [], elevated: true };
   const mount = vm.runInNewContext(source, { flightModel: session => options.noModel ? null : options.real ? realModel(session) : model,
-    drawFlight: (context, scene, seconds, style) => { if (options.drawError) throw new Error('No draw'); if (options.real) realDraw(context, scene, seconds, style); draws.push({ context, scene, seconds, style }); } });
+    drawFlight: (context, scene, seconds, style, ...camera) => { if (options.drawError) throw new Error('No draw'); if (options.real) realDraw(context, scene, seconds, style, ...camera); draws.push({ context, scene, seconds, style, camera }); } });
   const p = options.project || project();
   const cleanup = mount(container, p, anchors);
   const text = () => nodes.map(node => node.textContent).join('\n');
@@ -361,4 +361,17 @@ test('video seeking does not paint a stale frame and media playback errors cance
   assert.equal(box.checked, false);
   ui.cleanup();
   assert.equal(video.onseeked, null);
+});
+
+test('camera controls redraw at the selected time and Reset restores the default view', () => {
+  const ui = harness();
+  for (const [label, value] of [['Session elapsed seconds', 41], ['Rotate', 1], ['Tilt', -0.2], ['Zoom', 1.3]]) {
+    const node = ui.inputFor(label);
+    node.value = String(value);
+    node.emit('input');
+  }
+  assert.equal(ui.draws.at(-1).seconds, 41);
+  assert.deepEqual(ui.draws.at(-1).camera, [1, -0.2, 1.3]);
+  ui.click('Reset');
+  assert.deepEqual(ui.draws.at(-1).camera, [0, 0, 1]);
 });

@@ -49,7 +49,7 @@ function position(model, seconds) {
   return edge ? interpolate(edge.a, edge.b, (seconds - edge.a.time) / (edge.b.time - edge.a.time)) : null;
 }
 
-export function drawFlight(ctx, model, seconds, style = 'night') {
+export function drawFlight(ctx, model, seconds, style = 'night', yaw = 0, tilt = 0, zoom = 1) {
   const { width, height } = ctx.canvas;
   const palette = styles[style] || styles.night;
   ctx.save();
@@ -60,19 +60,20 @@ export function drawFlight(ctx, model, seconds, style = 'night') {
   if (!model) { ctx.restore(); return; }
   const at = Math.max(0, Math.min(model.duration, Number.isFinite(seconds) ? seconds : 0));
   const progress = at / model.duration, marker = position(model, at);
-  const angle = -0.65 + progress * 1.15, cos = Math.cos(angle), sin = Math.sin(angle);
+  const angle = -0.65 + progress * 1.15 + yaw, cos = Math.cos(angle), sin = Math.sin(angle);
+  const depthScale = 0.48 * Math.cos(tilt) + 0.88 * Math.sin(tilt);
+  const heightScale = 0.88 * Math.cos(tilt) - 0.48 * Math.sin(tilt);
   const rotated = (p, ground = false) => {
     const z = ground || p.altitude === null ? 0 : p.altitude - model.min;
-    return { x: p.x * cos - p.y * sin,
-      y: (p.x * sin + p.y * cos) * 0.48 - z * 0.88,
-      depth: p.x * sin + p.y * cos };
+    const depth = p.x * sin + p.y * cos;
+    return { x: p.x * cos - p.y * sin, y: depth * depthScale - z * heightScale, depth };
   };
   // Fit the actual rotated geometry, including the feet of measured ribbons.
   // Extrema and their center vary continuously with rotation without frame state.
   const bounds = model.points.flatMap(p => [rotated(p), rotated(p, true)]);
   const left = Math.min(...bounds.map(p => p.x)), right = Math.max(...bounds.map(p => p.x));
   const top = Math.min(...bounds.map(p => p.y)), bottom = Math.max(...bounds.map(p => p.y));
-  const scale = Math.min(width * 0.80 / Math.max(1, right - left), height * 0.54 / Math.max(1, bottom - top));
+  const scale = zoom * Math.min(width * 0.80 / Math.max(1, right - left), height * 0.54 / Math.max(1, bottom - top));
   const centerX = (left + right) / 2, centerY = (top + bottom) / 2;
   const project = (p, ground = false) => {
     const r = rotated(p, ground);

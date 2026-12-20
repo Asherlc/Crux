@@ -23,6 +23,7 @@ export function createButtonFocus(ui) {
   function paint(entry, highlight) {
     try {
       const spec = highlight ? { ...entry.spec, normal_color: 0x72dce8, press_color: 0x72dce8, color: 0x090d10 } : { ...entry.spec };
+      if (highlight && entry.view === 'home') { spec.normal_color = 0; spec.color = 0x74f896; }
       if (entry.widget.setProperty(ui.prop.MORE, spec) !== false) return true;
     } catch (_) {}
     repeat = null;

@@ -1,3 +1,4 @@
+import { connectionsView } from './connections.js';
 import { recordedMetrics, zoneDistributionView } from './zones.js';
 import { pitchLabels, pitchRanges } from '../common/pitch-grades.js';
 import { pitchGradesView } from './pitch-grades.js';
@@ -216,7 +217,9 @@ AppSettingsPage({
       if (view.tab !== 'Areas' && view.selected != null && !history.some(({ session }) => session.startedAt === view.selected && ['Outdoor', 'Boulder'].includes(session.mode))) courseView(storage, null);
       let content;
       if (view.tab === 'Watch') {
-        content = card([activityView(storage)]);
+        content = card([activityView(storage),
+          button(view.connections ? 'Hide Field room' : 'Field room', () => setView({ connections: !view.connections })),
+          ...(view.connections ? [connectionsView(storage)] : [])]);
       } else if (view.tab === 'Areas') {
         try {
           const selected = readArea(storage);

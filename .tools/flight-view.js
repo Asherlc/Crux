@@ -69,6 +69,20 @@ export function mountFlight(container, project, anchors) {
   const style = select('Appearance', [['night', 'Night'], ['paper', 'Paper'], ['forest', 'Forest']]);
   const duration = select('Playback and export length', [['10', '10 seconds'], ['20', '20 seconds'], ['30', '30 seconds']]);
   const music = select('Original synthesized music', [['off', 'Off'], ['calm', 'Calm pulse'], ['bright', 'Bright steps']]);
+  function cameraControl(label, min, max, initial) {
+    const control = element('input', undefined, element('label', label, tools));
+    control.type = 'range';
+    control.min = String(min);
+    control.max = String(max);
+    control.step = '0.01';
+    control.value = String(initial);
+    control.style.width = '100%';
+    listen(control, 'input', () => { change(); paint(); });
+    return control;
+  }
+  const yaw = cameraControl('Rotate', -3.14, 3.14, 0);
+  const tilt = cameraControl('Tilt', -0.4, 0.9, 0);
+  const zoom = cameraControl('Zoom', 0.5, 2, 1);
   const action = text => {
     const node = element('button', text, tools);
     node.type = 'button';
@@ -164,7 +178,7 @@ export function mountFlight(container, project, anchors) {
     item.offset.disabled = true;
   };
   const paint = () => {
-    drawFlight(ctx, model, position, style.value);
+    drawFlight(ctx, model, position, style.value, Number(yaw.value), Number(tilt.value), Number(zoom.value));
     const outputAt = position / model.duration * Number(duration.value);
     const active = media.filter(item => item.box.checked && item.ready && outputAt >= item.time / model.duration * Number(duration.value) &&
       outputAt - item.time / model.duration * Number(duration.value) <= 5);
@@ -339,7 +353,13 @@ export function mountFlight(container, project, anchors) {
     }
   });
   listen(pause, 'click', () => { if (!recording) { invalidate(); stopPlayback(); paint(); } });
-  listen(reset, 'click', () => { change(); position = 0; paint(); });
+  listen(reset, 'click', () => {
+    change();
+    position = 0;
+    yaw.value = tilt.value = '0';
+    zoom.value = '1';
+    paint();
+  });
   listen(scrub, 'input', () => { change(); position = Math.max(0, Math.min(model.duration, Number(scrub.value) || 0)); paint(); });
   for (const control of [style, duration, music]) listen(control, 'change', () => { change(); paint(); });
   listen(privacy, 'change', () => { if (!privacy.checked) cancelRecording(); });

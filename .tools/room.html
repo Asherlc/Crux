@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crux · Field room</title>
+<link rel="stylesheet" href="/map.css">
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:22px 16px 80px;max-width:780px;background:#101e23;color:#f5f4e9;font:16px/1.5 system-ui,sans-serif}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #475961;padding:0 0 16px}
+strong,h2{font-weight:650;letter-spacing:-.02em}strong{font-size:26px}h2{font-size:21px;margin:0 0 12px}section,details{background:#1b2d34;margin:16px 0;border-radius:15px;padding:20px}
+p,small,label{color:#c0d0d1}p{margin:.6em 0}summary{font-weight:650;cursor:pointer}input,select,textarea,button{display:block;padding:12px;border:1px solid #60737a;color:inherit;font:inherit;border-radius:9px;background:#101e23;width:100%;margin:7px 0 14px}
+button{display:inline-block;width:auto;cursor:pointer;background:#c3f294;color:#17271e;border:0;font-weight:650;margin:5px 6px 5px 0}button.secondary{background:#31484f;color:white}button:disabled{opacity:.5}input[type=checkbox]{width:auto;display:inline}
+textarea{resize:vertical}#role,a,output{color:#95e1da}#status{position:sticky;top:0;z-index:1100;background:#101e23;padding:8px}#map{height:clamp(240px,47vh,540px);margin:12px 0;border-radius:10px;background-color:#0e222c;background-image:linear-gradient(#20343e 1px,transparent 1px),linear-gradient(90deg,#20343e 1px,transparent 1px);background-size:32px 32px}
+img,video,audio{max-width:100%}#people{white-space:pre-line;font-variant-numeric:tabular-nums}#access{overflow-wrap:anywhere}#share{border:1px solid #95e1da}
+</style></head>
+<body>
+<header><strong>Crux / Field room</strong><span id="role">Private</span></header>
+<p role="status" id="status">Opening…</p>
+<main hidden id="content">
+<section hidden id="group"><h2 id="title">Group positions</h2><p id="people"></p>
+<div id="map"></div><button id="fit" class="secondary">Recenter</button>
+<details><summary>Satellite background</summary>
+<p>Load the current viewport from Mapbox. Sends map bounds and your public token to Mapbox on each update. Usage charges may apply.</p>
+<input type="password" id="token" placeholder="Mapbox public token" autocomplete="off" aria-label="Mapbox public token">
+<button id="satellite">Load satellite here</button><button id="hide" class="secondary">Remove</button><output id="image-status"></output>
+</details>
+<div id="member" hidden><p>Share this phone’s GPS with everyone holding a member or viewer link while this tab is visible. Use one device per member.</p>
+<button id="locate">Start sharing GPS</button><output id="gps"></output></div>
+<p id="warning">A fix disappears after 30 seconds. Position reports are unverified and can stop at any time. No distress alerts or emergency response.</p>
+</section>
+<section hidden id="owner"><h2>Create a temporary link</h2>
+<label>Access<select id="type">
+<option value="viewer">Contact · view all group positions</option><option value="member">Member · view group and share one position</option>
+<option value="activity">Activity · share a finished summary</option><option value="coach">Coach · read and edit the program</option>
+<option value="feed">Athlete · read the program</option><option value="strava">Phone · send future FIT uploads to Strava</option>
+<option value="webhook">Phone · send future FIT uploads to partner</option>
+<option value="archive">Phone · keep future FIT files on this host</option></select></label>
+<label id="name-row" hidden>Member display name<input id="name" maxlength="24"></label>
+<div hidden id="activity-row"><label>Crux session or Journal JSON<textarea id="session" rows="4" autocomplete="off"></textarea></label>
+<label><input id="track" type="checkbox"> Include up to 240 recorded GPS samples</label>
+<p>Shares mode, wall duration and climb count. Other fields stay in this browser.</p></div>
+<label>Expires after<select id="hours"><option value="1">1 hour</option><option value="4">4 hours</option><option value="12">12 hours</option><option value="24">24 hours</option></select></label>
+<p>Anyone with the link gets its access until expiry. Choose trusted recipients. Use your HTTPS address for other devices.</p>
+<button id="create">Create link</button><button id="revoke" class="secondary">Close all links and erase plan</button>
+<div id="share" hidden><label id="expiry" for="access"></label><textarea id="access" rows="3" readonly></textarea><button id="copy">Copy link</button><button id="send">Choose contact</button></div>
+</section>
+<section hidden id="training"><h2>Training program</h2><p>Exchange a Crux Planner program and a coach’s note. Saving replaces the current feed for all linked athletes.</p>
+<label>Program JSON<textarea id="program" rows="6"></textarea></label>
+<label>Coach’s note<textarea id="comment" maxlength="500" rows="2"></textarea></label>
+<button id="publish">Publish program</button><button id="reload" class="secondary">Reload program</button></section>
+<section id="media" hidden><h2>Private field notes</h2><div id="capture"></div></section>
+</main>
+<footer><small>Crux · Temporary links · FIT archives persist on the host · <a href="/leaflet-license">Leaflet license</a></small></footer>
+<script src="/room.js"></script></body></html>

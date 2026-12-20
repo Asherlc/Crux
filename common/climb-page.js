@@ -56,7 +56,7 @@ import { recoveryViews } from './recovery-view.js';
 import { pauseViews } from './pause-view.js';
 import { historyViews } from './history-view.js';
 
-const C = { bg: 0x090d10, white: 0xf4f7fa, lime: 0xc5fa45, slate: 0x25323e, muted: 0x9aaaba, cyan: 0x72dce8, coral: 0xff887a };
+const C = { bg: 0x000000, white: 0xffffff, lime: 0x74f896, slate: 0x171819, muted: 0xb2b4b7, cyan: 0x81e0da, coral: 0xff645b };
 function clock(ms) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -72,6 +72,45 @@ function title(value) { return value.replace(/(^|[- ])\w/g, letter => letter.toU
 function pinName(pin, limit = 12) {
   const name = pin && typeof pin.name === 'string' ? pin.name.trim() : '';
   return name.length > limit ? name.slice(0, limit) + '…' : name;
+}
+
+// One small vector pictogram per screen, independent of the watch font.
+function sportIcon(canvas, sport) {
+  if (!canvas || !canvas.setPaint || !canvas.drawLine) return;
+  function stroke(color, width, ...points) {
+    canvas.setPaint({ color, line_width: width });
+    for (let i = 2; i < points.length; i += 2) {
+      canvas.drawLine({ x1: points[i-2], y1: points[i-1], x2: points[i], y2: points[i+1] });
+    }
+  }
+  const light = 0x89f6a8, dark = 0x22ad89;
+  if (sport === 'rest') {
+    stroke(0xe7e9ed, 2, 56,2, 56,32, 23,69);
+    stroke(C.white, 11, 39,19, 39,27);
+    stroke(C.white, 7, 38,29, 33,47, 47,49, 48,66);
+    stroke(C.white, 5, 34,34, 53,33, 56,18);
+    stroke(C.white, 6, 34,47, 21,54, 13,66);
+  } else if (sport === 'Mountain') {
+    stroke(dark, 5, 4,54, 23,25, 44,54);
+    stroke(light, 5, 29,36, 43,13, 68,54, 4,54);
+  } else if (sport === 'HR straps') {
+    stroke(light, 4, 3,35, 19,35, 28,14, 40,56, 50,35, 69,35);
+  } else if (sport === 'Logbook') {
+    stroke(dark, 5, 14,10, 14,60, 58,60, 58,10, 12,10);
+    for (let i = 22; i < 55; i += 12) stroke(light, 4, 23,i, 48,i);
+  } else if (sport === 'Hangboard') {
+    stroke(light, 6, 5,14, 67,14);
+    stroke(dark, 6, 15,13, 20,38, 35,47, 52,38, 57,13);
+    stroke(light, 12, 36,29, 36,36);
+    stroke(dark, 11, 36,45, 36,64);
+  } else {
+    if (sport !== 'Bouldering') stroke(0x57c796, 2, 10,65, 26,35, 45,4, 66,4);
+    stroke(light, 5, 25,12, 37,25, 48,29, 56,18, 60,5);
+    stroke(light, 11, 48,11, 48,19);
+    stroke(0x61dc96, 13, 43,25, 32,43);
+    stroke(dark, 6, 32,42, 49,43, 57,61);
+    stroke(dark, 6, 32,42, 21,34, 8,44);
+  }
 }
 
 export function climbPage(workout = null) {
@@ -109,6 +148,7 @@ return BasePage({
     this.mapTargetMode = null;
     this.stopInputs();
     if (this.buttonFocus) this.buttonFocus.reset();
+    this.homeIndex = 0;
     this.buttonFocus = !workout ? createButtonFocus(ui) : null;
     this.closeGuide();
     this.liveGuideLabel = '';
@@ -531,6 +571,14 @@ return BasePage({
   clearButtonFocus() {
     try { return this.buttonFocus ? this.buttonFocus.clear() : false; } catch (_) { return false; }
   },
+  moveFocus(delta) {
+    if (!this.buttonFocus) return false;
+    if (this.view === 'home' && (this.buttonFocus.active() || delta < 0)) {
+      this.homeIndex = (this.homeIndex + delta + 7) % 7;
+      this.render();
+    }
+    return this.buttonFocus.move(delta);
+  },
   handleCrown(key, degree) {
     if (workout || !this.alive || !this.foreground() || this.locked || key !== KEY_HOME || !Number.isFinite(degree) || degree === 0) return false;
     const now = Date.now();
@@ -541,7 +589,7 @@ return BasePage({
     if (this.view === 'map' && !this.mapProfile && !(this.buttonFocus && this.buttonFocus.active())) {
       this.zoomMap(degree < 0 ? 1 : -1); return true;
     }
-    try { return this.buttonFocus ? this.buttonFocus.move(degree > 0 ? -1 : 1) : false; } catch (_) { return false; }
+    try { return this.moveFocus(degree > 0 ? -1 : 1); } catch (_) { return false; }
   },
   handleKey(key, event) {
     if (workout) return false;
@@ -572,7 +620,7 @@ return BasePage({
     if ((key === KEY_UP || key === KEY_DOWN) && this.view === 'data') { this.clearButtonFocus(); this.moveData(key === KEY_UP ? -1 : 1); return true; }
     if (key === KEY_UP || key === KEY_DOWN) {
       if (!focused && key === KEY_UP && this.view === 'live' && this.session && this.session.mode !== 'Hangboard') this.openData('live');
-      else { try { if (this.buttonFocus) this.buttonFocus.move(key === KEY_UP ? -1 : 1); } catch (_) {} }
+      else { try { this.moveFocus(key === KEY_UP ? -1 : 1); } catch (_) {} }
       return true;
     }
     if (this.session && this.session.mode === 'Hangboard') {
@@ -1008,7 +1056,7 @@ return BasePage({
     const half = Math.sqrt(Math.max(0, 240 * 240 - vertical * vertical)) - 3;
     x = Math.max(x, Math.ceil(240 - half));
     w = Math.min(w, Math.floor(240 + half) - x);
-    const spec = { x, y, w, h: 52, radius: 20, text, text_size: size,
+    const spec = { x, y, w, h: 52, radius: 12, text, text_size: size,
       normal_color: primary ? C.lime : C.slate, press_color: 0x526947,
       color: primary ? C.bg : C.white, click_func: () => {
         if (!this.alive || this.focusLost || this.locked || this.view !== view || !this.widgets.includes(button)) return;
@@ -1017,6 +1065,14 @@ return BasePage({
         this.lastInteraction = Date.now();
         action();
       } };
+    if (view === 'home') {
+      spec.normal_color = C.bg;
+      spec.color = size >= 30 ? C.white : size >= 25 ? 0xcfcfcf : 0x929292;
+    }
+    if (!primary && ['setup', 'live', 'menu', 'style', 'edit', 'history'].includes(view)) {
+      spec.normal_color = C.bg;
+      if (w >= 300 && y > 80) this.add(ui.widget.FILL_RECT, { x, y: y - 2, w, h: 1, color: 0x373737 });
+    }
     const button = this.add(ui.widget.BUTTON, spec);
     if (this.buttonFocus) this.buttonFocus.add(button, spec, view, preferred);
   },
@@ -1252,17 +1308,24 @@ return BasePage({
     else if (this.view === 'noteSend') this.noteSendView();
   },
   home() {
-    this.text('CRUX', 48, 36, C.lime);
-    ['Indoor', 'Bouldering', 'Outdoor', 'Logbook'].forEach((label, index) => {
-      this.button(label, 118 + index * 66, () => {
-        if (index === 3) { this.historyPage = 0; this.show('history'); return; }
-        const mode = ['Indoor', 'Boulder', 'Outdoor'][index];
-        this.selectMode(mode);
-      }, index === 0, index === 3 ? 245 : index === 2 ? 80 : 78, index === 3 ? 155 : index === 2 ? 150 : 324);
+    const choices = [
+      ['Indoor', () => this.selectMode('Indoor')],
+      ['Bouldering', () => this.selectMode('Boulder')],
+      ['Outdoor', () => this.selectMode('Outdoor')],
+      ['Mountain', () => this.selectMode('Outdoor', true)],
+      ['Hangboard', () => this.openHangSetup()],
+      ['Logbook', () => { this.historyPage = 0; this.show('history'); }],
+      ['HR straps', () => this.openStraps()],
+    ];
+    const selected = this.homeIndex || 0;
+    sportIcon(this.add(ui.widget.CANVAS, { x: 53, y: 204, w: 72, h: 72 }), choices[selected][0]);
+    choices.forEach(([label, action], i) => {
+      const offset = (i - selected + 10) % 7 - 3;
+      const row = Math.abs(offset);
+      const width = [258, 300, 280, 180][row];
+      this.button(label, 214 + offset * 63, action, false, row ? 240 - width / 2 : 131,
+        width, [41, 32, 27, 22][row], !offset);
     });
-    this.button('Mountain', 250, () => this.selectMode('Outdoor', true), false, 245, 155);
-    this.button('Hangboard', 316, () => this.openHangSetup(), false, 80, 150);
-    this.button('HR straps', 380, () => this.openStraps(), false, 140, 200);
   },
   selectMode(mode, mountain = false) {
     this.endCourse(); this.cancelAreaLoad();
@@ -1761,31 +1824,37 @@ return BasePage({
     if (!s) { this.show('home'); return; }
     if (s.mode === 'Hangboard') { this.hangView(); return; }
     const climbing = s.phase === 'climb' && s.current;
-    const accent = climbing ? C.lime : s.phase === 'paused' || s.phase === 'descent' ? C.coral : C.cyan;
+    const rest = s.phase === 'rest' || s.phase === 'paused';
+    const accent = rest ? 0xff463a : C.lime;
     const grade = climbing && s.current.grade;
     const label = (s.mountain ? 'Mountain · ' : '') + s.phase.toUpperCase();
-    this.text(label, 37, s.mountain ? 20 : 24, accent);
-    // One static silhouette per phase. Keep the label readable without color.
-    const icon = this.add(ui.widget.CANVAS, { x: 218, y: 10, w: 44, h: 26 });
-    if (icon && icon.setPaint && icon.drawLine) {
-      icon.setPaint({ color: accent, line_width: 4 });
-      if (s.phase === 'rest' || s.phase === 'paused') {
-        icon.drawLine({ x1: 17, y1: 6, x2: 17, y2: 22 });
-        icon.drawLine({ x1: 27, y1: 6, x2: 27, y2: 22 });
-      } else {
-        const down = s.phase === 'descent';
-        icon.drawLine({ x1: 4, y1: down ? 5 : 21, x2: 17, y2: down ? 21 : 5 });
-        icon.drawLine({ x1: 17, y1: down ? 21 : 5, x2: 30, y2: down ? 5 : 21 });
-        icon.drawLine({ x1: 25, y1: down ? 15 : 11, x2: 31, y2: down ? 21 : 5 });
-        icon.drawLine({ x1: 31, y1: down ? 21 : 5, x2: 41, y2: down ? 8 : 18 });
+    const badge = s.mountain ? 260 : 154;
+    this.add(ui.widget.FILL_RECT, { x: 240 - badge / 2, y: 29, w: badge, h: 42, radius: 10,
+      color: rest ? 0x500706 : 0x06411b });
+    this.text(label, 30, s.mountain ? 21 : 26, C.white);
+    const indicator = this.add(ui.widget.CANVAS, { x: 59, y: 90, w: 56, h: 66 });
+    if (indicator && indicator.setPaint && indicator.drawLine) {
+      for (let i = 0; i < 3; i++) {
+        indicator.setPaint({ color: rest ? [0x62100b, 0xb41b10, accent][i] : [accent, 0x11ac51, 0x075529][i], line_width: 10 });
+        if (rest) {
+          const x = 10 + i * 17;
+          indicator.drawLine({ x1: x, y1: 13, x2: x, y2: 54 });
+        } else {
+          const y = 9 + 18 * i, dy = s.phase === 'descent' ? -13 : 13;
+          const top = dy < 0 ? y + 13 : y;
+          indicator.drawLine({ x1: 9, y1: top + dy, x2: 28, y2: top });
+          indicator.drawLine({ x1: 28, y1: top, x2: 47, y2: top + dy });
+        }
       }
     }
+    sportIcon(this.add(ui.widget.CANVAS, { x: 356, y: 88, w: 72, h: 72 }),
+      rest ? 'rest' : s.phase === 'approach' || s.phase === 'descent' ? 'Mountain' : s.mode === 'Boulder' ? 'Bouldering' : 'Indoor');
     if (grade) {
-      this.text(grade, 72, grade.length > 7 ? 38 : 55, C.white, 'liveGrade');
-      this.text('', 137, 23, accent, 'clock');
-    } else this.text('', 81, 60, C.white, 'clock');
-    this.text('', 172, this.selectedStrap() ? 17 : 21, C.white, 'stats');
-    this.text('', 203, 17, C.muted, 'detail');
+      this.text(grade, 68, grade.length > 7 ? 36 : 58, C.white, 'liveGrade');
+      this.text('', 131, 25, accent, 'clock');
+    } else this.text('', 79, 59, C.white, 'clock');
+    this.text('', 169, this.selectedStrap() ? 17 : 22, C.white, 'stats');
+    this.text('', 201, 19, C.muted, 'detail');
     this.dynamic.falls = this.add(ui.widget.TEXT, { x: 76, y: 232, w: 328, h: 20,
       text: '', text_size: 17, color: C.coral, align_h: ui.align.CENTER_H, align_v: ui.align.CENTER_V });
     const outdoorClimb = s.mode === 'Outdoor' && s.phase === 'climb';
@@ -1817,6 +1886,7 @@ return BasePage({
       this.button('Data', 318, () => this.openData('live'), false, 80, 150);
       this.button('Options', 318, () => this.show('menu'), false, 245, 155);
     }
+    this.add(ui.widget.FILL_RECT, { x: 100, y: 374, w: 280, h: 1, color: 0x444444 });
     this.text('', 378, workout ? 17 : 19, C.muted, 'session');
     this.text('', 411, 18, C.lime, 'plan');
     this.updateLive();
@@ -2210,7 +2280,13 @@ return BasePage({
     return this.position;
   },
   gpsView() {
-    this.text(this.session.mode === 'Boulder' ? 'BOULDER GPS' : 'OUTDOOR GPS', 47, 24, C.cyan);
+    let mode;
+    if (this.gpsEnabled && this.gpsRunning) {
+      try { mode = this.geolocation.getSetting().mode; } catch (_) { /* Older firmware. */ }
+    }
+    const setting = Number.isInteger(mode) && ['Accuracy', 'Auto', 'Balance', 'Power saving', 'Super saving', 'Custom'][mode];
+    const title = this.session.mode === 'Boulder' ? 'BOULDER GPS' : 'OUTDOOR GPS';
+    this.text(setting ? 'Watch GPS · ' + setting : title, 47, setting ? 20 : 24, C.cyan);
     this.text('', 91, 20, C.muted, 'gpsStatus');
     this.text('', 125, 24, C.white, 'gpsRange');
     this.text('', 163, 16, C.muted, 'gpsPinName');

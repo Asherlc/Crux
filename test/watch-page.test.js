@@ -1049,7 +1049,7 @@ test('Mountain setup is distinct, opt-in and isolated from ordinary Outdoor in b
   for (const extension of [false, true]) {
     const { p } = inputDevice({ extension });
     const mountain = p.widgets.find(w => w.spec.text === 'Mountain').spec;
-    assert.deepEqual([mountain.x, mountain.y, mountain.w], [245, 250, 155]);
+    assert.deepEqual([mountain.x, mountain.y, mountain.w], [150, 403, 180]);
     click(p, 'Mountain');
     assert.equal(p.setup.mode, 'Outdoor');
     assert.equal(p.setup.mountain, true);
@@ -1629,7 +1629,7 @@ function inputDevice(options = {}) {
   p.render = p.renderPage; p.request = async () => ({ ok: true }); p.build();
   return { p, keys, crowns, calls, key: (key, event = 'CLICK') => keys.at(-1)(key, event), crown: degree => crowns.at(-1)('HOME', degree) };
 }
-function focusedButton(p) { return p.widgets.find(w => w.type === 'button' && w.painted && w.painted.normal_color === 0x72dce8); }
+function focusedButton(p) { return p.widgets.find(w => w.type === 'button' && w.painted && (w.painted.normal_color === 0x72dce8 || (p.view === 'home' && w.painted.color === 0x74f896))); }
 function focusLabel(h, label) {
   for (let i = 0; i <= h.p.widgets.length; i++) {
     if (focusedButton(h.p)?.spec.text === label) return;
@@ -4314,12 +4314,12 @@ test('Indoor falls-off hides detector fall activity and stale tracking controls 
   }
 });
 
-test('0.40.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.41.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.40.0');
+  assert.equal(pkg.version, '0.41.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 40, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 41, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -5288,7 +5288,7 @@ test('Signals supports every setup mode and workouts, keeps round bounds and nev
 test('Hangboard Home/setup, offline edits, phone/library preview and template return preserve the chosen plan', async () => {
   const p = hangPage();
   p.show('home');
-  assert.deepEqual(p.widgets.filter(w => w.type === 'button').map(w => w.spec.text), ['Indoor', 'Bouldering', 'Outdoor', 'Logbook', 'Mountain', 'Hangboard', 'HR straps']);
+  assert.deepEqual(p.widgets.filter(w => w.type === 'button').map(w => w.spec.text), ['Indoor', 'Bouldering', 'Outdoor', 'Mountain', 'Hangboard', 'Logbook', 'HR straps']);
   click(p, 'Hangboard');
   assert.equal(p.session, null);
   assert.equal(p.checkpoints.length, 0);
@@ -7329,5 +7329,47 @@ test('low moves is a rest-only boulder Auto choice in either app', () => {
     click(p, 'Low moves: Off'); assert.equal(p.session.lowTraverse, true);
     click(p, 'Auto: On');
     assert.ok(!p.widgets.some(w => /Low moves/.test(w.spec.text)));
+  }
+});
+
+test('GPS page reports host mode only when active and supported without changing settings', () => {
+  for (const extension of [false, true]) {
+    let reads = 0, mode = 0;
+    const { p } = inputDevice({ extension, Geolocation: class {
+      start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
+      getSetting() { reads++; if (mode === null) throw Error(); return { mode }; }
+    } });
+    click(p, 'Outdoor'); click(p, 'Begin session');
+    const title = () => p.widgets.find(w => w.spec.y === 47)?.spec.text;
+    p.show('gps');
+    assert.equal(reads, 0);
+    click(p, 'Enable GPS');
+    for (const [value, expected] of [[0, 'Watch GPS · Accuracy'], [1, 'Watch GPS · Auto'], [4, 'Watch GPS · Super saving'],
+      [null, 'OUTDOOR GPS'], [9, 'OUTDOOR GPS']]) {
+      mode = value;
+      p.render();
+      assert.equal(title(), expected);
+    }
+    p.onDestroy();
+  }
+});
+
+test('home picker layout keeps 7 entries with black background, centered Indoor larger than siblings and no overlap', () => {
+  for (const extension of [false, true]) {
+    const { p } = inputDevice({ extension });
+    p.show('home');
+    const entries = p.widgets.filter(w => w.type === 'button');
+    assert.deepEqual(entries.map(w => w.spec.text), ['Indoor', 'Bouldering', 'Outdoor', 'Mountain', 'Hangboard', 'Logbook', 'HR straps']);
+    entries.forEach(entry => assert.equal(entry.spec.normal_color, 0x000000));
+    const indoor = entries.find(w => w.spec.text === 'Indoor');
+    assert.equal(indoor.spec.y, 214); assert.equal(indoor.spec.h, 52);
+    entries.filter(w => w !== indoor).forEach(sibling => assert.ok(indoor.spec.text_size > sibling.spec.text_size));
+    entries.sort((a, b) => a.spec.y - b.spec.y);
+    for (let i = 1; i < entries.length; i++) {
+      const a = entries[i - 1].spec, b = entries[i].spec;
+      assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y, `${a.text} overlaps ${b.text}`);
+    }
+    click(p, 'Indoor'); assert.equal(p.setup.mode, 'Indoor'); assert.equal(p.view, 'setup');
+    p.onDestroy();
   }
 });

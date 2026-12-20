@@ -208,3 +208,18 @@ test('OSM context has safe inspection, distinct styles, place bounds and credit 
   h.cleanup();
   const legacy=harness(base());assert.equal(legacy.all().some(el=>el.tagName==='a'),false);legacy.cleanup();
 });
+
+test('tap to edit the nearest stop without appending geometry, then reverse or remove it', () => {
+  const h = harness(base());
+  h.click('Name stop'); h.tap(40, 10.0019);
+  assert.equal(h.input('Stop name').value, 'End');
+  h.input('Stop name').value = 'Summit'; h.input('Alert at this stop').checked = false;
+  h.click('Save stop'); h.click('Reverse'); h.click('Apply course');
+  assert.deepEqual(h.calls.applied[0].waypoints[0], { name: 'Summit', index: 0, alert: false });
+  assert.equal(h.calls.applied[0].approach.length, 3);
+  const next = harness(h.calls.applied[0]);
+  next.click('Name stop'); next.tap(40, 10.002); next.click('Remove stop');
+  next.click('Name stop'); next.tap(40, 10.001); next.click('Undo last');
+  next.click('Save stop'); next.click('Apply course');
+  assert.deepEqual(next.calls.applied[0].waypoints, [{ name: 'Middle', index: 1, alert: false }]);
+});

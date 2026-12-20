@@ -1,3 +1,4 @@
+import { forward } from '../setting/connections.js';
 import { savePaused, clearPaused } from '../setting/in-progress.js';
 import { receiveLive, clearLive, isLiveTab } from '../setting/live.js';
 import { BaseSideService } from '@zeppos/zml/base-side';
@@ -8,9 +9,24 @@ import { downloadAreas, validateArea } from '../common/areas.js';
 import { readArea, readSectors, readSector, requestKey, resultsKey, statusKey } from '../setting/areas.js';
 import { readLibrary, readWorkout, readPreferences } from '../common/training.js';
 
+// The watch reply is final even if the optional bridge or settings storage fails.
+function connected(service, action, session) {
+  try {
+    const enabled = role => service.settings.getItem('crux.connection.' + role);
+    if (action === 'save' ? enabled('strava') || enabled('webhook') || enabled('archive') : enabled(action)) {
+      return forward(service, action, session, fetch);
+    }
+  } catch (_) {}
+}
+
 AppSideService(BaseSideService({
   onRequest(req, reply) {
-    if (req && req.method === 'climbLive') { reply(null, receiveLive(this, req.frame)); return; }
+    if (req && req.method === 'climbLive') {
+      const response = receiveLive(this, req.frame);
+      reply(null, response);
+      if (response.watching && this.liveSnapshot?.frame.map?.fix) connected(this, 'member', this.liveSnapshot.frame);
+      return;
+    }
     if (!req || !['saveClimb', 'climbPlan', 'climbRoutes', 'climbArea', 'climbLibrary', 'climbWorkout', 'climbGrades', 'climbMemo', 'climbSectors', 'climbSector', 'climbActivity', 'climbPaused', 'climbSchedule'].includes(req.method)) return;
     try {
       let data;
@@ -31,6 +47,7 @@ AppSideService(BaseSideService({
       else if (req.method === 'climbGrades') data = { preferences: readPreferences(this.settings) };
       else data = { plan: readPlan(this.settings) };
       reply(null, data);
+      if (req.method === 'saveClimb') connected(this, 'save', req.session);
     } catch (error) {
       if (req.method === 'saveClimb' && ['full', 'verify'].includes(error.code)) reply(null, { ok: false, reason: error.code });
       else reply({ message: error.message || String(error) });
@@ -38,6 +55,13 @@ AppSideService(BaseSideService({
   },
   onDestroy() { this.liveDestroyed = true; clearLive(this); },
   async onSettingsChange({ key, newValue }) {
+    if (key === 'crux.connection.request' && newValue && this.settings.getItem(key) === newValue) {
+      try {
+        const { role } = JSON.parse(newValue);
+        if (['member', 'strava', 'webhook', 'archive', 'feed'].includes(role)) return connected(this, role);
+      } catch {}
+      return;
+    }
     if (key === 'crux.view') { if (!isLiveTab(this.settings)) clearLive(this); return; }
     if (key !== requestKey || !newValue || newValue === 'null' || this.settings.getItem(requestKey) !== newValue) return;
     try {

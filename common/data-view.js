@@ -389,10 +389,11 @@ export const dataViews = {
         const definition = ACTIVITY_BY_ID[id];
         const value = this.dataValues[id] === undefined || this.dataValues[id] === null ? '—' : String(this.dataValues[id]);
         if (fields.length <= 2) {
-          const labelY = fields.length === 1 ? 145 : 91 + index * 119;
-          const valueY = fields.length === 1 ? 195 : 130 + index * 120;
-          this.text(definition ? definition.label : id, labelY, 20);
-          const largeSize = DAYLIGHT.includes(id) ? 28 : fields.length === 1 ? (value.length > 12 ? 30 : 42) : (value.length > 14 ? 24 : 30);
+          const labelY = fields.length === 1 ? 247 : 160 + index * 124;
+          const valueY = fields.length === 1 ? 150 : 91 + index * 124;
+          this.text(definition ? definition.label : id, labelY, 21, 0xe9b960);
+          const compact = DAYLIGHT.includes(id) || value.length > 12;
+          const largeSize = compact ? 25 : value.length > 8 ? 38 : fields.length === 1 ? 64 : 50;
           this.text(value, valueY, largeSize, undefined, `data${index}`);
         } else {
           const y = 94 + index * 42;

@@ -432,3 +432,24 @@ test('a trim cannot carry the original sixth-zone split beyond its checkpoint', 
   assert.equal(session.zone6Ms, 0);
   assert.equal(edited.hrZones.ms.length, 5);
 });
+
+test('new descent cuts restore the measured sixth-zone subset and reject impossible splits', () => {
+  const s = createSession('Outdoor', start, { discipline: 'rock' });
+  s.hrZones = { range: ranges, ms: [0, 0, 0, 0, 0] };
+  s.hrZoneSource = 'custom';
+  s.hrCoverageMs = s.zone6Ms = 0;
+  setPhase(s, 'descent', start + 10000);
+  for (let i = 1; i <= 4; i++) {
+    s.hrZones.ms[4] = s.hrCoverageMs = i * 5000;
+    s.zone6Ms = i * 3000;
+    recordSample(s, { heartRate: 200, altitude: 25 });
+    recordTrace(s, start + 10000 + i * 5000, { heartRate: 200, altitude: 25 });
+  }
+  finishSession(s, start + 30000);
+  s.durations.descent = 20000;
+  const cut = cropSession(s, start + 20000);
+  assert.equal(cut.zone6Ms, 6000);
+  assert.deepEqual(cut.hrZones.ms, [0, 0, 0, 0, 10000]);
+  s.descentCuts[2][12][5] = 9000;
+  assert.equal(cropBounds(s), null);
+});

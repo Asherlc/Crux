@@ -58,7 +58,7 @@ export function activityView(storage) {
     button('Confirm reset ' + mode, () => act(latest => {
       if (!latest.confirmReset) return;
       storage.removeItem(activityKey(mode)); storage.removeItem(draftKey(mode));
-      setState({ confirmReset: false, page: 0, field: 0, message: `${mode} reset. Load phone on the watch to use its defaults.`, zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
+      setState({ confirmReset: false, page: 0, field: 0, message: `${mode} reset. Load phone on the watch to use its defaults.`, thresholdOpen: false, thresholdInput: '', zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
     })),
     button('Cancel reset', () => setState({ confirmReset: false })),
   ] : [button('Reset ' + mode, () => setState({ confirmReset: true, message: '' }))];
@@ -66,7 +66,7 @@ export function activityView(storage) {
     title('Watch display'),
     choices(modes, mode, mode => act(latest => {
       if ((latest.zoneRevision || 0) !== zoneRevision) return;
-      setState({ mode, page: 0, field: 0, section: 'Pages', controlField: null, confirmReset: false, message: '', zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
+      setState({ mode, page: 0, field: 0, section: 'Pages', controlField: null, confirmReset: false, message: '', thresholdOpen: false, thresholdInput: '', zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
     })),
     text('Drafts stay separate for each mode. Save explicitly, then on the watch open Display > Load phone. Outdoor nutrition also updates the current session.'),
     text(state.message || ''),
@@ -86,7 +86,7 @@ export function activityView(storage) {
       button('Start new draft', () => act(latest => {
         if ((latest.zoneRevision || 0) !== zoneRevision) return;
         storage.setItem(draftKey(mode), JSON.stringify(validateActivity({})));
-        setState({ message: 'New draft started. Saved profile is unchanged until Save.', page: 0, field: 0, zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
+        setState({ message: 'New draft started. Saved profile is unchanged until Save.', page: 0, field: 0, thresholdOpen: false, thresholdInput: '', zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
       })), ...reset,
     ]);
   }
@@ -110,7 +110,7 @@ export function activityView(storage) {
       try { range = profileZoneRange(zoneValues(latest)); } catch (_) {}
       starts = range ? range.slice(0, 5).map(String) : Array(5).fill('');
     }
-    update({ maxHr: undefined, restHr: undefined, zone6Start: undefined, zoneStarts: starts }, { ...latestState, zoneRevision: (latestState.zoneRevision || 0) + 1 });
+    update({ maxHr: undefined, restHr: undefined, zone6Start: undefined, zoneStarts: starts }, { ...latestState, thresholdOpen: false, thresholdInput: '', zoneRevision: (latestState.zoneRevision || 0) + 1 });
   });
   const pageIndex = Math.max(0, Math.min(state.page || 0, draft.pages.length - 1));
   const fields = draft.pages[pageIndex] || [];
@@ -182,6 +182,25 @@ export function activityView(storage) {
           }) })),
         TextInput({ label: 'Zone 6 start (bpm, optional)', value: String(draft.zone6Start ?? ''),
           onChange: value => changeZones((_, latestState) => update({ zone6Start: String(value) }, latestState)) }),
+        button(state.thresholdOpen ? 'Close threshold calculator' : 'Use lactate threshold', () => changeZones((_, latest) =>
+          setState({ thresholdOpen: !latest.thresholdOpen, thresholdInput: '', zoneRevision: zoneRevision + 1 }, latest))),
+        ...(state.thresholdOpen ? [
+          text('Use your measured threshold and five or six increasing percentages from your training plan. Separate numbers with spaces. Review the rounded bpm values before saving.'),
+          TextInput({ label: 'Threshold bpm, then zone percentages', value: state.thresholdInput || '',
+            onChange: value => changeZones((_, latest) => setState({ thresholdInput: String(value).slice(0, 64) }, latest)) }),
+          button('Calculate starts', () => changeZones((_, latest) => {
+            const parts = (latest.thresholdInput || '').trim().split(/\s+/);
+            const [threshold, ...percent] = parts.map(Number);
+            if (!/^[0-9]+$/.test(parts[0]) || threshold < 30 || threshold > 240 || ![5, 6].includes(percent.length)
+                || !parts.slice(1).every(value => /^\d+(?:\.\d+)?$/.test(value))) {
+              throw Error('Enter a threshold of 30–240 bpm followed by five or six percentages.');
+            }
+            const starts = percent.map(value => Math.round(threshold * value / 100));
+            const values = { zoneStarts: starts.slice(0, 5), zone6Start: starts[5] };
+            profileZoneRange(values);
+            update(values, { ...latest, thresholdOpen: false, thresholdInput: '', zoneRevision: zoneRevision + 1 });
+          })),
+        ] : []),
         button('Maximum / resting HR', () => switchZones('manual')),
       ] : [
         TextInput({ label: 'Maximum HR (bpm, 100–240, blank uses watch zones)', value: String(draft.maxHr ?? ''),

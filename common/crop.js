@@ -6,7 +6,7 @@ function finite(value) { return Number.isFinite(value); }
 function nonnegative(value) { return finite(value) && value >= 0; }
 function validMax(value) { return value === null || (finite(value) && value >= 1 && value <= 254); }
 
-function validCheckpoint(row, distance3D) {
+function validCheckpoint(row, distance3D, split) {
   const length = distance3D ? 18 : 16;
   if (!Array.isArray(row) || row.length !== length) return false;
   for (let i = 0; i < length; i++) if (!Object.prototype.hasOwnProperty.call(row, i)) return false;
@@ -16,7 +16,8 @@ function validCheckpoint(row, distance3D) {
   for (const index of [8, 10, 11, 15]) if (!Number.isInteger(row[index]) || row[index] < 0) return false;
   if (!validMax(row[9]) || row[15] > 12) return false;
   if (row[12] !== null) {
-    if (!Array.isArray(row[12]) || row[12].length !== 5) return false;
+    if (!Array.isArray(row[12]) || row[12].length !== (split ? 6 : 5)) return false;
+    if (split && (!nonnegative(row[12][5]) || row[12][5] > row[12][4])) return false;
     for (let i = 0; i < 5; i++) if (!Object.prototype.hasOwnProperty.call(row[12], i) || !nonnegative(row[12][i])) return false;
   }
   if (distance3D && (!nonnegative(row[16]) || row[16] > row[6] || !Number.isInteger(row[17]) || row[17] < 0 || row[17] > row[11])) return false;
@@ -40,15 +41,18 @@ function eligible(session) {
   if (!pauses) return null;
   const distance3D = session.mountain === true && session.distance3D === true;
   const cuts = session.descentCuts;
+  const split = cuts.some(row => Array.isArray(row) && row[12]?.length === 6);
+  if (split && (session.hrZoneSource !== 'custom' || !nonnegative(session.zone6Ms))) return null;
   for (let i = 0; i < cuts.length; i++) {
     const row = cuts[i];
-    if (!validCheckpoint(row, distance3D) || row[0] < session.startedAt || row[0] > session.finishedAt || (i && row[0] <= cuts[i - 1][0])) return null;
+    if (!validCheckpoint(row, distance3D, split) || row[0] < session.startedAt || row[0] > session.finishedAt || (i && row[0] <= cuts[i - 1][0])) return null;
     if (i) {
       const previous = cuts[i - 1];
       if (distance3D && (row[16] < previous[16] || row[17] < previous[17] || row[11] - row[17] < previous[11] - previous[17])) return null;
       for (const index of [1, 2, 4, 5, 6, 7, 8, 10, 11]) if (row[index] < previous[index]) return null;
       for (const index of [3, 9]) if (previous[index] !== null && (row[index] === null || row[index] < previous[index])) return null;
       if (previous[12] !== null && (row[12] === null || row[12].some((value, zone) => value < previous[12][zone]))) return null;
+      if (split && previous[12] && row[12][4] - row[12][5] < previous[12][4] - previous[12][5]) return null;
       for (const index of [13, 14]) if (previous[index] !== null && (row[index] === null || row[index] < previous[index])) return null;
     }
   }
@@ -93,6 +97,7 @@ function eligible(session) {
   if (last[12] !== null) {
     const currentZones = session.hrZones && session.hrZones.ms;
     if (!Array.isArray(currentZones) || currentZones.length !== 5) return null;
+    if (split && (last[12][5] > session.zone6Ms || last[12][4] - last[12][5] > currentZones[4] - session.zone6Ms)) return null;
     for (let i = 0; i < 5; i++) {
       if (!Object.prototype.hasOwnProperty.call(currentZones, i) || !nonnegative(currentZones[i]) || last[12][i] > currentZones[i]) return null;
     }
@@ -154,14 +159,14 @@ export function cropSession(session, until) {
   }
   result.hrSum = checkpoint[1]; result.hrCount = checkpoint[2]; result.hrMax = checkpoint[3];
   if (checkpoint[12] !== null && session.hrZones && Array.isArray(session.hrZones.range)) {
-    result.hrZones = { ...session.hrZones, ms: checkpoint[12].slice() };
+    result.hrZones = { ...session.hrZones, ms: checkpoint[12].slice(0, 5) };
   } else {
     delete result.hrZones; delete result.hrZoneSource; delete result.hrCoverageMs;
   }
   if (checkpoint[12] === null || checkpoint[13] === null || !session.hrZones || !Array.isArray(session.hrZones.range)) delete result.hrCoverageMs;
   else result.hrCoverageMs = checkpoint[13];
-  // The original checkpoints contain the combined upper bucket only.
-  delete result.zone6Ms;
+  if (checkpoint[12]?.length === 6) result.zone6Ms = checkpoint[12][5];
+  else delete result.zone6Ms;
   delete result.hrDays;
   if (Array.isArray(session.hrDays) && session.hrDays.length > 0 && session.hrDays.length <= 366 && result.hrCoverageMs > 0) {
     const days = loadDays(session);

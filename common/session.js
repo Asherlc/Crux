@@ -27,6 +27,8 @@ function descentCut(session, now) {
     Number.isFinite(session.hrCoverageMs) ? session.hrCoverageMs : null,
     Number.isFinite(session.calorieDelta) ? session.calorieDelta : null,
     session.gps && Array.isArray(session.gps.pins) ? session.gps.pins.length : 0];
+  // Keep the load-compatible five buckets and the measured subset separately.
+  if (row[12] && session.hrZoneSource === 'custom' && Number.isFinite(session.zone6Ms)) row[12].push(session.zone6Ms);
   if (distance3DTravel(session)) row.push(stats.horizontalM || 0, stats.distance3DCount || 0);
   return row;
 }
