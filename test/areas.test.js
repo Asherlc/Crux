@@ -98,7 +98,7 @@ test('OpenBeta uses variables, region labels, known pitch grades and route-grade
   const body = JSON.parse(call.body);
   assert.deepEqual(body.variables, { name: 'Aggro Gully', limit: 6 });
   assert.match(body.query, /\$name/);
-  assert.match(body.query, /pitches\s*\{\s*pitchNumber\s+grades\s*\{yds\}/);
+  assert.match(body.query, /pitches\s*\{\s*pitchNumber\s+grades\s*\{yds french uiaa\}/);
   assert.equal(result.name, 'Gully (Oregon, Test Region)');
   assert.deepEqual(result.routes[0].pitches, [pitch('5.6'), pitch('5.10a')]);
   assert.deepEqual(result.routes[1].pitches, [pitch('5.9')]);
@@ -132,6 +132,40 @@ test('region download retains nearby crag and omits crag centered beyond 250 m',
   assert.equal(results.length, 1);
   assert.match(results[0].name, /^Nearby/);
   assert.ok(results[0].routes.length > 0);
+});
+
+test('region radii accept only supported values and scale bbox, exact filtering and source text', async () => {
+  const center = { lat: 38, lon: -120 };
+  const crag = { ...beta([climb()]).data.areas[0], area_name: 'Near', metadata: { lat: 38.005, lng: -120 } };
+  for (const radius of [250, 1000, 5000]) {
+    if (radius === 250) {
+      await assert.rejects(downloadAreas('Region', fetchBody({ data: { areas: [crag] } }), center, radius), /No supported crags within 250 m/);
+      continue;
+    }
+    let sent;
+    const results = await downloadAreas('Region', async request => { sent = JSON.parse(request.body); return { body: { data: { areas: [crag] } } }; }, center, radius);
+    assert.ok(Math.abs(sent.variables.bbox[3] - sent.variables.bbox[1]) > 0);
+    assert.equal(results.length, radius >= 1000 ? 1 : 0);
+    if (results.length) assert.match(results[0].source, new RegExp('within ' + radius + ' m'));
+  }
+  for (const radius of [0, 249, 251, 2000, '1000']) await assert.rejects(downloadAreas('Region', fetchBody({}), center, radius), /radius must be/);
+});
+
+test('OpenBeta chooses one complete published pitch scale and rejects partial supported grades', async () => {
+  const pitches = [
+    { grades: { yds: 'bad', french: '6a' } }, { grades: { yds: '5.9', french: '6b' } }
+  ];
+  const [french] = await downloadAreas('Gully', fetchBody(beta([{ ...climb(), pitches }])));
+  assert.deepEqual(french.routes[0].pitches, [{ discipline: 'rock', system: 'French', grade: '6a' }, { discipline: 'rock', system: 'French', grade: '6b' }]);
+  const [uiaa] = await downloadAreas('Gully', fetchBody(beta([{ ...climb(), pitches: [{ grades: { uiaa: 'VI' } }, { grades: { uiaa: 'VII' } }] }])));
+  assert.deepEqual(uiaa.routes[0].pitches.map(p => [p.system, p.grade]), [['UIAA', 'VI'], ['UIAA', 'VII']]);
+  await assert.rejects(downloadAreas('Gully', fetchBody(beta([{ ...climb(), pitches: [{ grades: { french: '6a' } }] }]))), /No supported areas/);
+  const partial = [{ grades: { yds: '5.8' } }, { grades: { french: '6a' } }];
+  await assert.rejects(downloadAreas('Gully', fetchBody(beta([{ ...climb(), pitches: partial }]))), /No supported areas/);
+});
+
+test('parsed OpenBeta object responses enforce the 1 MiB response limit', async () => {
+  await assert.rejects(downloadAreas('Region', fetchBody({ data: { areas: [], padding: 'x'.repeat(1024 * 1024) } }), { lat: 38, lon: -120 }), /too large.*smaller region/i);
 });
 
 test('region result skips an entire crag when its sectors exceed remaining capacity and handles empty/API errors', async () => {
@@ -703,6 +737,9 @@ test('OpenBeta legacy arrays keep order and only all-blank lists may use overall
   assert.deepEqual(result.routes.slice(1).map(route => route.pitches), [[pitch('5.9')], [pitch('5.9')]]);
   assert.match(result.source, /2 climbs use overall route grades with unknown pitch count/);
   assert.match(result.source, /1 unsupported climb omitted/);
+  const duplicateBlank = { ...climb(), pitches: [{ pitchNumber: 1, grades: { yds: '' } }, { pitchNumber: 1, grades: { yds: null } }] };
+  const [fallback] = await downloadAreas('Gully', fetchBody(beta([duplicateBlank])));
+  assert.deepEqual(fallback.routes[0].pitches, [pitch('5.9')]);
 });
 
 test('numbering omissions remain per-area and 65-pitch lists are oversized before fallback', async () => {

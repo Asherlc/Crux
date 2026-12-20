@@ -14,7 +14,7 @@ function harness(rows = [reference()], options = {}) {
   const calls = { opens: 0, lookups: [], ranges: 0, ranks: 0, cache: 0, prepared: [], chosen: [], committed: [] };
   let damaged = false;
   const nearbySectors = point => { calls.opens++; if (damaged) throw Error('Missing sector'); return rows.map(row => ({ name: row.name, point: row.point, location: row.location,
-    pitches: [{ discipline: 'rock', system: 'YDS', grade: row.grade }] })); };
+    pitches: row.pitches || [{ discipline: 'rock', system: row.system || 'YDS', grade: row.grade }] })); };
   const nearbyBook = new Function('nearbySectors', 'validFix', 'rangeTo', 'gradeRank', 'routeMatches',
     readerSource.replace(/^import .*;\n/gm, '').replace('export function nearbyBook', 'function nearbyBook') + '\nreturn nearbyBook;')(
       nearbySectors, validFix, rangeTo, gradeRank, routeMatches);
@@ -534,6 +534,30 @@ test('manual setup, Outdoor rest and automatic selection confirm real local pitc
     assert.equal(JSON.stringify(h.p.session || h.p.setup), owner);
     assert.equal(h.p.bookPicker, null);
   }
+});
+
+test('French and UIAA book rows show their scale and commit complete matching guides', () => {
+  for (const [system, grades] of [['French', ['5a', '6b']], ['UIAA', ['IV', 'VI+']]]) {
+    const row = { ...reference('Multi pitch', grades[1]), system,
+      pitches: grades.map(grade => ({ discipline: 'rock', system, grade })) };
+    const guide = { name: row.name, point: row.point, pitches: grades.map(grade => ({ discipline: 'rock', system, grade })) };
+    const h = guided([row], [[guide], [], []]);
+    h.auto(); h.pick();
+    assert.ok(h.text().includes(`${grades[1]} ${system}`));
+    assert.ok(h.p.buttons.some(button => button.label === `P1/2 · ${system} ${grades[0]} · Next`));
+    h.click('Start route');
+    assert.deepEqual(h.calls.committed[0].route.pitches, guide.pitches);
+  }
+});
+
+test('non-YDS book selection cannot fall back to a fabricated single pitch', () => {
+  const row = { ...reference('French multi', '6b'), system: 'French',
+    pitches: ['5a', '6b'].map(grade => ({ discipline: 'rock', system: 'French', grade })) };
+  const h = guided([row], [[], [], []]);
+  h.auto(); h.pick();
+  h.click('Start route');
+  assert.equal(h.calls.committed.length, 0);
+  assert.match(h.text(), /Complete local guide unavailable/);
 });
 
 test('local sources use real exact eligibility and first source, otherwise keep book summary', () => {

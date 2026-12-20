@@ -8,6 +8,8 @@ export const statusKey = 'crux.areaStatus';
 export const inputKey = 'crux.areaInput';
 export const pasteKey = 'crux.areaPaste';
 export const sectorsKey = 'crux.sectors';
+export const destinationKey = 'crux.destination';
+export const regionDownloadedAtKey = 'crux.areaRegionDownloadedAt';
 export const coursesKey = 'crux.courses';
 let lastNonce = 0;
 
@@ -120,15 +122,62 @@ export function cancelDownload(storage) {
   storage.setItem(statusKey, '');
 }
 
-export function requestArea(storage, input, center) {
+export function requestArea(storage, input, center, radiusM) {
   if (typeof input !== 'string' || !input.trim()) throw new Error('Enter an area name or HTTPS pack URL.');
   if (center !== undefined && (!center || !validFix({ lat: center.lat, lon: center.lon }))) throw new Error('Invalid region center.');
+  if (radiusM !== undefined && (!center || ![250, 1000, 5000].includes(radiusM))) throw new Error('Invalid region radius.');
   const previous = JSON.parse(storage.getItem(requestKey) || 'null');
   const nonce = Math.max(Date.now(), lastNonce + 1, previous ? previous.nonce + 1 : 0);
   lastNonce = nonce;
   storage.setItem(statusKey, 'Loading areas…');
   resetAreaView(storage);
-  storage.setItem(requestKey, JSON.stringify({ input: input.trim(), nonce, ...(center ? { center: { lat: center.lat, lon: center.lon } } : {}) }));
+  storage.setItem(requestKey, JSON.stringify({ input: input.trim(), nonce, ...(center ? { center: { lat: center.lat, lon: center.lon } } : {}), ...(radiusM ? { radiusM } : {}) }));
+}
+
+function normalizeDestination(value) {
+  if (!value || typeof value !== 'object' || typeof value.name !== 'string' || !value.name.trim() || value.name.trim().length > 120 || !Number.isSafeInteger(value.revision) || value.revision < 1 ||
+      typeof value.downloadedAt !== 'number' || !Number.isFinite(value.downloadedAt) ||
+      ![250, 1000, 5000].includes(value.radiusM) || !value.point || !validFix(value.point) || typeof value.autoRefresh !== 'boolean' || !Array.isArray(value.sectors)) throw new Error('Invalid destination');
+  if (!value.sectors.length || value.sectors.length > 24) throw new Error('Invalid destination sectors');
+  const areas = value.sectors.map(sector);
+  if (new Set(areas.map(area => area.name)).size !== areas.length) throw new Error('Invalid destination sectors');
+  return { name: value.name, point: { lat: value.point.lat, lon: value.point.lon }, radiusM: value.radiusM,
+    downloadedAt: value.downloadedAt, autoRefresh: value.autoRefresh, revision: value.revision, sectors: areas };
+}
+
+export function readDestination(storage) {
+  const raw = storage.getItem(destinationKey);
+  return raw ? normalizeDestination(JSON.parse(raw)) : null;
+}
+
+export function writeDestination(storage, value) {
+  const normalized = normalizeDestination(value);
+  const raw = JSON.stringify(normalized);
+  storage.setItem(destinationKey, raw);
+  if (storage.getItem(destinationKey) !== raw) throw new Error('Destination write could not be verified');
+  lastNonce = Math.max(lastNonce, normalized.revision);
+  return normalized;
+}
+
+export function saveDestination(storage, name, point, radiusM, areas, downloadedAt, expectedRevision) {
+  const previous = readDestination(storage);
+  if ((previous?.revision || null) !== (expectedRevision || null)) throw new Error('Destination changed. Review it before saving.');
+  const revision = Math.max(Date.now(), lastNonce + 1, (previous?.revision || 0) + 1);
+  lastNonce = revision;
+  return writeDestination(storage, { name, point, radiusM, downloadedAt, autoRefresh: false, revision, sectors: areas });
+}
+
+export function removeDestination(storage, expectedRevision) {
+  const saved = readDestination(storage);
+  if (!saved || saved.revision !== expectedRevision) throw new Error('Destination changed. Review it before removing.');
+  storage.setItem(destinationKey, '');
+}
+export function setDestinationAutoRefresh(storage, enabled, expectedRevision, expectedRaw) {
+  const value = readDestination(storage);
+  if (!value || value.revision !== expectedRevision || storage.getItem(destinationKey) !== expectedRaw || typeof enabled !== 'boolean') throw new Error('Destination changed. Review it before changing Auto refresh.');
+  value.autoRefresh = enabled;
+  value.revision = Math.max(Date.now(), lastNonce + 1, value.revision + 1);
+  writeDestination(storage, value);
 }
 
 export function importArea(storage, json) {
@@ -145,6 +194,8 @@ export function clearAreas(storage) {
   storage.setItem(resultsKey, '[]');
   storage.setItem(inputKey, '');
   storage.setItem(pasteKey, '');
+  storage.setItem(destinationKey, '');
+  storage.setItem(regionDownloadedAtKey, '');
   resetAreaView(storage);
   storage.setItem(statusKey, 'Selected map, results and private inputs cleared. Saved route sectors and courses kept.');
 }

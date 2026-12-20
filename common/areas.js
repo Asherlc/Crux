@@ -4,7 +4,7 @@ import { usableRoute, countLabel } from './watch-gps.js';
 const MAX_BYTES = 22 * 1024;
 export const placeKinds = ['Crag', 'Trailhead', 'Parking', 'Water', 'Toilets', 'Camp', 'Hut', 'View', 'Peak', 'Other'];
 const OPENBETA = 'https://api.openbeta.io';
-const AREA_FIELDS = 'area_name pathTokens metadata {lat lng} climbs { name grades {yds} metadata {lat lng} type {sport trad} pitches { pitchNumber grades {yds} } }';
+const AREA_FIELDS = 'area_name pathTokens metadata {lat lng} climbs { name grades {yds} metadata {lat lng} type {sport trad} pitches { pitchNumber grades {yds french uiaa} } }';
 const QUERY = 'query Areas($name: String!, $limit: Int!) { areas(filter:{area_name:{match:$name}},limit:$limit) { ' + AREA_FIELDS + ' } }';
 const REGION_QUERY = 'query Region($bbox: [Float]!) { areas: cragsWithin(filter:{bbox:$bbox,zoom:15}) { ' + AREA_FIELDS + ' } }';
 
@@ -183,8 +183,11 @@ async function request(fetchFn, options) {
   if (status !== undefined && (!Number.isFinite(status) || status < 200 || status >= 300)) fail('Area download failed HTTP ' + status);
   const body = response.body;
   if (typeof body === 'string') {
-    if (bytes(body) > 1024 * 1024) fail('Area response too large');
+    if (bytes(body) > 1024 * 1024) fail('Area response too large. Try a smaller region.');
     return JSON.parse(body);
+  }
+  if (record(body) || Array.isArray(body)) {
+    if (bytes(JSON.stringify(body)) > 1024 * 1024) fail('Area response too large. Try a smaller region.');
   }
   return body;
 }
@@ -192,9 +195,10 @@ async function request(fetchFn, options) {
 function oversizedNotice(count) {
   return 'Search total ' + countLabel(count, 'climb') + ' over ' + maxRoutePitches + ' pitches omitted.';
 }
-function openBetaAreas(value, sectorLimit, oversized) {
+function openBetaAreas(value, sectorLimit, oversized, radiusM) {
   if (!record(value) || !Array.isArray(value.climbs)) return [];
   const supported = [];
+  const scales = ['YDS', 'French', 'UIAA'];
   let omitted = 0;
   for (const climb of value.climbs) {
     if (!record(climb) || !climb.type || !(climb.type.sport || climb.type.trad)) { omitted += 1; continue; }
@@ -203,10 +207,12 @@ function openBetaAreas(value, sectorLimit, oversized) {
     const fallback = value.metadata || {};
     const located = validFix({ lat: metadata.lat, lon: metadata.lng });
     const point = located ? { lat: metadata.lat, lon: metadata.lng } : { lat: fallback.lat, lon: fallback.lng };
-    const knownPitches = Array.isArray(climb.pitches) && climb.pitches.length &&
-      climb.pitches.some(pitch => pitch && pitch.grades && pitch.grades.yds !== undefined && pitch.grades.yds !== null && pitch.grades.yds !== '');
-    let pitches = knownPitches ? climb.pitches : [{ grades: climb.grades }];
-    if (knownPitches && pitches.some(pitch => pitch && Object.prototype.hasOwnProperty.call(pitch, 'pitchNumber'))) {
+    const sourcePitches = Array.isArray(climb.pitches) && climb.pitches.length ? climb.pitches : null;
+    const published = sourcePitches && sourcePitches.some(pitch => record(pitch) && record(pitch.grades) &&
+      scales.some(system => pitch.grades[system.toLowerCase()] !== undefined && pitch.grades[system.toLowerCase()] !== null && pitch.grades[system.toLowerCase()] !== ''));
+    let pitches = published ? sourcePitches : [{ grades: climb.grades }];
+    let selectedRoute;
+    if (published && sourcePitches.some(pitch => pitch && Object.prototype.hasOwnProperty.call(pitch, 'pitchNumber'))) {
       let numbered = true;
       for (let i = 0; i < pitches.length; i++) {
         const pitch = pitches[i];
@@ -217,10 +223,16 @@ function openBetaAreas(value, sectorLimit, oversized) {
       pitches = pitches.slice().sort((a, b) => a.pitchNumber - b.pitchNumber);
       if (pitches.some((pitch, index) => pitch.pitchNumber !== index + 1)) { omitted += 1; continue; }
     }
-    const route = { name: typeof climb.name === 'string' ? climb.name.trim().slice(0, 120) : '', point,
-      pitches: pitches.map(pitch => ({ discipline: 'rock', system: 'YDS', grade: pitch && pitch.grades && pitch.grades.yds })) };
-    if (!usableRoute(route)) { omitted += 1; continue; }
-    supported.push({ route, fallback: located ? 0 : 1, inferred: knownPitches ? 0 : 1 });
+    const routeName = typeof climb.name === 'string' ? climb.name.trim().slice(0, 120) : '';
+    const preferred = pitches.length > 1 ? scales : ['YDS'];
+    for (const system of preferred) {
+      const key = system.toLowerCase();
+      const candidate = { name: routeName, point,
+        pitches: pitches.map(pitch => ({ discipline: 'rock', system, grade: pitch && pitch.grades && pitch.grades[key] })) };
+      if (usableRoute(candidate)) { selectedRoute = candidate; break; }
+    }
+    if (!selectedRoute) { omitted += 1; continue; }
+    supported.push({ route: selectedRoute, fallback: located ? 0 : 1, inferred: published ? 0 : 1 });
   }
   if (!supported.length) return [];
   const regions = Array.isArray(value.pathTokens) ? value.pathTokens.filter(token =>
@@ -228,7 +240,7 @@ function openBetaAreas(value, sectorLimit, oversized) {
   const name = (String(value.area_name || '').trim() + (regions.length ? ' (' + regions.map(region => region.trim()).join(', ') + ')' : '')).slice(0, 120);
   const sector = (entries, sectorName) => ({
     name: sectorName,
-    source: 'OpenBeta approximate. Area total ' + countLabel(omitted, 'unsupported climb') + ' omitted. ' +
+    source: 'OpenBeta approximate' + (radiusM ? ' within ' + radiusM + ' m' : '') + '. Area total ' + countLabel(omitted, 'unsupported climb') + ' omitted. ' +
       oversizedNotice(oversized) + ' This sector has ' +
       countLabel(entries.reduce((n, entry) => n + entry.fallback, 0), 'climb') + ' using area coordinates. ' +
       countLabel(entries.reduce((n, entry) => n + entry.inferred, 0), 'climb') +
@@ -259,7 +271,7 @@ function openBetaAreas(value, sectorLimit, oversized) {
 
 // input is an explicit HTTPS pack URL or a 3–60 character OpenBeta area name.
 // fetchFn is Zepp's fetch({url, method, headers, body}); never sends credentials.
-export async function downloadAreas(input, fetchFn, center) {
+export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
   if (typeof input !== 'string' || typeof fetchFn !== 'function') fail('Supply an area name or HTTPS URL and fetch');
   input = input.trim();
   if (center === undefined && /^https:\/\//i.test(input)) {
@@ -273,8 +285,9 @@ export async function downloadAreas(input, fetchFn, center) {
   let query = QUERY, variables = { name: input, limit: 6 };
   if (center !== undefined) {
     if (!record(center) || !validFix({ lat: center.lat, lon: center.lon })) fail('Invalid region center');
+    if (![250, 1000, 5000].includes(radiusM)) fail('Region radius must be 250, 1000, or 5000 m');
     query = REGION_QUERY;
-    const dy = 250 / 6371000 * 180 / Math.PI, dx = dy / Math.max(0.01, Math.cos(center.lat * Math.PI / 180));
+    const dy = radiusM / 6371000 * 180 / Math.PI, dx = dy / Math.max(0.01, Math.cos(center.lat * Math.PI / 180));
     variables = { bbox: [Math.max(-180, center.lon - dx), Math.max(-90, center.lat - dy),
       Math.min(180, center.lon + dx), Math.min(90, center.lat + dy)] };
   }
@@ -288,7 +301,7 @@ export async function downloadAreas(input, fetchFn, center) {
     matched = matched.map(area => {
       if (!record(area) || !record(area.metadata) || !validFix({ lat: area.metadata.lat, lon: area.metadata.lng })) return null;
       return { area, distance: rangeTo(center, { lat: area.metadata.lat, lon: area.metadata.lng }) };
-    }).filter(item => item && item.distance && item.distance.metres <= 250)
+    }).filter(item => item && item.distance && item.distance.metres <= radiusM)
       .sort((a, b) => a.distance.metres - b.distance.metres).map(item => item.area);
   }
   const oversized = matched.reduce((count, area) => count +
@@ -297,10 +310,10 @@ export async function downloadAreas(input, fetchFn, center) {
   const areas = [];
   for (const area of matched) {
     if (center && areas.length === 24) break;
-    const candidate = openBetaAreas(area, 24 - areas.length, oversized);
+    const candidate = openBetaAreas(area, 24 - areas.length, oversized, center ? radiusM : 0);
     if (candidate) areas.push(...candidate);
     else if (!center) fail('OpenBeta result exceeds 24 sectors. Use a more specific area name.');
   }
-  if (!areas.length) fail((center ? 'No supported crags within 250 m. ' : 'No supported areas found. ') + oversizedNotice(oversized));
+  if (!areas.length) fail((center ? 'No supported crags within ' + radiusM + ' m. ' : 'No supported areas found. ') + oversizedNotice(oversized));
   return areas;
 }

@@ -128,8 +128,9 @@ export const sectorViews = {
             (session && (session.phase !== phase || session.current !== current))) return;
         this.openBook();
       }, false, pages > 1 ? 245 : 140, pages > 1 ? 155 : 200);
+      this.button('Sync region', 402, () => this.loadSectorList(true), true, 135, 100, 17);
     }
-    this.button('Back', 402, () => this.backSectors(), false, 140, 200);
+    this.button('Back', 402, () => this.backSectors(), false, offline ? 245 : 140, offline ? 100 : 200, 20);
   },
   sectorRoutesView() {
     const routes = this.sectorArea.routes;
@@ -163,55 +164,67 @@ export const sectorViews = {
     if (pages > 1) this.button('More', 402, () => { this.sectorRoutePage = (page + 1) % pages; this.render(); }, false, 130, 105);
     this.button('Back', 402, () => this.backSectors(), false, pages > 1 ? 245 : 140, pages > 1 ? 105 : 200);
   },
-  confirmSectorDownload(items) {
-    if (!this.alive || this.view !== 'sectors' || this.sectorSource !== 'phone' || this.sectorRequest) return;
+  confirmSectorDownload(items, destination = null) {
+    if (!this.alive || this.view !== 'sectors' || (!destination && this.sectorSource !== 'phone') || this.sectorRequest) return;
     let selected;
     try { selected = catalog(items); } catch (_) { this.sectorNotice = 'Invalid selection'; this.render(); return; }
     if (!selected.length) return;
-    if (selected.some(item => !this.sectorPhone.some(p => p.name === item.name && p.count === item.count))) {
+    if (!destination && selected.some(item => !this.sectorPhone.some(p => p.name === item.name && p.count === item.count))) {
       this.sectorNotice = 'Phone list changed · refresh'; this.render(); return;
     }
     if (!this.refreshSectors()) { this.render(); return; }
     if (!hasRoom(this.sectorOffline, selected)) { this.sectorNotice = 'Limit 24 · delete or pick fewer'; this.render(); return; }
-    this.sectorConfirm = { type: 'download', items: selected };
+    this.sectorConfirm = { type: 'download', items: selected, destination };
     this.render();
   },
   sectorConfirmView() {
     const action = this.sectorConfirm;
-    this.text(action.type === 'download' ? (action.items.length === 1 ? 'DOWNLOAD SECTOR?' : 'DOWNLOAD SECTORS?') : action.type === 'delete' ? 'DELETE SECTOR?' : 'CLEAR DOWNLOADS?', 70, 24);
+    this.text(action.type === 'download' ? (action.destination ? 'SYNC REGION?' : action.items.length === 1 ? 'DOWNLOAD SECTOR?' : 'DOWNLOAD SECTORS?') : action.type === 'delete' ? 'DELETE SECTOR?' : 'CLEAR DOWNLOADS?', 70, 24);
     if (action.type === 'download') {
       const replacements = action.items.filter(item => this.sectorOffline.some(p => p.name === item.name)).length;
-      if (action.items.length === 1) this.text(label(action.items[0].name), 112, 17);
-      this.text(`${action.items.length} selected · ${count(replacements, 'replacement')}`, action.items.length === 1 ? 149 : 135, 19);
-      this.text('Replaces same-name downloads', action.items.length === 1 ? 190 : 178, 18);
+      if (action.destination) this.text(`Destination · ${label(action.destination.name, 24)}`, 112, 17);
+      else if (action.items.length === 1) this.text(label(action.items[0].name), 112, 17);
+      this.text(`${action.items.length} selected · ${count(replacements, 'replacement')}`, action.items.length === 1 || action.destination ? 149 : 135, 19);
+      this.text(action.destination && action.destination.cached ? 'Replaces same-name · stale cache' : 'Replaces same-name downloads', action.items.length === 1 || action.destination ? 190 : 178, 18);
     } else this.text(action.type === 'delete' ? label(action.item.name) : 'All watch sector downloads', 140, 21);
     this.button(action.type === 'download' ? 'Download' : action.type === 'delete' ? 'Delete' : 'Clear all', 242, () => this.applySectorAction(), true);
     this.button('Back', 365, () => this.backSectors(), false, 140, 200);
   },
-  async loadSectorList() {
+  async loadSectorList(destination = false) {
     if (!this.alive || this.view !== 'sectors' || this.sectorRequest) return;
     const token = { kind: 'list', session: this.session || null, setup: this.setup };
     this.sectorRequest = token; this.sectorNotice = '';
     this.sectorPhone = []; this.sectorPage = 0; this.sectorSelected = null; this.sectorArea = null; this.sectorRoutes = false;
     this.render();
+    let destinationInfo = null;
     try {
-      const reply = await this.request({ method: 'climbSectors' }, { timeout: 15000 });
+      const reply = await this.request(destination ? { method: 'climbSectors', destination: true } : { method: 'climbSectors' }, { timeout: 15000 });
       if (!current(this, token)) return;
-      this.sectorPhone = catalog(reply && reply.sectors);
-      this.sectorNotice = this.sectorPhone.length ? 'Choose one or Get all' : 'No sectors on phone';
+      const sectors = catalog(reply && reply.sectors);
+      if (!destination) this.sectorPhone = sectors;
+      this.sectorNotice = sectors.length ? 'Choose one or Get all' : 'No sectors on phone';
       this.sectorPage = 0;
+      if (destination) {
+        if (!sectors.length) this.sectorNotice = 'Save a destination in phone Areas';
+        else if (typeof reply.name !== 'string' || !reply.name.trim() || !Number.isSafeInteger(reply.revision) || reply.revision < 1 || typeof reply.cached !== 'boolean') throw new Error('Invalid destination');
+        else destinationInfo = { name: reply.name, revision: reply.revision, cached: reply.cached, session: token.session, setup: token.setup, items: sectors };
+      }
     } catch (_) { if (current(this, token)) this.sectorNotice = 'Phone unavailable or invalid list'; }
     finally {
       if (this.sectorRequest === token) {
         const active = current(this, token);
         this.sectorRequest = null;
-        if (active) this.render();
+        if (active && destinationInfo) this.confirmSectorDownload(destinationInfo.items, destinationInfo);
+        else if (active) this.render();
       }
     }
   },
   async applySectorAction() {
     const action = this.sectorConfirm;
     if (!this.alive || !action || this.view !== 'sectors' || this.sectorRequest) return;
+    if (action.destination && ((this.session || null) !== action.destination.session || this.setup !== action.destination.setup)) {
+      this.sectorConfirm = null; this.sectorNotice = 'Destination changed · sync again'; this.render(); return;
+    }
     this.sectorConfirm = null;
     if (action.type !== 'download') {
       try {
@@ -228,7 +241,9 @@ export const sectorViews = {
     this.render();
     try {
       for (const item of token.items) {
-        const reply = await this.request({ method: 'climbSector', name: item.name }, { timeout: 15000 });
+        const reply = await this.request(action.destination
+          ? { method: 'climbSector', revision: action.destination.revision, name: item.name }
+          : { method: 'climbSector', name: item.name }, { timeout: 15000 });
         if (!current(this, token)) return;
         if (!matches(reply && reply.area, item)) throw new Error('Sector changed');
         saveSector(reply.area);

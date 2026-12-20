@@ -469,6 +469,31 @@ test('phase track renders real recorded phase data once, handles gaps and leaves
   assert.ok(texts(ui).some(value => /track|elevation/i.test(value)));
 });
 
+test('Trends Redpoint personal bests pair chronological dates with positions on the selected grade ladder', () => {
+  const store = storage(), climb = session.createSession('Outdoor', 1000, { discipline: 'rock', system: 'YDS' });
+  [['5.9', 'Redpoint'], ['5.10a', 'Redpoint'], ['5.10a', 'Redpoint'], ['5.11a', 'Attempt']].forEach(([grade, style], index) => {
+    session.startAttempt(climb, 2000 + index * 2000, { discipline: 'rock', system: 'YDS', grade, style });
+    session.finishAttempt(climb, 3000 + index * 2000);
+  });
+  session.finishSession(climb, 12000); companion.saveClimb(store, climb);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Trends', mode: 'Outdoor', period: 'all', analysisScale: 'YDS' }));
+  const ui = page(store), nodes = ui.render(), labels = texts(ui);
+  assert.ok(labels.includes('Chronological improvements within this period, mode and scale. Bar position follows the recorded grade ladder.'));
+  assert.ok(labels.some(value => value.includes('YDS 5.9')));
+  assert.ok(labels.some(value => value.includes('YDS 5.10a')));
+  const ladderBars = nodes.filter(node => node.type === 'View' && node.props.style?.height === '6px' && node.props.style?.backgroundColor === '#304253');
+  assert.equal(ladderBars.length, 2);
+  const yds = grades.outdoorGrades.YDS;
+  assert.deepEqual(['5.9', '5.10a'].map(grade => grades.gradeRank('YDS', grade)), ['5.9', '5.10a'].map(grade => yds.indexOf(grade)));
+  for (const [scale, grade] of [['YDS', '5.10a'], ['Ewbank', '12/14'], ['UIAA', 'IV/V']]) {
+    const rankLadder = (scale === 'YDS' ? grades.outdoorGrades : grades.boulderGrades)[scale] || [];
+    assert.equal(grades.gradeRank(scale, grade), rankLadder.indexOf(grade));
+  }
+  const fillWidths = ladderBars.map(node => node.children[0].props.style.width);
+  assert.deepEqual(fillWidths, ['5.9', '5.10a'].map(grade => `${100 * (yds.indexOf(grade) + 1) / yds.length}%`));
+  assert.ok(yds.indexOf('5.10a') > yds.indexOf('5.9'));
+});
+
 test('Trends computes only its selected tool and preserves activity filters across switches', () => {
   const store = storage(); companion.saveClimb(store, smallActivity(1000));
   const dateRange = { from: '2026-01-01', to: '2026-12-31' };

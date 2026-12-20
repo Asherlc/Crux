@@ -25,7 +25,7 @@ Compared with [COROS Outdoor Climb](https://support.coros.com/hc/en-us/articles/
 | --- | --- | --- |
 | Start at the wall and track the day | Ready | Choose the starting phase. Approach, preparation, climbing, rest and descent share one activity, with separate phase totals. Rock, ice, mixed, alpine and aid have discipline-specific scales. |
 | Find a crag and route offline | Partial | Fresh GPS finds candidates within 150 m. The watch prioritizes the selected crag, sorts ties by distance and can filter by first grade. Full names, estimated range and shared-point warnings aid selection. Identical coordinates still need your judgment. |
-| Get names and grades without a phone | Partial | Downloaded sectors are available offline and supply route names and approximate single-grade references. The phone must download them before the watch is offline. |
+| Get names and grades without a phone | Partial | Downloaded sectors are available offline. Use **Outdoor → Routes → Sync region** for the saved destination; manually downloaded sectors remain available too. Single-grade personal references remain YDS. |
 | Locate a route against a steep wall | Field check | Jump filtering helps with isolated bad fixes. Reflections can still move the apparent position. Crux can display a supported host GPS mode but cannot switch it automatically. |
 | Finish a single pitch | Field check | Outdoor starts are manual. Optional auto-finish looks for a return to starting height. Linked climbs and multipitch guides have guards against early closure. |
 | Belay, continue or change line | Field check | A known guide prefills the next pitch. Otherwise a stable elevated stop can suggest linking the next effort. Transition follows the suggestion. New route overrides it. Short or traversing pitches may require manual input. |
@@ -35,9 +35,9 @@ Compared with [COROS Outdoor Climb](https://support.coros.com/hc/en-us/articles/
 
 | Task | Assessment | Experience in Crux |
 | --- | --- | --- |
-| Review pitches against time and height | Ready | Phone Logbook aligns difficulty with recorded time and elevation. Linked pitches share a span. Missing readings limit detail. |
+| Review pitches against time and height | Ready | Phone Logbook visualizes pitch progression against time and elevation. Linked pitches share a span; active numbered pitches and grades lead review. Missing readings limit detail. |
 | Correct an entry | Ready | Edit route names, grades, style, falls and pitch count after sync. Compatible phone edits persist on resync. |
-| Track progress by grade | Ready | Review the climb sequence, sends, style and most-sent grades by scale. Comparisons cover retained history, so check the available dates before interpreting trends. |
+| Track progress by grade | Ready | Review the climb sequence and use Trends Redpoint personal bests for recorded sends by scale. Comparisons cover retained history, so check the available dates before interpreting trends. |
 | Follow a climbing workout | Ready | Indoor and Boulder workouts combine target grades, repetitions and rests. Use manual confirmation for problems that Auto misses. |
 
 ## What the replay verified

@@ -20,7 +20,7 @@ function harness(saved=[], origin='setup') {
       (...args) => api.listSectors(...args), (...args) => api.saveSector(...args), (...args) => api.readSector(...args), (...args) => api.deleteSector(...args), (...args) => api.clearSectors(...args));
   const p=Object.assign({},views,guideViews,{alive:true,view:origin,session:null,setup:{mode:'Outdoor'},buttons:[],texts:[],chosen:[],renders:0,
     text(value,y,size=26) {this.texts.push({value,y,size});},
-    button(label,y,action,primary=false,x=78,w=324) {this.buttons.push({label,y,action,x,w});},
+    button(label,y,action,primary=false,x=78,w=324,size=24) {this.buttons.push({label,y,action,x,w,size});},
     render() {this.renders++;this.buttons=[];this.texts=[];if(this.view==='sectors')this.sectorsView();if(this.view==='guide')this.guideView();},
     show(v) {this.view=v;this.render();},
     chooseRoute(...args) {this.chosen.push(args);},
@@ -283,4 +283,77 @@ test('setup sector stale route taps cannot inspect or select after context chang
     assert.equal(p.renders, renders, change);
     assert.deepEqual(p.chosen, [], change);
   }
+});
+
+test('Sync region validates destination metadata, confirms replacements, and downloads with its revision', async () => {
+  const h = harness([area('Keep'), area('Phone', 1)]), { p } = h;
+  p.openSectors();
+  const syncButton = p.buttons.find(button => button.label === 'Sync region');
+  const backButton = p.buttons.find(button => button.label === 'Back');
+  assert.deepEqual([syncButton.x, syncButton.w, syncButton.y, syncButton.size], [135, 100, 402, 17]);
+  assert.deepEqual([backButton.x, backButton.w, backButton.y, backButton.size], [245, 100, 402, 20]);
+  for (const button of [syncButton, backButton]) {
+    for (const x of [button.x, button.x + button.w]) for (const y of [button.y, button.y + 52]) {
+      assert.ok(Math.hypot(x - 240, y - 240) <= 240, 'Button corner exceeds round display');
+    }
+  }
+  noOverlap(p);
+  p.request = async data => {
+    h.calls.push(data);
+    if (data.method === 'climbSectors') return { sectors: [{ name: 'Phone', count: 3 }, { name: 'New', count: 2 }], name: 'Central Oregon', revision: 42, cached: true };
+    return { area: area(data.name, data.name === 'New' ? 2 : 3) };
+  };
+  noOverlap(p);
+  assert.deepEqual(await h.click('Sync region'), undefined);
+  assert.deepEqual(h.calls[0], { method: 'climbSectors', destination: true });
+  assert.ok(h.values().includes('SYNC REGION?'));
+  assert.ok(h.values().some(value => value.includes('Central Oregon')));
+  assert.ok(h.values().some(value => value.includes('stale cache')));
+  assert.ok(h.values().includes('2 selected · 1 replacement'));
+  assert.equal(h.writes.length, 0);
+  noOverlap(p);
+  await h.click('Download');
+  assert.deepEqual(h.calls.slice(1), [
+    { method: 'climbSector', revision: 42, name: 'Phone' },
+    { method: 'climbSector', revision: 42, name: 'New' }
+  ]);
+  assert.deepEqual(h.writes, ['Phone', 'New']);
+  assert.ok(h.records.has('Keep'));
+  assert.deepEqual(h.removed, []);
+});
+
+test('Sync region missing destination, invalid metadata, capacity, cancellation and stale owner are guarded', async () => {
+  const missing = harness(), mp = missing.p;
+  mp.openSectors(); mp.request = async data => { missing.calls.push(data); return { sectors: [] }; };
+  await missing.click('Sync region');
+  assert.deepEqual(missing.calls, [{ method: 'climbSectors', destination: true }]);
+  assert.equal(mp.sectorConfirm, null);
+  assert.ok(mp.sectorNotice.includes('Save a destination in phone Areas'));
+
+  for (const reply of [
+    { sectors: [{ name: 'A', count: 1 }], name: 'Area', revision: 0, cached: false },
+    { sectors: [{ name: 'A', count: 1 }], name: 'Area', revision: Number.MAX_SAFE_INTEGER + 1, cached: false },
+    { sectors: [{ name: 'A', count: 1 }], name: 'Area', revision: 2, cached: 'yes' }
+  ]) {
+    const h = harness(); h.p.openSectors(); h.p.request = async () => reply;
+    await h.click('Sync region'); assert.equal(h.p.sectorConfirm, null);
+  }
+
+  const full = harness(Array.from({ length: 24 }, (_, i) => area('Saved ' + i)));
+  full.p.openSectors(); full.p.request = async () => ({ sectors: [{ name: 'New', count: 1 }], name: 'Area', revision: 9, cached: false });
+  await full.click('Sync region'); assert.equal(full.p.sectorConfirm, null); assert.match(full.p.sectorNotice, /delete or pick fewer/);
+
+  const stale = harness(); stale.p.openSectors();
+  stale.p.request = async () => ({ sectors: [{ name: 'New', count: 1 }], name: 'Area', revision: 9, cached: false });
+  await stale.click('Sync region'); assert.ok(stale.p.sectorConfirm);
+  stale.p.setup = { ...stale.p.setup };
+  const calls = stale.calls.length; await stale.click('Download');
+  assert.equal(stale.calls.length, calls); assert.equal(stale.writes.length, 0); assert.equal(stale.p.sectorConfirm, null);
+
+  const canceled = harness(); canceled.p.openSectors(); let resolve;
+  canceled.p.request = () => new Promise(r => { resolve = r; });
+  const pending = canceled.click('Sync region'); canceled.click('Back · cancel');
+  resolve({ sectors: [{ name: 'Late', count: 1 }], name: 'Area', revision: 1, cached: false }); await pending;
+  assert.equal(canceled.p.sectorConfirm, null); assert.deepEqual(canceled.writes, []);
+  assert.deepEqual(canceled.p.sectorPhone, []);
 });

@@ -121,19 +121,22 @@ export function routeSignature(route) {
   return route.pitches.map(p => `${p.discipline}:${p.system}:${p.grade}`).join('|');
 }
 
-function rockYDS(route) {
-  return route.pitches.every(pitch => pitch.discipline === 'rock' && pitch.system === 'YDS');
+function rockBookScale(route, system) {
+  return Array.isArray(route && route.pitches) && route.pitches.length > 0 &&
+    ['YDS', 'French', 'UIAA'].includes(system) && route.pitches.every(pitch =>
+    pitch.discipline === 'rock' && pitch.system === system);
 }
 
 export function bookGuide(row, groups) {
   if (!row || typeof row.name !== 'string' || !row.name.trim() || !validFix(row.point) || !Array.isArray(groups)) return null;
+  const system = row.system || 'YDS';
   const key = routeKey(row);
   for (const routes of groups) {
     if (!Array.isArray(routes)) continue;
     for (const route of routes) {
-      if (!usableRoute(route) || route.pitches.length < 2 || !rockYDS(route) || routeKey(route) !== key) continue;
+      if (!usableRoute(route) || route.pitches.length < 2 || !rockBookScale(route, system) || routeKey(route) !== key) continue;
       return { name: route.name, point: { lat: route.point.lat, lon: route.point.lon },
-        pitches: route.pitches.map(pitch => ({ discipline: 'rock', system: 'YDS', grade: pitch.grade })) };
+        pitches: route.pitches.map(pitch => ({ discipline: 'rock', system, grade: pitch.grade })) };
     }
   }
   return null;
@@ -145,7 +148,8 @@ export function mergedRouteMatches(groups, point) {
     if (Array.isArray(routes)) routes.forEach(route => {
       if (!usableRoute(route)) return;
       const key = routeKey(route), previous = unique.get(key);
-      if (!previous || (previous.pitches.length === 1 && route.pitches.length > 1 && rockYDS(previous) && rockYDS(route))) {
+      if (!previous || (previous.pitches.length === 1 && route.pitches.length > 1 &&
+          rockBookScale(previous, 'YDS') && rockBookScale(route, 'YDS'))) {
         unique.set(key, route);
       }
     });

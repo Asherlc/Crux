@@ -1382,7 +1382,11 @@ return BasePage({
   },
   prepareRoute(route) {
     if (!this.alive || !this.foreground() || this.session || !this.setup || this.setup.mode !== 'Outdoor' ||
-        !usableRoute(route) || !route.pitches.every(pitch => pitch.discipline === 'rock' && pitch.system === 'YDS')) return false;
+        !usableRoute(route)) return false;
+    const pitches = route.pitches;
+    const system = pitches[0].system;
+    if (!pitches.every(pitch => pitch.discipline === 'rock' && pitch.system === system) ||
+        (system !== 'YDS' && !(pitches.length >= 2 && ['French', 'UIAA'].includes(system)))) return false;
     const selected = { name: route.name.trim(), point: { lat: route.point.lat, lon: route.point.lon },
       pitches: route.pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade })) };
     Object.assign(this.setup, selected.pitches[0]);
@@ -1409,11 +1413,11 @@ return BasePage({
     return (target.discipline === 'boulder' ? boulderGrades : mode === 'Outdoor' && target.discipline === 'rock' ? outdoorGrades : grades)[target.system] || [];
   },
   gradeControls(target, y) {
-    this.button('−', y, () => this.shiftGrade(target, -1), false, 90, 70);
-    this.add(ui.widget.TEXT, { x: 165, y: y + 3, w: 150, h: 43,
-      text: target.grade || '—', text_size: 29, color: C.white,
+    this.button('−', y, () => this.shiftGrade(target, -1), false, 82, 82);
+    this.add(ui.widget.TEXT, { x: 166, y: y - 1, w: 148, h: 52,
+      text: target.grade || '—', text_size: (target.grade || '').length > 9 ? 27 : (target.grade || '').length > 7 ? 31 : 36, color: C.white,
       align_h: ui.align.CENTER_H, align_v: ui.align.CENTER_V });
-    this.button('+', y, () => this.shiftGrade(target, 1), false, 320, 70);
+    this.button('+', y, () => this.shiftGrade(target, 1), false, 318, 82);
   },
   shiftGrade(target, delta) {
     this.gradeRequest = null;
@@ -1932,11 +1936,19 @@ return BasePage({
     const rest = s.phase === 'rest' || s.phase === 'paused';
     const accent = rest ? 0xff463a : C.lime;
     const grade = climbing && s.current.grade;
-    const label = (s.mountain ? 'Mountain · ' : '') + s.phase.toUpperCase();
-    const badge = s.mountain ? 260 : 154;
+    const numbered = !s.mountain && (climbing || (s.phase === 'rest' && s.attempts.length > 0));
+    let label = s.phase.toUpperCase();
+    if (s.mountain) label = 'Mountain · ' + s.phase.toUpperCase();
+    else if (numbered && s.mode === 'Outdoor') {
+      const completed = getTotals(s, Date.now()).pitches;
+      label = s.phase === 'climb' ? `CLIMB · P${completed + 1}` : `REST · P${completed}`;
+    } else if (numbered) {
+      label = s.phase === 'climb' ? `CLIMB ${s.attempts.length + 1}` : `REST · C${s.attempts.length}`;
+    }
+    const badge = s.mountain ? 260 : numbered ? 220 : 154;
     this.add(ui.widget.FILL_RECT, { x: 240 - badge / 2, y: 29, w: badge, h: 42, radius: 10,
       color: rest ? 0x500706 : 0x06411b });
-    this.text(label, 30, s.mountain ? 21 : 26, C.white);
+    this.text(label, 30, s.mountain ? 21 : numbered ? 24 : 26, C.white);
     const indicator = this.add(ui.widget.CANVAS, { x: 59, y: 90, w: 56, h: 66 });
     if (indicator && indicator.setPaint && indicator.drawLine) {
       for (let i = 0; i < 3; i++) {
@@ -1955,7 +1967,7 @@ return BasePage({
     sportIcon(this.add(ui.widget.CANVAS, { x: 356, y: 88, w: 72, h: 72 }),
       rest ? 'rest' : s.phase === 'approach' || s.phase === 'descent' ? 'Mountain' : s.mode === 'Boulder' ? 'Bouldering' : 'Indoor');
     if (grade) {
-      this.text(grade, 68, grade.length > 7 ? 36 : 58, C.white, 'liveGrade');
+      this.text(grade, 68, grade.length > 9 ? 30 : grade.length > 7 ? 38 : grade.length > 5 ? 48 : 58, C.white, 'liveGrade');
       this.text('', 131, 25, accent, 'clock');
     } else this.text('', 79, 59, C.white, 'clock');
     this.text('', 169, this.selectedStrap() ? 17 : 22, C.white, 'stats');
@@ -2020,6 +2032,8 @@ return BasePage({
       current ? `Falls ${current.falls}/${totals.falls + current.falls} · Max ${fallMax(current.maxFallM)}/${fallMax(totalMax)} m` :
         `Falls ${totals.falls} · Max ${fallMax(totals.maxFallM)} m` : '';
     const count = s.mode === 'Outdoor' ? countLabel(totals.pitches, 'pitch', 'pitches') : countLabel(s.attempts.length, 'climb');
+    const completedCount = s.mode === 'Outdoor' ? totals.pitches : s.attempts.length;
+    const countText = s.phase === 'climb' ? `${completedCount} done` : count;
     const progress = planProgress(s, now);
     const freshHR = s.phase !== 'paused' && Number.isFinite(this.hrAt) && Date.now() >= this.hrAt && Date.now() - this.hrAt <= 5000 && Number.isFinite(this.hr) && this.hr > 0;
     const heart = s.phase === 'paused' ? '— bpm' : this.heartText(Date.now(), this.hr, freshHR ? this.hrAt : null, this.hrSource);
@@ -2031,11 +2045,10 @@ return BasePage({
           !(s.mode === 'Indoor' && s.leadFalls === false && activity === 'fall')) detectorLabel = activity;
       if (s.mode === 'Indoor' && !s.auto) detectorLabel = 'Falls';
     }
-    const pitch = current && s.mode === 'Outdoor' ? 'P' + (totals.pitches + 1) : '';
     if (current && detectorLabel === 'rest') detectorLabel = '';
     if (s.mode === 'Outdoor' && !current && detectorLabel) detectorLabel = 'Auto';
     if (this.liveBelay) detectorLabel = 'Belay estimate';
-    const values = { clock: pitch && this.dynamic.liveGrade ? pitch + '  ·  ' + clock(elapsed) : clock(elapsed), stats: this.selectedStrap() ? `${heart} · ${height}m · ${count}` : `${heart}   ·   ${height} m   ·   ${count}`,
+    const values = { clock: clock(elapsed), stats: this.selectedStrap() ? `${heart} · ${height}m · ${countText}` : `${heart}   ·   ${height} m   ·   ${countText}`,
       detail: this.liveGuideComplete ? this.nextPitch ? `Manual next · ${grade}` : 'Guide complete · New route' : `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${this.dynamic.liveGrade ? '' : grade + '  '}${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${detectorLabel ? ' · ' + detectorLabel : ''}`, falls,
       session: this.reminderText() || (s.phase === 'paused' ? this.recoveryLabel(s) : '') || (workout ? 'Finish Crux + native log separately' : '') || (Date.now() < (this.backgroundNoticeUntil || 0) ? this.backgroundNotice : '') || this.sensorNotice || `Session ${clock(totals.totalDuration)}`,
       plan: progress ? progress.complete ? `${progress.done}/${progress.goal} · Complete${progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
@@ -2731,16 +2744,17 @@ return BasePage({
   attempt() { return this.editingSession().attempts[this.editIndex]; },
   editView() {
     const a = this.attempt();
-    this.text(`${a.discipline === 'boulder' ? 'CLIMB' : 'ROUTE'} ${a.routeIndex} · ${clock(a.duration)}`, 43, 24, C.cyan);
-    this.gradeControls(a, 94);
-    this.button(a.style, 159, () => this.show('style'), true);
-    this.button(a.discipline === 'boulder' ? 'Height / falls' : 'Height / falls / pitches', 220, () => { this.field = 0; this.show('fields'); });
+    const outdoor = this.editingSession().mode === 'Outdoor';
+    this.text(`${outdoor ? 'ROUTE ' + a.routeIndex : 'CLIMB ' + (this.editIndex + 1)} · ${clock(a.duration)}`, 40, 26, C.cyan);
+    this.gradeControls(a, 91);
+    this.button(a.style, 158, () => this.show('style'));
+    this.button(a.discipline === 'boulder' ? 'Height / falls' : 'Height / falls / pitches', 218, () => { this.field = 0; this.show('fields'); });
     const s = this.session;
     const guide = !this.saved && s && s.mode === 'Outdoor' && s.phase === 'rest' && a === s.attempts[s.attempts.length - 1] ? guideState(s, a) : null;
-    this.button('Undo edits', 281, () => { this.editingSession().attempts[this.editIndex] = JSON.parse(JSON.stringify(this.undo)); this.persist(true); this.render(); }, false, guide && guide.total > 1 ? 80 : 78, guide && guide.total > 1 ? 150 : 324);
-    if (guide && guide.total > 1) this.button('Guide', 281, () => this.openGuide('edit', this.attempt()), false, 245, 155);
-    this.button('Done', 342, () => { a.unreviewed = false; this.persist(true); this.back(); });
-    this.button(a.auto ? 'Not a climb' : 'Discard', 403, () => this.show('discard'), false, 155, 170);
+    this.button('Undo edits', 278, () => { this.editingSession().attempts[this.editIndex] = JSON.parse(JSON.stringify(this.undo)); this.persist(true); this.render(); }, false, guide && guide.total > 1 ? 80 : 78, guide && guide.total > 1 ? 150 : 324);
+    if (guide && guide.total > 1) this.button('Guide', 278, () => this.openGuide('edit', this.attempt()), false, 245, 155);
+    this.button(a.auto ? 'Not a climb' : 'Discard', 350, () => this.show('discard'), false, 80, 150);
+    this.button('Done', 350, () => { a.unreviewed = false; this.persist(true); this.back(); }, true, 245, 155);
   },
   styleView() {
     this.text('RESULT', 42, 24, C.cyan);

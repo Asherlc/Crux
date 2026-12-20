@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { encodeBook, routeBookGroups } from '../.tools/route-book.js';
+import { readFileSync } from 'node:fs';
+import { validFix, rangeTo } from '../common/outdoor.js';
+import { gradeRank } from '../common/grades.js';
+import { routeMatches } from '../common/watch-gps.js';
+const nearbyBookSource = readFileSync(new URL('../common/route-book.js', import.meta.url), 'utf8');
+let nearbyRoutes = [];
+const nearbyBook = new Function('nearbySectors', 'validFix', 'rangeTo', 'gradeRank', 'routeMatches',
+  nearbyBookSource.replace(/^import .*;\n/gm, '').replace('export function nearbyBook', 'function nearbyBook') + '\nreturn nearbyBook;')(
+  () => nearbyRoutes, validFix, rangeTo, gradeRank, routeMatches);
 
 const row = changes => ({ climb_name: 'Route', grade_yds: '5.9', latitude: 37.001, longitude: -100.001,
   crag: 'Crag', area: 'Area', region: 'Region', state_province: 'State', country: 'USA', ...changes });
@@ -169,4 +178,21 @@ test('overflow omits whole lower-priority location parts, never truncates a comp
   assert.equal(location.length, 120);
   assert.ok(!location.includes(area));
   assert.equal(groups([row({ crag: ' Area ', area: 'area', region: 'AREA', state_province: 'State', country: 'USA' })])[0][2], 'Area, State, USA');
+});
+
+test('nearby book preserves YDS rows and exposes only complete same-scale French and UIAA guides', () => {
+  const point = { lat: 37, lon: -100 };
+  const candidate = (name, system, grades) => ({ name, point, location: 'Crag',
+    pitches: grades.map(grade => ({ discipline: 'rock', system, grade })) });
+  nearbyRoutes = [candidate('YDS', 'YDS', ['5.8']), candidate('French', 'French', ['5a', '6b']),
+    candidate('UIAA', 'UIAA', ['IV', 'VI+']), candidate('Mixed', 'French', ['5a', 'VI']),
+    candidate('Single French', 'French', ['5b'])];
+  const rows = nearbyBook(point);
+  assert.deepEqual(rows.map(({ name, grade, system }) => ({ name, grade, system })), [
+    { name: 'French', grade: '6b', system: 'French' }, { name: 'UIAA', grade: 'VI+', system: 'UIAA' },
+    { name: 'YDS', grade: '5.8', system: undefined }
+  ]);
+  assert.deepEqual(nearbyBook(point, nearbyRoutes).map(({ name, system }) => ({ name, system })), [
+    { name: 'YDS', system: undefined }
+  ]);
 });

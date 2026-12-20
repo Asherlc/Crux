@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pitchProfile } from '../setting/pitch-profile.js';
 import { difficultyRows } from '../common/analytics.js';
+import { pitchLabels } from '../common/pitch-grades.js';
 import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, recordSample, recordTrace } from '../common/session.js';
 
 for (const type of ['View', 'Text']) globalThis[type] = (props, children = []) => ({ type, props, children });
@@ -40,13 +41,27 @@ test('one full wall-time chart overlays both real linked efforts and highlights 
   assert.equal(walk(tree).some(n => n.props.onClick || n.props.onChange || !['View', 'Text'].includes(n.type)), false);
 });
 
+test('selected linked pitch summary emphasizes known ordered grades and keeps missing grades unavailable', () => {
+  const s = fixture();
+  s.attempts[0].guidePitches = Array.from({ length: 16 }, (_, index) => ({ discipline: 'rock', system: 'YDS', grade: ['5.9', '5.10a', '5.11a'][index] || '5.9' }));
+  const tree = pitchProfile(s, difficultyRows(s), 0, pitchLabels(s.attempts[0])), allText = texts(tree).join(' | ');
+  assert.match(allText, /Entry 1 · 16 linked pitches as one effort/);
+  assert.match(allText, /Linked pitch difficulty · P1 YDS 5\.9 · P2 YDS 5\.10a · P3 YDS 5\.11a/);
+  assert.equal(pitchLabels({ ...s.attempts[0], guidePitches: [{ discipline: 'rock', system: 'YDS', grade: 'unchecked' }] }), null);
+  assert.ok(allText.includes('Legend · grade bars use each system ladder · cyan altitude/gain · coral loss'));
+  assert.ok(views(tree).some(node => node.props.style?.borderLeft === '3px solid #c7f06b'));
+  bars(tree).forEach(node => { const top = parseFloat(node.props.style.top), bottom = top + parseFloat(node.props.style.height); assert.ok(top >= 5 && bottom <= 32); });
+  dots(tree).forEach(node => { const top = parseFloat(node.props.style.top); assert.ok(top >= 40 && top <= 66); });
+  changes(tree).forEach(node => { const top = parseFloat(node.props.style.top), bottom = top + parseFloat(node.props.style.height); assert.ok(top >= 74 && bottom <= 94); });
+});
+
 test('grade spans split around pauses and remain aligned with altitude dots and gain/loss amounts', () => {
   const s = fixture(), rows = difficultyRows(s), tree = pitchProfile(s, rows, 0);
   const selected = bars(tree).filter(n => n.props.style.borderTop.includes('#c7f06b'));
   assert.equal(selected.length, 2);
   close(selected[0].props.style.left, x(10000)); close(selected[0].props.style.width, x(20000) - x(10000));
   close(selected[1].props.style.left, x(30000)); close(selected[1].props.style.width, x(40000) - x(30000));
-  close(dots(tree)[0].props.style.left, x(10000)); close(dots(tree)[0].props.style.top, 62);
+  close(dots(tree)[0].props.style.left, x(10000)); close(dots(tree)[0].props.style.top, 64);
   assert.ok(texts(tree).includes('Recorded altitude -10 to 20 m'));
   const gain = changes(tree).find(n => n.props.style.backgroundColor === '#72dce8' && Math.abs(parseFloat(n.props.style.left) - x(10000)) < 1e-8);
   close(gain.props.style.left, x(10000)); close(gain.props.style.width, x(15000) - x(10000));
@@ -79,7 +94,7 @@ test('no altitude interpolation or delta across missing or sparse frames, zero a
   s.pauses = []; s.pausedMs = 0;
   const tree = pitchProfile(s, difficultyRows(s)); assert.equal(dots(tree).length, 3); assert.equal(changes(tree).length, 0);
   assert.ok(texts(tree).includes('Recorded altitude -0.4 to 0.6 m'));
-  assert.ok(texts(tree).includes('Gain/loss bands unavailable'));
+  assert.ok(texts(tree).includes('Gain/loss · unavailable'));
   assert.equal(views(tree).some(n => n.props.style?.backgroundImage || n.props.style?.transform?.includes('rotate')), false);
 });
 
@@ -123,7 +138,7 @@ test('constant zero altitude stays measured and altitude-only sessions need no f
   const s = fixture(); s.trace = [[0, null, 0, null, null], [5, null, 0, null, null]]; s.attempts = []; s.pauses = []; s.pausedMs = 0;
   const tree = pitchProfile(s, difficultyRows(s), -1);
   assert.equal(bars(tree).length, 0); assert.equal(dots(tree).length, 2);
-  dots(tree).forEach(n => close(n.props.style.top, 36));
+  dots(tree).forEach(n => close(n.props.style.top, 53));
   assert.ok(texts(tree).includes('Recorded altitude 0 to 0 m')); assert.ok(texts(tree).includes('No selected pitch entry.'));
 });
 
@@ -133,7 +148,7 @@ test('ordinary profiles avoid sampling captions and sub-metre scale matches the 
   s.trace = [[10, null, 0, null, null], [15, null, 0.25, null, null], [20, null, 0, null, null]];
   const tree = pitchProfile(s, difficultyRows(s));
   assert.equal(texts(tree).some(t => t.startsWith('Overview limits')), false);
-  assert.ok(texts(tree).includes('Gain/loss bands · 0–0.25 m per sampled change'));
+  assert.ok(texts(tree).includes('Gain/loss · 0–0.25 m per sampled change'));
   changes(tree).forEach(n => close(n.props.style.height, 10));
 });
 

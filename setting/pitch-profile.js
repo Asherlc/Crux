@@ -20,7 +20,7 @@ function priority(values, limit, selected) {
 }
 const knownGrade = row => row && Number.isInteger(row.rank) && Number.isInteger(row.levels) && row.levels > 0 && row.rank >= 0 && row.rank < row.levels;
 
-export function pitchProfile(session, rows, selected = 0) {
+export function pitchProfile(session, rows, selected = 0, linkedLabels = null) {
   if (!session || session.mode !== 'Outdoor') return null;
   rows = Array.isArray(rows) ? rows : [];
   const chosen = Number.isInteger(selected) && selected >= 0 ? rows[selected] : null;
@@ -29,9 +29,16 @@ export function pitchProfile(session, rows, selected = 0) {
     text('Grade bars · altitude dots · cyan gain / coral loss'),
     text('Wall time includes pauses. Grades are relative to their own system ladders.')];
   if (chosen) {
-    children.push(text(`Entry ${selected + 1}${Number.isInteger(count) && count > 1 ? ` · ${count} linked pitches as one effort` : ''}`, C.lime),
+    children.push(View({ style: { padding: '10px', margin: '4px 0 8px', borderRadius: '8px', backgroundColor: '#22352b', borderLeft: `3px solid ${C.lime}` } }, [
+      text(`Entry ${selected + 1}${Number.isInteger(count) && count > 1 ? ` · ${count} linked pitches as one effort` : ''}`, C.lime),
       text(knownGrade(chosen) ? `${chosen.system} ${chosen.grade}` : 'Grade unavailable', C.ink),
-      text(`Recorded gain ${measure(chosen.gainM)} · loss ${measure(chosen.lossM)}`));
+      text(`Recorded gain ${measure(chosen.gainM)} · loss ${measure(chosen.lossM)}`),
+    ]));
+    if (Number.isInteger(count) && count > 1 && Array.isArray(linkedLabels)) {
+      const labelled = linkedLabels.slice(0, Math.min(count, 5)).map((grade, index) =>
+        typeof grade === 'string' && grade ? `P${index + 1} ${chosen.system} ${grade}` : `P${index + 1} difficulty unavailable`);
+      if (labelled.length) children.push(text(`Linked pitch difficulty · ${labelled.join(' · ')}${count > labelled.length ? ` · +${count - labelled.length} pitches` : ''}`));
+    }
   } else children.push(text('No selected pitch entry.'));
   const wall = session.finishedAt - session.startedAt;
   if (!Number.isFinite(session.startedAt) || !Number.isFinite(session.finishedAt) || !Number.isFinite(wall) || wall <= 0) {
@@ -62,28 +69,28 @@ export function pitchProfile(session, rows, selected = 0) {
   const deltaScale = deltaMax > 0 ? Math.ceil(deltaMax * 100) / 100 : 1;
   const x = ms => 6 + ms / wall * 88;
   const nodes = [];
-  for (const y of [10, 23, 36, 49, 62]) nodes.push(View({ style: { position: 'absolute', left: '6%', top: `${y}%`, width: '88%', height: '1px', backgroundColor: C.grid } }, []));
+  for (const y of [5, 32, 40, 66, 74, 84, 94]) nodes.push(View({ style: { position: 'absolute', left: '6%', top: `${y}%`, width: '88%', height: '1px', backgroundColor: C.grid } }, []));
   gradeSpans.forEach(({ start, end, index, row }) => {
-    const y = 58 - row.rank / Math.max(1, row.levels - 1) * 44;
+    const y = 30 - row.rank / Math.max(1, row.levels - 1) * 22;
     nodes.push(View({ style: { position: 'absolute', left: `${x(start)}%`, width: `${(end - start) / wall * 88}%`,
-      top: `${y}%`, height: `${62 - y}%`, backgroundColor: index === selected ? '#465e35' : C.grade,
+      top: `${y}%`, height: `${32 - y}%`, backgroundColor: index === selected ? '#465e35' : C.grade,
       borderTop: `2px solid ${index === selected ? C.lime : '#647e57'}`, overflow: 'hidden' } }, []));
   });
   dots.forEach(point => nodes.push(View({ style: { position: 'absolute', left: `${x(point.time * 1000)}%`,
-    top: `${max === min ? 36 : 62 - (point.altitude - min) / (max - min) * 52}%`, width: '4px', height: '4px',
+    top: `${max === min ? 53 : 64 - (point.altitude - min) / (max - min) * 24}%`, width: '4px', height: '4px',
     borderRadius: '50%', backgroundColor: C.cyan, transform: 'translate(-50%, -50%)' } }, [])));
-  [79, 84].forEach(y => nodes.push(View({ style: { position: 'absolute', left: '6%', top: `${y}%`, width: '88%', height: '1px', backgroundColor: C.grid } }, [])));
   sampled.forEach(change => {
-    for (const [value, color, top] of [[change.gainM, C.cyan, 79 - change.gainM / deltaScale * 10], [change.lossM, C.coral, 84]]) {
+    for (const [value, color, top] of [[change.gainM, C.cyan, 84 - change.gainM / deltaScale * 10], [change.lossM, C.coral, 84]]) {
       if (value <= 0) continue;
       nodes.push(View({ style: { position: 'absolute', left: `${x(change.start)}%`, width: `${(change.end - change.start) / wall * 88}%`,
-        top: `${top}%`, height: `${value / deltaScale * 10}%`, backgroundColor: color } }, []));
+        top: `${top}%`, height: `${Math.min(10, value / deltaScale * 10)}%`, backgroundColor: color } }, []));
     }
   });
   children.push(text(heights.length ? `Recorded altitude ${Math.round(min * 10) / 10} to ${Math.round(max * 10) / 10} m` : 'Recorded altitude unavailable', C.cyan),
+    text('Legend · grade bars use each system ladder · cyan altitude/gain · coral loss', C.muted),
     View({ style: { position: 'relative', width: '100%', height: '300px', backgroundColor: C.navy, borderRadius: '10px', overflow: 'hidden' } }, nodes),
     View({ style: { display: 'flex', justifyContent: 'space-between', margin: '4px 6% 8px' } }, [text('0m 0s'), text(clock(wall))]),
-    text(changes.length ? deltaMax > 0 ? `Gain/loss bands · 0–${deltaScale} m per sampled change` : 'Sampled height unchanged' : 'Gain/loss bands unavailable'));
+    text(changes.length ? deltaMax > 0 ? `Gain/loss · 0–${deltaScale} m per sampled change` : 'Gain/loss · sampled height unchanged' : 'Gain/loss · unavailable'));
   if (!located) children.push(text('Pause timing unavailable. Timed grade and measured overlays are hidden.'));
   else if (!spans.length) children.push(text('No timed graded entries available.'));
   if ((session.trace?.length || 0) > 240 || gradeSpans.length < spans.length || sampled.length < changes.length) children.push(text(`Overview limits · ${dots.length} altitude dots of the first 240 trace rows · ${gradeSpans.length}/${spans.length} grade spans · ${sampled.length}/${changes.length} sampled changes. Selected entry has priority.`));

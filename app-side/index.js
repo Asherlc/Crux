@@ -8,7 +8,7 @@ import { readActivity } from '../common/activity.js';
 import { saveClimb, readPlan, readHistory, saveMemo, readSchedule } from '../common/companion.js';
 import { routeCatalog } from '../common/outdoor.js';
 import { downloadAreas, validateArea } from '../common/areas.js';
-import { readArea, readSectors, readSector, requestKey, resultsKey, statusKey } from '../setting/areas.js';
+import { readArea, readSectors, readSector, readDestination, writeDestination, destinationKey, regionDownloadedAtKey, requestKey, resultsKey, statusKey } from '../setting/areas.js';
 import { readLibrary, readWorkout, readPreferences } from '../common/training.js';
 
 // The watch reply is final even if the optional bridge or settings storage fails.
@@ -28,9 +28,47 @@ async function syncFit(service, session) {
   } catch (_) { /* The upload queue handles retries independently of watch sync. */ }
 }
 
+async function destinationList(service) {
+  let saved = readDestination(service.settings);
+  if (!saved) return { sectors: [] };
+  let cached = false;
+  if (saved.autoRefresh && Date.now() - saved.downloadedAt > 24 * 60 * 60 * 1000) {
+    const snapshot = service.settings.getItem(destinationKey);
+    try {
+      let timer;
+      let areas;
+      try {
+        areas = await Promise.race([downloadAreas('OpenBeta region', fetch, saved.point, saved.radiusM), new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Region refresh timed out')), 8000);
+        })]);
+      } finally { clearTimeout(timer); }
+      if (service.settings.getItem(destinationKey) !== snapshot) throw new Error('Destination changed during refresh');
+      saved = writeDestination(service.settings, { ...saved, sectors: areas, downloadedAt: Date.now(), revision: saved.revision + 1 });
+    } catch (_) {
+      if (service.settings.getItem(destinationKey) !== snapshot) throw new Error('Destination changed during refresh');
+      cached = true;
+    }
+    if (!saved) return { sectors: [] };
+  }
+  return { sectors: saved.sectors.map(area => ({ name: area.name, count: area.routes.length })),
+    name: saved.name, revision: saved.revision, cached };
+}
+
 AppSideService(BaseSideService({
   onInit() { syncFit(this); },
   onRequest(req, reply) {
+    if (req?.method === 'climbSectors' && req.destination === true) {
+      destinationList(this).then(data => reply(null, data), error => reply({ message: error.message || String(error) }));
+      return;
+    }
+    if (req?.method === 'climbSector' && Object.prototype.hasOwnProperty.call(req, 'revision')) {
+      try {
+        const saved = readDestination(this.settings);
+        if (!Number.isSafeInteger(req.revision) || req.revision < 1 || !saved || saved.revision !== req.revision || typeof req.name !== 'string') throw new Error('Destination changed. Refresh the sector list.');
+        reply(null, { area: saved.sectors.find(area => area.name === req.name) || null });
+      } catch (error) { reply({ message: error.message || String(error) }); }
+      return;
+    }
     if (req && req.method === 'climbLive') {
       const response = receiveLive(this, req.frame);
       reply(null, response);
@@ -82,12 +120,13 @@ AppSideService(BaseSideService({
       const request = JSON.parse(newValue);
       if (!request || typeof request.input !== 'string' || !Number.isFinite(request.nonce)) return;
       // Only explicit Download actions write this request. Never include session or location data.
-      const areas = await downloadAreas(request.input, fetch, request.center);
+      const areas = await downloadAreas(request.input, fetch, request.center, request.radiusM);
       if (this.settings.getItem(requestKey) !== newValue) return;
       if (!Array.isArray(areas) || areas.length < 1 || areas.length > 24) throw new Error('Download must return 1–24 areas');
       this.settings.setItem(resultsKey, JSON.stringify(areas.map(validateArea)));
       const openBeta = !/^https:\/\//i.test(request.input);
       this.settings.setItem('crux.areaRegionNonce', openBeta ? String(request.nonce) : 'null');
+      this.settings.setItem(regionDownloadedAtKey, openBeta && request.center && request.radiusM ? String(Date.now()) : '');
       this.settings.setItem(statusKey, 'Download complete. Select an area for the watch.' + (request.center ? ' Coverage may be partial; nearest matching crags were included first.' : ''));
     } catch (error) {
       if (this.settings.getItem(requestKey) === newValue) this.settings.setItem(statusKey, 'Download failed: ' + (error.message || String(error)));

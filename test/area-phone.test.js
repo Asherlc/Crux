@@ -36,10 +36,11 @@ function storage() {
   return { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
 }
 function source(path) { return readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^import .*;\n/gm, ''); }
-function side(store, download) {
+function side(store, download, timers = {}) {
   let definition;
   const dependencies = { ...companion, ...areaActions, ...areas, routeCatalog, savePaused, clearPaused, downloadAreas: download,
-    fetch: () => { throw Error('Unexpected fetch'); }, BaseSideService: value => value, AppSideService: value => { definition = value; } };
+    fetch: timers.fetch || (() => { throw Error('Unexpected fetch'); }), setTimeout: timers.setTimeout || setTimeout, clearTimeout: timers.clearTimeout || clearTimeout,
+    BaseSideService: value => value, AppSideService: value => { definition = value; } };
   new Function(...Object.keys(dependencies), source('../app-side/index.js'))(...Object.values(dependencies));
   return Object.assign(definition, { settings: store });
 }
@@ -80,7 +81,7 @@ test('side paused request uses real snapshot helpers and successful final sync c
   assert.equal(JSON.parse(store.getItem('crux.paused')).session, null);
 });
 
-test('downloads require explicit request and pass only input plus fetch', async () => {
+test('downloads require explicit request and pass input, fetch, center and radius', async () => {
   const store = storage();
   const calls = [];
   const service = side(store, async (...args) => { calls.push(args); return [pack]; });
@@ -90,10 +91,11 @@ test('downloads require explicit request and pass only input plus fetch', async 
   areaActions.requestArea(store, ' Aggro Gully ');
   await service.onSettingsChange({ key: areaActions.requestKey, newValue: store.getItem(areaActions.requestKey) });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].length, 3);
+  assert.equal(calls[0].length, 4);
   assert.equal(calls[0][0], 'Aggro Gully');
   assert.equal(typeof calls[0][1], 'function');
   assert.equal(calls[0][2], undefined);
+  assert.equal(calls[0][3], undefined);
   assert.equal(JSON.parse(store.getItem(areaActions.resultsKey))[0].name, pack.name);
   assert.equal(areaActions.readArea(store), null);
 });
@@ -112,6 +114,26 @@ test('region requests relay their explicit center through the nonce and reject s
   assert.notEqual(stale, raw);
   assert.equal(JSON.parse(stale).center.lat, 1);
   assert.throws(() => areaActions.requestArea(store, 'Bad', { lat: 91, lon: 0 }), /Invalid region center/);
+});
+
+test('settings region requests pass 1 km and 5 km through to the actual OpenBeta bbox', async () => {
+  const center = { lat: 38, lon: -120 };
+  const boxes = [];
+  const service = side(storage(), areas.downloadAreas, { fetch: async request => {
+    boxes.push(JSON.parse(request.body).variables.bbox);
+    return { body: JSON.stringify({ data: { areas: [] } }) };
+  } });
+  for (const radius of [1000, 5000]) {
+    areaActions.requestArea(service.settings, 'Chosen crag', center, radius);
+    const raw = service.settings.getItem(areaActions.requestKey);
+    await service.onSettingsChange({ key: areaActions.requestKey, newValue: raw });
+  }
+  const earthRadius = 6371000;
+  assert.equal(boxes.length, 2);
+  for (const [index, radius] of [1000, 5000].entries()) {
+    const expectedHeight = 2 * radius / earthRadius * 180 / Math.PI;
+    assert.ok(Math.abs((boxes[index][3] - boxes[index][1]) - expectedHeight) < 1e-9);
+  }
 });
 
 test('newer requests, edits and clear defeat stale successes and failures', async () => {
@@ -638,6 +660,136 @@ test('watch sector methods return only summary metadata or one canonical area wi
   assert.ok(request(service, 'climbSectors').error);
 });
 
+test('destination watch requests use a revisioned separate record and reject stale sector reads', async t => {
+  const store = storage();
+  const now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const calls = [];
+  const service = side(store, async (...args) => { calls.push(args); return [{ ...pack, name: 'Fresh' }]; });
+  const second = { ...pack, name: 'Separate sector' };
+  const initial = areaActions.saveDestination(store, 'Region label', { lat: 37, lon: -122 }, 1000, [pack, second], now, null);
+  let response;
+  await new Promise(resolve => service.onRequest({ method: 'climbSectors', destination: true }, (error, data) => { response = { error, data }; resolve(); }));
+  assert.deepEqual(response, { error: null, data: { sectors: [{ name: pack.name, count: 1 }, { name: second.name, count: 1 }], name: 'Region label', revision: initial.revision, cached: false } });
+  const raw = JSON.parse(store.getItem(areaActions.destinationKey));
+  raw.autoRefresh = true; raw.downloadedAt = now - 24 * 60 * 60 * 1000 - 1;
+  store.setItem(areaActions.destinationKey, JSON.stringify(raw));
+  await new Promise(resolve => service.onRequest({ method: 'climbSectors', destination: true }, (error, data) => { response = { error, data }; resolve(); }));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][3], 1000);
+  const refreshed = areaActions.readDestination(store);
+  assert.deepEqual(response.data, { sectors: [{ name: 'Fresh', count: 1 }], name: 'Region label', revision: refreshed.revision, cached: false });
+  assert.deepEqual(request(service, 'climbSector', { name: 'Fresh', revision: refreshed.revision }).data.area.name, 'Fresh');
+  assert.ok(request(service, 'climbSector', { name: 'Fresh', revision: initial.revision }).error);
+  assert.ok(request(service, 'climbSector', { name: 'Fresh', revision: '2' }).error);
+  assert.ok(request(service, 'climbSector', { name: 'Fresh', revision: refreshed.revision, destination: false }).data);
+  const timestamp = refreshed.downloadedAt;
+  areaActions.setDestinationAutoRefresh(store, true, refreshed.revision, store.getItem(areaActions.destinationKey));
+  assert.equal(areaActions.readDestination(store).downloadedAt, timestamp);
+  assert.equal(areaActions.readDestination(store).autoRefresh, true);
+  const consented = areaActions.readDestination(store);
+  areaActions.removeDestination(store, consented.revision);
+  const readded = areaActions.saveDestination(store, 'Replacement', { lat: 38, lon: -121 }, 250, [pack], now, null);
+  assert.ok(readded.revision > refreshed.revision);
+  assert.equal(readded.autoRefresh, false);
+  areaActions.removeDestination(store, readded.revision);
+  assert.deepEqual(await new Promise(resolve => service.onRequest({ method: 'climbSectors', destination: true }, (_error, data) => resolve(data))), { sectors: [] });
+  assert.deepEqual(request(service, 'climbSectors').data, { sectors: [] });
+});
+
+test('destination refresh failure serves the saved snapshot as cached', async t => {
+  const now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const store = storage();
+  const service = side(store, async () => { throw Error('offline'); });
+  areaActions.saveDestination(store, 'Home crag', { lat: 37, lon: -122 }, 5000, [pack], now, null);
+  const record = JSON.parse(store.getItem(areaActions.destinationKey));
+  record.autoRefresh = true; record.downloadedAt = now - 25 * 60 * 60 * 1000;
+  store.setItem(areaActions.destinationKey, JSON.stringify(record));
+  const response = await new Promise(resolve => service.onRequest({ method: 'climbSectors', destination: true }, (_error, data) => resolve(data)));
+  assert.deepEqual(response, { sectors: [{ name: pack.name, count: 1 }], name: 'Home crag', revision: record.revision, cached: true });
+});
+
+test('destination refresh timeout preserves cache and late downloads cannot write', async t => {
+  const now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const store = storage();
+  let finishDownload, cleared = false;
+  const service = side(store, () => new Promise(resolve => { finishDownload = resolve; }), {
+    setTimeout: callback => { callback(); return 123; }, clearTimeout: id => { cleared = id === 123; },
+  });
+  const saved = areaActions.saveDestination(store, 'Region', { lat: 37, lon: -122 }, 1000, [pack], now, null);
+  areaActions.setDestinationAutoRefresh(store, true, saved.revision, store.getItem(areaActions.destinationKey));
+  const record = areaActions.readDestination(store);
+  const expired = { ...record, downloadedAt: now - 25 * 60 * 60 * 1000 };
+  areaActions.writeDestination(store, expired);
+  const raw = store.getItem(areaActions.destinationKey);
+  const response = await new Promise(resolve => service.onRequest({ method: 'climbSectors', destination: true }, (_error, data) => resolve(data)));
+  assert.deepEqual(response, { sectors: [{ name: pack.name, count: 1 }], name: 'Region', revision: record.revision, cached: true });
+  assert.equal(cleared, true);
+  finishDownload([{ ...pack, name: 'Too late' }]);
+  await Promise.resolve();
+  assert.equal(store.getItem(areaActions.destinationKey), raw);
+});
+
+test('destination refresh rejects a switched destination instead of returning it for the old request', async t => {
+  const now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const store = storage();
+  let finishDownload;
+  const service = side(store, () => new Promise(resolve => { finishDownload = resolve; }));
+  const saved = areaActions.saveDestination(store, 'Old', { lat: 37, lon: -122 }, 250, [pack], now, null);
+  areaActions.setDestinationAutoRefresh(store, true, saved.revision, store.getItem(areaActions.destinationKey));
+  const old = areaActions.readDestination(store);
+  areaActions.writeDestination(store, { ...old, downloadedAt: now - 25 * 60 * 60 * 1000 });
+  const pending = new Promise(resolve => service.onRequest({ method: 'climbSectors', destination: true }, (error, data) => resolve({ error, data })));
+  areaActions.saveDestination(store, 'New', { lat: 38, lon: -121 }, 5000, [{ ...pack, name: 'New sector' }], now, old.revision);
+  finishDownload([{ ...pack, name: 'Late old sector' }]);
+  const response = await pending;
+  assert.match(response.error.message, /changed during refresh/);
+  assert.equal(areaActions.readDestination(store).name, 'New');
+});
+
+test('destination replacement confirmation is one stage, ephemeral and stale result bound', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const old = areaActions.saveDestination(store, 'Old region', { lat: 37, lon: -122 }, 250, [pack], Date.now(), null);
+  const result = { ...pack, name: 'Near sector' };
+  store.setItem(areaActions.resultsKey, JSON.stringify([result]));
+  store.setItem(areaActions.requestKey, JSON.stringify({ input: 'Chosen region', nonce: 72, center: { lat: 37, lon: -122 }, radiusM: 1000 }));
+  store.setItem('crux.areaRegionNonce', '72');
+  store.setItem(areaActions.regionDownloadedAtKey, String(Date.now()));
+  const render = nativePage(store);
+  const click = label => { const node = render().find(n => n.props.label === label); assert.ok(node, label); node.props.onClick(); };
+  click('Replace destination');
+  assert.equal(render().some(n => n.props.label === 'Replace destination'), false);
+  assert.equal(render().filter(n => n.props.label === 'Confirm destination replacement').length, 1);
+  assert.equal(JSON.stringify(JSON.parse(store.getItem('crux.view'))).includes('resultsSnapshot'), false);
+  const staleConfirm = render().find(n => n.props.label === 'Confirm destination replacement').props.onClick;
+  store.setItem(areaActions.resultsKey, JSON.stringify([{ ...result, name: 'Changed' }]));
+  staleConfirm();
+  assert.equal(areaActions.readDestination(store).revision, old.revision);
+  assert.match(store.getItem(areaActions.statusKey), /changed/i);
+});
+
+test('stale Auto refresh callbacks cannot change consent after the saved record changes', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const saved = areaActions.saveDestination(store, 'Region', { lat: 37, lon: -122 }, 1000, [pack], Date.now(), null);
+  const render = nativePage(store);
+  const optIn = render().find(node => node.props.label === 'Opt in to Auto refresh').props.onClick;
+  optIn();
+  assert.equal(areaActions.readDestination(store).autoRefresh, true);
+  const turnOff = render().find(node => node.props.label === 'Turn off Auto refresh').props.onClick;
+  turnOff();
+  assert.equal(areaActions.readDestination(store).autoRefresh, false);
+  optIn();
+  assert.equal(areaActions.readDestination(store).autoRefresh, false);
+  turnOff();
+  assert.equal(areaActions.readDestination(store).autoRefresh, false);
+  assert.ok(areaActions.readDestination(store).revision > saved.revision);
+});
+
 test('native reviewed save confirms replacements and rejects stale result callbacks', () => {
   const store = storage();
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
@@ -696,13 +848,16 @@ test('OpenBeta result offers explicit region download and rejects stale result c
   store.setItem('crux.areaRegionNonce', '42');
   const render = nativePage(store), action = render().find(node => node.props.label === 'Download region');
   assert.ok(action);
+  action.props.onClick();
+  assert.equal(render().filter(node => ['250 m', '1 km', '5 km'].includes(node.props.label)).length, 3);
+  const regionAction = render().find(node => node.props.label === '1 km');
   const before = store.getItem(areaActions.requestKey);
   store.setItem(areaActions.resultsKey, JSON.stringify([{ ...result, name: 'Changed' }]));
-  action.props.onClick();
+  regionAction.props.onClick();
   assert.equal(store.getItem(areaActions.requestKey), before);
   assert.match(store.getItem(areaActions.statusKey), /results changed/i);
   const texts = render().filter(node => node.type === 'Text').flatMap(node => node.children);
-  assert.ok(texts.includes('Download region sends the first route point to OpenBeta. Crags within 250 m may be incomplete.'));
+  assert.ok(texts.includes('Choose a public crag point and radius. OpenBeta coverage may be incomplete.'));
   assert.ok(texts.includes('Area search sends your query to OpenBeta or requests your pack URL. No device location or sessions are sent.'));
 });
 

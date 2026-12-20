@@ -1289,9 +1289,9 @@ test('Mountain travel live rows show measured phase data and restore technical c
     assert.match(p.dynamic.detail.value, /Rock/);
     p.toggleClimb(); p.updateLive();
     assert.equal(p.dynamic.liveGrade.spec.text, '5.9');
-    assert.match(p.dynamic.clock.value, /^P1  ·  /);
+    assert.match(p.dynamic.clock.value, /^\d+:\d\d$/);
     assert.match(p.dynamic.detail.value, /Rock/);
-    assert.match(p.dynamic.stats.value, /pitches/);
+    assert.match(p.dynamic.stats.value, /done$/);
     p.onDestroy();
   }
 });
@@ -1489,6 +1489,29 @@ test('prepared book route clears on manual setup changes, clear, Home and replac
     else if (change === 'home') p.show('home');
     else { p.setup = { ...p.setup }; p.render(); }
     assert.equal(p.preparedRoute, null); p.onDestroy();
+  }
+});
+
+test('route preparation accepts complete homogeneous French/UIAA multipitch routes only', () => {
+  for (const system of ['French', 'UIAA']) {
+    const { p } = inputDevice(); click(p, 'Outdoor');
+    const route = { ...bookRoute(), pitches: Array.from({ length: 2 }, (_, index) =>
+      ({ discipline: 'rock', system, grade: system === 'French' ? ['6a', '6b'][index] : ['VI-', 'VI'][index] })) };
+    assert.equal(p.prepareRoute(route), true);
+    assert.equal(p.setup.system, system);
+    assert.deepEqual(p.preparedRoute.route.pitches, route.pitches);
+    p.onDestroy();
+  }
+  for (const pitches of [
+    [{ discipline: 'rock', system: 'French', grade: '6a' }],
+    [null, { discipline: 'rock', system: 'French', grade: '6b' }],
+    [{ discipline: 'rock', system: 'French', grade: '6a' }, { discipline: 'rock', system: 'UIAA', grade: 'VI' }],
+    [{ discipline: 'rock', system: 'French', grade: '6a' }, { discipline: 'boulder', system: 'French', grade: '6b' }]
+  ]) {
+    const { p } = inputDevice(); click(p, 'Outdoor');
+    assert.equal(p.prepareRoute({ ...bookRoute(), pitches }), false);
+    assert.equal(p.preparedRoute, null);
+    p.onDestroy();
   }
 });
 
@@ -4348,12 +4371,81 @@ test('Indoor falls-off hides detector fall activity and stale tracking controls 
   }
 });
 
-test('0.44.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.45.0 live phase counts, grade controls and result review fit both variants', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const h = inputDevice({ extension });
+    const p = h.p;
+    p.session = createSession('Outdoor', now);
+    p.view = 'live'; p.render();
+    assert.ok(p.widgets.some(w => w.type === 'text' && w.spec.text === 'REST'));
+    startAttempt(p.session, now, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+    now += 1000; finishAttempt(p.session, now);
+    p.render();
+    assert.ok(p.widgets.some(w => w.type === 'text' && /REST · P1/.test(w.spec.text)));
+    startAttempt(p.session, now, { discipline: 'rock', system: 'YDS', grade: '5.10a' });
+    now += 1000; finishAttempt(p.session, now);
+    p.openEdit(1, 'live');
+    const minus = p.widgets.find(w => w.type === 'button' && w.spec.text === '−');
+    const plus = p.widgets.find(w => w.type === 'button' && w.spec.text === '+');
+    assert.ok(minus.spec.w >= 82 && plus.spec.w >= 82);
+    assert.ok(p.widgets.every(w => !w.spec || (w.spec.x >= 0 && w.spec.x + (w.spec.w || 0) <= 480 && w.spec.y >= 0 && w.spec.y + (w.spec.h || 0) <= 480)));
+    assert.ok(p.widgets.some(w => w.type === 'text' && w.spec.text === '5.10a' && w.spec.text_size >= 36));
+    assert.ok(p.widgets.find(w => w.type === 'button' && w.spec.text === 'Done').spec);
+    assert.equal(p.handleCrown('HOME', 1), !extension);
+    p.onDestroy();
+  }
+});
+
+test('Outdoor active pitch labels add one to completed pitches, including linked pitches in both variants', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const p = inputDevice({ extension }).p;
+    p.session = createSession('Outdoor', now);
+    p.view = 'live';
+    startAttempt(p.session, now, { discipline: 'rock', system: 'YDS', grade: '5.9', pitchCount: 1 });
+    p.render();
+    assert.ok(p.widgets.some(w => w.spec.text === 'CLIMB · P1'));
+    now++; finishAttempt(p.session, now); p.render();
+    assert.ok(p.widgets.some(w => w.spec.text === 'REST · P1'));
+    startAttempt(p.session, now, { discipline: 'rock', system: 'YDS', grade: '5.10a', pitchCount: 2 });
+    now++; finishAttempt(p.session, now);
+    startAttempt(p.session, now, { discipline: 'rock', system: 'YDS', grade: '5.10b', pitchCount: 1 });
+    p.render();
+    assert.ok(p.widgets.some(w => w.spec.text === 'CLIMB · P4'));
+    p.onDestroy();
+  }
+});
+
+test('active Indoor stats distinguish completed climbs and review labels the climb index in both variants', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const p = inputDevice({ extension }).p;
+    p.session = createSession('Indoor', now);
+    p.view = 'live';
+    startAttempt(p.session, now, { discipline: 'lead', system: 'YDS', grade: '5.9' });
+    p.render();
+    assert.match(p.dynamic.stats.value, /0 done$/);
+    now++; finishAttempt(p.session, now);
+    p.openEdit(0, 'live');
+    assert.ok(p.widgets.some(w => typeof w.spec.text === 'string' && w.spec.text.startsWith('CLIMB 1 ·')));
+    const style = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Attempt').spec;
+    const done = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Done').spec;
+    assert.notEqual(style.normal_color, 0x74f896);
+    assert.equal(done.normal_color, 0x74f896);
+    p.onDestroy();
+  }
+});
+
+test('0.45.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.44.0');
+  assert.equal(pkg.version, '0.45.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 44, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 45, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }

@@ -39,7 +39,7 @@ import { readLibrary, readWorkout, saveWorkout, removeWorkout, readPreferences, 
 import { targets, localDate, validDate } from '../common/workouts.js';
 import { readDefaultPlan, readCalendar, schedulePlan, clearScheduledPlan } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
-import { readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors } from './areas.js';
+import { readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors, readDestination, saveDestination, removeDestination, setDestinationAutoRefresh, regionDownloadedAtKey } from './areas.js';
 import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, getTotals, validatePlan, planKey } from '../common/companion.js';
 
 const viewKey = 'crux.view';
@@ -49,6 +49,7 @@ let detailTools = null;
 let shownMemo = null;
 let calendarReturn = null;
 let placeRemoval = null;
+let destinationConfirmation = null;
 function resetDetailTools(storage) {
   compareView(storage, null, []);
   lapsView(storage, null);
@@ -228,17 +229,27 @@ AppSettingsPage({
         if (!view.mapsOpen) courseView(storage, null);
         try {
           const selected = readArea(storage);
+          const destination = readDestination(storage);
           const resultsSnapshot = storage.getItem(resultsKey);
           const selectedSnapshot = storage.getItem(areaKey);
+          const destinationSnapshot = storage.getItem('crux.destination');
           const regionRequestSnapshot = storage.getItem('crux.areaRequest');
           let regionResultsAreOpenBeta = false;
           let regionNonce = null;
+          let regionRequest = null;
           try {
             const request = JSON.parse(regionRequestSnapshot || 'null');
+            regionRequest = request;
             if (request && Number.isFinite(request.nonce)) regionNonce = request.nonce;
             regionResultsAreOpenBeta = regionNonce !== null && !/^https:\/\//i.test(request.input) &&
               storage.getItem('crux.areaRegionNonce') === String(regionNonce);
           } catch {}
+          const verifiedRegion = regionResultsAreOpenBeta && regionRequest?.center && [250, 1000, 5000].includes(regionRequest.radiusM) &&
+            Number.isFinite(Number(storage.getItem(regionDownloadedAtKey))) && Number(storage.getItem(regionDownloadedAtKey)) > 0;
+          if (destinationConfirmation && (destinationConfirmation.storage !== storage || destinationConfirmation.request !== regionRequestSnapshot ||
+              destinationConfirmation.results !== resultsSnapshot || destinationConfirmation.nonce !== regionNonce ||
+              destinationConfirmation.revision !== (destination?.revision || null))) destinationConfirmation = null;
+          const destinationConfirming = Boolean(destinationConfirmation);
           if (placeRemoval && (placeRemoval.storage !== storage || placeRemoval.raw !== selectedSnapshot)) placeRemoval = null;
           const results = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
           const resultPage = paginate(results, 'areaResultsPage');
@@ -298,20 +309,25 @@ AppSettingsPage({
             heading('Areas'),
             text('Download by OpenBeta area name, such as Aggro Gully, or an HTTPS JSON/GeoJSON pack URL.'),
             TextInput({ label: 'Area name or HTTPS pack URL', value: storage.getItem(inputKey) || '', onChange: value => {
+              destinationConfirmation = null;
               cancelDownload(storage); storage.setItem(inputKey, value);
             } }),
-            button('Download', () => areaAction(() => requestArea(storage, storage.getItem(inputKey) || ''))),
+            button('Download', () => areaAction(() => { destinationConfirmation = null; requestArea(storage, storage.getItem(inputKey) || ''); })),
             text('Area search sends your query to OpenBeta or requests your pack URL. No device location or sessions are sent.'),
             TextInput({ label: 'Paste area pack JSON (offline)', multiline: true, value: storage.getItem(pasteKey) || '', onChange: value => {
+              destinationConfirmation = null;
               cancelDownload(storage); storage.setItem(pasteKey, value);
             } }),
-            button('Validate pasted pack', () => areaAction(() => importArea(storage, storage.getItem(pasteKey) || ''))),
+            button('Validate pasted pack', () => areaAction(() => { destinationConfirmation = null; importArea(storage, storage.getItem(pasteKey) || ''); })),
             text(storage.getItem(statusKey) || ''),
             text(selected ? `Selected for watch offline copy: ${selected.name} · ${selected.source}` : 'No area selected for the watch.'),
             ...(selected?.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
             ...(selected && view.areaReviewResult ? [button('Review selected map', () => setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null }))] : []),
             heading('Results'),
-            ...(regionResultsAreOpenBeta ? [text('Download region sends the first route point to OpenBeta. Crags within 250 m may be incomplete.')] : []),
+            ...(regionResultsAreOpenBeta && !regionRequest?.center ? [
+              button(view.regionDownloadOpen ? 'Hide Download region' : 'Download region', () => setView({ regionDownloadOpen: !view.regionDownloadOpen })),
+              ...(view.regionDownloadOpen ? [text('Choose a public crag point and radius. OpenBeta coverage may be incomplete.')] : []),
+            ] : []),
             ...(results.length ? [button('Add all results', () => reviewed(() => {
               saveSectors(storage, results);
               setView({ sectorConfirm: null, sectorPage: 0 });
@@ -327,16 +343,47 @@ AppSettingsPage({
                   storage.setItem(statusKey, 'Selected. Load the area on the watch while connected.');
                 })),
               ]),
-              ...(regionResultsAreOpenBeta && area.routes.length ? [
-                button('Download region', () => reviewed(() => {
+              ...(regionResultsAreOpenBeta && !regionRequest?.center && view.regionDownloadOpen && area.routes.length ? [
+                text('Region around ' + area.name),
+                row([[250, '250 m'], [1000, '1 km'], [5000, '5 km']].map(([radius, label]) => button(label, () => reviewed(() => {
                   if (storage.getItem('crux.areaRequest') !== regionRequestSnapshot ||
                     storage.getItem('crux.areaRegionNonce') !== String(regionNonce)) {
                     throw new Error('OpenBeta result changed. Review the current results before downloading a region.');
                   }
-                  requestArea(storage, 'OpenBeta region', area.routes[0].point);
-                })),
+                  destinationConfirmation = null;
+                  requestArea(storage, area.name, area.routes[0].point, radius);
+                })))),
               ] : []),
             ])),
+            ...(verifiedRegion && results.length ? [
+              text(`Verified region: ${regionRequest.input} · ${regionRequest.radiusM >= 1000 ? regionRequest.radiusM / 1000 + ' km' : regionRequest.radiusM + ' m'} · ${results.length} sectors`),
+              ...(destination ? [text(`Saved destination: ${destination.name} · ${destination.radiusM >= 1000 ? destination.radiusM / 1000 + ' km' : destination.radiusM + ' m'} · ${destination.sectors.length} sectors. Saving replaces it.`)] : []),
+              ...(!destinationConfirming ? [button(destination ? 'Replace destination' : 'Save destination', () => areaAction(() => {
+                if (storage.getItem('crux.areaRequest') !== regionRequestSnapshot || storage.getItem(resultsKey) !== resultsSnapshot ||
+                    storage.getItem('crux.areaRegionNonce') !== String(regionNonce) || !Number.isFinite(Number(storage.getItem(regionDownloadedAtKey))) || Number(storage.getItem(regionDownloadedAtKey)) <= 0) throw Error('Verified region results changed. Review the current results.');
+                if (destination) {
+                  destinationConfirmation = { storage, request: regionRequestSnapshot, results: resultsSnapshot, nonce: regionNonce, revision: destination.revision };
+                  setView({ destinationConfirming: true }); return;
+                }
+                saveDestination(storage, regionRequest.input, regionRequest.center, regionRequest.radiusM, results, Number(storage.getItem(regionDownloadedAtKey)), null);
+                destinationConfirmation = null;
+                storage.setItem(statusKey, 'Destination saved. On watch, open Sector library → Sync region.');
+              }))] : []),
+              ...(destinationConfirming ? [text('This replaces the active destination. Personal saved sectors stay separate.'), button('Confirm destination replacement', () => areaAction(() => {
+                const confirmed = destinationConfirmation;
+                if (!confirmed || confirmed.storage !== storage || storage.getItem('crux.areaRequest') !== confirmed.request || storage.getItem(resultsKey) !== confirmed.results ||
+                    confirmed.nonce !== regionNonce || storage.getItem('crux.areaRegionNonce') !== String(regionNonce) ||
+                    (readDestination(storage)?.revision || null) !== confirmed.revision) throw Error('Destination or verified results changed. Review again.');
+                saveDestination(storage, regionRequest.input, regionRequest.center, regionRequest.radiusM, results, Number(storage.getItem(regionDownloadedAtKey)), confirmed.revision);
+                destinationConfirmation = null;
+                storage.setItem(statusKey, 'Destination saved. On watch, open Sector library → Sync region.');
+              }))] : []),
+            ] : []),
+            ...(destination ? [
+              text(`Watch destination ${destination.name} · ${destination.radiusM >= 1000 ? destination.radiusM / 1000 + ' km' : destination.radiusM + ' m'} · ${destination.sectors.length} sectors. On watch, open Sector library → Sync region. Auto refresh runs only during Sync region after 24 hours, sends the public crag point to OpenBeta, and uses the saved cache if refresh fails.`),
+              button(destination.autoRefresh ? 'Turn off Auto refresh' : 'Opt in to Auto refresh', () => areaAction(() => setDestinationAutoRefresh(storage, !destination.autoRefresh, destination.revision, destinationSnapshot))),
+              button('Remove destination', () => areaAction(() => { removeDestination(storage, destination.revision); destinationConfirmation = null; })),
+            ] : []),
             ...(!results.length ? [text('No results yet. Download or validate a pasted pack.')] : []),
             resultPage.controls,
             ...(shown ? [
@@ -360,8 +407,8 @@ AppSettingsPage({
               ...pitches.items.map(({ route, pitch, index }) => text(`${route.name} · pitch ${index + 1} · ${human(pitch.discipline)} · ${pitch.system} ${pitch.grade}`)),
               pitches.controls,
             ] : []),
-            button('Clear stored areas', () => areaAction(() => clearAreas(storage))),
-            text('Clear stored areas removes the selected map, results and private inputs. Saved route sectors and courses are kept.'),
+            button('Clear stored areas', () => areaAction(() => { destinationConfirmation = null; clearAreas(storage); })),
+            text('Clear stored areas removes the selected map, results, destination and private inputs. Saved route sectors and courses are kept.'),
           ]);
         } catch (error) {
           content = card([
@@ -774,6 +821,7 @@ AppSettingsPage({
           const scale = systems.includes(view.analysisScale) ? view.analysisScale : systems[0];
           const pyramid = paginate(analysis.pyramids[scale] || [], 'pyramidPage');
           const progression = paginate(analysis.progression[scale] || [], 'progressPage');
+          const progressionLadder = (scale === 'YDS' ? outdoorGrades : boulderGrades)[scale] || [];
           const pyramidCounts = {};
           (analysis.pyramids[scale] || []).forEach(item => { pyramidCounts[item.grade] = item.count; });
           const record = (label, value, unit) => text(value ? `${label}: ${unit === 'time' ? duration(value.value) : `${value.value} ${unit}`} · ${value.day || localDay(value.at)}` : `${label}: No data`);
@@ -805,8 +853,16 @@ AppSettingsPage({
             text(analysis.mostSent[scale] ? `Most sent (${scale}): ${analysis.mostSent[scale].map(item => `${item.grade} · ${item.count}`).join(' / ')}` : 'No most-sent grade.'),
             ...bars(pyramidCounts, pyramid.items.map(item => item.grade)), pyramid.controls,
             heading('Redpoint personal bests'),
-            text('Chronological improvements within this selection and scale.'),
-            ...progression.items.map(item => text(`${localDay(item.at)} · ${scale} ${item.grade}`)),
+            text('Chronological improvements within this period, mode and scale. Bar position follows the recorded grade ladder.'),
+            ...progression.items.map(item => {
+              const rank = progressionLadder.indexOf(item.grade);
+              return View({ style: { margin: '3px 0', padding: '5px 7px', borderRadius: '6px', backgroundColor: '#172330' } }, [
+                text(`${localDay(item.at)} · ${scale} ${item.grade}`, '#dce5ef'),
+                ...(rank < 0 ? [text('Grade position unavailable')] : [View({ style: { height: '6px', borderRadius: '3px', backgroundColor: '#304253' } }, [
+                  View({ style: { height: '6px', borderRadius: '3px', width: `${100 * (rank + 1) / progressionLadder.length}%`, backgroundColor: '#c7f06b' } }, []),
+                ])]),
+              ]);
+            }),
             ...(!progression.items.length ? [text('No Redpoints in this scale.')] : []), progression.controls,
             heading('Personal records · selected scope'),
             record('Most sends in a local day', analysis.maxDailySends, 'sends'),
@@ -895,7 +951,7 @@ AppSettingsPage({
           if (editedIndex < 0 || session.mode !== 'Outdoor') pitchGradesView(storage, null);
           const reviewIndex = view.reviewAttemptKey == null ? -1 : reviewKeys.indexOf(view.reviewAttemptKey);
           const profileIndex = reviewIndex >= 0 ? attempts.offset + reviewIndex : editedIndex >= 0 ? attempts.offset + editedIndex : attempts.offset;
-          const profile = session.mode === 'Outdoor' && session.attempts.length ? pitchProfile(session, difficulty, profileIndex) : null;
+          const profile = session.mode === 'Outdoor' && session.attempts.length ? pitchProfile(session, difficulty, profileIndex, pitchLabels(session.attempts[profileIndex])) : null;
           const phases = session.mode === 'Outdoor' && !imported ? trackPhases(session) : [];
           if (!phases.includes(detail.phase)) {
             if (detail.phase != null) detail.effortPosition = null;

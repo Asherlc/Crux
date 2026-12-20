@@ -338,6 +338,16 @@ test('bookGuide chooses the first usable exact local group and returns a fresh c
   assert.deepEqual(bookGuide(row, [[], [], [sector]]).pitches, sector.pitches);
 });
 
+test('bookGuide accepts complete French and UIAA rock guides only when the book scale matches every pitch', () => {
+  for (const [system, grades] of [['French', ['5a', '6b']], ['UIAA', ['IV', 'VI+']]]) {
+    const row = { name: route.name, point, grade: grades[1], system };
+    const guide = { ...route, pitches: grades.map(grade => ({ discipline: 'rock', system, grade })) };
+    assert.deepEqual(bookGuide(row, [[guide]]), guide);
+    assert.equal(bookGuide({ ...row, system: 'French' }, [[{ ...guide, pitches: guide.pitches.map(p => ({ ...p, system: 'UIAA' })) }]]), null);
+    assert.equal(bookGuide({ ...row, system: 'YDS' }, [[guide]]), null);
+  }
+});
+
 test('bookGuide never fuzzy-matches names or points and rejects missing or invalid inputs', () => {
   for (const row of [null, {}, { name: route.name, point: { lat: 0, lon: 0 } },
     { name: route.name.toLowerCase(), point }, { name: route.name + ' ', point }, { name: 'Gran', point },
