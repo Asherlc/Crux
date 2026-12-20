@@ -46,7 +46,7 @@ final class FITTransferTests: XCTestCase {
         XCTAssertEqual(expanded.count, 33)
         XCTAssertEqual(expanded.first?.id, 1)
         XCTAssertNil(FITPendingQueue.append(PendingFIT(id: 33, gpsAllowed: false), to: expanded))
-        let persisted = (1...40).map { PendingFIT(id: Int64($0), gpsAllowed: true) }
+        let persisted = (1...40).map { PendingFIT(id: Int64($0), gpsAllowed: $0.isMultiple(of: 2)) }
         XCTAssertEqual(FITPendingQueue.decode(try JSONEncoder().encode(persisted)), persisted)
     }
 

@@ -3,7 +3,7 @@ import XCTest
 
 final class FITEncodingTests: XCTestCase {
     @MainActor
-    func testFITEncodingKeepsZoneLoadAndExcludesGPSByDefault() async throws {
+    func testFITEncodingKeepsZoneLoadMetadata() async throws {
         let core = try CruxCore()
         let startedAt: Int64 = 1_800_000_000_000
         var session = try core.start(mode: "Indoor", now: startedAt)

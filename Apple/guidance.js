@@ -12,7 +12,7 @@ export function courseGuidance(json, areaJson, latitude, longitude) {
   if (!model.path.length || !model.projection || !Number.isFinite(model.offTrackMetres)) return null;
   const hills = courseHills(model.path, model.cumulative).hills;
   const hill = model.offTrack ? null : hillAt(model, hills);
-  const terrainKnown = model.profileGaps.length === 0;
+  const terrainKnown = model.profileGaps.every(i => Number.isFinite(model.path[i-1][2]) && model.path[i-1][2] === model.path[i][2]);
   return { area: area.name, path: model.path, offTrackMetres: model.offTrackMetres,
     remaining: model.remaining, progress: model.climbProgress, arrived: model.arrived,
     waypoint: model.nextWaypoint ? model.nextWaypoint.name : null,
