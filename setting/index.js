@@ -118,7 +118,7 @@ AppSettingsPage({
       if (shownMemo && (shownMemo.storage !== storage || shownMemo.selectedAt !== (view.selected ?? null) || (view.tab && view.tab !== 'Logbook'))) shownMemo = null;
       if (calendarReturn && (calendarReturn.storage !== storage || (view.tab && view.tab !== 'Logbook') || view.selected !== calendarReturn.startedAt)) calendarReturn = null;
       if (view.tab !== 'Workout' || view.workoutSection !== 'Calendar') calendarView(storage, null);
-      if (view.tab !== 'Areas') placeRemoval = null;
+      if (view.tab !== 'Areas' || !view.mapsOpen) placeRemoval = null;
       if ((view.tab && view.tab !== 'Logbook') || view.selected != null || view.savedPins) importView(storage, null);
       if (view.tab !== 'Trends' || !view.periods) periodsView(storage, null);
       if (view.tab !== 'Areas') routeEditor(storage, null);
@@ -224,19 +224,13 @@ AppSettingsPage({
           button(view.connections ? 'Hide Field room' : 'Field room', () => setView({ connections: !view.connections })),
           ...(view.connections ? [connectionsView(storage)] : [])]);
       } else if (view.tab === 'Areas') {
+        let mapDetails = [];
+        if (!view.mapsOpen) courseView(storage, null);
         try {
           const selected = readArea(storage);
           const resultsSnapshot = storage.getItem(resultsKey);
           const selectedSnapshot = storage.getItem(areaKey);
           if (placeRemoval && (placeRemoval.storage !== storage || placeRemoval.raw !== selectedSnapshot)) placeRemoval = null;
-          const places = paginate(selected?.places || [], 'areaPlacePage');
-          const lines = paginate(selected?.lineLabels || [], 'areaLinePage');
-          const removePlace = placeRemoval;
-          const placeAction = action => areaAction(() => {
-            const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-            if (latest.tab !== 'Areas' || storage.getItem(areaKey) !== selectedSnapshot) throw Error('Selected map changed. Review its places again.');
-            action();
-          });
           const results = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
           const resultPage = paginate(results, 'areaResultsPage');
           const shown = selected && !view.areaReviewResult ? selected : results.find(area => area.name === view.areaName && area.source === view.areaSource) || selected;
@@ -257,25 +251,18 @@ AppSettingsPage({
             setView({ sectorConfirm: null, sectorPage: 0 });
             storage.setItem(statusKey, 'Route sector saved. Selected map kept.');
           };
-          content = card([
-            heading('Areas'),
-            text('Download by OpenBeta area name, such as Aggro Gully, or an HTTPS JSON/GeoJSON pack URL.'),
-            TextInput({ label: 'Area name or HTTPS pack URL', value: storage.getItem(inputKey) || '', onChange: value => {
-              cancelDownload(storage); storage.setItem(inputKey, value);
-            } }),
-            button('Download', () => areaAction(() => requestArea(storage, storage.getItem(inputKey) || ''))),
-            text('Only Download contacts the supplied host or OpenBeta. No sessions or device location are sent. The host receives the requested URL or area name.'),
-            TextInput({ label: 'Paste area pack JSON (offline)', multiline: true, value: storage.getItem(pasteKey) || '', onChange: value => {
-              cancelDownload(storage); storage.setItem(pasteKey, value);
-            } }),
-            button('Validate pasted pack', () => areaAction(() => importArea(storage, storage.getItem(pasteKey) || ''))),
-            text(storage.getItem(statusKey) || ''),
-            text(selected ? `Selected for watch offline copy: ${selected.name} · ${selected.source}` : 'No area selected for the watch.'),
-            ...(selected ? [
-              ...(view.areaReviewResult ? [button('Review selected map', () => setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null }))] : []),
+          if (view.mapsOpen && selected) {
+            const places = paginate(selected.places || [], 'areaPlacePage');
+            const lines = paginate(selected.lineLabels || [], 'areaLinePage');
+            const removePlace = placeRemoval;
+            const placeAction = action => areaAction(() => {
+              const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+              if (!latest.mapsOpen || latest.tab !== 'Areas' || storage.getItem(areaKey) !== selectedSnapshot) throw Error('Selected map changed. Review its places again.');
+              action();
+            });
+            mapDetails = [
               text(`${(selected.contours || []).length} selected contour lines · ${selected.attribution || selected.source}`),
               text(`Selected map · ${(selected.places || []).length} ${(selected.places || []).length === 1 ? 'place' : 'places'} · ${(selected.lineLabels || []).length} named ${(selected.lineLabels || []).length === 1 ? 'line' : 'lines'}`),
-              ...(selected.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
               ...places.items.map((place, index) => View({}, [
                 text(`${place.name} · ${place.kind} · ${place.point.lat.toFixed(5)}, ${place.point.lon.toFixed(5)}`),
                 button('Remove place ' + (places.offset + index + 1), () => placeAction(() => {
@@ -296,9 +283,24 @@ AppSettingsPage({
               ...((selected.lineLabels || []).length ? [lines.controls] : []),
               TextInput({ label: 'Copy selected JSON', multiline: true, value: JSON.stringify(selected), onChange: () => {} }),
               text('Copy this pack into the offline terrain tool. Source attribution is included when supplied.'),
-            ] : []),
-            button('Clear stored areas', () => areaAction(() => clearAreas(storage))),
-            text('Clear stored areas removes the selected map, results and private inputs. Saved route sectors and courses are kept.'),
+            ];
+          }
+          content = card([
+            heading('Areas'),
+            text('Download by OpenBeta area name, such as Aggro Gully, or an HTTPS JSON/GeoJSON pack URL.'),
+            TextInput({ label: 'Area name or HTTPS pack URL', value: storage.getItem(inputKey) || '', onChange: value => {
+              cancelDownload(storage); storage.setItem(inputKey, value);
+            } }),
+            button('Download', () => areaAction(() => requestArea(storage, storage.getItem(inputKey) || ''))),
+            text('Only Download contacts the supplied host or OpenBeta. No sessions or device location are sent. The host receives the requested URL or area name.'),
+            TextInput({ label: 'Paste area pack JSON (offline)', multiline: true, value: storage.getItem(pasteKey) || '', onChange: value => {
+              cancelDownload(storage); storage.setItem(pasteKey, value);
+            } }),
+            button('Validate pasted pack', () => areaAction(() => importArea(storage, storage.getItem(pasteKey) || ''))),
+            text(storage.getItem(statusKey) || ''),
+            text(selected ? `Selected for watch offline copy: ${selected.name} · ${selected.source}` : 'No area selected for the watch.'),
+            ...(selected?.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
+            ...(selected && view.areaReviewResult ? [button('Review selected map', () => setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null }))] : []),
             heading('Results'),
             ...(results.length ? [button('Add all results', () => reviewed(() => {
               saveSectors(storage, results);
@@ -339,6 +341,8 @@ AppSettingsPage({
               ...pitches.items.map(({ route, pitch, index }) => text(`${route.name} · pitch ${index + 1} · ${human(pitch.discipline)} · ${pitch.system} ${pitch.grade}`)),
               pitches.controls,
             ] : []),
+            button('Clear stored areas', () => areaAction(() => clearAreas(storage))),
+            text('Clear stored areas removes the selected map, results and private inputs. Saved route sectors and courses are kept.'),
           ]);
         } catch (error) {
           content = card([
@@ -396,7 +400,17 @@ AppSettingsPage({
         content = View({}, [content, ...(routesEditor ? [card([
           text('Route edits update the selected map only. Saved sectors and courses keep their existing copies. After editing, use Load area on the connected watch to transfer the selected map.'),
           routesEditor,
-        ])] : []), sectorPanel, card([courseView(storage, { history }, refreshAreas)])]);
+        ])] : []), sectorPanel, card([
+          button(view.mapsOpen ? 'Hide maps and courses' : 'Maps and courses', () => {
+            const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+            if (latest.tab !== 'Areas' || latest.mapsOpen !== view.mapsOpen) return;
+            placeRemoval = null;
+            courseView(storage, null);
+            storage.setItem(viewKey, JSON.stringify({ ...latest, mapsOpen: !latest.mapsOpen }));
+          }),
+          ...mapDetails,
+          ...(view.mapsOpen ? [courseView(storage, { history }, refreshAreas)] : []),
+        ])]);
       } else if (view.tab === 'Workout') {
         const hangEditor = view.planKind === 'Hangboard';
         const draftKey = hangEditor ? 'crux.hangboardDraft' : 'crux.planDraft';

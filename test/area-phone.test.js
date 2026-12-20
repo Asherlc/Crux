@@ -282,6 +282,9 @@ test('selected map shows paged places and named lines with OSM credit and confir
   areaActions.selectArea(store, selected); areaActions.importArea(store, JSON.stringify({ ...pack, name: 'Other review' }));
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas', areaName: 'Other review', areaSource: pack.source, areaReviewResult: true }));
   const ui = courseUI(store);
+  assert.ok(ui.text().includes('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright'));
+  assert.ok(!ui.text().includes('Selected map · 6 places · 6 named lines'));
+  ui.click('Maps and courses');
   assert.ok(ui.text().includes('Selected map · 6 places · 6 named lines'));
   assert.ok(ui.text().includes('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright'));
   assert.ok(ui.text().includes('Place name 0 · Water · 37.00000, -122.00000'));
@@ -296,24 +299,26 @@ test('selected map shows paged places and named lines with OSM credit and confir
   assert.equal(store.getItem(areaActions.resultsKey), rawResults);
   assert.equal(JSON.parse(store.getItem('crux.view')).areaReviewResult, false);
   assert.ok(!store.getItem('crux.view').includes('37.00000'));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas', areaPlacePage: 0, areaLinePage: 1 }));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas', mapsOpen: true, areaPlacePage: 0, areaLinePage: 1 }));
   assert.ok(ui.text().includes('Line 6 · Line name 5 · Road'));
   areaActions.selectArea(store, { ...selected, places: selected.places.slice(0, 1), lineLabels: selected.lineLabels.slice(0, 1) });
   assert.ok(ui.text().includes('Selected map · 1 place · 1 named line'));
 });
 
 test('map-place removal rejects canceled, replaced-map and other-tab confirmations while legacy maps stay unchanged', () => {
-  for (const change of ['cancel', 'replace', 'tab']) {
+  for (const change of ['cancel', 'replace', 'tab', 'collapse']) {
     const store = storage(), selected = areas.validateArea({ ...pack, places: [{ name: 'Spring', kind: 'Water', point: { lat: 37, lon: -122 } }] });
     areaActions.selectArea(store, selected); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-    const ui = courseUI(store); ui.click('Remove place 1'); const confirm = ui.callback('Confirm remove place');
+    const ui = courseUI(store); ui.click('Maps and courses'); ui.click('Remove place 1'); const confirm = ui.callback('Confirm remove place');
     if (change === 'cancel') ui.click('Cancel remove place');
+    if (change === 'collapse') ui.click('Hide maps and courses');
     if (change === 'replace') areaActions.selectArea(store, { ...selected, source: 'Same-name replacement' });
     if (change === 'tab') { ui.click('Logbook'); ui.render(); }
     confirm(); assert.equal(areaActions.readArea(store).places.length, 1, change);
   }
   const store = storage(); areaActions.selectArea(store, pack); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   const before = store.getItem(areaActions.areaKey), ui = courseUI(store);
+  ui.click('Maps and courses');
   assert.ok(!ui.render().some(node => node.props.label?.startsWith('Remove place ')));
   assert.ok(!ui.text().includes('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright'));
   assert.equal(store.getItem(areaActions.areaKey), before);
@@ -417,6 +422,7 @@ test('course library keeps complete canonical packs with case-sensitive names, a
 test('native courses explicitly save, confirm replacement/removal/clear, paginate and select for existing watch area', () => {
   const store = storage(); areaActions.selectArea(store, coursePack('Trail'));
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' })); const ui = courseUI(store);
+  ui.click('Maps and courses');
   assert.ok(ui.text().some(value => typeof value === 'string' && value.includes('111 m · ascent 10 m')));
   ui.input('Course name', ''); ui.click('Save selected map as course'); assert.deepEqual(areaActions.readCourses(store), []);
   ui.input('Course name', 'Trail copy'); const selected = store.getItem(areaActions.areaKey); ui.click('Save selected map as course');
@@ -443,6 +449,7 @@ test('waypoint native editor uses one-based points and explicit nearby-pin conve
   const recorded = sessionData.createSession('Outdoor', 1000); sessionData.finishSession(recorded, 2000);
   recorded.gps = { pins: [{ lat: 37.0001, lon: -122, at: 1500, kind: 'Water', name: 'Spring', note: '' }, { lat: 38, lon: -122, at: 1600 }] };
   companion.saveClimb(store, recorded); const ui = courseUI(store);
+  ui.click('Maps and courses');
   ui.click('Add waypoint'); ui.click('Choose nearby saved pin');
   assert.ok(ui.text().some(value => typeof value === 'string' && value.includes('11 m from point 1')));
   assert.ok(!ui.render().some(node => node.props.label === 'Use saved pin 2'));
@@ -463,6 +470,7 @@ test('waypoint native editor uses one-based points and explicit nearby-pin conve
 test('course and waypoint stale handlers preserve selected map and library, malformed courses remain clearable', () => {
   const store = storage(); areaActions.selectArea(store, coursePack('Trail')); areaActions.saveCourse(store, coursePack('Saved'));
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' })); const ui = courseUI(store);
+  ui.click('Maps and courses');
   const select = ui.callback('Select course Saved'); areaActions.saveCourse(store, coursePack('New')); const selected = store.getItem(areaActions.areaKey); select();
   assert.equal(store.getItem(areaActions.areaKey), selected);
   ui.click('Remove course Saved'); const remove = ui.callback('Confirm remove course');
@@ -470,7 +478,7 @@ test('course and waypoint stale handlers preserve selected map and library, malf
   ui.click('Add waypoint'); ui.input('Waypoint name (1–40 characters)', 'Stale'); const save = ui.callback('Save waypoint');
   areaActions.selectArea(store, coursePack('Other')); const other = store.getItem(areaActions.areaKey); save(); assert.equal(store.getItem(areaActions.areaKey), other);
   ui.click('Add waypoint'); const crossTab = ui.callback('Save waypoint'); store.setItem('crux.view', JSON.stringify({ tab: 'Trends' })); crossTab(); assert.equal(store.getItem(areaActions.areaKey), other);
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' })); store.setItem(areaActions.coursesKey, '[{bad');
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas', mapsOpen: true })); store.setItem(areaActions.coursesKey, '[{bad');
   assert.ok(ui.text().some(value => typeof value === 'string' && value.startsWith('Course library unavailable')));
   ui.click('Clear saved courses'); ui.click('Confirm clear courses'); assert.deepEqual(areaActions.readCourses(store), []);
 });
@@ -737,4 +745,22 @@ test('course daylight stays private and uses the final approach point', t => {
   assert.ok(h.text().includes('Sunrise in 1h 32m'));
   h.click('Hide daylight'); stale();
   assert.ok(!h.text().some(s => s.includes('Approach end')));
+});
+
+test('Areas keeps climbing routes visible while map tools close and invalidate pending saves', () => {
+  const store = storage();
+  areaActions.selectArea(store, coursePack('Trail'));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const ui = courseUI(store);
+  const labels = () => ui.render().map(node => node.props.label);
+  assert.ok(labels().includes('Edit selected routes'));
+  assert.ok(!labels().includes('Save selected map as course'));
+  ui.click('Maps and courses');
+  ui.input('Course name', 'Draft');
+  const save = ui.callback('Save selected map as course');
+  ui.click('Hide maps and courses');
+  assert.ok(!labels().includes('Course name'));
+  assert.ok(labels().includes('Edit selected routes'));
+  save();
+  assert.deepEqual(areaActions.readCourses(store), []);
 });

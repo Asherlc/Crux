@@ -2,6 +2,8 @@
 
 Crux is a Zepp OS climbing logbook with watch recording and phone review in its Zepp settings. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
 
+[Record a climb](#record-a-climb) · [Find a route](#areas-terrain-and-guidance) · [Climbing features compared with COROS](CLIMBING.md)
+
 ## Install and preview
 
 Use Node **22.22.2+ on 22.x, 24.15+ on 24.x, or 26+**, npm **9+**, and the pinned dependencies. The commands below use RTK. Omit `rtk proxy` if unavailable.
@@ -37,7 +39,7 @@ The extension collects Crux samples and reads available native workout fields on
 
 ## Record a climb
 
-Tap an activity directly on the black picker. In standalone Crux, turn the crown or press UP/DOWN to center an activity, then press SELECT. Climbing shows green arrows and the grade. Red bars mark rest or pause. For larger readings, configure a one- or two-field display page in the phone Watch tab. A dash means the measurement is unavailable.
+Tap **Indoor**, **Bouldering** or **Outdoor** to set up a climb. **Hangboard** and **Logbook** are also on Home. **More** opens Mountain and HR straps. In standalone Crux, turn the crown or press UP/DOWN to center an activity, then press SELECT. Climbing shows green arrows and the grade. Red bars mark rest or pause. For larger readings, configure a one- or two-field display page in the phone Watch tab. A dash means the measurement is unavailable.
 
 Choose Indoor, Bouldering or Outdoor, then discipline, grade scale and grade. Outdoor also supports ice, mixed, alpine and aid. Review controls before beginning. Setup → Signals is an optional check of HR and altitude before recording. It checks GPS only when you have enabled GPS in Outdoor or Boulder. Choose Start now without waiting for signals, or use Begin session directly from setup.
 
@@ -66,7 +68,7 @@ Logbook search includes recorded pitch grades, and Journal shows their route pit
 
 ### Mountain
 
-Choose **Mountain** on watch Home for an Outdoor recording starting in **Approach**. It shares the Outdoor profile, logbook, filters and map options. **Technical climbing** opens discipline/grade setup, and **Controls → Maps** opens navigation settings. Turn GPS On explicitly when wanted, then **Begin session**. Mountain remains an Outdoor activity in phone mode filters.
+Choose **More → Mountain** on watch Home for an Outdoor recording starting in **Approach**. It shares the Outdoor profile, logbook, filters and map options. **Technical climbing** opens discipline/grade setup, and **Controls → Maps** opens navigation settings. Turn GPS On explicitly when wanted, then **Begin session**. Mountain remains an Outdoor activity in phone mode filters.
 
 Before starting Mountain, choose **3D dist: Off** or **3D dist: On**. Off is the default. The choice is saved separately in each app and fixed for the session when recording starts. It leaves GPS consent unchanged.
 
@@ -104,7 +106,7 @@ Outdoor pressure alerts are optional and run only during an active, unpaused Out
 
 ## HR straps
 
-From Home, open **HR straps** with no active session. Wake the strap, choose **Scan**, select a result and **Save & use**. Standard BLE straps must advertise Heart Rate Service 180D to appear. Crux keeps up to five on the watch. For an unselected saved entry, choose **Use strap** for foreground HR in every mode, Signals and Recovery. On the selected strap screen, **Done** returns Home. **Battery** checks its optional battery reading. **Rename** changes its watch-only alias, and **Forget** removes it after confirmation. **Watch only** returns to watch HR. A strap that changes its Bluetooth address may require **Scan again** and saving the new result.
+From Home, open **More → HR straps** with no active session. Wake the strap, choose **Scan**, select a result and **Save & use**. Standard BLE straps must advertise Heart Rate Service 180D to appear. Crux keeps up to five on the watch. For an unselected saved entry, choose **Use strap** for foreground HR in every mode, Signals and Recovery. On the selected strap screen, **Done** returns Home. **Battery** checks its optional battery reading. **Rename** changes its watch-only alias, and **Forget** removes it after confirmation. **Watch only** returns to watch HR. A strap that changes its Bluetooth address may require **Scan again** and saving the new result.
 
 **Watch fallback** uses watch HR until a fresh strap reading arrives. It returns when strap data is over five seconds old, contact is lost or the connection drops. Choose **Strap only** for harness use to leave HR gaps when the strap is unavailable. Normal background recording uses watch HR with **Watch fallback**, and suppresses HR under **Strap only**. Strap reception requires the foreground. Crux attempts to reconnect. Recheck source and freshness after reopening the app. A missing battery reading does not prevent HR readings.
 
@@ -334,6 +336,8 @@ Sharing is explicit through files you choose to save and send. Portable projects
 
 ## Areas, terrain and guidance
 
+Phone **Areas** shows route results, pitch grades and saved sectors first. Open **Maps and courses** below them for map details, places, terrain export and course tools.
+
 In phone Areas, search OpenBeta online by area name through its GraphQL API, download an area or HTTPS JSON/GeoJSON pack, or validate pasted JSON offline. Use Areas → Add all results or Save reviewed routes and confirm to save sectors independently of the selected navigation map. The library holds 24 sectors total, each with at most 30 routes and 22 KiB of data. Dense OpenBeta areas are split into parts within these limits. OpenBeta may substitute area coordinates or overall grades and omit unsupported climbs. Routes over 64 pitches are omitted whole, with the search-wide count included even when an entire matched area is discarded. Real numbered pitch data is accepted in complete 1–N order. Unreliable or partial lists are omitted, with no guessed missing pitches. An overall-grade fallback is a route reference with unknown pitch count. Review attribution and approximations before saving. Replacing sectors or clearing the library requires an explicit action. [The demo pack](examples/demo-area.json) is fictional.
 
 On the paired watch, open Outdoor setup or GPS → Routes → Phone list, choose Get all or one sector and confirm. Interrupted downloads keep completed sectors. Downloaded routes remain available without the phone. With fresh GPS, Outdoor starts and route switches match nearby routes within 150 m and list them by difficulty within selected-Crag priority groups. If more than two downloaded sectors are near the watch, a sector picker appears first, then shows routes within range of a fresh GPS fix while map and loaded personal matches remain accessible. Confirm a match, cancel or continue with an unlisted route. During rest, choose a route manually. Phone and watch library deletion are independent, so removing a phone sector does not erase its downloaded watch copy.
@@ -402,7 +406,7 @@ rtk proxy node .tools/route-book.js /path/to/routes.json
 
 On watch, open **Maps → Search crags**, then **Crags**, **Other places** or **Saved sectors**. Browse offline or use **Filter** to enter a name prefix. Crags include saved map crags and approximate route references, with downloaded sector routes available separately. Open a result and choose **Set target**, or return to Search crags and **Clear target**. With fresh GPS, the temporary target shows direct true bearing and distance only. It guarantees no trail or safe passage. Setting it leaves GPS activation, course following, session recording and saved pins independent.
 
-In phone **Logbook → Saved pins**, use **Star pin** / **Unstar pin** and **Favorites only** to organize retained pins. **Add to map → Confirm add to map** creates a separate copy in the selected map with coordinates, name and kind, omitting notes and timestamps. Review location privacy before sharing that map. Phone **Areas → Remove place** removes the map copy after confirmation while keeping the session pin and favorites. Watch content updates only after explicit **Load area** while connected.
+In phone **Logbook → Saved pins**, use **Star pin** / **Unstar pin** and **Favorites only** to organize retained pins. **Add to map → Confirm add to map** creates a separate copy in the selected map with coordinates, name and kind, omitting notes and timestamps. Review location privacy before sharing that map. Phone **Areas → Maps and courses → Remove place** removes the map copy after confirmation while keeping the session pin and favorites. Watch content updates only after explicit **Load area** while connected.
 
 In local **Crux-Terrain.html**, prepare a GPX or existing area, then optionally choose **Download trails and places**. This explicitly sends up to nine nearby tile locations to [VersaTiles](https://tiles.versatiles.org/) under its [terms](https://versatiles.org/terms/). GPX and session contents stay local. Extracts can be incomplete or reduced within the 22 KiB budget, twelve lines/320 points and 24 places. Named trails and roads are context lines. OSM-derived packs retain `osm:true` and © OpenStreetMap contributors attribution. Preserve attribution and follow the [OpenStreetMap ODbL distribution terms](https://www.openstreetmap.org/copyright) when sharing extracts.
 
@@ -422,7 +426,7 @@ Review raw manual counts through **Height / falls / pitches → Linked pitches**
 
 During Outdoor, Mountain or Boulder sessions with GPS on, open **Data → Daylight**. The countdown switches between the next sunrise and sunset. A GPS fix must be at most 15 seconds old. Pausing, leaving the foreground or losing the fix hides the estimates. To put them on your own pages, choose the **Daylight** field group in phone **Watch**, select the countdown or an event, save the profile and use **Display → Load phone**. Phone **Live** can show the countdown while you explicitly share a fresh Live map. This adds no location request or transfer.
 
-Before departure, use **Controls → Maps → Settings → Daylight** in either watch app, even with GPS off. The preview uses your map target, otherwise the first route or the final approach point. Check the named origin and tap **Refresh** to update it. Phone **Areas → Courses → Daylight** uses the end of the selected approach in its original direction. Close and reopen it for an updated estimate.
+Before departure, use **Controls → Maps → Settings → Daylight** in either watch app, even with GPS off. The preview uses your map target, otherwise the first route or the final approach point. Check the named origin and tap **Refresh** to update it. Phone **Areas → Maps and courses → Courses → Daylight** uses the end of the selected approach in its original direction. Close and reopen it for an updated estimate.
 
 Each event shows its next occurrence within 48 hours in the displaying device’s time zone, as month-day and 24-hour time. A dash means unavailable. **None in 48h** means no sunrise or sunset in that window. [SunCalc](https://github.com/mourner/suncalc) estimates sunrise, sunset and civil twilight offline for a clear horizon at sea level. Terrain, local conditions and your elevation can change usable light. Allow a margin. See the [COROS countdown field](https://support.coros.com/hc/en-us/articles/8636633090964-Time-to-Sunrise-Sunset) and [definitions of twilight](https://aa.usno.navy.mil/faq/RST_defs).
 
@@ -434,7 +438,7 @@ When the watch exposes its GPS setting, Outdoor GPS shows the current mode. Crux
 
 **Draw course** in Crux-Terrain lets you draw an approach locally. Optional [USGS Topo](https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer) is for US planning. Enabling it requests viewed map tiles from USGS, revealing the viewed area. GPX and session contents stay local. Map tiles are not included in exported course JSON.
 
-In phone **Areas**, select a map with an approach. Under **Courses**, choose **Add waypoint** or **Edit waypoint**, enter its approach point number and name, set **Waypoint alert**, then **Save waypoint**. Names allow 1–40 characters, with up to 24 unique named points in approach order. **Choose nearby saved pin** offers retained pins within 30 m of an approach vertex. Review the selected point before saving. Waypoints stay attached to recorded vertices.
+In phone **Areas**, select a map with an approach. Open **Maps and courses → Courses** and choose **Add waypoint** or **Edit waypoint**, enter its approach point number and name, set **Waypoint alert**, then **Save waypoint**. Names allow 1–40 characters, with up to 24 unique named points in approach order. **Choose nearby saved pin** offers retained pins within 30 m of an approach vertex. Review the selected point before saving. Waypoints stay attached to recorded vertices.
 
 For GPX, open local **Crux-Terrain.html**, choose **Local GPX file** and one segment or route, then prepare offline. Named path points are retained, and nearby named GPX waypoints can attach within 30 m. The tool reports omitted names and simplifies to at most 160 vertices using heights and map shape, preserving endpoints and accepted named stops. Imported alerts start Off. In **Named stops**, choose **Approach point**, set **Stop name** and optional **Alert at this stop**, then **Save stop** before switching points. Copy the resulting JSON back into Areas. The fictional `examples/demo-area.json` has two named waypoints with one alert for trying the workflow.
 
@@ -458,7 +462,7 @@ While actively following with fresh GPS, optional deviation alerts require more 
 
 ### Hill alerts
 
-Load a course with approach heights, then open watch **Maps → Settings → Hills** before or during an Outdoor session. **Previous** / **Next** previews each planned climb or descent. **Hill alerts: On/Off** is saved per app and defaults On. Turning alerts Off leaves preview and progress available. In phone **Areas → Courses → Hill segments**, use **Inspect hill**, **Reverse preview** or **Forward preview**. Phone preview direction leaves the watch direction unchanged. Local **Crux-Terrain.html → Hill segments** shows selectable segments on the map and elevation profile.
+Load a course with approach heights, then open watch **Maps → Settings → Hills** before or during an Outdoor session. **Previous** / **Next** previews each planned climb or descent. **Hill alerts: On/Off** is saved per app and defaults On. Turning alerts Off leaves preview and progress available. In phone **Areas → Maps and courses → Courses → Hill segments**, use **Inspect hill**, **Reverse preview** or **Forward preview**. Phone preview direction leaves the watch direction unchanged. Local **Crux-Terrain.html → Hill segments** shows selectable segments on the map and elevation profile.
 
 Crux identifies hills with at least **100 m horizontal length**, **10 m net rise/drop** and **3% absolute average grade**. A **5 m reversal** ends a run, with smaller dips merged. Ratings use absolute average grade, **Gentle** from 3 to under 6%, **Moderate** from 6 to under 10%, **Steep** from 10 to under 15%, and **Very steep** from 15%. Missing heights and zero-length legs break runs. All values describe planned course geometry. Contours alone do not supply missing course heights.
 
