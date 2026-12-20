@@ -553,19 +553,22 @@ private struct DetectedReview: View {
             Section("Detected climb \(index + 1)") {
                 if mode == "Boulder" {
                     NavigationLink {
-                        RouteList(book: book) { row in
-                            problem = row
-                            grade = row.grades[0]
-                        }
+                        RouteList(book: book, onSelect: choose)
                     } label: {
-                        Label(problem?.name ?? attempt.routeName ?? "Find problem", systemImage: "map")
+                        Label(problem?.name ?? attempt.routeName ?? "Find problem", systemImage: "magnifyingglass")
+                    }
+                    if problem != nil {
+                        Button(attempt.routeName == nil ? "Grade only" : "Undo selection") {
+                            problem = nil
+                            grade = ""
+                        }
                     }
                 } else if let name = attempt.routeName { Text(name) }
                 Picker("Grade", selection: Binding(get: { selected }, set: { grade = $0 })) {
                     ForEach(grades, id: \.self) { Text($0).tag($0) }
                 }
                 if let suggested = problem?.grades.first {
-                    Text("Saved grade · \(suggested)").font(.caption).foregroundStyle(.secondary)
+                    Text("Problem grade · \(suggested)").font(.caption).foregroundStyle(.secondary)
                 }
                 if let events = try? book.falls(index: index) {
                     ForEach(Array(events.enumerated()), id: \.offset) { _, event in
@@ -573,6 +576,9 @@ private struct DetectedReview: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+            }
+            if mode == "Boulder", problem == nil, let point = attempt.point {
+                NearbyProblems(book: book, point: point, choose: choose)
             }
             Section("Save result") {
                 ForEach(book.styles, id: \.self) { style in
@@ -583,6 +589,11 @@ private struct DetectedReview: View {
             Button("Discard", role: .destructive) { save("discard", grade: selected) }
         }
         .navigationTitle("Review")
+    }
+
+    private func choose(_ row: RouteChoice) {
+        problem = row
+        grade = row.grades[0]
     }
 
     private func save(_ style: String, grade: String) {
@@ -597,6 +608,57 @@ private struct DetectedReview: View {
     }
 }
 
+private struct ProblemLabel: View {
+    let row: RouteChoice
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(row.name).foregroundStyle(.primary)
+            Text(row.grades.joined(separator: " · ")).font(.subheadline.bold()).foregroundStyle(lime)
+            if let area = row.area, !area.isEmpty { Text(area).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+private struct NearbyProblems: View {
+    @Bindable var book: Logbook
+    let point: Session.Point
+    let choose: (RouteChoice) -> Void
+    @State private var expanded = false
+    @State private var saved: [RouteChoice] = []
+    @State private var online: [RouteChoice] = []
+    @State private var status = ""
+
+    var body: some View {
+        Section("Near this climb") {
+            Toggle("Suggest online", isOn: $book.suggestOnline)
+            Text("Uses each climb’s approximate start location for catalogue searches this session.")
+                .font(.caption).foregroundStyle(.secondary)
+            let rows = saved + online.filter { hit in !saved.contains { $0.id == hit.id } }
+            ForEach(rows.prefix(expanded ? rows.count : 3)) { row in
+                Button { choose(row) } label: { ProblemLabel(row: row) }
+            }
+            if rows.count > 3 {
+                Button(expanded ? "Show fewer" : "More problems") { expanded.toggle() }
+            }
+            if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
+        }
+        .task(id: book.suggestOnline) {
+            saved = (try? book.core.routes(areas: book.areaPacks, latitude: point.lat, longitude: point.lon, mode: "Boulder")) ?? []
+            online = []
+            status = ""
+            guard book.suggestOnline else { return }
+            status = "Checking catalogue…"
+            do {
+                online = try await book.findProblems(near: point)
+                status = online.isEmpty && saved.isEmpty ? "No nearby problems. Search by name or save a grade." : ""
+            } catch {
+                if !Task.isCancelled { status = "Catalogue unavailable. You can still save a grade." }
+            }
+        }
+    }
+}
+
 private struct RouteList: View {
     let book: Logbook
     var onSelect: ((RouteChoice) -> Void)? = nil
@@ -605,22 +667,27 @@ private struct RouteList: View {
     @State private var area = 0
     @State private var query = ""
     @State private var routes: [RouteChoice] = []
+    @State private var search = ""
+    @State private var matches: [RouteChoice] = []
+    @State private var status = ""
+    private var name: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         List {
-            #if os(iOS)
-            Section {
-                NavigationLink { AreaDownloadView(book: book) } label: {
-                    Label(bouldering ? "Download problems" : "Download regional routes", systemImage: "map")
+            if bouldering {
+                Section("Catalogue") {
+                    TextField("Problem name", text: $query)
+                        .onSubmit { if (3...60).contains(name.count) { search = name } }
+                    Button("Search catalogue") { search = name }
+                        .disabled(!(3...60).contains(name.count) || !search.isEmpty)
+                    if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
+                    choices(matches, filter: false)
                 }
             }
-            #endif
-            if !book.nearbyRoutes.isEmpty {
+            if !book.nearbyRoutes.isEmpty && onSelect == nil {
                 Section("Nearby") { choices(book.nearbyRoutes) }
             }
-            if book.areaPacks.isEmpty {
-                Text("Download an area on iPhone to look up climbs offline.")
-            } else {
+            if !book.areaPacks.isEmpty {
                 if book.areaNames.indices.contains(area) {
                     Text(book.areaNames[area]).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -638,8 +705,39 @@ private struct RouteList: View {
                     choices(routes)
                 }
             }
+            #if os(iOS)
+            Section("Offline") {
+                NavigationLink { AreaDownloadView(book: book) } label: {
+                    Label("Download an area", systemImage: "map")
+                }
+            }
+            #else
+            if !bouldering && book.areaPacks.isEmpty {
+                Text("Download an area on iPhone to look up routes offline.")
+            }
+            #endif
         }
-        .searchable(text: $query, prompt: bouldering ? "Problem or grade" : "Route or grade")
+        .modifier(RouteSearch(bouldering: bouldering, query: $query))
+        .onChange(of: query) { _, _ in
+            search = ""
+            matches = []
+            status = ""
+        }
+        .task(id: search) {
+            let request = search
+            guard !request.isEmpty else { return }
+            status = "Searching…"
+            do {
+                let rows = try await book.findProblems(name: request)
+                guard request == search else { return }
+                matches = rows
+                status = rows.isEmpty ? "No matching problems" : ""
+            } catch {
+                guard !Task.isCancelled, request == search else { return }
+                status = "Catalogue unavailable. Try again with a connected phone."
+                search = ""
+            }
+        }
         .navigationTitle(bouldering ? "Problems" : "Routes")
         .onChange(of: book.areaPacks.count) { _, count in area = max(0, count - 1) }
         .task(id: book.areaPacks.indices.contains(area) ? book.areaPacks[area] : "") {
@@ -649,8 +747,8 @@ private struct RouteList: View {
         }
     }
 
-    private func choices(_ rows: [RouteChoice]) -> some View {
-        ForEach(rows.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.grades.contains { $0.localizedCaseInsensitiveContains(query) } }) { row in
+    private func choices(_ rows: [RouteChoice], filter: Bool = true) -> some View {
+        ForEach(rows.filter { !filter || query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.grades.contains { $0.localizedCaseInsensitiveContains(query) } }) { row in
             Button {
                 if let onSelect {
                     onSelect(row)
@@ -659,11 +757,18 @@ private struct RouteList: View {
                 }
                 dismiss()
             } label: {
-                VStack(alignment: .leading) {
-                    Text(row.name).foregroundStyle(.primary)
-                    Text(row.grades.joined(separator: " · ")).font(.subheadline.bold()).foregroundStyle(lime)
-                }
+                ProblemLabel(row: row)
             }
         }
+    }
+}
+
+private struct RouteSearch: ViewModifier {
+    let bouldering: Bool
+    @Binding var query: String
+
+    func body(content: Content) -> some View {
+        if bouldering { content }
+        else { content.searchable(text: $query, prompt: "Route or grade") }
     }
 }

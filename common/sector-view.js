@@ -30,7 +30,7 @@ function matches(area, item) {
 export const sectorViews = {
   openSectors() {
     this.cancelSectors();
-    this.sectorsOrigin = this.view === 'gps' ? 'gps' : this.view === 'edit' ? 'edit' : 'setup';
+    this.sectorsOrigin = this.view === 'gps' ? 'gps' : ['edit', 'problems'].includes(this.view) ? 'edit' : 'setup';
     this.sectorSource = 'offline';
     this.sectorPage = 0;
     this.sectorRoutePage = 0;

@@ -6,18 +6,28 @@ import JavaScriptCore
 @MainActor
 enum CatalogueDownload {
     static func search(name: String, center: [String: Double]? = nil, radius: Int = 250) async throws -> [String] {
+        try await lookup(name: name, center: center, radius: radius, problems: false)
+    }
+
+    static func findProblems(name: String, center: [String: Double]?) async throws -> [String] {
+        try await lookup(name: name, center: center, radius: 250, problems: true)
+    }
+
+    private static func lookup(name: String, center: [String: Double]?, radius: Int, problems: Bool) async throws -> [String] {
         guard !name.contains("://"), let context = JSContext(),
               let url = Bundle.main.url(forResource: "catalogue", withExtension: "js") else {
             throw URLError(.badURL)
         }
         context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
         let search = context.evaluateScript("""
-            (name, center, radius, send, finish) => {
+            (name, center, radius, problems, send, finish) => {
                 const request = options => new Promise((resolve, reject) => {
                     send(options, (body, error) => error ? reject(new Error(error)) : resolve({body}));
                 });
-                Catalogue.downloadAreas(name, request, center || undefined, radius)
-                    .then(packs => finish(packs.map(p => JSON.stringify(p)), ""),
+                const lookup = problems
+                    ? Catalogue.findProblems(center ? {center} : {name}, request)
+                    : Catalogue.downloadAreas(name, request, center || undefined, radius);
+                lookup.then(packs => finish(packs.map(p => JSON.stringify(p)), ""),
                           error => finish([], error.message));
             }
             """)
@@ -41,7 +51,7 @@ enum CatalogueDownload {
                         userInfo: [NSLocalizedDescriptionKey: error]))
                 } else { continuation.resume(returning: packs) }
             }
-            search?.call(withArguments: [name, center as Any? ?? NSNull(), radius, send, finish])
+            search?.call(withArguments: [name, center as Any? ?? NSNull(), radius, problems, send, finish])
         }
     }
 

@@ -3,6 +3,7 @@ import Foundation
 public struct RouteChoice: Decodable, Identifiable {
     public let id, name, json, system: String
     public let grades: [String]
+    public let area, source: String?
 }
 
 extension CruxCore {

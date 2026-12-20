@@ -284,8 +284,8 @@ export function routeRows(json, lat, lon, mode = 'Outdoor') {
   const unique = new Map();
   for (const route of rows) {
     if (!(mode === 'Boulder' ? usableProblem(route) : usableRoute(route))) continue;
-    const id = routeKey(route);
-    unique.set(id, { id, name: route.name, system: route.pitches[0].system, grades: route.pitches.map(p => p.grade), json: JSON.stringify(route) });
+    const id = routeKey(route) + (mode === 'Boulder' ? route.pitches[0].grade : '');
+    unique.set(id, { id, name: route.name, area: route.area, source: route.source, system: route.pitches[0].system, grades: route.pitches.map(p => p.grade), json: JSON.stringify(route) });
   }
   return JSON.stringify([...unique.values()]);
 }

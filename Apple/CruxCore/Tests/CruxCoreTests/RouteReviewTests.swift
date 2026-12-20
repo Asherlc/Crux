@@ -43,6 +43,8 @@ final class RouteReviewTests: XCTestCase {
         XCTAssertEqual(try core.routes(areas: [pack], latitude: 38, longitude: -120, mode: "Boulder").count, 2)
         let routes = try core.routes(areas: [pack])
         XCTAssertEqual(routes.map(\.name), ["Rope"])
+        let nearbyRoutes = try core.routes(areas: [pack], latitude: 38, longitude: -120, mode: "Outdoor")
+        XCTAssertEqual(nearbyRoutes.map(\.name), ["Rope"])
         var json = try core.start(mode: "Boulder", now: 0, automatic: true)
         XCTAssertThrowsError(try core.selectRoute(json, route: routes[0].json))
         json = try core.selectRoute(json, route: problems[0].json)

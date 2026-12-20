@@ -6,9 +6,9 @@ import { receiveLive, clearLive, isLiveTab } from '../setting/live.js';
 import { BaseSideService } from '@zeppos/zml/base-side';
 import { readActivity } from '../common/activity.js';
 import { saveClimb, readHistory, saveMemo } from '../common/companion.js';
-import { routeCatalog } from '../common/outdoor.js';
+import { routeCatalog, validFix } from '../common/outdoor.js';
 import { validateArea } from '../common/areas.js';
-import { downloadAreas } from './catalogue.js';
+import { downloadAreas, findProblems } from './catalogue.js';
 import { readArea, readSectors, readSector, readDestination, writeDestination, destinationKey, regionDownloadedAtKey, requestKey, resultsKey, statusKey } from '../setting/areas.js';
 
 // The watch reply is final even if the optional bridge or settings storage fails.
@@ -57,6 +57,18 @@ async function destinationList(service) {
 AppSideService(BaseSideService({
   onInit() { syncFit(this); },
   onRequest(req, reply) {
+    if (req?.method === 'climbProblems') {
+      const hasName = Object.prototype.hasOwnProperty.call(req, 'name');
+      const hasCenter = Object.prototype.hasOwnProperty.call(req, 'center');
+      try {
+        if (hasName === hasCenter) throw new Error('Provide a problem name or center');
+        if (hasName && (typeof req.name !== 'string' || req.name.trim().length < 3 || req.name.trim().length > 60)) throw new Error('Invalid problem name');
+        if (hasCenter && (!validFix(req.center) || Object.keys(req.center).length !== 2)) throw new Error('Invalid center');
+        Promise.resolve(findProblems({ name: hasName ? req.name.trim() : undefined, center: hasCenter ? req.center : undefined }, fetch))
+          .then(problems => reply(null, { problems }), error => reply({ message: error.message || String(error) }));
+      } catch (error) { reply({ message: error.message || String(error) }); }
+      return;
+    }
     if (req?.method === 'climbSectors' && req.destination === true) {
       destinationList(this).then(data => reply(null, data), error => reply({ message: error.message || String(error) }));
       return;

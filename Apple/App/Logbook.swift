@@ -8,6 +8,7 @@ private struct AreaPack: Decodable { let name: String; let approach: [[Double?]]
 struct Session: Decodable {
     struct Attempt: Decodable {
         let grade, system, discipline: String?
+        let point: Point?
         let startedAt: Int64?
         let style: String
         let routeName, beta: String?
@@ -141,8 +142,10 @@ final class Logbook {
     private(set) var sensorStatus: String?
     private(set) var altitudeUnavailable = false
     private(set) var locationStatus: String?
+    var suggestOnline = false
     var gpsEnabled = false {
         didSet {
+            if !gpsEnabled { suggestOnline = false }
             guard let active, ["Outdoor", "Boulder"].contains(active.session.mode) else { return }
             if !gpsEnabled { companion.setSharing(false) }
             if gpsEnabled && foreground && active.session.phase != "paused" { startLocation(active) }
@@ -517,6 +520,13 @@ final class Logbook {
     private func refreshNearby(latitude: Double, longitude: Double) {
         guard let mode = active?.session.mode, ["Outdoor", "Boulder"].contains(mode) else { return }
         nearbyRoutes = (try? core.routes(areas: areaPacks, latitude: latitude, longitude: longitude, mode: mode)) ?? []
+    }
+
+    func findProblems(name: String = "", near point: Session.Point? = nil) async throws -> [RouteChoice] {
+        let center = point.map { ["lat": $0.lat, "lon": $0.lon] }
+        let results = try await companion.findProblems(name: name, center: center)
+        try Task.checkCancellation()
+        return try core.routes(areas: ["{\"routes\":[" + results.joined(separator: ",") + "]}"], mode: "Boulder")
     }
 
     func selectRoute(_ route: RouteChoice?) {

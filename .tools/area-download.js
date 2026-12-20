@@ -29,6 +29,13 @@ function parseResponseBody(body) {
 function oversizedNotice(count) {
   return 'Search total ' + countLabel(count, 'climb') + ' over ' + maxRoutePitches + ' pitches omitted.';
 }
+function boulder(climb, name, point) {
+  const grade = climb.grade?.trim().toUpperCase();
+  const system = grade?.startsWith('V') ? 'V' : 'Font';
+  const route = { name, point, pitches: [{ discipline: 'boulder', system, grade }] };
+  if (!(climb.pitches?.length > 1) && usableProblem(route)) return route;
+}
+
 function sectors(result, sectorLimit, oversized, radiusM) {
   const { searchArea: area, candidates, providerId } = result;
   const supported = [];
@@ -42,10 +49,7 @@ function sectors(result, sectorLimit, oversized, radiusM) {
     const name = climb.name?.trim().slice(0, 120);
     let route;
     if (climb.kind === 'boulder') {
-      const grade = climb.grade?.trim().toUpperCase();
-      const system = grade?.startsWith('V') ? 'V' : 'Font';
-      const candidate = { name, point, pitches: [{ discipline: 'boulder', system, grade }] };
-      if (pitches.length <= 1 && usableProblem(candidate)) route = candidate;
+      route = boulder(climb, name, point);
     } else if (climb.kind === 'route') {
       const types = climb.tags?.filter(t => t.kind === 'climb_type' && t.scope === 'direct');
       if (types?.length && types.every(t => /^(sport|trad|tr|top rope)$/i.test(t.label))) {
@@ -115,6 +119,59 @@ export function cataloguePacks(results, center = null, radiusM = 250) {
   return packs;
 }
 
+function phoneCatalogue(fetchFn) {
+  const send = async (url, options) => {
+    const body = await request(fetchFn, { url: String(url), method: 'GET', ...options });
+    return { ok: true, json: async () => body };
+  };
+  return catalogueSearch(send);
+}
+
+// Review suggestions are transient. Do not create packs or send a recording.
+export async function findProblems({ name, center }, fetchFn) {
+  const catalogue = phoneCatalogue(fetchFn);
+  const problems = new Map();
+  const distance = point => rangeTo(center, point)?.metres ?? Infinity;
+  function add(climb, source, area) {
+    if (climb.kind !== 'boulder') return;
+    const locations = climb.locations || [];
+    const local = locations.slice().reverse().find(l => l.scope === 'area');
+    const point = position(locations.find(l => l.scope === 'climb')?.coordinates) ||
+      position(area?.coordinates) || position(local?.coordinates);
+    const route = boulder(climb, climb.name?.trim().slice(0, 120), point);
+    if (!route || (center && distance(point) > 150)) return;
+    const key = JSON.stringify([route.name.toLowerCase(), point.lat, point.lon, route.pitches[0].grade]);
+    if (!problems.has(key)) problems.set(key, { ...route, area: (area?.name || local?.name || '').slice(0, 120), source });
+  }
+
+  if (center !== undefined) {
+    if (name !== undefined || !validFix(center)) fail('Supply only a valid center');
+    // Round before discovery. Keep the original fix on the phone for local ranking.
+    const sources = await catalogue.searchNearby(+center.lat.toFixed(3), +center.lon.toFixed(3), 250);
+    const available = sources.filter(s => s.status === 'ok');
+    if (!available.length) fail('Catalogue unavailable');
+    const areas = available.flatMap(s => s.areas.map(area => ({ area, source: s.providerId,
+      metres: distance(position(area.coordinates)) }))).filter(a => a.metres <= 250);
+    const nearest = areas.sort((a, b) => a.metres - b.metres).slice(0, 5);
+    const results = await Promise.all(nearest.map(a => catalogue.getAreaRoutes(a.source, a.area.externalId)));
+    if (results.length && !results.some(r => r.status === 'ok')) fail('Catalogue unavailable');
+    results.forEach((result, i) => {
+      if (result.status === 'ok') result.candidates.forEach(c => add(c, nearest[i].source, nearest[i].area));
+    });
+  } else {
+    name = typeof name === 'string' ? name.trim() : '';
+    if (name.length < 3 || name.length > 60 || /^[a-z][a-z0-9+.-]*:/i.test(name)) fail('Problem name must be 3–60 characters');
+    const sources = await catalogue.search({ providerId: 'crux', externalId: null, sourceUrl: null,
+      kind: 'boulder', name, setting: null, locations: [] }).catch(error => error.sources || []);
+    if (!sources.length) fail('Catalogue unavailable');
+    for (const source of sources) {
+      for (const { candidate } of source.matches) add(candidate, source.providerId);
+    }
+  }
+  const score = p => center ? distance(p.point) : Number(p.name.toLowerCase() !== name.toLowerCase());
+  return [...problems.values()].sort((a, b) => score(a) - score(b)).slice(0, 10);
+}
+
 export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
   if (typeof input !== 'string' || typeof fetchFn !== 'function') fail('Supply an area name or HTTPS URL and fetch');
   input = input.trim();
@@ -129,11 +186,7 @@ export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
     if (!validFix(center)) fail('Invalid region center');
     if (![250, 1000, 5000].includes(radiusM)) fail('Region radius must be 250, 1000, or 5000 m');
   } else if (/^[a-z][a-z0-9+.-]*:/i.test(input) || input.length < 3 || input.length > 60) fail('Area name must be 3–60 characters');
-  const send = async (url, options) => {
-    const body = await request(fetchFn, { url: String(url), method: 'GET', ...options });
-    return { ok: true, json: async () => body };
-  };
-  const catalogue = catalogueSearch(send);
+  const catalogue = phoneCatalogue(fetchFn);
   const sources = center ? await catalogue.searchNearby(center.lat, center.lon, radiusM) : await catalogue.searchAreas(input);
   if (!sources.some(s => s.status === 'ok')) fail('Catalogue unavailable. Try again later.');
   // Fetch one area per source at a time and retain the catalogue's source order.

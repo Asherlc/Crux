@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { downloadAreas } from '../.tools/area-download.js';
+import { downloadAreas, findProblems } from '../.tools/area-download.js';
 
 const center = { lat: 38, lon: -120 };
 const area = { uuid: '06a4e59a-2992-45a8-9eab-2edaf723ca47', area_name: 'Garden', pathTokens: ['Garden'],
@@ -40,4 +40,60 @@ test('regional downloads use catalogue radius discovery and check inputs before 
   await assert.rejects(downloadAreas('', unused, center, 2000), /radius must be/);
   await assert.rejects(downloadAreas('x', unused), /3–60/);
   await assert.rejects(downloadAreas('Garden', () => ({ body: ' '.repeat(1048577) })), /unavailable/);
+});
+
+function problemFixture({ url, body }) {
+  if (url.includes('mountainproject.com/api/v2/search')) {
+    if (JSON.parse(body).types[0] !== 'Route') return { status: 503, body: '' };
+    return { body: { total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+      id: 'routes.42', type: 'Route', title: 'Pebble', url: 'https://www.mountainproject.com/route/42/pebble',
+      breadcrumbs: 'Garden', difficulty: { string: 'V3' }, location: [-120, 38], tags: ['Boulder']
+    } }] } };
+  }
+  const { query, variables } = JSON.parse(body);
+  if (query.includes('cragsWithin')) {
+    assert.ok(Math.abs((variables.bbox[1] + variables.bbox[3]) / 2 - 38) < 1e-9);
+    assert.ok(Math.abs((variables.bbox[0] + variables.bbox[2]) / 2 - -120) < 1e-9);
+    const near = { ...area, area_name: 'Near Crag', metadata: { leaf: true, lat: 38.00004, lng: -120.00004 } };
+    return { body: JSON.stringify({ data: { cragsWithin: [near] } }) };
+  }
+  if (query.includes('areas(')) return { status: 503, body: '' };
+  const local = { ...area, area_name: 'Near Crag', metadata: { leaf: true, lat: 38.00004, lng: -120.00004 } };
+  const climbs = [
+    { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca41', name: 'Pebble', type: { bouldering: true }, grades: { vscale: 'V3' }, metadata: { lat: 38.00004, lng: -120.00004 } },
+    { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca42', name: 'Edge', type: { bouldering: true }, grades: { font: '6A' }, metadata: { lat: 38.00134, lng: -120.00004 } },
+    { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca43', name: 'Outside', type: { bouldering: true }, grades: { vscale: 'V4' }, metadata: { lat: 38.0015, lng: -120.00004 } },
+    { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca44', name: 'Roped', type: { sport: true }, grades: { yds: '5.9' }, metadata: { lat: 38.00004, lng: -120.00004 } }
+  ];
+  return { body: JSON.stringify({ data: { area: { ...local, climbs } } }) };
+}
+
+test('problem suggestions round nearby discovery, keep boulders inside 150 m, and tolerate provider failure', async () => {
+  const calls = [];
+  const problems = await findProblems({ center: { lat: 38.00004, lon: -120.00004 } }, async request => {
+    calls.push(request);
+    return problemFixture(request);
+  });
+  assert.deepEqual(problems.map(p => p.name), ['Pebble', 'Edge']);
+  assert.deepEqual(problems.map(p => p.pitches), [
+    [{ discipline: 'boulder', system: 'V', grade: 'V3' }],
+    [{ discipline: 'boulder', system: 'Font', grade: '6A' }]
+  ]);
+  assert.ok(problems.every(p => p.area === 'Near Crag' && p.source === 'openbeta'));
+  assert.ok(calls.some(call => {
+    if (call.url !== 'https://api.openbeta.io') return false;
+    const request = JSON.parse(call.body);
+    return request.query.includes('cragsWithin') && Math.abs((request.variables.bbox[1] + request.variables.bbox[3]) / 2 - 38) < 1e-9;
+  }));
+});
+
+test('problem name search works without a location and invalid or conflicting queries never fetch', async () => {
+  const problems = await findProblems({ name: 'Pebble' }, problemFixture);
+  assert.equal(problems[0].name, 'Pebble');
+  const unused = () => assert.fail('Invalid request must not reach the network');
+  for (const name of ['ab', 'x'.repeat(61), 'https://example.org/problem']) {
+    await assert.rejects(findProblems({ name }, unused));
+  }
+  await assert.rejects(findProblems({ name: 'Pebble', center }, unused));
+  await assert.rejects(findProblems({ center: { lat: 91, lon: -120 } }, unused));
 });

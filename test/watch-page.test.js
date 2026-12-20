@@ -4179,6 +4179,69 @@ test('sector Routes is accessible before a session and from GPS, preserving retu
   assert.ok(audio.sectorCancels > before + 1);
 });
 
+function detectedBoulder(options = {}) {
+  const { p } = inputDevice(options);
+  p.session = createSession('Boulder', 1000, { system: 'V', grade: 'V2' });
+  startAttempt(p.session, 2000, { grade: 'V2' });
+  const attempt = finishAttempt(p.session, 5000);
+  attempt.unreviewed = true;
+  return { p, attempt };
+}
+
+test('detected problem search needs no GPS or pack and applies only the chosen boulder', async () => {
+  const { p, attempt } = detectedBoulder();
+  const queries = [];
+  p.request = async query => {
+    queries.push(query);
+    return { problems: [outdoorRoute('Rope'), { name: 'Slab', area: 'Garden', point: { lat: 40, lon: 10 },
+      pitches: [{ discipline: 'boulder', system: 'Font', grade: '6A' }] }] };
+  };
+  p.openEdit(0, 'routes');
+  click(p, 'Problems'); click(p, 'Search name');
+  for (const key of ['STUVWX', 'S', 'GHIJKL', 'L', 'ABCDEF', 'A', 'ABCDEF', 'B', 'Done']) click(p, key);
+  await flushPromises();
+  assert.deepEqual(queries, [{ method: 'climbProblems', name: 'SLAB' }]);
+  assert.ok(!p.widgets.some(w => w.spec.text === 'Rope'));
+  assert.ok(p.widgets.some(w => w.spec.text === '6A · Garden'));
+  assert.equal(attempt.grade, 'V2');
+  click(p, 'Slab');
+  assert.equal(p.view, 'edit');
+  assert.deepEqual([attempt.routeName, attempt.system, attempt.grade], ['Slab', 'Font', '6A']);
+  assert.equal(p.session.grade, 'V2');
+  assert.equal(attempt.unreviewed, true);
+});
+
+test('nearby review uses recorded point and opt-in, ignores late replies and works offline', async () => {
+  const point = { lat: 40, lon: 10 };
+  const row = { name: 'Edge', point, pitches: [{ discipline: 'boulder', system: 'V', grade: 'V4' }] };
+  const { p, attempt } = detectedBoulder({ nearbySectors: () => [row] });
+  p.gpsEnabled = true;
+  attempt.point = point;
+  p.liveFix = () => ({ lat: 34, lon: -118 });
+  const queries = [];
+  let finish;
+  p.request = query => { queries.push(query); return new Promise(resolve => { finish = resolve; }); };
+  p.openEdit(0, 'routes');
+  assert.equal(p.view, 'problems');
+  assert.ok(p.widgets.some(w => w.spec.text === 'Edge'));
+  assert.deepEqual(queries, []);
+  click(p, 'Online: Off');
+  assert.deepEqual(queries, [{ method: 'climbProblems', center: point }]);
+  click(p, 'Grade / result');
+  finish({ problems: [{ ...row, name: 'Late' }] });
+  await flushPromises();
+  assert.equal(p.view, 'edit');
+  assert.equal(attempt.grade, 'V2');
+  p.request = async query => { queries.push(query); throw Error('Offline'); };
+  p.openEdit(0, 'routes');
+  await flushPromises();
+  assert.equal(queries.length, 2);
+  assert.ok(p.widgets.some(w => w.spec.text?.includes('Catalogue offline')));
+  click(p, 'Edge');
+  assert.equal(attempt.grade, 'V4');
+  assert.equal(p.view, 'edit');
+});
+
 test('Boulder lookup names subsequent attempts and editing a detection leaves the next problem alone', () => {
   const problems = ['Slab', 'Edge'].map((name, i) => ({ name, point: { lat: 40, lon: 10 },
     pitches: [{ discipline: 'boulder', system: 'V', grade: 'V' + (3 + i) }] }));
@@ -4187,7 +4250,9 @@ test('Boulder lookup names subsequent attempts and editing a detection leaves th
   p.session = createSession('Boulder', 1000, { system: 'V', grade: 'V2' });
   p.show('gps');
   function select(name) {
-    click(p, 'Problems'); click(p, 'Garden · 3'); click(p, 'Browse problems');
+    click(p, 'Problems');
+    if (p.view === 'problems') click(p, 'Saved');
+    click(p, 'Garden · 3'); click(p, 'Browse problems');
     assert.ok(!p.widgets.some(w => w.spec.text === 'Rope'));
     click(p, name);
   }

@@ -391,6 +391,10 @@ return BasePage({
     this.detector = {};
     this.lastInteraction = Date.now();
     if (this.view === 'straps') this.view = 'home';
+    if (this.view === 'problems') {
+      this.problemPicker = null;
+      this.view = this.session?.phase === 'rest' ? 'edit' : 'live';
+    }
     if (this.view === 'places') this.view = 'maps';
     if (this.view === 'book' || this.view === 'routePrompt') this.view = this.session ? 'live' : 'setup';
     if (this.view === 'guide') this.view = this.session ? 'live' : this.setup ? 'setup' : 'home';
@@ -537,7 +541,8 @@ return BasePage({
       if (this.session.phase === 'climb' && this.session.mode !== 'Outdoor') this.stampAttemptPoint();
       this.persist();
       // Keep an open editor intact while hands-free tracking continues.
-      if (this.view === 'live') this.render();
+      if (this.view === 'problems') this.show('edit');
+      else if (this.view === 'live') this.render();
     }
   },
   stampAttemptPoint() {
@@ -916,6 +921,8 @@ return BasePage({
     this.hrAt = null;
     this.altAt = null;
     this.stopGps();
+    this.problemPicker = null;
+    this.suggestOnline = false;
     this.gpsEnabled = false;
     this.gpsStatus = 'GPS off';
     this.targetPin = -1;
@@ -1057,6 +1064,7 @@ return BasePage({
     }
     if (this.view === 'routePrompt' && view !== 'routePrompt' && view !== 'book') this.routePrompt = null;
     if (view === 'home' || !this.setup || this.setup.mode !== 'Outdoor') this.preparedRoute = null;
+    if (this.view === 'problems' && view !== 'problems') this.problemPicker = null;
     if (this.view === 'places' && view !== 'places') this.closePlaces();
     const mode = (this.session || this.setup || {}).mode;
     if (view === 'home' || mode !== this.mapTargetMode) { this.mapTarget = null; this.mapTargetMode = null; }
@@ -1096,6 +1104,12 @@ return BasePage({
     if (this.view === 'rating') { this.show('summary'); return; }
     if (['pitchGrades', 'pitchReview'].includes(this.view)) { this.closePitchGrades(); this.show('fields'); return; }
     if (this.view === 'book') { this.backBook(); return; }
+    if (this.view === 'problems') {
+      const state = this.problemPicker;
+      if (!state || state.level === 'list') this.show('edit');
+      else { state.level = state.level === 'letters' ? 'groups' : 'list'; this.render(); }
+      return;
+    }
     if (this.view === 'places') { this.backPlaces(); return; }
     if (this.view === 'defaults') { this.show('display'); return; }
     if (this.view === 'guide') { this.backGuide(); return; }
@@ -1225,6 +1239,7 @@ return BasePage({
       this.text('Recording stopped', 180, 23, C.white);
       this.button('Retry save', 260, () => this.saveFinished(), true);
     }
+    else if (this.view === 'problems') this.problemView();
     else if (this.view === 'edit') this.editView();
     else if (this.view === 'style') this.styleView();
     else if (this.view === 'fields') this.fieldsView();
@@ -2123,6 +2138,7 @@ return BasePage({
     this.text('', 163, 16, C.muted, 'gpsPinName');
     this.button(this.gpsEnabled ? 'GPS: On' : 'Enable GPS', 201, () => {
       this.gpsEnabled = !this.gpsEnabled;
+      if (!this.gpsEnabled) this.suggestOnline = false;
       if (!this.gpsEnabled) this.endCourse();
       this.session.gpsEnabled = this.gpsEnabled;
       this.persist();
@@ -2465,7 +2481,98 @@ return BasePage({
     this.editIndex = index;
     this.editReturn = returnView;
     this.undo = JSON.parse(JSON.stringify(this.editingSession().attempts[index]));
-    this.show('edit');
+    if (!this.saved && this.session.mode === 'Boulder' && this.session.phase === 'rest' &&
+        this.undo.unreviewed && this.gpsEnabled && validFix(this.undo.point)) this.openProblems();
+    else this.show('edit');
+  },
+  openProblems() {
+    const attempt = this.attempt();
+    const center = this.gpsEnabled && validFix(attempt.point) ? { lat: attempt.point.lat, lon: attempt.point.lon } : null;
+    let names = [];
+    try { if (center) names = nearbySectorNames(center); } catch (_) {}
+    const saved = center ? this.startRouteMatches(center, names) : [];
+    const state = { attempt, session: this.session, center, saved, rows: saved,
+      level: 'list', filter: '', page: 0, status: '' };
+    this.problemPicker = state;
+    this.show('problems');
+    if (center && this.suggestOnline) this.searchProblems(state);
+  },
+  currentProblemPicker(state) {
+    return this.alive && !this.focusLost && this.view === 'problems' && this.problemPicker === state &&
+      this.session === state.session && this.session.phase === 'rest' && this.attempt() === state.attempt;
+  },
+  async searchProblems(state, name) {
+    if (!this.currentProblemPicker(state) || (!name && !(state.center && this.gpsEnabled && this.suggestOnline))) return;
+    const token = {};
+    state.request = token;
+    state.status = 'Checking catalogue…';
+    state.page = 0;
+    state.rows = name ? [] : state.saved;
+    this.render();
+    try {
+      const query = name ? { name } : { center: state.center };
+      const result = await this.request({ method: 'climbProblems', ...query }, { timeout: 30000 });
+      if (!this.currentProblemPicker(state) || state.request !== token || (!name && (!this.gpsEnabled || !this.suggestOnline))) return;
+      const hits = result.problems.filter(usableProblem).slice(0, 10);
+      state.rows = name ? hits : [...state.saved, ...hits.filter(hit => !state.saved.some(row =>
+        routeKey(row) === routeKey(hit) && routeSignature(row) === routeSignature(hit)))];
+      state.status = state.rows.length ? '' : 'No matching problems';
+    } catch (_) {
+      if (!this.currentProblemPicker(state) || state.request !== token) return;
+      state.status = 'Catalogue offline · use grade';
+    }
+    state.request = null;
+    this.render();
+  },
+  problemView() {
+    const state = this.problemPicker;
+    if (!state || !this.currentProblemPicker(state)) return;
+    const button = (name, y, action, ...args) => this.button(name, y, () => {
+      if (this.currentProblemPicker(state)) action();
+    }, ...args);
+    if (state.level !== 'list') {
+      this.text('PROBLEM NAME', 40, 24);
+      const typed = state.filter.slice(-22);
+      this.text(state.filter.trim().length < 3 ? typed + ' · Min 3 characters' : typed, 82, 18);
+      this.nameKeys(state, button, () => {
+        const name = state.filter.trim();
+        if (name.length < 3) return;
+        state.level = 'list';
+        state.search = name.slice(0, 24);
+        this.searchProblems(state, name);
+      }, 60);
+      return;
+    }
+    this.text('PROBLEMS', 32, 24, C.cyan);
+    const hint = state.center ? 'Near this climb' : 'Search or choose a saved problem';
+    this.text(state.status || state.search || hint, 66, 16);
+    const start = state.page * 2;
+    state.rows.slice(start, start + 2).forEach((row, i) => {
+      button(row.name.slice(0, 23), 92 + i * 80, () => {
+        if (!state.rows.includes(row)) return;
+        const a = state.attempt;
+        a.routeName = row.name; a.system = row.pitches[0].system; a.grade = row.pitches[0].grade;
+        this.persist(true); this.show('edit');
+      });
+      this.text([row.pitches[0].grade, row.area].filter(Boolean).join(' · ').slice(0, 32), 144 + i * 80, 16);
+    });
+    if (state.center) {
+      button(this.suggestOnline ? 'Online: On' : 'Online: Off', 254, () => {
+        this.suggestOnline = !this.suggestOnline;
+        state.filter = ''; state.search = ''; state.page = 0; state.request = null; state.rows = state.saved; state.status = '';
+        if (this.suggestOnline) this.searchProblems(state);
+        else this.render();
+      }, false, 78, 160);
+      this.text('Shares approximate starts this session', 305, 14);
+    }
+    if (state.rows.length > 2) button('More', 254, () => {
+      state.page = (state.page + 1) % Math.ceil(state.rows.length / 2); this.render();
+    }, false, 245, 150);
+    button('Search name', 330, () => {
+      state.level = 'groups'; state.request = null; state.status = ''; this.render();
+    }, false, 76, 168, 20);
+    button('Saved', 330, () => this.openSectors(), false, 250, 150);
+    button('Grade / result', 388, () => this.show('edit'), true, 124, 232);
   },
   attempt() { return this.editingSession().attempts[this.editIndex]; },
   editView() {
@@ -2476,7 +2583,7 @@ return BasePage({
     this.gradeControls(a, 91);
     this.button(a.style, 158, () => this.show('style'));
     this.button(a.discipline === 'boulder' ? 'Height / falls' : 'Height / falls / pitches', 218, () => { this.field = 0; this.show('fields'); });
-    if (boulder) this.button('Problems', 278, () => this.openSectors(), false, 80, 150);
+    if (boulder) this.button('Problems', 278, () => this.openProblems(), false, 80, 150);
     const s = this.session;
     const guide = !this.saved && s && s.mode === 'Outdoor' && s.phase === 'rest' && a === s.attempts[s.attempts.length - 1] ? guideState(s, a) : null;
     this.button('Undo edits', 278, () => { this.editingSession().attempts[this.editIndex] = JSON.parse(JSON.stringify(this.undo)); this.persist(true); this.render(); }, false, boulder ? 245 : guide && guide.total > 1 ? 80 : 78, boulder ? 155 : guide && guide.total > 1 ? 150 : 324);
