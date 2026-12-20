@@ -15,7 +15,7 @@ struct Insights: View {
                 ForEach(["week", "month", "year"], id: \.self) { Text($0.capitalized) }
             }
             Picker("Activity", selection: $mode) {
-                ForEach(["all", "Indoor", "Boulder", "Outdoor"] + (hasHangboardHistory ? ["Hangboard"] : []), id: \.self) { Text($0.capitalized) }
+                ForEach(["all", "Climbing", "Boulder"] + (hasHangboardHistory ? ["Hangboard"] : []), id: \.self) { Text($0.capitalized) }
             }
             if let problem { Text(problem) }
             Section(mode == "Hangboard" ? "Holds" : "Sends") {
@@ -26,7 +26,7 @@ struct Insights: View {
                 }
                 .chartXAxis(.hidden)
                 .frame(height: 120)
-                Text("Oldest to newest · excludes activities marked out of training").font(.caption)
+                Text("Oldest to newest · excludes activities excluded from load").font(.caption)
             }
             ForEach(periods.reversed()) { period in
                 NavigationLink {

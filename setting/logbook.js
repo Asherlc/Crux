@@ -1,11 +1,11 @@
 import { bulkJSON, readHistory, validateRange, getTotals, setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity } from '../common/companion.js';
+import { matchesMode } from '../common/load.js';
 import { localDay } from '../common/analytics.js';
 import { validFix } from '../common/outdoor.js';
 import { hangProgress } from '../common/hangboard.js';
 import { pitchLabels } from '../common/pitch-grades.js';
 
-const names = { all: 'All modes', Indoor: 'Indoor climbing', Outdoor: 'Outdoor climbing', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
-const tags = ['All tags', 'Notes', 'Effort', 'GPS or pins', 'Workout plan'];
+const names = { all: 'All modes', Climbing: 'Climbing', Indoor: 'Climbing', Outdoor: 'Climbing', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
 const button = (label, onClick) => Button({ label, color: 'primary', onClick });
 const row = children => View({ style: { display: 'flex', flexWrap: 'wrap', gap: '6px', margin: '8px 0' } }, children);
@@ -58,11 +58,15 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
     state.revision++; if (redraw) refresh();
   };
   const activeIds = new Set(history.map(entry => entry.session.startedAt));
+  const tags = ['All tags', 'Notes', 'Effort', 'GPS or pins'];
+  if (history.some(entry => entry.session.plan)) tags.push('Workout plan');
+  else if (state.tag === 'Workout plan') state.tag = 'All tags';
   const hasHangboardHistory = history.some(entry => entry.session.mode === 'Hangboard');
+  if (state.mode === 'Indoor' || state.mode === 'Outdoor') state.mode = 'Climbing';
   state.selected = new Set([...state.selected].filter(id => activeIds.has(id)));
   const filter = entries => entries.filter(entry => {
     const s = entry.session, date = localDay(s.startedAt);
-    return (state.mode === 'all' || s.mode === state.mode) && (!state.range || ((!state.range.from || date >= state.range.from) && (!state.range.to || date <= state.range.to)))
+    return matchesMode(s.mode, state.mode) && (!state.range || ((!state.range.from || date >= state.range.from) && (!state.range.to || date <= state.range.to)))
       && tagged(entry, state.tag) && searchText(entry).includes(state.query.trim().toLowerCase());
   });
   const filtered = filter(history);
@@ -70,7 +74,7 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
   const children = [button(state.filters ? 'Hide filters' : 'Filters', () => act(() => { state.filters = !state.filters; })),
     text(`${filtered.length} of ${history.length} activities`)];
   if (state.filters) children.push(
-    row(Object.keys(names).filter(mode => mode !== 'Hangboard' || hasHangboardHistory).map(mode => button(`${state.mode === mode ? '✓ ' : ''}${names[mode]}`, () => change({ mode })))),
+    row(['all', 'Climbing', 'Boulder', ...(hasHangboardHistory ? ['Hangboard'] : [])].map(mode => button(`${state.mode === mode ? '✓ ' : ''}${names[mode]}`, () => change({ mode })))),
     TextInput({ label: 'Search activities', value: state.query, onChange: query => change({ query: String(query).slice(0, 200) }) }),
     TextInput({ label: 'From date (YYYY-MM-DD)', value: state.from, onChange: from => act(() => { state.from = String(from).slice(0, 10); }) }),
     TextInput({ label: 'To date (YYYY-MM-DD)', value: state.to, onChange: to => act(() => { state.to = String(to).slice(0, 10); }) }),
@@ -80,7 +84,7 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
     text('Dates use local time. Search includes activity titles, routes, notes, grades and beta.'));
   children.push(button(state.bulk ? 'Close bulk export' : 'Bulk export', () => act(() => { state.bulk = !state.bulk; state.generated = false; })));
   if (state.bulk) children.push(
-    text('Copy into offline Crux-FIT.html, or Crux-Planner.html to compare recorded activities with the program preview. Includes recorded location, pins, notes, beta and HR when present. Keep the copied JSON private.'),
+    text('Export selected activities as JSON for backup or compatible Crux imports. Includes recorded location, pins, notes, beta and HR when present. Keep the copied JSON private.'),
     text('Converter limits are 16 MiB total and 2 MiB per session.'),
     row([button('Select all activities', () => act(() => { state.selected = new Set(history.map(entry => entry.session.startedAt)); state.generated = false; })),
       button('Select filtered activities', () => act(() => { state.selected = new Set(filtered.map(entry => entry.session.startedAt)); state.generated = false; })),
@@ -164,8 +168,8 @@ export function activityDetails(storage, entry, refresh = () => {}, goHome = () 
     TextInput({ label: 'Activity title (1–80 characters)', value: state.title, onChange: title => act(() => { state.title = String(title).slice(0, 80); state.confirm = false; }) }),
     button('Save title', () => act(() => update({ title: state.title }))),
     button('Reset title', () => act(() => { update({ title: '' }); state.title = ''; })),
-    text(entry.trainingExcluded ? 'Excluded from rolling training and effort totals. Activity counts stay included.' : 'Included in rolling training and effort totals when measurements are available.'),
-    button(entry.trainingExcluded ? 'Include in training' : 'Exclude from training', () => act(() => update({ trainingExcluded: !entry.trainingExcluded }))),
+    text(entry.trainingExcluded ? 'Excluded from rolling load and effort totals. Activity counts stay included.' : 'Included in rolling load and effort totals when measurements are available.'),
+    button(entry.trainingExcluded ? 'Include in load' : 'Exclude from load', () => act(() => update({ trainingExcluded: !entry.trainingExcluded }))),
     ...(state.confirm ? [text('Move this phone activity to Recently deleted for 30 days? The watch keeps its copy. A sync of the same activity requires restoring or erasing the deleted copy first.'),
       button('Confirm delete activity', () => act(() => {
         if (!state.confirm) return;

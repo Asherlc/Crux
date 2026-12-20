@@ -287,7 +287,7 @@ export const dataViews = {
     return result[this.dataState.page - nativeCount - this.phonePageCount()] || result[0];
   },
   customFieldLabel(value) {
-    return String(value).replace('Session HR avg/max', 'HR avg/max').replace('Outdoor dist', 'Dist')
+    return String(value).replace('Session HR avg/max', 'HR avg/max').replace('Route distance', 'Dist')
       .replace('Skin °C now/avg', 'Skin now/avg').replace('Skin °C high/low', 'Skin hi/lo')
       .replace('Device load / VO₂', 'Load/VO₂').replace('Phase gain', 'Gain').replace('Phase loss', 'Loss');
   },

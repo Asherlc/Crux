@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { periodStats, periodSeries } from '../common/periods.js';
 import { localDate } from '../common/workouts.js';
-import { shiftDay } from '../common/program.js';
+import { shiftDay } from '../common/dates.js';
 import { gradeRank } from '../common/grades.js';
 import { styles, createSession, startAttempt, finishAttempt, finishSession } from '../common/session.js';
 
@@ -94,7 +94,7 @@ test('Weekly Monthly Yearly and earlier/latest controls preserve dated empty bin
 
 test('A/B picking and comparison metrics use fresh effective history on each render', t => {
   const h = harness(t, [activity('2026-12-08', 'Outdoor', { group: 3, ascent: 0 }), activity('2026-12-15')]);
-  assert.match(h.text(), /Outdoor pitches · A 3 \/ B 1 · Δ −2/);
+  assert.match(h.text(), /Climbing pitches · A 3 \/ B 1 · Δ −2/);
   assert.match(h.text(), /Send rate · A 100% \/ B 100%/);
   h.click('Pick B'); h.pick(6);
   assert.match(h.text(), /B · 2026-12-07 – 2026-12-13/);
@@ -228,7 +228,7 @@ test('Hangboard has timed holds and hold time with no synthetic climbing metrics
   const h = harness(t, [activity('2026-12-08', 'Hangboard'), activity('2026-12-15', 'Hangboard')], 'Hangboard');
   assert.match(h.text(), /Timed holds · A 2 \/ B 2/);
   assert.match(h.text(), /Hold time · A 0m 20s \/ B 0m 20s/);
-  assert.equal(buttons(h.tree).some(node => ['Sends', 'Outdoor pitches', 'Climb entries', 'Climbing time'].includes(node.props.label)), false);
+  assert.equal(buttons(h.tree).some(node => ['Sends', 'Climbing pitches', 'Climb entries', 'Climbing time'].includes(node.props.label)), false);
   assert.doesNotMatch(h.text(), /Send rate ·|Sends · A/);
   assert.match(h.text(), /Timed holds have no grade or send matrix/);
 });

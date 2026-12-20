@@ -1,4 +1,4 @@
-import { trainingSources, zoneLoad, loadTrends } from './load.js';
+import { historyMode, trainingSources, zoneLoad, loadTrends } from './load.js';
 
 const windowAverage = (trend, dayDate, window) =>
   trend.firstMeasurement && trend.firstMeasurement <= dayDate
@@ -10,7 +10,7 @@ export function compareLoad(session, history) {
   const start = new Date(session.startedAt);
   start.setHours(0, 0, 0, 0);
   start.setDate(start.getDate() - 41);
-  const { sessions } = trainingSources(history, session.startedAt, session.mode);
+  const { sessions } = trainingSources(history, session.startedAt, historyMode(session.mode));
   const values = sessions
     .filter(other => other !== session && other.startedAt >= start.getTime())
     .map(zoneLoad)

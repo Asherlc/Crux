@@ -1,3 +1,4 @@
+import { historyMode } from '../common/load.js';
 import { readImports } from '../common/import.js';
 import { importActivities } from '../common/companion.js';
 
@@ -35,7 +36,7 @@ export function importView(storage, refresh) {
     clear(state); state.open = !state.open; state.message = '';
   }))];
   if (state.open) {
-    children.push(text('Paste activity JSON prepared by the offline Crux tool. Review before saving.'),
+    children.push(text('Paste a compatible activity JSON file. Review before saving.'),
       TextInput({ label: 'Activity JSON', multiline: true, value: state.raw, onChange: value => {
         if (!active()) return;
         // Keep this native input mounted while invalidating every reviewed action.
@@ -54,7 +55,7 @@ export function importView(storage, refresh) {
       const meta = session.imported;
       const retained = session.trace.filter(point => point.slice(1).some(value => value !== null)).length;
       const gps = (session.trace || []).some(point => point[3] !== null && point[4] !== null);
-      children.push(text(`Activity ${index + 1} of ${items.length} · ${meta.format} · ${session.mode}`),
+      children.push(text(`Activity ${index + 1} of ${items.length} · ${meta.format} · ${historyMode(session.mode)}`),
         text(new Date(session.startedAt).toLocaleString()),
         text(`Active ${duration(session.finishedAt - session.startedAt - session.pausedMs)} · elapsed ${duration(session.finishedAt - session.startedAt)}`),
         text(`${session.attempts.length} mapped ${session.attempts.length === 1 ? 'climb' : 'climbs'} · ${retained} of ${meta.sourceSamples} observations`),

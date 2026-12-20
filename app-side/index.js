@@ -5,11 +5,10 @@ import { savePaused, clearPaused } from '../setting/in-progress.js';
 import { receiveLive, clearLive, isLiveTab } from '../setting/live.js';
 import { BaseSideService } from '@zeppos/zml/base-side';
 import { readActivity } from '../common/activity.js';
-import { saveClimb, readPlan, readHistory, saveMemo, readSchedule } from '../common/companion.js';
+import { saveClimb, readHistory, saveMemo } from '../common/companion.js';
 import { routeCatalog } from '../common/outdoor.js';
 import { downloadAreas, validateArea } from '../common/areas.js';
 import { readArea, readSectors, readSector, readDestination, writeDestination, destinationKey, regionDownloadedAtKey, requestKey, resultsKey, statusKey } from '../setting/areas.js';
-import { readLibrary, readWorkout, readPreferences } from '../common/training.js';
 
 // The watch reply is final even if the optional bridge or settings storage fails.
 function connected(service, action, session) {
@@ -75,7 +74,7 @@ AppSideService(BaseSideService({
       if (response.watching && this.liveSnapshot?.frame.map?.fix) connected(this, 'member', this.liveSnapshot.frame);
       return;
     }
-    if (!req || !['saveClimb', 'climbPlan', 'climbRoutes', 'climbArea', 'climbLibrary', 'climbWorkout', 'climbGrades', 'climbMemo', 'climbSectors', 'climbSector', 'climbActivity', 'climbPaused', 'climbSchedule'].includes(req.method)) return;
+    if (!req || !['saveClimb', 'climbRoutes', 'climbArea', 'climbMemo', 'climbSectors', 'climbSector', 'climbActivity', 'climbPaused'].includes(req.method)) return;
     try {
       let data;
       if (req.method === 'saveClimb') {
@@ -83,17 +82,12 @@ AppSideService(BaseSideService({
         try { clearPaused(this.settings, req.session.startedAt); } catch (_) { /* Final sync remains successful if paused cleanup fails. */ }
       }
       else if (req.method === 'climbPaused') data = savePaused(this.settings, req.session);
-      else if (req.method === 'climbSchedule') data = { schedule: readSchedule(this.settings) };
       else if (req.method === 'climbActivity') data = { profile: readActivity(this.settings, req.mode) };
       else if (req.method === 'climbMemo') data = saveMemo(this.settings, req);
       else if (req.method === 'climbRoutes') data = { routes: routeCatalog(readHistory(this.settings)) };
       else if (req.method === 'climbArea') data = { area: readArea(this.settings) };
       else if (req.method === 'climbSectors') data = { sectors: readSectors(this.settings).map(area => ({ name: area.name, count: area.routes.length })) };
       else if (req.method === 'climbSector') data = { area: readSector(this.settings, req.name) };
-      else if (req.method === 'climbLibrary') data = { names: readLibrary(this.settings).map(item => item.name) };
-      else if (req.method === 'climbWorkout') data = { plan: readWorkout(this.settings, req.name) };
-      else if (req.method === 'climbGrades') data = { preferences: readPreferences(this.settings) };
-      else data = { plan: readPlan(this.settings) };
       reply(null, data);
       if (req.method === 'saveClimb') {
         syncFit(this, req.session);

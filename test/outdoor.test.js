@@ -100,7 +100,6 @@ test('unknown, edited, malformed or mismatched grouped counts omit the whole rou
     { pitchCount: 2, guidePitches: [pitch(), pitch(), pitch()] },
     { pitchCount: 2, guidePitches: Array(2) },
     { pitchCount: 2, guidePitches: [pitch(), pitch('not a grade')] },
-    { pitchCount: 2, guidePitches: [pitch(), { ...pitch(), discipline: 'lead' }] },
     { pitchCount: 2, guidePitches: [pitch(), { ...pitch(), system: 'V', grade: 'V1' }] },
     { pitchCount: 2, guidePitches: [pitch(), { ...pitch(), notes: 'PRIVATE' }] },
     { pitchCount: 2, guidePitches: [pitch(), Object.create(pitch())] },
@@ -191,14 +190,24 @@ test('canonical guides support real Outdoor scales without carrying notes or sou
   assert.ok(catalog[0].pitches.every((pitch, index) => pitch !== guide[index]));
 });
 
+test('new lead and top-rope records normalize to rock in the saved route catalog', () => {
+  const attempts = [
+    { ...attempt(), routeIndex: 1, discipline: 'lead', grade: '5.10a' },
+    { ...attempt(), routeIndex: 2, routeName: 'Ridge Two', discipline: 'top-rope', pitchCount: 2,
+      guidePitches: [{ discipline: 'top-rope', system: 'YDS', grade: '5.9' }, { discipline: 'top-rope', system: 'YDS', grade: '5.10b' }] }
+  ];
+  const catalog = routeCatalog([entry(attempts)]);
+  assert.deepEqual(catalog.map(route => route.pitches), [[pitch('5.10a')], [pitch('5.9'), pitch('5.10b')]]);
+});
+
 
 test('Outdoor session modes reuse the shared disciplines without changing other modes', () => {
-  assert.equal(modes.Outdoor, outdoorDisciplines);
+  assert.deepEqual(modes.Outdoor.slice(2), outdoorDisciplines);
   assert.deepEqual(outdoorDisciplines, ['rock', 'ice', 'mixed', 'alpine', 'aid']);
   assert.deepEqual(modes.Indoor, ['lead', 'top-rope', 'boulder']);
   assert.deepEqual(modes.Boulder, ['boulder']);
   assert.deepEqual(modes.Hangboard, ['hangboard']);
-  assert.equal(createSession('Outdoor', 0).discipline, 'rock');
+  assert.equal(createSession('Outdoor', 0).discipline, 'lead');
   for (const discipline of outdoorDisciplines) assert.equal(createSession('Outdoor', 0, { discipline }).discipline, discipline);
 });
 

@@ -1,3 +1,4 @@
+import { historyMode } from '../common/load.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -21,7 +22,7 @@ function harness() {
     writes.push([key, value]); if (!(key === companion.historyKey && fail.silent)) data.set(key, value);
   }, removeItem: key => data.delete(key) };
   const node = type => (props, children = []) => ({ type, props, children });
-  const native = { View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const native = { historyMode, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   let parses = 0, commits = 0, refreshes = 0;
   const deps = { ...native, readImports(value) { parses++; return readImports(value); },
     importActivities(...args) { commits++; return companion.importActivities(...args); } };
@@ -40,14 +41,14 @@ test('native import stays collapsed, reviews real data once and commits original
   assert.deepEqual(texts(h.render()), []);
   h.review(raw);
   const output = texts(h.render());
-  assert.ok(output.includes('Activity 1 of 2 · TCX · Outdoor'));
+  assert.ok(output.includes('Activity 1 of 2 · TCX · Climbing'));
   assert.ok(output.includes('0 mapped climbs · 2 of 10 observations'));
   assert.ok(output.includes('Overall distance 0 m · overall gain 0 m'));
   assert.ok(output.includes('Includes GPS coordinates'));
   assert.equal(h.parses(), 1);
   h.render(); h.render(); assert.equal(h.parses(), 1);
   assert.equal(companion.readHistory(h.storage).length, 0);
-  h.click('Next activity'); assert.ok(texts(h.render()).includes('Activity 2 of 2 · TCX · Outdoor'));
+  h.click('Next activity'); assert.ok(texts(h.render()).includes('Activity 2 of 2 · TCX · Climbing'));
   h.click('Previous activity'); h.click('Import reviewed activities');
   assert.equal(h.commits(), 0);
   h.click('Confirm import');

@@ -4,15 +4,12 @@ import { readFileSync } from 'node:fs';
 import { saveMemo, readMemo, clearMemo, memoKey } from '../common/companion.js';
 import { setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity, hasRecorded, historyKey, setSessionNotes } from '../common/companion.js';
 import { attemptKey, editAttempt, editPin, resetAttempt, setFavoritePin, getTotals, cropEntry } from '../common/companion.js';
-import { reschedulePlan, readCalendar, schedulePlan, clearScheduledPlan, readSchedule, calendarKey } from '../common/companion.js';
-import { readActive, startProgram, leaveProgram, saveProgram, readPrograms, activeProgramKey, programsKey } from '../common/programs.js';
-import { shiftDay } from '../common/program.js';
 import { routeCatalog } from '../common/outdoor.js';
 import { zoneLoad, loadDays, trainingSources } from '../common/load.js';
 import { gradeBreakdown } from '../common/breakdown.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase, recordSample, recordTrace } from '../common/session.js';
 import { cropSession, cropBounds } from '../common/crop.js';
-import { saveClimb, readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, validatePlan, readPlan, planKey, historyLimit } from '../common/companion.js';
+import { saveClimb, readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, validatePlan, historyLimit } from '../common/companion.js';
 
 function storage() {
   const data = new Map();
@@ -334,12 +331,6 @@ test('plan validates disciplines, scales, grades and integer bounds', () => {
   assert.doesNotThrow(() => validatePlan({ ...plan, reps: 99, restSeconds: 900 }));
   for (const changes of [{ discipline: 'ice' }, { system: 'V' }, { grade: 'fake' }, { reps: 0 }, { reps: 100 }, { reps: 1.5 }, { restSeconds: -1 }, { restSeconds: 901 }, { restSeconds: 0.5 }]) assert.throws(() => validatePlan({ ...plan, ...changes }));
   assert.doesNotThrow(() => validatePlan({ ...plan, discipline: 'boulder', system: 'Font', grade: '6A' }));
-  const store = storage();
-  assert.equal(readPlan(store), null);
-  store.setItem(planKey, JSON.stringify(plan));
-  assert.deepEqual(readPlan(store), plan);
-  store.setItem(planKey, 'null');
-  assert.equal(readPlan(store), null);
 });
 
 test('effort is bounded, clearable, independent of annotations and preserved through resync', () => {
@@ -446,6 +437,7 @@ import { Decoder, Stream } from '@garmin/fitsdk';
 
 function measuredSession() {
   const climb = session(Date.UTC(2026, 11, 18, 12), 'Outdoor', '5.8', 'Redpoint');
+  climb.attempts[0].discipline = 'rock';
   const first = climb.attempts[0];
   climb.attempts = ['5.8', '5.11b/c', '5.12'].map((grade, index) => ({ ...first, grade,
     startedAt: first.startedAt + index * 1100, finishedAt: first.finishedAt + index * 1100,
@@ -676,7 +668,7 @@ test('invalid pin edits cannot change location slots or storage and optional ide
   assert.equal(store.getItem('crux.history'), before);
   for (const mode of ['Indoor', 'Hangboard']) {
     s.mode = mode; saveClimb(store, s);
-    assert.throws(() => editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails()), /Outdoor or Boulder/);
+    assert.throws(() => editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails()), /climbing or bouldering/);
   }
 });
 
@@ -1009,7 +1001,7 @@ test('favorite and pin edits share active identity guards and injected history t
   restoreActivity(store, s.startedAt, 100000, 100002);
   for (const mode of ['Indoor', 'Hangboard']) {
     saveClimb(store, { ...s, mode }, 100003);
-    assert.throws(() => setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], true, 100004), /Outdoor or Boulder/);
+    assert.throws(() => setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], true, 100004), /climbing or bouldering/);
   }
 });
 
@@ -1207,205 +1199,8 @@ test('concurrent valid history updates survive import pre-write and readback con
 });
 
 
-const scheduledWorkout = grade => ({ discipline: 'boulder', system: 'V', grade, reps: 2, restSeconds: 10 });
-const firstDate = '2026-03-07';
-function rescheduleFixture() {
-  const store = storage(), writes = [];
-  const setItem = store.setItem;
-  store.setItem = (key, value) => { writes.push(key); return setItem(key, value); };
-  const program = { name: 'Two weeks', description: 'Keep this template', weeks: [
-    { goal: 'Build', days: [{ name: 'First', plan: scheduledWorkout('V2') }, { name: 'Rest' }, null, null, null, null, null] },
-    { goal: 'Recover', days: [{ name: 'Second', plan: scheduledWorkout('V4') }, null, null, null, null, null, null] }
-  ] };
-  saveProgram(store, program); startProgram(store, program, firstDate);
-  store.setItem(planKey, JSON.stringify(scheduledWorkout('V0')));
-  store.setItem('unrelated', 'untouched'); writes.length = 0;
-  return { store, writes, program };
-}
-function scheduledSnapshot(store) {
-  return [calendarKey, activeProgramKey, programsKey, planKey, 'unrelated'].map(key => store.getItem(key));
-}
-
-test('reschedule copy prioritizes one-offs, creates independent program copies and leaves source and unrelated state intact', () => {
-  const { store, writes, program } = rescheduleFixture();
-  const active = store.getItem(activeProgramKey), templates = store.getItem(programsKey), defaults = store.getItem(planKey);
-  reschedulePlan(store, firstDate, '2001-01-01', 'copy');
-  assert.deepEqual(readCalendar(store)['2001-01-01'], scheduledWorkout('V2'));
-  assert.deepEqual(writes, [calendarKey]);
-  schedulePlan(store, [firstDate], scheduledWorkout('V6'));
-  reschedulePlan(store, firstDate, '2001-01-01', 'copy');
-  assert.deepEqual(readCalendar(store)['2001-01-01'], scheduledWorkout('V6'));
-  assert.deepEqual(readCalendar(store)[firstDate], scheduledWorkout('V6'));
-  const copied = readCalendar(store); copied['2001-01-01'].grade = 'V9';
-  assert.equal(readCalendar(store)[firstDate].grade, 'V6');
-  assert.equal(store.getItem(activeProgramKey), active); assert.equal(store.getItem(programsKey), templates);
-  assert.equal(store.getItem(planKey), defaults); assert.equal(store.getItem('unrelated'), 'untouched');
-  assert.deepEqual(readPrograms(store), [program]);
-  const before = scheduledSnapshot(store);
-  assert.throws(() => reschedulePlan(store, shiftDay(firstDate, 1), '2001-01-02', 'copy'), /Source workout/);
-  assert.deepEqual(scheduledSnapshot(store), before);
-});
-
-test('legacy Hangboard defaults and calendar entries never become targets or reschedule sources', () => {
-  const store = storage(), hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
-  const date = '2026-03-07', now = new Date(2026, 2, 7, 12).getTime();
-  store.setItem(planKey, JSON.stringify(hang));
-  assert.deepEqual(JSON.parse(store.getItem(planKey)), hang);
-  assert.equal(readPlan(store, now), null);
-  assert.ok(readSchedule(store, now).days.every(day => day === null));
-  store.setItem(calendarKey, JSON.stringify({ [date]: hang, '2026-03-08': scheduledWorkout('V2') }));
-  assert.equal(readPlan(store, now), null);
-  const schedule = readSchedule(store, now);
-  assert.equal(schedule.days[0], null);
-  assert.equal(schedule.days[1].plan.grade, 'V2');
-  assert.deepEqual(readCalendar(store)[date], hang);
-  assert.throws(() => schedulePlan(store, ['2026-03-09'], hang), /Hangboard/);
-  assert.throws(() => reschedulePlan(store, date, '2026-03-09', 'move'), /Hangboard/);
-  clearScheduledPlan(store, date);
-  assert.equal(Object.hasOwn(readCalendar(store), date), false);
-});
-
-test('legacy Hangboard one-offs fall through to active program days and climbing defaults', () => {
-  const store = storage(), date = '2026-03-07', now = new Date(2026, 2, 7, 12).getTime();
-  const hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
-  const programPlan = scheduledWorkout('V4');
-  const program = { name: 'Climb block', description: '', weeks: [{ goal: '', days: [{ name: 'Routes', plan: programPlan }, ...Array(6).fill(null)] }] };
-  startProgram(store, program, date);
-  store.setItem(calendarKey, JSON.stringify({ [date]: hang }));
-  assert.deepEqual(readPlan(store, now), programPlan);
-  assert.deepEqual(readSchedule(store, now).days[0], { name: 'Routes', plan: programPlan, week: 1, goal: '' });
-
-  leaveProgram(store);
-  store.setItem(planKey, JSON.stringify(scheduledWorkout('V5')));
-  assert.deepEqual(readPlan(store, now), scheduledWorkout('V5'));
-  assert.equal(readSchedule(store, now).days[0], null);
-});
-
-test('legacy Hangboard program days suppress the default and remain visibly unavailable', () => {
-  const store = storage(), date = '2026-03-07', now = new Date(2026, 2, 7, 12).getTime();
-  const hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
-  const program = { name: 'Hang block', description: '', weeks: [{ goal: '', days: [{ name: 'Holds', plan: hang }, ...Array(6).fill(null)] }] };
-  store.setItem(planKey, JSON.stringify(scheduledWorkout('V5')));
-  startProgram(store, program, date);
-  assert.equal(readPlan(store, now), null);
-  const slot = readSchedule(store, now).days[0];
-  assert.ok(slot && !Object.hasOwn(slot, 'plan'));
-});
-
-test('reschedule move uses exactly one calendar write at full capacity and supports explicit replacement', () => {
-  const { store, writes } = rescheduleFixture();
-  const dates = Array.from({ length: 16 }, (_, i) => shiftDay(firstDate, i));
-  schedulePlan(store, dates, scheduledWorkout('V2'));
-  const unrelated = scheduledSnapshot(store).slice(1);
-  writes.length = 0;
-  reschedulePlan(store, firstDate, '1999-01-01', 'move');
-  assert.deepEqual(writes, [calendarKey]);
-  let calendar = readCalendar(store);
-  assert.equal(Object.keys(calendar).length, 16); assert.equal(calendar[firstDate], undefined);
-  assert.deepEqual(calendar['1999-01-01'], scheduledWorkout('V2'));
-  const before = store.getItem(calendarKey);
-  assert.throws(() => reschedulePlan(store, '1999-01-01', '1999-01-02', 'copy'), /16 dates/);
-  assert.equal(store.getItem(calendarKey), before);
-  schedulePlan(store, [dates[1]], scheduledWorkout('V5')); writes.length = 0;
-  reschedulePlan(store, '1999-01-01', dates[1], 'move');
-  assert.deepEqual(writes, [calendarKey]); calendar = readCalendar(store);
-  assert.equal(Object.keys(calendar).length, 15); assert.equal(calendar['1999-01-01'], undefined);
-  assert.deepEqual(calendar[dates[1]], scheduledWorkout('V2'));
-  assert.deepEqual(scheduledSnapshot(store).slice(1), unrelated);
-});
-
-test('program swap exchanges workout and rest or open days across weeks without moving goals or templates', () => {
-  const { store, writes, program } = rescheduleFixture();
-  const originalTemplate = store.getItem(programsKey), originalDefault = store.getItem(planKey);
-  reschedulePlan(store, firstDate, shiftDay(firstDate, 7), 'swap');
-  assert.deepEqual(writes, [activeProgramKey]);
-  let active = readActive(store);
-  assert.equal(active.program.weeks[0].days[0].name, 'Second');
-  assert.equal(active.program.weeks[1].days[0].name, 'First');
-  assert.deepEqual(active.program.weeks.map(week => week.goal), ['Build', 'Recover']);
-  reschedulePlan(store, shiftDay(firstDate, 1), shiftDay(firstDate, 8), 'swap');
-  active = readActive(store);
-  assert.equal(active.program.weeks[0].days[1], null);
-  assert.deepEqual(active.program.weeks[1].days[1], { name: 'Rest' });
-  assert.equal(active.program.name, program.name); assert.equal(active.program.description, program.description);
-  assert.equal(active.start, firstDate);
-  assert.equal(store.getItem(calendarKey), undefined);
-  assert.equal(store.getItem(programsKey), originalTemplate); assert.equal(store.getItem(planKey), originalDefault);
-  assert.equal(store.getItem('unrelated'), 'untouched');
-});
-
-test('rescheduling validates dates, action, current source and one-off conflicts before any write', () => {
-  const { store, writes } = rescheduleFixture();
-  for (const args of [[firstDate, firstDate, 'copy'], ['2026-02-30', firstDate, 'copy'],
-    [firstDate, 'bad', 'move'], [null, firstDate, 'swap'], [firstDate, shiftDay(firstDate, 1), 'delete'],
-    [firstDate, shiftDay(firstDate, 1), 'move'], [shiftDay(firstDate, 2), shiftDay(firstDate, 3), 'swap'],
-    [firstDate, shiftDay(firstDate, -1), 'swap'], [firstDate, shiftDay(firstDate, 14), 'swap']]) {
-    const before = scheduledSnapshot(store); writes.length = 0;
-    assert.throws(() => reschedulePlan(store, ...args));
-    assert.deepEqual(writes, []); assert.deepEqual(scheduledSnapshot(store), before);
-  }
-  for (const date of [firstDate, shiftDay(firstDate, 7)]) {
-    schedulePlan(store, [date], scheduledWorkout('V6')); writes.length = 0;
-    const before = scheduledSnapshot(store);
-    assert.throws(() => reschedulePlan(store, firstDate, shiftDay(firstDate, 7), 'swap'), /one-off/);
-    assert.deepEqual(writes, []); assert.deepEqual(scheduledSnapshot(store), before);
-    clearScheduledPlan(store, date);
-  }
-});
-
-test('copy and move one-offs remain usable with damaged active program while program operations fail safely', () => {
-  const { store, writes } = rescheduleFixture();
-  schedulePlan(store, [firstDate], scheduledWorkout('V3'));
-  store.setItem(activeProgramKey, '{broken'); const broken = store.getItem(activeProgramKey);
-  reschedulePlan(store, firstDate, '2026-03-08', 'copy');
-  reschedulePlan(store, '2026-03-08', '2026-03-09', 'move');
-  assert.deepEqual(readCalendar(store)['2026-03-09'], scheduledWorkout('V3'));
-  assert.equal(store.getItem(activeProgramKey), broken);
-  for (const action of ['copy', 'swap']) {
-    const before = scheduledSnapshot(store); writes.length = 0;
-    assert.throws(() => reschedulePlan(store, '2026-03-10', '2026-03-11', action));
-    assert.deepEqual(writes, []); assert.deepEqual(scheduledSnapshot(store), before);
-  }
-});
-
-test('reschedule storage failures propagate, ignored writes fail readback and pre-write errors preserve source', () => {
-  for (const action of ['copy', 'move', 'swap']) {
-    const { store } = rescheduleFixture();
-    if (action !== 'swap') schedulePlan(store, [firstDate], scheduledWorkout('V3'));
-    const before = scheduledSnapshot(store);
-    const throwing = { ...store, setItem() { throw Error('Storage unavailable'); } };
-    assert.throws(() => reschedulePlan(throwing, firstDate, '2026-03-08', action), /Storage unavailable/);
-    assert.deepEqual(scheduledSnapshot(store), before);
-    const ignored = { ...store, setItem() {} };
-    assert.throws(() => reschedulePlan(ignored, firstDate, '2026-03-08', action), /could not be verified/);
-    assert.deepEqual(scheduledSnapshot(store), before);
-    const unreadable = { ...store, getItem() { throw Error('Read unavailable'); } };
-    assert.throws(() => reschedulePlan(unreadable, firstDate, '2026-03-08', action), /Read unavailable/);
-    assert.deepEqual(scheduledSnapshot(store), before);
-  }
-});
-
-test('reschedule operations preserve readPlan and 14-day sync parity across local DST dates', () => {
-  const { store } = rescheduleFixture();
-  reschedulePlan(store, firstDate, '2026-03-09', 'copy');
-  reschedulePlan(store, '2026-03-09', '2026-03-10', 'move');
-  reschedulePlan(store, firstDate, '2026-03-08', 'swap');
-  const now = new Date(2026, 2, 7, 12).getTime(), schedule = readSchedule(store, now);
-  assert.equal(schedule.start, firstDate); assert.equal(schedule.days.length, 14);
-  for (let i = 0; i < 14; i++) {
-    const day = schedule.days[i];
-    const current = readPlan(store, new Date(2026, 2, 7 + i, 12).getTime());
-    assert.deepEqual(current, day ? day.plan || null : scheduledWorkout('V0'));
-  }
-  assert.deepEqual(schedule.days[0], { name: 'Rest', week: 1, goal: 'Build' });
-  assert.deepEqual(schedule.days[1].plan, scheduledWorkout('V2'));
-  assert.deepEqual(schedule.days[3], { name: 'Scheduled workout', plan: scheduledWorkout('V2') });
-  assert.equal(schedule.days[7].week, 2); assert.equal(schedule.days[7].goal, 'Recover');
-});
-
-
 function linkedSession() {
-  const s = session(5000, 'Outdoor', '5.10a');
+  const s = session(5000, 'Outdoor', '5.10a'); s.attempts[0].discipline = 'rock';
   Object.assign(s.attempts[0], { pitchCount: 2, routeName: 'Different pitches', point: { lat: 37, lon: -122 },
     guidePitches: [{ discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.10a' }] });
   return s;

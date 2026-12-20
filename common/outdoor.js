@@ -55,7 +55,8 @@ function catalogPitch(value, guide = false) {
       !['discipline', 'system', 'grade'].every(key => own(value, key))) return null;
   if (guide && (Object.keys(value).length !== 3 ||
       (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null))) return null;
-  const pitch = { discipline: value.discipline, system: value.system, grade: value.grade };
+  const discipline = ['lead', 'top-rope'].includes(value.discipline) ? 'rock' : value.discipline;
+  const pitch = { discipline, system: value.system, grade: value.grade };
   return validOutdoorPitch(pitch) ? pitch : null;
 }
 

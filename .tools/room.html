@@ -30,8 +30,7 @@ img,video,audio{max-width:100%}#people{white-space:pre-line;font-variant-numeric
 <section hidden id="owner"><h2>Create a temporary link</h2>
 <label>Access<select id="type">
 <option value="viewer">Contact · view all group positions</option><option value="member">Member · view group and share one position</option>
-<option value="activity">Activity · share a finished summary</option><option value="coach">Coach · read and edit the program</option>
-<option value="feed">Athlete · read the program</option><option value="strava">Phone · send future FIT uploads to Strava</option>
+<option value="activity">Activity · share a finished summary</option><option value="strava">Phone · send future FIT uploads to Strava</option>
 <option value="webhook">Phone · send future FIT uploads to partner</option>
 <option value="archive">Phone · keep future FIT files on this host</option></select></label>
 <label id="name-row" hidden>Member display name<input id="name" maxlength="24"></label>
@@ -40,13 +39,9 @@ img,video,audio{max-width:100%}#people{white-space:pre-line;font-variant-numeric
 <p>Shares mode, wall duration and climb count. Other fields stay in this browser.</p></div>
 <label>Expires after<select id="hours"><option value="1">1 hour</option><option value="4">4 hours</option><option value="12">12 hours</option><option value="24">24 hours</option></select></label>
 <p>Anyone with the link gets its access until expiry. Choose trusted recipients. Use your HTTPS address for other devices.</p>
-<button id="create">Create link</button><button id="revoke" class="secondary">Close all links and erase plan</button>
+<button id="create">Create link</button><button id="revoke" class="secondary">Close all links</button>
 <div id="share" hidden><label id="expiry" for="access"></label><textarea id="access" rows="3" readonly></textarea><button id="copy">Copy link</button><button id="send">Choose contact</button></div>
 </section>
-<section hidden id="training"><h2>Training program</h2><p>Exchange a Crux Planner program and a coach’s note. Saving replaces the current feed for all linked athletes.</p>
-<label>Program JSON<textarea id="program" rows="6"></textarea></label>
-<label>Coach’s note<textarea id="comment" maxlength="500" rows="2"></textarea></label>
-<button id="publish">Publish program</button><button id="reload" class="secondary">Reload program</button></section>
 <section id="media" hidden><h2>Private field notes</h2><div id="capture"></div></section>
 </main>
 <footer><small>Crux · Temporary links · FIT archives persist on the host · <a href="/leaflet-license">Leaflet license</a></small></footer>

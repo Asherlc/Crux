@@ -3,7 +3,7 @@ import { analyze, localDay } from '../common/analytics.js';
 import { gradeRank } from '../common/grades.js';
 import { getTotals } from '../common/session.js';
 import { hangProgress } from '../common/hangboard.js';
-import { zoneLoad } from '../common/load.js';
+import { historyMode, zoneLoad } from '../common/load.js';
 
 const text = value => Text({}, [String(value)]);
 const button = (label, onClick, selected = false) => Button({ label, onClick, ...(selected ? { color: 'primary' } : {}) });
@@ -16,7 +16,7 @@ function key(entry) {
 }
 function date(entry) { return localDay(entry.session.startedAt); }
 function time(entry) { return new Date(entry.session.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
-function title(entry) { return entry.title || entry.session.title || entry.session.mode; }
+function title(entry) { return entry.title || entry.session.title || historyMode(entry.session.mode); }
 function duration(value) {
   if (!Number.isFinite(value) || value < 0) return null;
   const totalSeconds = Math.round(value / 1000), minutes = Math.floor(totalSeconds / 60), seconds = totalSeconds % 60;
@@ -91,14 +91,14 @@ export function compareView(storage, entry, history, refresh = () => {}) {
   const all = Array.isArray(history) ? history.filter(value => value && value.session && value.session.phase === 'finished') : [];
   const reference = all.find(value => key(value) === state.referenceKey) || null;
   if (state.referenceKey && !reference) { state.referenceKey = ''; state.page = 0; state.gradePage = 0; }
-  const candidates = all.filter(value => key(value) !== selectedKey && (state.filter === 'all' || value.session.mode === session.mode));
+  const candidates = all.filter(value => key(value) !== selectedKey && (state.filter === 'all' || historyMode(value.session.mode) === historyMode(session.mode)));
   const pages = Math.max(1, Math.ceil(candidates.length / 5));
   state.page = Math.min(state.page, pages - 1);
   children.push(View({}, [button('Same mode', () => act(() => { state.filter = 'same'; state.page = 0; }), state.filter === 'same'),
     button('All modes', () => act(() => { state.filter = 'all'; state.page = 0; }), state.filter === 'all')]),
     text(`${candidates.length} retained ${candidates.length === 1 ? 'activity' : 'activities'} · page ${state.page + 1} of ${pages}`));
   candidates.slice(state.page * 5, state.page * 5 + 5).forEach(candidate => {
-    children.push(button(`${date(candidate)} ${time(candidate)} · ${title(candidate)} · ${candidate.session.mode}`, () => act(() => {
+    children.push(button(`${date(candidate)} ${time(candidate)} · ${title(candidate)} · ${historyMode(candidate.session.mode)}`, () => act(() => {
       state.referenceKey = key(candidate); state.swapped = false; state.gradePage = 0;
     }, key(candidate))));
   });
@@ -112,7 +112,7 @@ export function compareView(storage, entry, history, refresh = () => {}) {
   const aTotals = getTotals(first.session, first.session.finishedAt), bTotals = getTotals(second.session, second.session.finishedAt);
   const aHang = first.session.mode === 'Hangboard' ? hangProgress(first.session, first.session.finishedAt) : null;
   const bHang = second.session.mode === 'Hangboard' ? hangProgress(second.session, second.session.finishedAt) : null;
-  children.push(text(`First · ${title(first)} · ${date(first)} · ${first.session.mode}`), text(`Second · ${title(second)} · ${date(second)} · ${second.session.mode}`),
+  children.push(text(`First · ${title(first)} · ${date(first)} · ${historyMode(first.session.mode)}`), text(`Second · ${title(second)} · ${date(second)} · ${historyMode(second.session.mode)}`),
     text('Changes are first minus second.'),
     button('Swap reference', () => act(() => { state.swapped = !state.swapped; })), button('Clear reference', () => act(() => { state.referenceKey = ''; state.swapped = false; state.gradePage = 0; })));
   const labels = ['Active', 'Climb / hold', 'Rest', 'Attempts', 'Sends', 'Routes', 'Pitches', 'Falls', 'Ascent', 'Average HR', 'Max HR', 'Calories', 'Zone load', 'Effort load'];

@@ -1,9 +1,6 @@
-import { saveProgram } from '../common/programs.js';
-import { validateProgram } from '../common/program.js';
-
 const key = 'crux.connection.';
-const roles = ['member', 'feed', 'strava', 'webhook', 'archive'];
-const labels = ['Group position', 'Coach program', 'Strava', 'FIT partner', 'FIT archive'];
+const roles = ['member', 'strava', 'webhook', 'archive'];
+const labels = ['Group position', 'Strava', 'FIT partner', 'FIT archive'];
 const link = /^https:\/\/([a-z0-9.-]+(?::\d{1,5})?)\/#([a-zA-Z0-9_-]{43})$/i;
 let draft = null;
 
@@ -28,30 +25,9 @@ export function connectionsView(storage) {
     if (message) children.push(text(message));
     if (saved) {
       children.push(text(labels[index] + ' · ' + host));
-      if (role === 'feed') {
-        children.push(button('Refresh coach program', () => {
-          if (storage.getItem(slot) === saved) storage.setItem(key + 'request', JSON.stringify({ role, at: Date.now() }));
-        }));
-        const raw = storage.getItem(key + 'preview');
-        if (raw) {
-          let program, comment;
-          try {
-            const preview = JSON.parse(raw);
-            program = validateProgram(preview.program);
-            comment = String(preview.comment);
-          } catch { storage.removeItem(key + 'preview'); }
-          if (program) children.push(text(program.name + ' · ' + program.weeks.length + ' weeks · ' + comment),
-            button('Save as new program', () => {
-              if (storage.getItem(slot) !== saved || storage.getItem(key + 'preview') !== raw) return;
-              try { saveProgram(storage, program); status('Saved in Workout → Programs.'); }
-              catch (error) { status(error.message); }
-            }));
-        }
-      }
       children.push(button('Disconnect ' + labels[index], () => {
         if (storage.getItem(slot) !== saved) return;
         storage.removeItem(slot);
-        if (role === 'feed') storage.removeItem(key + 'preview');
         storage.removeItem(slot + '.status');
       }));
     } else {
@@ -59,8 +35,7 @@ export function connectionsView(storage) {
         draft = { storage, role, url: String(value).trim() };
       } }));
       children.push(text(role === 'member' ? 'Sends GPS to all room viewers during your next Live map session.'
-        : role === 'feed' ? 'Fetches a program and note for review. Your schedule stays unchanged.'
-          : role === 'archive' ? 'Automatically keeps FIT files including GPS and heart rate in the host’s private archive, even after expiry.'
+        : role === 'archive' ? 'Automatically keeps FIT files including GPS and heart rate in the host’s private archive, even after expiry.'
           : 'Automatically sends new recordings including GPS and heart rate to this host for FIT upload. Use only a host you trust.'),
         button('Enable ' + labels[index], () => {
           if (storage.getItem(slot) !== original) return;
@@ -90,8 +65,7 @@ export function fitInput(s) {
   const attempts = s.attempts.map(({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax, system, grade, falls, send }) =>
     ({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax, system, grade, falls, send }));
   return { startedAt, finishedAt, mode, phase, discipline, mountain, pausedMs, pauses, hrCount, hrSum,
-    hrMax, hrCoverageMs, hrZones, calorieDelta, trace, phaseStats, travelLaps, recovery, attempts,
-    plan: mode === 'Hangboard' && s.plan ? { exercises: s.plan.exercises, rounds: s.plan.rounds, sets: s.plan.sets } : undefined };
+    hrMax, hrCoverageMs, hrZones, calorieDelta, trace, phaseStats, travelLaps, recovery, attempts };
 }
 
 export async function forward(service, event, session, send, now = Date.now()) {
@@ -105,7 +79,7 @@ export async function forward(service, event, session, send, now = Date.now()) {
       const config = JSON.parse(raw);
       if (!link.test(config.url) || !Number.isFinite(config.since)) continue;
       const current = () => storage.getItem(slot) === raw;
-      if (role !== 'feed' && !config.until) {
+      if (!config.until) {
         if (event !== role || session) continue;
         const result = await post(send, config.url, 'check', {});
         if (!current()) continue;
@@ -137,14 +111,6 @@ export async function forward(service, event, session, send, now = Date.now()) {
         const { lat, lon } = frame.map.fix;
         await post(send, config.url, 'position', { lat, lon, at: frame.map.fixAt });
         if (current() && storage.getItem(slot + '.status') !== 'Sent a live position') storage.setItem(slot + '.status', 'Sent a live position');
-      } else if (role === 'feed') {
-        const result = await post(send, config.url, 'state', {});
-        if (result.role !== 'feed' || typeof result.plan?.comment !== 'string' || result.plan.comment.length > 500) throw Error();
-        const program = validateProgram(result.plan.program);
-        if (current()) {
-          storage.setItem(key + 'preview', JSON.stringify({ program, comment: result.plan.comment }));
-          storage.setItem(slot + '.status', 'Coach preview available');
-        }
       } else if (session.phase === 'finished' && !session.imported && session.startedAt >= config.since) {
         const result = await post(send, config.url, 'upload', { session: fitInput(session), partner: role });
         if (!['uploaded', 'processing', 'archived'].includes(result.status)) throw Error();

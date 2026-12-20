@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadTrends } from '../common/load.js';
-import { shiftDay } from '../common/program.js';
+import { shiftDay } from '../common/dates.js';
 import { periodStats, periodSeries } from '../common/periods.js';
 import { aggregate, saveClimb, readHistory, attemptKey, editAttempt } from '../common/companion.js';
 import { gradeBreakdown } from '../common/breakdown.js';
@@ -63,6 +63,12 @@ test('mixed effective activities use real aggregate and grade rows with distinct
   assert.equal(periodStats(history, 'Indoor', '2028-03-10', '2028-03-12', now()).sessions, 1);
   assert.equal(periodStats(history, 'Boulder', '2028-03-10', '2028-03-12', now()).sessions, 1);
   assert.equal(periodStats(history, 'Outdoor', '2028-03-10', '2028-03-12', now()).outdoorPitches, 3);
+  const climbing = periodStats(history, 'Climbing', '2028-03-10', '2028-03-12', now());
+  assert.equal(climbing.sessions, 2);
+  assert.equal(climbing.attempts, 3);
+  assert.equal(climbing.outdoorPitches, 3);
+  assert.equal(climbing.hangSessions, 0);
+  assert.equal(aggregate(history, 'all', 'Climbing', now()).entries.length, 2);
 });
 
 test('finished windows through now and mandatory date/mode validation exclude invalid or future activity', () => {

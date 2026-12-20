@@ -1,7 +1,7 @@
-import { currentActivityFields, activityKey, readActivity, validateActivity, shortcutActions, backActions, controlDefaults, profileZoneRange } from '../common/activity.js';
+import { profileNames, currentActivityFields, activityKey, readActivity, validateActivity, shortcutActions, backActions, controlDefaults, profileZoneRange } from '../common/activity.js';
 
 const stateKey = 'crux-activity-editor';
-const modes = ['Indoor', 'Boulder', 'Outdoor'];
+const modes = ['Outdoor', 'Boulder'];
 const draftKey = mode => 'crux-activity-draft-' + mode;
 const alertFields = [
   ['lowHr', 'Low HR (bpm, 30–240, 0 off)'], ['highHr', 'High HR (bpm, 30–240, 0 off)'],
@@ -31,7 +31,7 @@ function readState(storage) {
   let value;
   try { value = JSON.parse(storage.getItem(stateKey) || '{}'); } catch (_) {}
   if (!value || typeof value !== 'object' || Array.isArray(value) || (value.mode !== undefined && !modes.includes(value.mode))) value = {};
-  return { ...value, mode: value.mode || 'Indoor' };
+  return { ...value, mode: value.mode || 'Outdoor' };
 }
 
 export function activityView(storage) {
@@ -49,21 +49,22 @@ export function activityView(storage) {
   };
   const choices = (values, selected, onChange) => row(values.map(value => button((value === selected ? '✓ ' : '') + value, () => onChange(value))));
   const reset = state.confirmReset ? [
-    text(`Reset ${mode} only? This removes its saved phone profile and draft. Other modes are kept.`),
-    button('Confirm reset ' + mode, () => act(latest => {
+    text(`Reset ${profileNames[mode]} only? This removes its saved phone profile and draft. Other modes are kept.`),
+    button('Confirm reset ' + profileNames[mode], () => act(latest => {
       if (!latest.confirmReset) return;
       storage.removeItem(activityKey(mode)); storage.removeItem(draftKey(mode));
-      setState({ confirmReset: false, page: 0, field: 0, message: `${mode} reset. Load phone on the watch to use its defaults.`, thresholdOpen: false, thresholdInput: '', zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
+      setState({ confirmReset: false, page: 0, field: 0, message: `${profileNames[mode]} reset. Load phone on the watch to use its defaults.`, thresholdOpen: false, thresholdInput: '', zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
     })),
     button('Cancel reset', () => setState({ confirmReset: false })),
-  ] : [button('Reset ' + mode, () => setState({ confirmReset: true, message: '' }))];
+  ] : [button('Reset ' + profileNames[mode], () => setState({ confirmReset: true, message: '' }))];
   const header = [
     title('Watch display'),
-    choices(modes, mode, mode => act(latest => {
+    choices(modes.map(value => profileNames[value]), profileNames[mode], label => act(latest => {
       if ((latest.zoneRevision || 0) !== zoneRevision) return;
-      setState({ mode, page: 0, field: 0, section: 'Pages', controlField: null, confirmReset: false, message: '', thresholdOpen: false, thresholdInput: '', zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
+      const selectedMode = modes.find(value => profileNames[value] === label);
+      setState({ mode: selectedMode, page: 0, field: 0, section: 'Pages', controlField: null, confirmReset: false, message: '', thresholdOpen: false, thresholdInput: '', zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
     })),
-    text('Drafts stay separate for each mode. Save explicitly, then on the watch open Display > Load phone. Outdoor nutrition also updates the current session.'),
+    text('Drafts stay separate for each activity profile. Save explicitly, then on the watch open Display > Load phone. Climbing nutrition also updates the current session.'),
     text(state.message || ''),
   ];
   let draft;
@@ -119,7 +120,7 @@ export function activityView(storage) {
     const fields = mode === 'Outdoor' ? [
       ['autoLock', 'Auto lock'], ['autoPitchStart', 'Pitch start'], ['autoPitchFinish', 'Pitch finish'], ['leadFalls', 'Lead falls'],
       ['backClimb', 'Climbing BACK'], ['backOther', 'Other phases BACK'],
-    ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock'], ...(mode === 'Indoor' ? [['leadFalls', 'Lead falls']] : [])];
+    ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock']];
     const values = field => field.startsWith('back') ? ['Watch default', ...backActions] : ['Watch default', 'On', 'Off'];
     const label = field => controls[field] === undefined ? 'Watch default' : typeof controls[field] === 'boolean' ? controls[field] ? 'On' : 'Off' : controls[field];
     body = [
@@ -130,7 +131,6 @@ export function activityView(storage) {
         text('Normal passes BACK to the system. Off disables the shortcut. GPS pin drops a pin directly and Pin tools opens its picker.'),
         text('Record pitch starts the next pitch. Edit last edits the latest completed pitch without changing the current one.'),
       ] : [text('Auto detection uses motion estimates. Review detected climbs and use Manual when needed.')]),
-      ...(mode === 'Indoor' ? [text('Lead climbs only. Watch default follows Auto. On also records fall estimates with manual starts and finishes.')] : []),
       ...fields.flatMap(([field, name]) => [
         button(`${name} · ${label(field)}`, () => setState({ controlField: state.controlField === field ? null : field })),
         ...(state.controlField === field ? [choices(values(field), label(field), value => act(latestState => {
@@ -160,7 +160,7 @@ export function activityView(storage) {
       choices(['0', '3', '5', '10', '15', '30'], String(draft.autoScroll), value => update({ autoScroll: Number(value) })),
       text('All alerts are opt-in. Use 0 to turn one off. When both HR thresholds are enabled, low must be less than high.'),
       ...(mode === 'Outdoor' ? [...alertFields, nutritionField] : alertFields).map(([id, label]) => TextInput({ label, value: String(draft.alerts[id] ?? ''), onChange: value => update({ alerts: { ...draft.alerts, [id]: value } }) })),
-      ...(mode === 'Outdoor' ? [text('Nutrition reminders use active session time. 0 turns them off. Choose any minute from 5 to 60, or 90.')] : []),
+      ...(mode === 'Outdoor' ? [text('Climbing nutrition reminders use active session time. 0 turns them off. Choose any minute from 5 to 60, or 90.')] : []),
       title('Heart-rate zones'),
       text(`Model · ${model}`),
       ...(custom ? [
@@ -175,7 +175,7 @@ export function activityView(storage) {
         button(state.thresholdOpen ? 'Close threshold calculator' : 'Use lactate threshold', () => changeZones((_, latest) =>
           setState({ thresholdOpen: !latest.thresholdOpen, thresholdInput: '', zoneRevision: zoneRevision + 1 }, latest))),
         ...(state.thresholdOpen ? [
-          text('Use your measured threshold and five or six increasing percentages from your training plan. Separate numbers with spaces. Review the rounded bpm values before saving.'),
+          text('Use your measured threshold and five or six increasing percentages for your heart rate zones. Separate numbers with spaces. Review the rounded bpm values before saving.'),
           TextInput({ label: 'Threshold bpm, then zone percentages', value: state.thresholdInput || '',
             onChange: value => changeZones((_, latest) => setState({ thresholdInput: String(value).slice(0, 64) }, latest)) }),
           button('Calculate starts', () => changeZones((_, latest) => {
@@ -204,9 +204,9 @@ export function activityView(storage) {
       text(zonePreview),
       button('Use watch zones', () => switchZones('watch')),
       title('Native watch shortcut'),
-      choices(shortcutActions.filter(action => mode !== 'Indoor' || action !== 'Map'), draft.shortcut || 'Default', action => update({ shortcut: action === 'Default' ? undefined : action })),
+      choices(shortcutActions, draft.shortcut || 'Default', action => update({ shortcut: action === 'Default' ? undefined : action })),
       text('Requires a supported shortcut key on the normal app live page. BACK, SELECT and tracking shortcuts keep their existing actions.'),
-      text('Map opens the Maps menu in Outdoor or Bouldering without enabling GPS. Music asks for confirmation before opening the watch Music app and may interrupt tracking.'),
+      text('Map opens the Maps menu for Climbing or Bouldering without enabling GPS. Music asks for confirmation before opening the watch Music app and may interrupt tracking.'),
     ];
   } else if (state.section === 'Fields' && fields.length) {
     const available = currentActivityFields.filter(field => mode === 'Outdoor' || field.group !== 'Daylight' || mode === 'Boulder');
@@ -268,10 +268,10 @@ export function activityView(storage) {
   }
   return View({}, [...header,
     ...(savedError ? [text('Saved profile is invalid. ' + savedError + '. Save a valid draft to replace it, or Reset this mode.')] : []),
-    text(saved ? `${saved.pages.length} custom pages saved for ${mode}.` : `No phone profile saved for ${mode}.`),
+    text(saved ? `${saved.pages.length} custom pages saved for ${profileNames[mode]}.` : `No phone profile saved for ${profileNames[mode]}.`),
     choices(['Pages', 'Options', 'Climbing defaults'], ['Options', 'Climbing defaults'].includes(state.section) ? state.section : 'Pages', section => setState({ section, controlField: null })),
     ...body,
-    button('Save ' + mode, () => act(latestState => {
+    button('Save ' + profileNames[mode], () => act(latestState => {
       if ((latestState.zoneRevision || 0) !== zoneRevision) return;
       const pending = JSON.parse(storage.getItem(draftKey(mode)) || 'null') || draft;
       const alerts = { ...pending.alerts };
@@ -282,11 +282,10 @@ export function activityView(storage) {
           alerts[id] = raw === '' ? 0 : Number(raw);
         }
       });
-      if (mode === 'Indoor' && pending.shortcut === 'Map') throw new Error('Map shortcut is available only in Outdoor or Bouldering.');
       const profile = validateActivity({ ...pending, alerts, ...zoneValues(pending) });
       storage.setItem(activityKey(mode), JSON.stringify(profile));
       storage.setItem(draftKey(mode), JSON.stringify(profile));
-      setState({ message: `${mode} saved. On the watch use Display > Load phone.`, confirmReset: false });
+      setState({ message: `${profileNames[mode]} saved. On the watch use Display > Load phone.`, confirmReset: false });
     })), ...reset,
   ]);
 }

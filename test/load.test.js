@@ -87,17 +87,20 @@ test('unfinished, future and other-mode sessions are excluded from the selected 
   const now=new Date(2026,1,20,12).getTime();
   const unfinished={session:{mode:'Outdoor',startedAt:localOffset(now,-1),finishedAt:null,phase:'rest',hrZones:{range,ms:[60000,0,0,0,0]}}};
   const future=measured(localOffset(now,1),10);
-  const history=[measured(localOffset(now,-45),4,'Indoor'),measured(localOffset(now,-2),2,'Outdoor'),unfinished,future];
+  const history=[measured(localOffset(now,-6),4,'Indoor'),measured(localOffset(now,-2),2,'Outdoor'),unfinished,future];
   const outdoor=loadTrends(history,now,'Outdoor');
   assert.equal(outdoor.current.sessions,1);
   assert.equal(outdoor.current.load,2);
   assert.equal(outdoor.ratio,null); // no older Outdoor load establishes coverage
   const all=loadTrends(history,now);
-  assert.equal(all.current.sessions,1);
-  assert.equal(all.current.load,2);
+  assert.equal(all.current.sessions,2);
+  assert.equal(all.current.load,6);
   const indoor=loadTrends(history,now,'Indoor');
-  assert.equal(indoor.current.sessions,0);
-  assert.equal(indoor.current.load,null);
+  assert.equal(indoor.current.sessions,1);
+  assert.equal(indoor.current.load,4);
+  const climbing=loadTrends(history,now,'Climbing');
+  assert.equal(climbing.current.sessions,2);
+  assert.equal(climbing.current.load,6);
 });
 
 test('training-excluded entries do not affect rolling counts, measurements or ratio coverage', () => {

@@ -88,12 +88,16 @@ export function usableRoute(route, allowNonrock = false) {
 export function nextRoutePitch(session) {
   const selected = session.selectedRoute;
   if (!selected || !usableRoute(selected.route)) return null;
-  if (selected.routeIndex === null) return selected.route.pitches[0];
+  if (selected.routeIndex === null) {
+    const pitch = selected.route.pitches[0];
+    return pitch.discipline === 'rock' && ['lead', 'top-rope'].includes(session.discipline) ? { ...pitch, discipline: session.discipline } : pitch;
+  }
   const last = session.attempts[session.attempts.length - 1];
   if (!last || last.routeIndex !== selected.routeIndex) return null;
   const done = session.attempts.filter(a => a.routeIndex === selected.routeIndex)
     .reduce((count, a) => count + (a.pitchCount || 1), 0);
-  return selected.route.pitches[done] || null;
+  const pitch = selected.route.pitches[done];
+  return pitch && pitch.discipline === 'rock' && ['lead', 'top-rope'].includes(session.discipline) ? { ...pitch, discipline: session.discipline } : pitch || null;
 }
 
 export function countLabel(count, singular, plural = singular + 's') {

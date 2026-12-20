@@ -1,13 +1,13 @@
 import { aggregate } from './companion.js';
 import { validDate, localDate } from './workouts.js';
 import { modes } from './session.js';
-import { shiftDay, dayIndex } from './program.js';
-import { trainingSources, loadDays } from './load.js';
+import { shiftDay, dayIndex } from './dates.js';
+import { trainingSources, loadDays, matchesMode } from './load.js';
 import { hangProgress } from './hangboard.js';
 import { gradeBreakdown } from './breakdown.js';
 
 function checkRange(mode, from, to, now) {
-  if (mode !== 'all' && !Object.prototype.hasOwnProperty.call(modes, mode)) throw new Error('Choose an activity mode or all');
+  if (mode !== 'all' && mode !== 'Climbing' && !Object.prototype.hasOwnProperty.call(modes, mode)) throw new Error('Choose an activity mode, Climbing or all');
   if (!Number.isFinite(now) || !validDate(localDate(now))) throw new Error('Invalid period time');
   if (!validDate(from) || !validDate(to) || from > to || to > localDate(now)) throw new Error('Use ordered, inclusive YYYY-MM-DD dates through today');
 }
@@ -19,7 +19,7 @@ function partition(history, mode, ranges, now) {
   for (const entry of Array.isArray(history) ? history : []) {
     const session = entry && entry.session;
     if (!session || session.phase !== 'finished' || session.current || session.pausedAt != null ||
-        !Object.prototype.hasOwnProperty.call(modes, session.mode) || (mode !== 'all' && session.mode !== mode) ||
+        !Object.prototype.hasOwnProperty.call(modes, session.mode) || !matchesMode(session.mode, mode) ||
         !Number.isFinite(session.startedAt) || !Number.isFinite(session.finishedAt) ||
         session.startedAt < 0 || session.finishedAt < session.startedAt || session.finishedAt > now ||
         !Array.isArray(session.attempts) || session.attempts.some(attempt => !attempt || typeof attempt !== 'object' || Array.isArray(attempt))) continue;

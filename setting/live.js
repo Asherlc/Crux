@@ -1,3 +1,4 @@
+import { profileNames } from '../common/activity.js';
 import { daylight } from '../common/daylight.js';
 import { validateLiveMap, validatePinRequest } from '../common/live-map.js';
 import { validFix } from '../common/outdoor.js';
@@ -44,7 +45,7 @@ export function validateLiveFrame(frame) {
     if (value !== null && (!Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value)))) throw Error('Invalid live metric');
   });
   if (hasFalls) {
-    const current = ['climb', 'paused'].includes(frame.phase) && frame.discipline === (frame.mode === 'Indoor' ? 'lead' : 'rock');
+    const current = ['climb', 'paused'].includes(frame.phase) && (frame.mode === 'Indoor' ? frame.discipline === 'lead' : ['lead', 'rock'].includes(frame.discipline));
     if (!['Indoor', 'Outdoor'].includes(frame.mode) || (!current && frame.maxFallM === null) ||
         (frame.nowFalls !== null && (!current || frame.falls === null || frame.nowFalls > frame.falls)) ||
         (frame.nowMaxFallM !== null && (frame.nowFalls === null || frame.maxFallM === null || frame.nowMaxFallM > frame.maxFallM))) throw Error('Invalid live fall scope');
@@ -62,7 +63,7 @@ export function validateLiveFrame(frame) {
   if (hasMap) {
     if (!['Outdoor', 'Boulder'].includes(frame.mode) || ['paused', 'finished'].includes(frame.phase)) throw Error('Inactive live map');
     const map = validateLiveMap(frame.map, frame.startedAt, frame.at);
-    if (map.course && map.course.hill !== null && frame.mode !== 'Outdoor') throw Error('Hill guidance requires Outdoor');
+    if (map.course && map.course.hill !== null && frame.mode !== 'Outdoor') throw Error('Hill guidance requires Climbing');
     return { ...frame, map };
   }
   return { ...frame };
@@ -220,12 +221,12 @@ const metrics = [
   ['nowFalls', 'Now falls', amount],
   ['nowMaxFallM', 'Now longest fall', fallMetres], ['maxFallM', 'Longest fall', fallMetres],
 ];
-const modes = ['Indoor', 'Boulder', 'Outdoor', 'Hangboard'];
-const defaults = { Indoor: ['attempts', 'sends', 'ascentM'], Boulder: ['attempts', 'sends', 'falls'],
+const modes = ['Outdoor', 'Boulder', 'Hangboard'];
+const defaults = { Boulder: ['attempts', 'sends', 'falls'],
   Outdoor: ['pitches', 'ascentM', 'falls', 'altitude'], Hangboard: ['done', 'goal'] };
 const hangFields = ['elapsedMs', 'phaseMs', 'round', 'rounds', 'step', 'steps', 'rep', 'reps', 'done', 'goal'];
 const available = mode => metrics.filter(m => (mode !== 'Hangboard' || hangFields.includes(m[0]))
-  && (!fallKeys.includes(m[0]) || ['Indoor', 'Outdoor'].includes(mode)));
+  && (!fallKeys.includes(m[0]) || mode === 'Outdoor'));
 function fieldChoice(mode, value) {
   const pool = available(mode);
   const valid = record(value) && Array.isArray(value.metrics) && value.metrics.length <= 10
@@ -236,9 +237,14 @@ function fieldChoice(mode, value) {
 function choices(storage) {
   let value;
   try { value = JSON.parse(storage.getItem(fieldsKey) || 'null'); } catch (_) {}
-  const result = { mode: record(value) && modes.includes(value.mode) ? value.mode : 'Indoor', editing: !!(value && value.editing === true), modes: {} };
+  const result = { mode: record(value) && modes.includes(value.mode) ? value.mode : 'Outdoor', editing: !!(value && value.editing === true), modes: {} };
   if (record(value) && value.focusCourse === true) result.focusCourse = true;
-  modes.forEach(mode => { result.modes[mode] = fieldChoice(mode, value && value.modes ? value.modes[mode] : value && Array.isArray(value.metrics) && mode !== 'Hangboard' ? value : null); });
+  for (const mode of modes) {
+    let fields = value && value.modes && value.modes[mode];
+    if (!fields && mode === 'Outdoor' && value && value.modes) fields = value.modes.Indoor;
+    if (value && !value.modes && mode !== 'Hangboard') fields = value;
+    result.modes[mode] = fieldChoice(mode, fields);
+  }
   return result;
 }
 function progressText(frame) {
@@ -252,7 +258,8 @@ export function liveView(storage) {
   const age = saved ? now - saved.receivedAt : null;
   const frame = saved && age >= 0 && age < freshMs ? saved.frame : null;
   const config = choices(storage);
-  const mode = config.editing ? config.mode : frame ? frame.mode : saved ? saved.frame.mode : config.mode;
+  const frameMode = saved && (saved.frame.mode === 'Indoor' ? 'Outdoor' : saved.frame.mode);
+  const mode = config.editing && (config.mode !== 'Hangboard' || frameMode === 'Hangboard') ? config.mode : frameMode || 'Outdoor';
   const selected = config.modes[mode];
   const label = m => mode === 'Hangboard' && m[0] === 'done' ? 'Holds done' : mode === 'Hangboard' && m[0] === 'goal' ? 'Holds planned' : m[1];
   const save = next => storage.setItem(fieldsKey, JSON.stringify(next));
@@ -264,7 +271,7 @@ export function liveView(storage) {
     const detail = frame.exercise || (frame.mode === 'Hangboard' ? 'Awaiting hangboard exercise' : [frame.grade, frame.discipline].filter(Boolean).join(' · ') || 'Climb details unavailable');
     const remaining = frame.remainingMs !== null;
     const timer = remaining ? frame.remainingMs : frame.phaseMs !== null ? frame.phaseMs : frame.elapsedMs;
-    children.push(text(`${frame.mode} · ${frame.stage === 'Complete' ? (paused ? 'Complete · paused' : 'Complete') : paused ? 'Paused · timer frozen' : frame.phase === 'finished' ? 'Finished' : frame.stage || frame.phase}`, C.cyan),
+    children.push(text(`${profileNames[frameMode]} · ${frame.stage === 'Complete' ? (paused ? 'Complete · paused' : 'Complete') : paused ? 'Paused · timer frozen' : frame.phase === 'finished' ? 'Finished' : frame.stage || frame.phase}`, C.cyan),
       text(detail, C.ink, { fontSize: '22px', fontWeight: 'bold' }),
       text(remaining ? 'Remaining' : frame.phaseMs !== null ? 'Phase elapsed' : 'Elapsed', C.muted),
       text(timer === null ? 'Awaiting watch data' : clock(timer), C.lime, { fontSize: timer === null ? '24px' : '44px', fontWeight: 'bold' }),
@@ -298,7 +305,7 @@ export function liveView(storage) {
       }));
       children.push(livePinView(storage, frame, saved.receivedAt));
     }
-    config.modes[frame.mode].metrics.forEach(id => {
+    config.modes[frameMode].metrics.forEach(id => {
       const m = metrics.find(m => m[0] === id);
       const title = frame.mode === 'Hangboard' && id === 'done' ? 'Holds done' : frame.mode === 'Hangboard' && id === 'goal' ? 'Holds planned' : m[1];
       children.push(text(`${title} · ${m[2](frame[id])}`));
@@ -309,8 +316,8 @@ export function liveView(storage) {
   else {
     const pool = available(mode), pages = Math.ceil(pool.length / 6);
     children.push(text('Optional fields', C.cyan, { fontSize: '17px', marginTop: '16px' }),
-      text(`${selected.metrics.length}/10 selected · ${mode} · saved on this phone`, C.muted),
-      row(modes.map(m => button(m + ' fields', () => save({ ...choices(storage), mode: m, editing: true })))));
+      text(`${selected.metrics.length}/10 selected · ${profileNames[mode]} · saved on this phone`, C.muted),
+      row(modes.filter(m => m !== 'Hangboard' || frameMode === m).map(m => button(profileNames[m] + ' fields', () => save({ ...choices(storage), mode: m, editing: true })))));
     selected.metrics.forEach((id, i) => {
       const m = metrics.find(m => m[0] === id), title = label(m);
       const move = delta => { const list = selected.metrics.slice(); [list[i], list[i + delta]] = [list[i + delta], list[i]]; saveMode({ metrics: list }); };

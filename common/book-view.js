@@ -227,7 +227,7 @@ export const bookViews = {
       } else {
         this.text(row.grade + ' ' + (row.system || 'YDS') + ' · ≈' + Math.round(row.metres) + ' m', 224, 22);
         this.text(short(row.location || state.origin, 32), 264, 14);
-        this.text(state.notice || (canUse ? 'From ' + short(state.origin, 32) : 'Preview only · Outdoor setup or rest'), 296, 13);
+        this.text(state.notice || (canUse ? 'From ' + short(state.origin, 32) : 'Preview only · Climbing setup or rest'), 296, 13);
         this.text(state.sharedPoint ? 'Shared GPS · overall grade only' : 'Approximate · overall grade only', 326, 13);
       }
       if (canUse) button(state.auto ? 'Start route' : this.session ? 'Use route' : 'Prepare route', 360, () => choose(this, state, row), true, 80, 155, !state.auto && !this.session ? 20 : 24);

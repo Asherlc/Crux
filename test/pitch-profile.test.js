@@ -16,7 +16,7 @@ const base = 1700000000000;
 const x = (ms, wall = 70000) => 6 + ms / wall * 88;
 const close = (a, b) => assert.ok(Math.abs(parseFloat(a) - b) < 1e-8, `${a} versus ${b}`);
 function fixture() {
-  const s = createSession('Outdoor', base);
+  const s = createSession('Outdoor', base, { discipline: 'rock' });
   const sample = (offset, altitude) => { recordSample(s, { altitude }); recordTrace(s, base + offset, { altitude }); };
   startAttempt(s, base + 10000, { system: 'YDS', grade: '5.10a', pitchCount: 16 });
   sample(10000, -10); sample(15000, 0);

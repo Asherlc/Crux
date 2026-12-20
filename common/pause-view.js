@@ -60,7 +60,7 @@ export const pauseViews = {
     const s = this.session;
     if (!outdoor(s)) {
       this.text('BREAKS', 72, 27);
-      this.text('Outdoor session required', 173, 22);
+      this.text('Climbing session required', 173, 22);
       this.button('Back', 330, () => this.show('menu'));
       return;
     }
@@ -85,7 +85,7 @@ export const pauseViews = {
     }
     const paused = s.phase === 'paused';
     const later = paused && this.isWorkout === false;
-    this.text('OUTDOOR BREAKS', 32, 24);
+    this.text('CLIMBING BREAKS', 32, 24);
     this.button(`Share pauses: ${s.pauseSync === true ? 'On' : 'Off'}`, 72, () => {
       if (!current()) return;
       if (s.pauseSync !== true) { this.pauseConsent = s; this.render(); return; }

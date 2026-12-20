@@ -13,7 +13,7 @@ import { validFix, nearbyRoutes, rangeTo, maxRoutePitches } from '../common/outd
 import { autoSample, autoEnabled } from '../common/watch.js';
 import { routeMatches, routeKey, routeSignature, mergedRouteMatches, preferCrag, bookGuide } from '../common/watch-gps.js';
 import { applyPlan } from '../common/watch.js';
-import { targets, validatePlan, localDate } from '../common/workouts.js';
+import { targets, validatePlan } from '../common/workouts.js';
 import { detect } from '../common/detection.js';
 import { recordPressure } from '../common/pressure.js';
 import { activityFields, validateActivity, profileZoneRange, activityKey, readActivity, shortcutActions, backActions, controlDefaults } from '../common/activity.js';
@@ -40,14 +40,11 @@ import { zoneLoad, zonePercent, recordedZoneTimes, validZoneStats, loadDays, loa
 import { pauseViews } from '../common/pause-view.js';
 import { createHeart as realHeart } from '../common/heart.js';
 import { strapViews } from '../common/strap-view.js';
-import { scheduleViews as realScheduleViews } from '../common/schedule-view.js';
-import { validateSchedule, shiftDay } from '../common/program.js';
 import { guideState, linkPitches } from '../common/guide.js';
 import { guideViews as realGuideViews } from '../common/guide-view.js';
 
 // Capture the stock Page definition without requiring device-only @zos modules.
 const source = readFileSync(new URL('../common/climb-page.js', import.meta.url), 'utf8');
-const librarySource = readFileSync(new URL('../common/library-view.js', import.meta.url), 'utf8');
 const displaySource = readFileSync(new URL('../common/display-view.js', import.meta.url), 'utf8');
 const compassSource = readFileSync(new URL('../common/compass-view.js', import.meta.url), 'utf8');
 const readySource = readFileSync(new URL('../common/ready-view.js', import.meta.url), 'utf8');
@@ -69,11 +66,13 @@ function click(p, label) {
   assert.ok(button, label);
   button.spec.click_func();
 }
+function openSetup(p, mode) {
+  // Exercise legacy session settings without a menu entry for the retired mode.
+  if (mode === 'Indoor') p.selectMode(mode);
+  else click(p, mode === 'Outdoor' ? 'Climbing' : 'Bouldering');
+}
 function hangPlan(options = {}) {
   return validatePlan({ exercises: [{ discipline: 'hangboard', name: 'Hang', climbSeconds: 2, restSeconds: 1, reps: 2, ...options }], rounds: 1 });
-}
-function calendarPlan(mode) {
-  return { discipline: mode === 'Boulder' ? 'boulder' : 'lead', system: mode === 'Boulder' ? 'V' : 'YDS', grade: mode === 'Boulder' ? 'V3' : '5.10a', reps: 3, restSeconds: 20 };
 }
 function guidedRoute(count = 5, name = 'Granite wall') {
   return { name, point: { lat: 37, lon: -122 }, pitches: Array.from({ length: count }, (_, index) =>
@@ -101,7 +100,7 @@ async function ratingDevice(mode = 'Indoor', extension = false) {
   const { p } = h;
   p.syncStatus = p.renderSyncStatus;
   p.request = async data => { requests.push(data); return { ok: true }; };
-  click(p, mode === 'Boulder' ? 'Bouldering' : mode); click(p, 'Begin session');
+  openSetup(p, mode); click(p, 'Begin session');
   for (const callback of [...listeners]) callback();
   p.show('finish'); click(p, 'Save & finish'); await flushPromises();
   return { ...h, disk, control, requests, id: String(p.saved.startedAt),
@@ -227,7 +226,7 @@ test('Live course is a separate guarded map-only panel control with round-safe d
     const { p } = inputDevice({ extension, Geolocation: class {
       start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
     } });
-    click(p, mode); click(p, 'Begin session');
+    openSetup(p, mode); click(p, 'Begin session');
     p.gpsEnabled = true; p.livePhone = true; p.show('phone');
     assert.equal(p.widgets.some(w => /^Live course:/.test(w.spec.text || '')), false);
     assert.ok(p.widgets.some(w => w.spec.text === 'Share current GPS, trailhead & pins'));
@@ -254,7 +253,7 @@ test('standalone keys activate Live course through native focus and Back keeps n
   const h = inputDevice({ Geolocation: class {
     start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
   } }), { p } = h;
-  click(p, 'Outdoor'); click(p, 'Begin session');
+  click(p, 'Climbing'); click(p, 'Begin session');
   p.gpsEnabled = true; p.togglePhone(); p.show('phone'); click(p, 'Live map: Off');
   const session = JSON.stringify(p.session), gps = p.gpsEnabled;
   focusLabel(h, 'Live course: Off'); h.key('SELECT');
@@ -275,7 +274,7 @@ test('real Live course opt-in sends cached navigation only and removes it for st
     } });
     const area = validateArea(JSON.parse(readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8')));
     p.records.set('climb-area', JSON.stringify(area));
-    click(p, mode); click(p, 'Controls'); click(p, 'Maps');
+    openSetup(p, mode); click(p, 'Controls'); click(p, 'Maps');
     if (reverse) { click(p, 'Settings'); click(p, 'Approach: Forward'); click(p, 'Back'); }
     click(p, 'Follow at start: Off'); click(p, 'Back'); click(p, 'Back'); click(p, 'Begin session');
     p.gpsEnabled = true;
@@ -317,7 +316,7 @@ test('real Live limited return uses the cached travel window and closes sharing 
     const { p } = inputDevice({ extension, realMaps: true, Geolocation: class {
       start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
     } });
-    click(p, 'Outdoor'); click(p, 'Begin session');
+    click(p, 'Climbing'); click(p, 'Begin session');
     p.session.trace = [[0, null, 100, 37, -122], [5, null, null, null, null],
       [10, null, 104, 37.0002, -122], [15, null, 108, 37.0004, -122], [20, null, 112, 37.0006, -122]];
     now += 20000; setPhase(p.session, 'descent', now);
@@ -359,7 +358,7 @@ test('local book guide lookup prioritizes map then personal and limits sector re
     const reads = [];
     const { p } = inputDevice({ nearbySectorNames: () => source === 'dense' ? ['A', 'B', 'C'] : ['A', 'B'],
       nearbySectors(point, names) { reads.push(names); if (source === 'failure') throw Error('Read failed'); return source === 'sector' ? [guide] : []; } });
-    click(p, 'Outdoor');
+    click(p, 'Climbing');
     const personal = { ...guide, pitches: guide.pitches.map(pitch => ({ ...pitch, grade: '5.9' })) };
     if (source === 'map' || source === 'conflict') p.mapArea = { routes: [guide] };
     if (source === 'map' || source === 'personal' || source === 'conflict') p.routeChoices = [personal];
@@ -383,7 +382,7 @@ test('real book guide confirmation seeds P1 and continues P2 in both apps before
     let sectorReads = 0, lookups = 0;
     const { p } = inputDevice({ extension, realSectors: true, nearbyBook: () => [row],
       nearbySectorNames: () => ['A', 'B', 'C'], nearbySectors() { sectorReads++; return []; } });
-    click(p, 'Outdoor');
+    click(p, 'Climbing');
     if (flow !== 'prestart') click(p, 'Begin session');
     if (flow === 'auto') {
       p.gpsEnabled = true; p.liveFix = () => row.point;
@@ -427,7 +426,7 @@ test('book guide changes require review again and stale owner confirmation canno
     const row = bookRow(), guide = { ...bookRoute(row), pitches: [
       { discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.11a' }] };
     const { p } = inputDevice({ extension, realSectors: true, nearbyBook: () => [row] });
-    click(p, 'Outdoor'); p.mapArea = { routes: [guide] };
+    click(p, 'Climbing'); p.mapArea = { routes: [guide] };
     p.mapTarget = { name: 'Offline', point: row.point }; p.mapTargetMode = 'Outdoor';
     p.openSectors(); click(p, 'Route book'); click(p, 'Target · Offline'); click(p, 'Book route · 5.10b/c');
     guide.pitches[0].grade = '5.9';
@@ -445,7 +444,7 @@ test('automatic duplicate match upgrades a single map summary with a loaded guid
       { discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.11a' }] };
     let reads = 0;
     const { p } = inputDevice({ extension, nearbyBook() { reads++; return [row]; } });
-    click(p, 'Outdoor'); click(p, 'Begin session');
+    click(p, 'Climbing'); click(p, 'Begin session');
     p.mapArea = { routes: [bookRoute(row)] }; p.routeChoices = [guide]; p.gpsEnabled = true; p.liveFix = () => row.point;
     p.requestRouteStart();
     assert.equal(p.view, 'routePrompt'); assert.equal(p.routePrompt.bookRows.length, 0);
@@ -633,7 +632,7 @@ test('standalone crown delegates flat-map zoom with throttle while focused and p
   let now = 1700000000000;
   t.mock.method(Date, 'now', () => now);
   const h = inputDevice({ realMaps: true }), { p } = h;
-  click(p, 'Outdoor'); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
+  click(p, 'Climbing'); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
   const zoom = [];
   p.zoomMap = delta => zoom.push(delta);
   assert.equal(h.crown(-1), true); assert.deepEqual(zoom, [1]);
@@ -652,7 +651,7 @@ test('standalone crown delegates flat-map zoom with throttle while focused and p
 test('map shortcut Data round trips preserve viewport and profile without changing consent or session', () => {
   for (const mode of ['Outdoor', 'Bouldering']) for (const profile of [false, true]) {
     const h = inputDevice({ realMaps: true }), { p } = h;
-    click(p, mode); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
+    openSetup(p, mode); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
     if (profile) click(p, 'Profile');
     p.mapViewport = { zoom: 4, panX: 12, panY: -15 };
     const viewport = { ...p.mapViewport }, session = JSON.stringify(p.session), gps = p.gpsEnabled;
@@ -671,7 +670,7 @@ test('real map crown zoom clamps while touch Zoom wraps and panned Back resets b
   let now = 1700000000000;
   t.mock.method(Date, 'now', () => now);
   const h = inputDevice({ realMaps: true }), { p } = h;
-  click(p, 'Outdoor'); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
+  click(p, 'Climbing'); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
   for (let i = 0; i < 8; i++) { now += 100; h.crown(-1); }
   assert.equal(p.mapViewport.zoom, 32);
   now += 100; h.crown(1); assert.equal(p.mapViewport.zoom, 16);
@@ -693,7 +692,7 @@ test('real Appearance persists and touch Data preserves every active map and pro
     const area = validateArea({ name: 'Appearance test', source: 'Synthetic', osm: true, routes: [outdoorRoute('Guide')],
       approach: [[-122.4, 37.7, 100], [-122.399, 37.701, 120]], lines: [] });
     p.records.set('climb-area', JSON.stringify(area));
-    click(p, mode); click(p, 'Begin session');
+    openSetup(p, mode); click(p, 'Begin session');
     p.openMaps(); click(p, 'Settings'); click(p, 'Appearance');
     const staleStyle = p.widgets.find(w => w.spec.text === 'Style: Hybrid').spec.click_func;
     click(p, 'Style: Hybrid'); assert.equal(p.mapAppearance.style, 'Landscape');
@@ -730,7 +729,7 @@ test('real Appearance persists and touch Data preserves every active map and pro
     p.onDestroy(); oldData(); assert.equal(p.alive, false);
     const next = inputDevice({ extension, realMaps: true }).p;
     next.records.set('climb-map-appearance', saved);
-    click(next, mode); click(next, 'Begin session'); next.openMaps();
+    openSetup(next, mode); click(next, 'Begin session'); next.openMaps();
     assert.deepEqual(next.mapAppearance, { style: 'Topo', light: true });
     assert.equal(next.gpsEnabled, false); next.onDestroy();
   }
@@ -738,7 +737,7 @@ test('real Appearance persists and touch Data preserves every active map and pro
 
 test('map shortcut leaves previews and paused sessions alone and Workout registers no crown or keys', () => {
   const h = inputDevice({ realMaps: true }), { p } = h;
-  click(p, 'Outdoor'); p.openMaps(); click(p, 'Approach');
+  click(p, 'Climbing'); p.openMaps(); click(p, 'Approach');
   assert.equal(h.key('SHORTCUT'), false); assert.equal(p.view, 'map');
   p.show('setup'); click(p, 'Begin session'); p.pauseTracking(); p.openMaps(); click(p, 'Track');
   assert.equal(h.key('SHORTCUT'), false); assert.equal(p.view, 'map'); p.onDestroy();
@@ -770,7 +769,7 @@ test('real map pan listeners detach before canvas deletion and cannot move repla
       }
     });
     p.render = p.renderPage; p.request = async () => ({ ok: true }); p.build();
-    click(p, 'Outdoor'); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
+    click(p, 'Climbing'); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
     const drag = listeners => {
       listeners.get(events.CLICK_DOWN)({ x: 100, y: 100 });
       listeners.get(events.MOVE)({ x: 120, y: 110 });
@@ -812,7 +811,7 @@ test('watch trace forwards physical altitude and GPS timestamps without refreshi
   for (const extension of [false, true]) {
     const samples = [];
     const { p } = inputDevice({ extension, recordTrace(s, at, sample) { samples.push(sample); return false; } });
-    click(p, 'Outdoor'); click(p, 'Begin session');
+    click(p, 'Climbing'); click(p, 'Begin session');
     p.session.autoPitchStart = false;
     p.fixAt = now - 1000; p.altAt = now - 2000; p.lastAltitude = 123;
     let point = { lat: 37, lon: -122 };
@@ -832,7 +831,7 @@ test('real Hills settings persist and nested Back works before start in both app
   for (const extension of [false, true]) for (const mode of ['Outdoor']) {
     const h = inputDevice({ extension, realMaps: true }), { p } = h;
     p.records.set('climb-area', readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8'));
-    click(p, mode); click(p, 'Controls'); click(p, 'Maps'); click(p, 'Settings'); click(p, 'Hills');
+    openSetup(p, mode); click(p, 'Controls'); click(p, 'Maps'); click(p, 'Settings'); click(p, 'Hills');
     assert.equal(p.mapHills, true);
     click(p, 'Hill alerts: On');
     assert.equal(p.records.get('climb-hill-alerts'), 'false');
@@ -856,7 +855,7 @@ test('real followed hills update before Data, coexist with waypoints and clear o
     } }), { p } = h;
     const area = validateArea(JSON.parse(readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8')));
     p.records.set('climb-area', JSON.stringify(area));
-    click(p, mode); click(p, 'Controls'); click(p, 'Maps');
+    openSetup(p, mode); click(p, 'Controls'); click(p, 'Maps');
     if (reverse) { click(p, 'Settings'); click(p, 'Approach: Forward'); click(p, 'Back'); }
     click(p, 'Follow at start: Off');
     click(p, 'Back'); click(p, 'Back'); click(p, 'Begin session');
@@ -912,7 +911,7 @@ test('real return guidance keeps progress with alerts off and excludes Boulder a
     const area = validateArea(JSON.parse(readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8')));
     p.records.set('climb-area', JSON.stringify(area));
     p.records.set('climb-hill-alerts', 'false');
-    click(p, 'Outdoor'); click(p, 'Begin session');
+    click(p, 'Climbing'); click(p, 'Begin session');
     const start = p.session.startedAt;
     p.session.trace = area.approach.map((row, i) => [i * 5, null, row[2], row[1], row[0]]);
     now = start + 40000;
@@ -968,7 +967,7 @@ test('saved 3D Mountain summary names trip distance while legacy GPS labels rema
 test('saved Mountain Stats appear once after Outdoor trip through keys and touch', () => {
   for (const extension of [false, true]) {
     const h = inputDevice({ extension }), { p } = h;
-    click(p, 'Outdoor'); click(p, 'Begin session');
+    click(p, 'Climbing'); click(p, 'Begin session');
     p.session.mountain = true;
     p.session.motion = { distanceM: 100, speedMs: 60000, maxSpeed: 7, cadenceSteps: 120, cadenceMs: 60000, strideM: 100, strideSteps: 120 };
     p.show('finish'); click(p, 'Save & finish');
@@ -978,7 +977,7 @@ test('saved Mountain Stats appear once after Outdoor trip through keys and touch
       const heading = p.widgets.find(w => w.type === 'text' && w.spec.y === 83).spec.text.replace(/ · \d+\/\d+$/, '');
       if (heading === 'Mountain') {
         count++;
-        assert.equal(previous, 'Outdoor trip');
+        assert.equal(previous, 'Climbing trip');
         const rows = p.widgets.filter(w => w.type === 'text' && w.spec.y >= 116 && w.spec.y < 330);
         assert.equal(rows.length, 5);
         assert.deepEqual(rows.map(w => w.spec.text), ['Avg speed: 6 km/h', 'Top speed: 7 km/h', 'Pace: 10:00 /km', 'Cadence: 120 steps/min', 'Step length: 0.83 m']);
@@ -1100,7 +1099,7 @@ test('manual book preparation is explicit, GPS-free and survives approach before
   for (const extension of [false, true]) {
     let reads = 0;
     const { p } = inputDevice({ extension, realSectors: true, nearbyBook() { reads++; return [bookRow()]; } });
-    click(p, 'Outdoor'); click(p, 'Routes'); click(p, 'Route book');
+    click(p, 'Climbing'); click(p, 'Routes'); click(p, 'Route book');
     assert.equal(p.view, 'book'); assert.equal(reads, 0); assert.equal(p.session, null);
     assert.equal(p.gpsEnabled, false);
     p.mapTarget = { name: 'Offline crag', point: bookRow().point }; p.mapTargetMode = 'Outdoor';
@@ -1121,7 +1120,7 @@ test('manual book preparation is explicit, GPS-free and survives approach before
 
 test('prepared book route clears on manual setup changes, clear, Home and replacement', () => {
   for (const change of ['grade', 'system', 'clear', 'home', 'replacement']) {
-    const { p } = inputDevice(); click(p, 'Outdoor'); assert.equal(p.prepareRoute(bookRoute()), true);
+    const { p } = inputDevice(); click(p, 'Climbing'); assert.equal(p.prepareRoute(bookRoute()), true);
     if (change === 'grade') click(p, '+');
     else if (change === 'system') click(p, 'YDS');
     else if (change === 'clear') click(p, 'Book route · Clear');
@@ -1133,7 +1132,7 @@ test('prepared book route clears on manual setup changes, clear, Home and replac
 
 test('route preparation accepts complete homogeneous French/UIAA multipitch routes only', () => {
   for (const system of ['French', 'UIAA']) {
-    const { p } = inputDevice(); click(p, 'Outdoor');
+    const { p } = inputDevice(); click(p, 'Climbing');
     const route = { ...bookRoute(), pitches: Array.from({ length: 2 }, (_, index) =>
       ({ discipline: 'rock', system, grade: system === 'French' ? ['6a', '6b'][index] : ['VI-', 'VI'][index] })) };
     assert.equal(p.prepareRoute(route), true);
@@ -1147,7 +1146,7 @@ test('route preparation accepts complete homogeneous French/UIAA multipitch rout
     [{ discipline: 'rock', system: 'French', grade: '6a' }, { discipline: 'rock', system: 'UIAA', grade: 'VI' }],
     [{ discipline: 'rock', system: 'French', grade: '6a' }, { discipline: 'boulder', system: 'French', grade: '6b' }]
   ]) {
-    const { p } = inputDevice(); click(p, 'Outdoor');
+    const { p } = inputDevice(); click(p, 'Climbing');
     assert.equal(p.prepareRoute({ ...bookRoute(), pitches }), false);
     assert.equal(p.preparedRoute, null);
     p.onDestroy();
@@ -1174,7 +1173,7 @@ test('manual book previews do not mutate Boulder or active pitches, and Outdoor 
 test('book lifecycle discards stale actions and returns to a usable owner on focus recovery', () => {
   for (const extension of [false, true]) for (const active of [false, true]) {
     const { p } = inputDevice({ extension, realSectors: true, nearbyBook: () => [bookRow()] });
-    click(p, 'Outdoor'); if (active) click(p, 'Begin session');
+    click(p, 'Climbing'); if (active) click(p, 'Begin session');
     p.mapTarget = { name: 'Offline', point: bookRow().point }; p.mapTargetMode = 'Outdoor';
     p.openSectors(); click(p, 'Route book'); click(p, 'Target · Offline'); click(p, 'Book route · 5.10b/c');
     const stale = p.widgets.find(w => ['Prepare route', 'Use route'].includes(w.spec.text)).spec.click_func;
@@ -1205,7 +1204,7 @@ test('manual book labels map and approach origins, handles asset failure, and ke
   for (const origin of ['Map', 'Approach']) {
     let point;
     const { p } = inputDevice({ realSectors: true, nearbyBook(fix) { point = fix; throw Error('Asset unavailable'); } });
-    click(p, 'Outdoor');
+    click(p, 'Climbing');
     p.mapArea = { name: 'Saved crag', routes: origin === 'Map' ? [bookRoute()] : [], approach: [[-122.4, 37.7]] };
     click(p, 'Routes'); click(p, 'Route book'); click(p, origin + ' · Saved crag');
     assert.deepEqual(point, bookRow().point); assert.match(p.bookPicker.notice, /unavailable/);
@@ -1229,7 +1228,7 @@ test('Route book root controls and armed setup buttons fit the circle without ov
   click(p, 'Route book'); click(p, 'Unlisted');
   assert.equal(p.session.current.routeName || null, null); assert.equal(p.routePrompt, null); assert.equal(p.bookPicker, null);
   p.onDestroy();
-  const h = inputDevice(); click(h.p, 'Outdoor'); h.p.prepareRoute(bookRoute(bookRow('A very long route name')));
+  const h = inputDevice(); click(h.p, 'Climbing'); h.p.prepareRoute(bookRoute(bookRow('A very long route name')));
   const buttons = h.p.widgets.filter(w => w.type === 'button').map(w => w.spec);
   buttons.forEach((b, index) => {
     for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h])
@@ -1241,7 +1240,7 @@ test('Route book root controls and armed setup buttons fit the circle without ov
 
 test('prepared route label uses its name and truncates without splitting emoji', () => {
   const { p } = inputDevice();
-  click(p, 'Outdoor');
+  click(p, 'Climbing');
   for (const [name, label] of [['Snake Dike', 'Snake Dike · Clear'], ['1234567890🧗long', '1234567890🧗… · Clear']]) {
     p.prepareRoute(bookRoute(bookRow(name)));
     assert.ok(p.widgets.some(w => w.spec.text === label));
@@ -1249,6 +1248,27 @@ test('prepared route label uses its name and truncates without splitting emoji',
     assert.equal(p.preparedRoute, null);
   }
   p.onDestroy();
+});
+
+test('Climbing keeps lead or top-rope when starting a prepared rock guide', () => {
+  for (const discipline of ['lead', 'top-rope']) {
+    const { p } = inputDevice();
+    click(p, 'Climbing');
+    if (discipline === 'top-rope') click(p, 'Lead');
+    assert.equal(p.setup.discipline, discipline);
+    const route = bookRoute(bookRow('Guided wall'));
+    assert.equal(p.prepareRoute(route), true);
+    assert.equal(p.setup.discipline, discipline);
+    assert.equal(p.preparedRoute.route.pitches[0].discipline, 'rock');
+    p.saveSetup();
+    assert.equal(p.session.discipline, discipline);
+    assert.equal(p.session.selectedRoute.route.pitches[0].discipline, 'rock');
+    p.toggleClimb();
+    assert.equal(p.session.phase, 'climb');
+    assert.equal(p.session.current.discipline, discipline);
+    assert.equal(p.gradeLadder({ mode: 'Outdoor', discipline, system: 'YDS' }).includes('5.15d'), true);
+    p.onDestroy();
+  }
 });
 
 test('rapid repeated book confirmation starts exactly one pitch and stale sector buttons do nothing', () => {
@@ -1332,23 +1352,6 @@ function focusLabel(h, label) {
   }
   assert.fail('Cannot focus ' + label);
 }
-function calendarCache(mode) {
-  const days = Array(14).fill(null);
-  days[2] = { name: 'Today training', plan: calendarPlan(mode), week: 2, goal: 'Controlled movement' };
-  return validateSchedule({ start: shiftDay(localDate(), -2), days });
-}
-function calendarDevice(mode, extension, schedule, options = {}) {
-  const workout = () => {}; workout.reset = () => {};
-  const requests = [];
-  const p = page({ ...options, schedule, workout: extension ? workout : null,
-    createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; }
-  });
-  p.render = p.renderPage;
-  p.request = data => { requests.push(data); return options.request ? options.request(data) : Promise.resolve({}); };
-  p.build(); click(p, mode === 'Boulder' ? 'Bouldering' : mode);
-  return { p, requests };
-}
-
 function recoveryDevice(mode = 'Indoor', extension = false, options = {}) {
   const workout = () => {}; workout.reset = () => {};
   const listeners = new Set();
@@ -1363,7 +1366,7 @@ function recoveryDevice(mode = 'Indoor', extension = false, options = {}) {
     createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; }, setPaint() {}, drawLine() {} }; }
   });
   p.render = p.renderPage; p.request = async () => ({ ok: true }); p.build();
-  click(p, mode === 'Boulder' ? 'Bouldering' : mode);
+  openSetup(p, mode);
   click(p, 'Begin session');
   return { p, listeners, maxListeners: () => maxListeners, subscriptions: () => subscriptions,
     emit(bpm) { hr = bpm; inCallback = true; try { for (const fn of Array.from(listeners)) fn(); } finally { inCallback = false; } }
@@ -1458,13 +1461,11 @@ function page(audio = {}) {
     '\nreturn {voiceLanguages,playVoice,playCue,stopCue};')(audio.mediaCreate || (() => null), { PLAYER: 1 });
   const writes = [];
   const records = new Map();
-  if (audio.schedule !== undefined) records.set('climb-schedule', typeof audio.schedule === 'string' ? audio.schedule : JSON.stringify(audio.schedule));
   if (audio.selection) records.set('climb-straps', JSON.stringify({ devices: [audio.selection], selected: audio.selection.address }));
   const deleted = new Set();
   const checkpoints = [];
   const createStrap = audio.createStrap || (() => ({ tick() {}, stop() {} }));
   const createHeart = audio.createHeart || realHeart;
-  const scheduleViews = audio.scheduleViews || realScheduleViews;
   const guideViews = audio.guideViews || realGuideViews;
   const nearbyBook = audio.nearbyBook || (() => []);
   const bookViews = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature', 'mapPoint',
@@ -1538,9 +1539,6 @@ function page(audio = {}) {
   const displayViews = new Function('storage', 'activityFields', 'validateActivity', 'activityKey', 'readActivity', 'shortcutActions', 'controlDefaults',
     displaySource.replace(/^import .*;\n/gm, '').replace('export const displayViews', 'const displayViews') + '\nreturn displayViews;')(
       storage, activityFields, validateActivity, activityKey, readActivity, shortcutActions, controlDefaults);
-  const libraryViews = new Function('storage', 'validatePlan', 'validPlan', 'systemsByDiscipline', 'gradeIndex',
-    librarySource.replace(/^import .*;\n/gm, '').replace('export const libraryViews', 'const libraryViews') + '\nreturn libraryViews;')(
-      storage, validatePlan, validPlan, systemsByDiscipline, gradeIndex);
   const hangViews = new Function('hangProgress', 'targets', 'validatePlan', 'createSession', 'pauseSession', 'resumeSession', 'finishSession', 'saveHistory', 'saveCurrent', 'playCue', 'stopCue',
     hangSource.replace(/^import .*;\n/gm, '').replace('export const hangViews', 'const hangViews') + '\nreturn hangViews;')(
       hangProgress, targets, validatePlan, createSession, pauseSession, resumeSession, finishSession, saveHistory, saveCurrent,
@@ -1558,12 +1556,12 @@ function page(audio = {}) {
     'mapViews', 'nextRoutePitch', 'rangeTo', 'autoEnabled', 'routeMatches', 'observeStop', 'stoppedHigh', 'recordingDisciplines', 'systemsByDiscipline', 'grades', 'createSession', 'setPhase',
     'injectedWorkout', 'recordPressure', 'setInterval', 'clearInterval',
     'loadCurrent', 'HeartRate', 'Barometer', 'Vibrator', 'onKey', 'display',
-    'libraryViews', 'dataViews', 'Battery', 'BodyTemperature', 'Calorie', 'Workout',
+    'dataViews', 'Battery', 'BodyTemperature', 'Calorie', 'Workout',
     'KEY_EVENT_LONG_PRESS', 'readMemo', 'storage', 'removeAttempt',
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession', 'recoverOutdoorPhase',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'finishSession', 'historyLimit', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'preferCrag', 'boulderGrades', 'phaseSections',
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'finishSession', 'historyLimit', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'preferCrag', 'boulderGrades', 'phaseSections',
     'formatDistance', 'pitchGradesViews', 'maxRoutePitches', 'bookGuide', 'voiceViews', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -1586,7 +1584,7 @@ function page(audio = {}) {
     nextRoutePitch, rangeTo, autoEnabled, routeMatches, observeStop, stoppedHigh, recordingDisciplines, systemsByDiscipline, grades, createSession, setPhase,
     audio.workout || null, recordPressure, audio.setInterval || (() => 1), audio.clearInterval || (() => {}),
     () => audio.loadCurrent ? audio.loadCurrent(current) : nativeStore ? nativeStore.loadCurrent() : current, audio.HeartRate || class {}, audio.Barometer || class {}, audio.Vibrator || class {},
-    audio.onKey || (() => {}), audio.display || {}, libraryViews, dataViews,
+    audio.onKey || (() => {}), audio.display || {}, dataViews,
     audio.Battery || class {}, audio.BodyTemperature || class {}, audio.Calorie || class {}, audio.Workout || class {},
     'LONG', (id, pin) => audio.read ? audio.read(id, pin) : 'T1BVUw==', storage, removeAttempt,
     audio.realSectors ? actualSectors : { openSectors() { this.sectorsReturn = this.view; this.show('sectors'); },
@@ -1598,7 +1596,7 @@ function page(audio = {}) {
     displayViews, compassViews,
     activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', audio.launchApp || (() => {}), 'MUSIC', readyViews,
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
-    audio.wallFix || wallFix, finishSession, 12, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState,
+    audio.wallFix || wallFix, finishSession, 12, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, guideViews, audio.guideState || guideState,
     audio.offKey || (() => {}), audio.onDigitalCrown || (() => {}), audio.offDigitalCrown || (() => {}), 'HOME', createButtonFocus, backActions, styles, updateAttempt, placesViews, placeKinds, bookViews, nearbyBook, markTravelLap, preferCrag, boulderGrades,
     phaseSections, formatDistance, pitchGradesViews, maxRoutePitches, bookGuide, voiceViews);
   const messages = [];
@@ -1664,25 +1662,6 @@ test('saved discard Back stays in the editor and live route Back returns live', 
   p.view = 'routes';
   p.back();
   assert.equal(p.view, 'live');
-});
-
-test('workout response applies only in the requesting setup and accepts matching mode', async () => {
-  const p = page();
-  p.view = 'workout';
-  p.setup = { mode: 'Boulder', discipline: 'boulder', system: 'V', grade: 'V1' };
-  const plan = { discipline: 'boulder', system: 'V', grade: 'V3', reps: 4, restSeconds: 30 };
-  p.request = async () => ({ plan });
-  await p.loadWorkout();
-  assert.equal(p.setup.grade, 'V3');
-  assert.equal(p.setup.plan.reps, 4);
-  let reply;
-  p.request = () => new Promise(resolve => { reply = resolve; });
-  const pending = p.loadWorkout();
-  p.show('live');
-  p.setup.grade = 'V4';
-  reply({ plan });
-  await pending;
-  assert.equal(p.setup.grade, 'V4');
 });
 
 test('rest vibration fires once across pause, resume and page recovery', () => {
@@ -1820,59 +1799,6 @@ test('late sync cannot overwrite a reopened edited copy or recreate a removed se
     assert.equal(original.syncedAt, undefined);
     if (missing) assert.equal(p.records.has('1'), false);
     else assert.equal(p.records.get('1').attempts[0].grade, 'V4');
-  }
-});
-
-test('new setup can load a workout while an old request is pending', async () => {
-  const p = page();
-  p.view = 'workout';
-  p.setup = { mode: 'Boulder' };
-  const replies = [];
-  p.request = () => new Promise(resolve => replies.push(resolve));
-  const old = p.loadWorkout();
-  p.setup = { mode: 'Boulder' };
-  const current = p.loadWorkout();
-  assert.equal(replies.length, 2);
-  const plan = { discipline: 'boulder', system: 'V', grade: 'V3', reps: 4, restSeconds: 30 };
-  replies[0]({ plan: { ...plan, grade: 'V1' } });
-  await old;
-  assert.equal(p.setup.plan, undefined);
-  assert.equal(p.loadingPlan, true);
-  replies[1]({ plan });
-  await current;
-  assert.equal(p.setup.grade, 'V3');
-  assert.equal(p.loadingPlan, false);
-  assert.equal(p.planRequest, null);
-});
-
-test('leaving workout invalidates slow phone requests before Calendar selection on the same setup', async () => {
-  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder']) for (const fail of [false, true]) {
-    const workout = () => {}; workout.reset = () => {};
-    const p = page({ workout: extension ? workout : null });
-    p.view = 'workout'; p.setup = { mode };
-    const selected = { discipline: mode === 'Boulder' ? 'boulder' : 'lead', system: mode === 'Boulder' ? 'V' : 'YDS', grade: mode === 'Boulder' ? 'V3' : '5.10a', reps: 3, restSeconds: 20 };
-    const stale = { ...selected, reps: 9 };
-    const replies = [];
-    p.request = () => new Promise((resolve, reject) => replies.push({ resolve, reject }));
-    const setup = p.setup, old = p.loadWorkout();
-    p.show('schedule'); assert.equal(p.planRequest, null); assert.equal(p.loadingPlan, false);
-    assert.equal(p.acceptPlan(selected), true); p.show('workout');
-    assert.equal(p.setup, setup);
-    const current = p.loadWorkout(), token = p.planRequest;
-    if (fail) replies[0].reject(Error('Disconnected')); else replies[0].resolve({ plan: stale });
-    await old;
-    assert.deepEqual(p.setup.plan, validatePlan(selected));
-    assert.equal(p.planRequest, token); assert.equal(p.loadingPlan, true); assert.equal(p.planNotice, '');
-    replies[1].resolve({ plan: selected }); await current;
-    assert.deepEqual(p.setup.plan, validatePlan(selected)); assert.equal(p.planRequest, null); assert.equal(p.loadingPlan, false);
-  }
-  for (const destination of ['library', 'setup']) {
-    const p = page(); p.view = 'workout'; p.setup = { mode: 'Boulder' };
-    let reply; p.request = () => new Promise(resolve => { reply = resolve; });
-    const pending = p.loadWorkout(); p.show(destination);
-    assert.equal(p.planRequest, null); assert.equal(p.loadingPlan, false);
-    p.show('workout'); reply({ plan: { discipline: 'boulder', system: 'V', grade: 'V1', reps: 1, restSeconds: 0 } }); await pending;
-    assert.equal(p.setup.plan, undefined);
   }
 });
 
@@ -2290,30 +2216,6 @@ test('tracking controls expose Background in active modes and fit within round d
   assert.deepEqual(manifest.targets.round480.module['app-service'].services, ['app-service/record']);
 });
 
-test('structured workout preview cycles resolved steps without changing the original plan', async () => {
-  const p = page();
-  p.view = 'workout';
-  p.setup = { mode: 'Indoor' };
-  const plan = { rounds: 2, exercises: [
-    { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 10, climbSeconds: 20 },
-    { discipline: 'boulder', system: 'V', grade: 'V2', offset: 1, reps: 3, restSeconds: 30 }
-  ] };
-  p.request = async () => ({ plan });
-  await p.loadWorkout();
-  const labels = [];
-  const actions = new Map();
-  p.text = label => labels.push(label);
-  p.button = (label, _, action) => actions.set(label, action);
-  p.workoutView();
-  assert.ok(labels.includes('2 × 5.9 YDS'));
-  assert.ok(labels.includes('Min 20s · Rest 10s'));
-  actions.get('Step 1/2 · 2 rounds')();
-  labels.length = 0;
-  p.workoutView();
-  assert.ok(labels.includes('3 × V3'));
-  assert.equal(p.setup.plan.exercises[1].grade, 'V2');
-});
-
 test('timed target and rest alerts fire once, freeze while paused, and survive restore', t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
@@ -2416,7 +2318,7 @@ test('manual area selection still rejects invalid routes and Boulder sessions', 
   assert.equal(p.session.selectedRoute, undefined);
 });
 
-test('completed workouts do not schedule alerts for additional climbs and preview uses open/singular labels', t => {
+test('completed legacy workouts do not schedule alerts for additional climbs', t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   const p = page();
@@ -2434,12 +2336,6 @@ test('completed workouts do not schedule alerts for additional climbs and previe
   now = 4000; finishAttempt(p.session, now);
   now = 5000; p.tick(); p.tick();
   assert.equal(buzzes, 1);
-  const labels = [];
-  p.text = label => labels.push(label);
-  p.button = label => labels.push(label);
-  p.workoutView();
-  assert.ok(labels.includes('Step 1/1 · 1 round'));
-  assert.ok(labels.includes('No time minimum · Rest 1s'));
 });
 
 const outdoorRoute = (name, grade = '5.9') => ({ name, point: { lat: 37.7, lon: -122.4 }, pitches: [
@@ -2737,33 +2633,6 @@ test('normal entry still registers keys and reserves a touch Data path', () => {
   p.onDestroy();
 });
 
-test('real library mixin accepts offline plans and cached grades without overriding manual edits or targets', async () => {
-  const p = page();
-  const preferred = { lead: { system: 'French', grade: '6a' }, boulder: { system: 'Font', grade: '6A' } };
-  p.records.set('climb-grade-preferences', JSON.stringify(preferred));
-  p.setup = { mode: 'Indoor', discipline: 'lead', system: 'YDS' };
-  p.defaultGrade(true);
-  assert.equal(p.setup.grade, '6a');
-  p.setup.system = 'YDS'; p.defaultGrade();
-  assert.equal(p.setup.system, 'YDS');
-  const plan = { discipline: 'lead', system: 'YDS', grade: '5.10a', reps: 2, restSeconds: 30 };
-  p.records.set('climb-workouts', JSON.stringify([{ name: 'Ropes', plan }]));
-  p.openLibrary(); p.useLibraryWorkout('Ropes');
-  assert.equal(p.view, 'workout');
-  assert.equal(p.setup.plan.grade, '5.10a');
-  p.request = async () => ({ preferences: preferred });
-  await p.loadGrades();
-  assert.equal(p.setup.grade, '5.10a');
-  p.setup.plan = null;
-  let reply;
-  p.request = () => new Promise(resolve => { reply = resolve; });
-  const pending = p.loadGrades();
-  p.view = 'setup'; p.shiftGrade(p.setup, 1);
-  const manual = p.setup.grade;
-  reply({ preferences: preferred }); await pending;
-  assert.equal(p.setup.grade, manual);
-});
-
 test('data sensors poll active ticks, update Data and clear calorie baselines on pause/reset', t => {
   let now = 1700000000000;
   t.mock.method(Date, 'now', () => now);
@@ -2849,7 +2718,7 @@ test('configured source labels distinguish fresh readings from stale statuses, w
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   const h = strapDevice({ selection: { address: '123456abcdef', name: 'Private strap', only: false } }); const p = h.p;
-  click(p, 'Indoor'); click(p, 'Signals'); h.wrist(89);
+  openSetup(p, 'Indoor'); click(p, 'Signals'); h.wrist(89);
   assert.equal(p.dynamic.readyHR.value, 'HR · Watch 89');
   for (const status of ['Watch', 'Strap', 'Stopped']) {
     p.heart.status = status; now += 5001; p.updateReady();
@@ -2860,7 +2729,7 @@ test('configured source labels distinguish fresh readings from stale statuses, w
   const count = h.events.length; now++; p.tick();
   assert.equal(h.connections.length, 1); assert.equal(h.events.length, count + 2);
   p.onDestroy();
-  const watch = strapDevice({ selection: null }); click(watch.p, 'Indoor'); click(watch.p, 'Begin session'); watch.wrist(89); watch.p.tick();
+  const watch = strapDevice({ selection: null }); openSetup(watch.p, 'Indoor'); click(watch.p, 'Begin session'); watch.wrist(89); watch.p.tick();
   assert.equal(watch.connections.length, 0); assert.equal(watch.p.hrSource, 'watch');
   assert.ok(watch.p.dynamic.stats.value.startsWith('89 bpm'));
   assert.deepEqual(watch.p.session.traceHrSources, ['watch']); watch.p.onDestroy();
@@ -2871,7 +2740,7 @@ test('tracking/recovery/resume handoffs keep one strap connection in every mode 
   t.mock.method(Date, 'now', () => now);
   for (const mode of ['Indoor', 'Outdoor', 'Bouldering']) for (const extension of [false, true]) {
     const h = strapDevice({ extension }); const p = h.p;
-    click(p, mode); click(p, 'Begin session'); h.emit(150);
+    openSetup(p, mode); click(p, 'Begin session'); h.emit(150);
     const count = p.session.hrCount; const active = p.hrListener;
     now++; p.pauseTracking(); p.persist(); p.show('live');
     assert.equal(p.hrSource, null); assert.equal(h.connections.length, 1);
@@ -2910,7 +2779,7 @@ test('background forces HR cleanup and passes strict selection without sending i
     const h = strapDevice({ selection: { address: '123456abcdef', name: 'Private strap', only },
       background: { start(session, done, noHr) { strict = noHr; callback = done; assert.equal(JSON.stringify(session).includes('123456abcdef'), false); }, stop() {}, exit() {} }
     });
-    const p = h.p; click(p, 'Outdoor'); click(p, 'Begin session'); h.emit(145);
+    const p = h.p; click(p, 'Climbing'); click(p, 'Begin session'); h.emit(145);
     p.show('background');
     assert.ok(p.widgets.some(w => w.spec.text === (only ? 'Altitude only · no strap HR' : 'Watch HR + altitude only')));
     click(p, 'Start background'); assert.equal(strict, only);
@@ -2938,151 +2807,12 @@ test('strap battery and paused standalone exit release ownership and ignore late
   }
   let exits = 0;
   const h = strapDevice({ exit() { exits++; return false; } }); const p = h.p;
-  click(p, 'Outdoor'); click(p, 'Begin session'); h.emit(145);
+  click(p, 'Climbing'); click(p, 'Begin session'); h.emit(145);
   now++; p.pauseTracking(); p.persist(); p.show('breaks'); p.takeBreak();
   p.confirmBreakExit(); assert.equal(exits, 1);
   assert.equal(p.session.phase, 'paused'); assert.ok(h.events.includes('strap stop'));
   assert.equal(p.recoveryState, null); assert.equal(p.hrSource, null);
   p.onDestroy();
-});
-
-test('real cached calendar offers today in both variants and all three modes, with explicit Use and Back', t => {
-  t.mock.method(Date, 'now', () => 1000);
-  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder']) {
-    const cache = calendarCache(mode), { p, requests } = calendarDevice(mode, extension, cache);
-    assert.equal(p.setup.mode, mode); assert.equal(p.session, null); assert.equal(p.foreground(), true);
-    assert.equal(p.view, 'schedule'); assert.equal(p.scheduleIndex, 2); assert.equal(p.scheduleContext.prompt, true);
-    assert.ok(p.widgets.some(w => w.spec.text === 'Today training'));
-    assert.equal(requests.length, 0); assert.equal(p.checkpoints.length, 0); assert.equal(p.writes.length, 0);
-    assert.equal(p.setup.plan, undefined);
-    const staleUse = p.widgets.find(w => w.spec.text === 'Use').spec.click_func;
-    p.back(); assert.equal(p.view, 'setup'); assert.equal(p.scheduleContext, null);
-    staleUse(); assert.equal(p.view, 'setup');
-    click(p, 'Workout'); click(p, 'Calendar');
-    assert.equal(p.scheduleContext.origin, 'workout'); assert.equal(p.scheduleContext.prompt, false);
-    click(p, 'Use'); assert.equal(p.view, 'workout'); assert.equal(p.session, null);
-    assert.deepEqual(p.setup.plan, validatePlan(calendarPlan(mode))); assert.equal(p.scheduleContext, null);
-    assert.equal(requests.length, 0); assert.equal(p.checkpoints.length, 0); assert.equal(p.writes.length, 0);
-    assert.deepEqual(JSON.parse(p.records.get('climb-schedule')), cache);
-    p.onDestroy();
-  }
-});
-
-test('real calendar does not offer open/rest/incompatible/expired days or Outdoor/active sessions', t => {
-  t.mock.method(Date, 'now', () => 1000);
-  for (const extension of [false, true]) {
-    for (const day of [null, { name: 'Rest day' }, { name: 'Hang only', plan: hangPlan() }]) {
-      const cache = calendarCache('Boulder'); cache.days[2] = day;
-      const { p, requests } = calendarDevice('Boulder', extension, cache);
-      assert.equal(p.view, 'setup'); assert.equal(p.scheduleContext, undefined); assert.equal(requests.length, 0);
-      p.onDestroy();
-    }
-    const cache = calendarCache('Boulder'); cache.start = shiftDay(localDate(), -14);
-    const expired = calendarDevice('Boulder', extension, cache).p;
-    assert.equal(expired.view, 'setup'); expired.onDestroy();
-    const outdoor = calendarDevice('Outdoor', extension, calendarCache('Indoor')).p;
-    assert.equal(outdoor.view, 'setup'); assert.equal(outdoor.offerSchedule(), false); outdoor.onDestroy();
-    const active = recoveryDevice('Indoor', extension).p;
-    active.records.set('climb-schedule', JSON.stringify(calendarCache('Indoor')));
-    assert.equal(active.offerSchedule(), false); active.openSchedule(); assert.equal(active.view, 'live'); active.onDestroy();
-  }
-});
-
-test('real calendar focus round trips restore the origin and invalidate prompt actions and pending sync', async t => {
-  t.mock.method(Date, 'now', () => 1000);
-  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder']) for (const preview of [false, true]) for (const syncing of [false, true]) {
-    let reply;
-    const cache = calendarCache(mode), original = JSON.stringify(cache);
-    const { p, requests } = calendarDevice(mode, extension, cache, { request(data) {
-      assert.equal(data.method, 'climbSchedule'); return new Promise(resolve => { reply = resolve; });
-    } });
-    if (preview) {
-      p.back(); click(p, 'Workout'); click(p, 'Calendar');
-    }
-    const origin = preview ? 'workout' : 'setup';
-    const staleUse = p.widgets.find(w => w.spec.text === 'Use').spec.click_func;
-    if (syncing) { click(p, 'More'); click(p, 'Sync phone'); assert.ok(p.scheduleRequest); }
-    p.onPause(); assert.equal(p.scheduleContext, null); assert.equal(p.scheduleRequest, null);
-    staleUse(); assert.equal(p.session, null);
-    p.onResume(); assert.equal(p.view, origin); assert.equal(p.scheduleResumeView, null);
-    assert.ok(p.widgets.some(w => w.type === 'button' && w.spec.text === (preview ? 'Calendar' : 'Begin session')));
-    staleUse(); assert.equal(p.view, origin);
-    if (!preview) click(p, 'Workout');
-    click(p, 'Calendar');
-    const context = p.scheduleContext;
-    if (syncing) {
-      const replacement = validateSchedule({ start: localDate(), days: Array(14).fill(null) });
-      reply({ schedule: replacement }); await flushPromises();
-    }
-    assert.equal(p.scheduleContext, context); assert.equal(p.records.get('climb-schedule'), original);
-    staleUse(); assert.equal(p.view, 'schedule');
-    click(p, 'Use'); assert.equal(p.view, 'workout'); assert.deepEqual(p.setup.plan, validatePlan(calendarPlan(mode)));
-    assert.equal(requests.length, syncing ? 1 : 0); assert.equal(p.session, null);
-    assert.equal(p.writes.length, 0); assert.equal(p.checkpoints.length, 0);
-    p.onDestroy();
-  }
-  const { p } = calendarDevice('Indoor', false, calendarCache('Indoor'));
-  p.scheduleContext = null; p.onPause(); p.onResume();
-  assert.equal(p.view, 'home'); assert.ok(p.widgets.some(w => w.spec.text === 'Indoor')); p.onDestroy();
-});
-
-test('real Calendar Use wins over a pending phone workout after returning to the same preview', async t => {
-  t.mock.method(Date, 'now', () => 1000);
-  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder']) {
-    let reply;
-    const { p, requests } = calendarDevice(mode, extension, calendarCache(mode), { request(data) {
-      assert.equal(data.method, 'climbPlan'); return new Promise(resolve => { reply = resolve; });
-    } });
-    p.back(); click(p, 'Workout');
-    const setup = p.setup;
-    click(p, 'Load workout'); assert.equal(p.loadingPlan, true);
-    click(p, 'Calendar'); assert.equal(p.planRequest, null); assert.equal(p.loadingPlan, false);
-    click(p, 'Use'); assert.equal(p.view, 'workout'); assert.equal(p.setup, setup);
-    const selected = JSON.stringify(p.setup.plan);
-    const stale = { ...calendarPlan(mode), reps: 9 };
-    reply({ plan: stale }); await flushPromises();
-    assert.equal(JSON.stringify(p.setup.plan), selected); assert.equal(p.planNotice, 'Workout loaded');
-    assert.equal(p.planRequest, null); assert.equal(p.loadingPlan, false); assert.equal(requests.length, 1);
-    assert.equal(p.session, null); p.onDestroy();
-  }
-});
-
-test('Calendar preserves load/library/template controls and fits all pre-start previews without appearing during tracking', t => {
-  t.mock.method(Date, 'now', () => 1000);
-  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder']) {
-    let opens = 0, cancels = 0;
-    const workout = () => {}; workout.reset = () => {};
-    const p = page({ workout: extension ? workout : null,
-      createWidget(type, spec) { return { type, spec, setProperty(_, value) { this.value = value; } }; }, scheduleViews: {
-      offerSchedule() { return false; },
-      openSchedule() { opens++; this.show('schedule'); }, scheduleView() {}, backSchedule() {}, cancelSchedule() { cancels++; }
-    } });
-    p.render = p.renderPage; p.build(); click(p, mode === 'Boulder' ? 'Bouldering' : mode);
-    assert.equal(p.view, 'setup');
-    click(p, 'Workout');
-    const labels = p.widgets.filter(w => w.type === 'button').map(w => w.spec.text);
-    for (const label of ['Load workout', 'Library', 'Clear', 'Calendar', 'Back']) assert.ok(labels.includes(label), label);
-    const buttons = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
-    const calendar = buttons.find(b => b.text === 'Calendar');
-    assert.equal(calendar.y, 294);
-    {
-      const load = buttons.find(b => b.text === 'Load workout');
-      assert.equal(load.w, 150); assert.equal(load.text_size, 22); assert.equal(load.h, 52);
-    }
-    for (const b of buttons) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.text);
-    for (let i = 0; i < buttons.length; i++) for (let j = i + 1; j < buttons.length; j++) {
-      const a = buttons[i], b = buttons[j];
-      assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.text}/${b.text}`);
-    }
-    click(p, 'Calendar'); assert.equal(opens, 1); assert.equal(p.view, 'schedule');
-    p.onPause(); assert.equal(cancels, 1);
-    p.onDestroy(); assert.equal(cancels, 2);
-    const active = recoveryDevice(mode, extension).p;
-    active.setup = { mode, discipline: active.session.discipline, plan: active.session.plan };
-    active.workoutView();
-    assert.equal(active.widgets.some(w => w.spec.text === 'Calendar'), false);
-    active.onDestroy();
-  }
 });
 
 test('Outdoor guide entry points and compact progress preserve live controls in both variants without tick scans', t => {
@@ -3245,7 +2975,7 @@ test('real Guide confirms grouping/reset, keeps rest previews read-only and retu
     endPitch()(); click(p, 'Confirm');
     assert.equal(p.view, 'live'); assert.equal(p.guideContext, null);
     assert.equal(p.session.current.pitchCount, 2); assert.equal(p.session.current.grade, '5.10a');
-    assert.deepEqual(p.session.current.guidePitches, guidedRoute().pitches.slice(0, 2));
+    assert.deepEqual(p.session.current.guidePitches, guidedRoute().pitches.slice(0, 2).map(pitch => ({ ...pitch, discipline: 'lead' })));
     assert.match(p.dynamic.plan.value, /P1–2\/5$/);
     now += 1000; click(p, 'End climb'); click(p, 'Guide');
     assert.equal(p.guideContext.attempt, p.attempt());
@@ -3368,11 +3098,11 @@ test('standalone keys navigate Home setup live Options and result through real g
   t.mock.method(Date, 'now', () => now);
   const h = inputDevice(); const p = h.p;
   assert.equal(h.key('HOME'), false); assert.equal(p.view, 'home');
-  h.key('DOWN'); assert.equal(focusedButton(p).spec.text, 'Indoor');
+  h.key('DOWN'); assert.equal(focusedButton(p).spec.text, 'Climbing');
   h.key('HOME'); assert.equal(p.view, 'setup'); assert.equal(p.buttonFocus.active(), false);
-  focusLabel(h, '+'); const before = gradeIndex(p.setup.system, p.setup.grade);
+  focusLabel(h, '+'); const before = p.gradeLadder(p.setup).indexOf(p.setup.grade);
   h.key('SELECT'); assert.equal(focusedButton(p).spec.text, '+');
-  h.key('SELECT'); assert.equal(gradeIndex(p.setup.system, p.setup.grade), before + 2);
+  h.key('SELECT'); assert.equal(p.gradeLadder(p.setup).indexOf(p.setup.grade), before + 2);
   focusLabel(h, 'Begin session'); h.key('SELECT'); assert.equal(p.view, 'live'); assert.equal(p.session.phase, 'rest');
   h.key('SELECT'); assert.equal(p.session.phase, 'climb');
   assert.equal(h.key('HOME'), false); assert.equal(p.session.phase, 'climb');
@@ -3391,7 +3121,7 @@ test('standalone keys navigate Home setup live Options and result through real g
 test('focus cancels on touch and BACK/SHORTCUT before session shortcuts, with lock and failed-paint priority', t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
-  const h = inputDevice(); const p = h.p; click(p, 'Outdoor'); click(p, 'Begin session');
+  const h = inputDevice(); const p = h.p; click(p, 'Climbing'); click(p, 'Begin session');
   p.session.backOther = 'Climb'; p.activityProfile = { shortcut: 'Off' };
   h.key('DOWN'); assert.equal(p.buttonFocus.active(), true);
   h.key('BACK'); assert.equal(p.buttonFocus.active(), false); assert.equal(p.session.phase, 'rest');
@@ -3418,12 +3148,12 @@ test('crown signs and 90ms debounce move focus, Data cycles, and stale registrat
   const h = inputDevice({ failOff: true }); const p = h.p;
   h.crown(1); assert.equal(focusedButton(p).spec.text, 'HR straps');
   now += 20; h.crown(-1); assert.equal(focusedButton(p).spec.text, 'HR straps');
-  now += 71; h.crown(-1); assert.equal(focusedButton(p).spec.text, 'Indoor');
+  now += 71; h.crown(-1); assert.equal(focusedButton(p).spec.text, 'Climbing');
   h.key('SELECT'); assert.equal(p.view, 'setup');
   const oldKey = h.keys[0], oldCrown = h.crowns[0]; p.build();
   assert.equal(h.calls.offKey, 1); assert.equal(h.calls.offCrown, 1);
   oldKey('DOWN', 'CLICK'); oldCrown('HOME', -1); assert.equal(p.buttonFocus.active(), false);
-  click(p, 'Indoor'); click(p, 'Begin session'); h.key('UP'); assert.equal(p.view, 'data');
+  openSetup(p, 'Indoor'); click(p, 'Begin session'); h.key('UP'); assert.equal(p.view, 'data');
   const moves = []; p.moveData = delta => moves.push(delta);
   now += 91; h.crown(5); now += 91; h.crown(-5); h.key('UP'); h.key('DOWN');
   assert.deepEqual(moves, [-1, 1, -1, 1]); assert.equal(p.buttonFocus.active(), false);
@@ -3434,7 +3164,7 @@ test('crown signs and 90ms debounce move focus, Data cycles, and stale registrat
 });
 
 test('SHORTCUT leaves Data through the same origin-aware return as BACK on crown devices', () => {
-  const h = inputDevice(); const p = h.p; click(p, 'Indoor'); click(p, 'Begin session');
+  const h = inputDevice(); const p = h.p; openSetup(p, 'Indoor'); click(p, 'Begin session');
   p.activityProfile = validateActivity({ shortcut: 'Music' });
   for (const origin of ['live', 'menu']) {
     p.show(origin); p.openData(origin); assert.equal(p.view, 'data');
@@ -3452,7 +3182,7 @@ test('focused press surfaces actual action errors and raw lock buttons reject st
   h.key('DOWN'); assert.throws(() => h.key('SELECT'), /Actual action failure/);
   assert.equal(p.buttonFocus.active(), false);
   assert.throws(() => click(p, 'Fail action'), /Actual action failure/);
-  p.show('home'); click(p, 'Indoor'); click(p, 'Begin session'); p.lockWrist('auto');
+  p.show('home'); openSetup(p, 'Indoor'); click(p, 'Begin session'); p.lockWrist('auto');
   assert.equal(p.buttonFocus.move(1), false);
   const staleUnlock = p.widgets.find(w => w.spec.text === 'Unlock').spec.click_func;
   const staleConfirm = p.widgets.find(w => w.spec.text === 'Confirm').spec.click_func;
@@ -3471,17 +3201,17 @@ test('Workout is touch-only and unavailable input registration leaves standalone
   const h = inputDevice({ extension: true }); const p = h.p;
   assert.equal(p.buttonFocus, null); assert.equal(h.keys.length, 0); assert.equal(h.crowns.length, 0);
   assert.equal(p.handleKey('DOWN', 'CLICK'), false); assert.equal(p.handleCrown('HOME', -1), false);
-  click(p, 'Indoor'); click(p, 'Begin session'); assert.equal(p.session.mode, 'Indoor');
+  openSetup(p, 'Indoor'); click(p, 'Begin session'); assert.equal(p.session.mode, 'Indoor');
   p.onDestroy(); assert.equal(h.calls.offKey, 0); assert.equal(h.calls.offCrown, 0);
   const plain = inputDevice({ failKey: true, failCrown: true });
-  click(plain.p, 'Indoor'); assert.equal(plain.p.view, 'setup'); plain.p.onDestroy();
+  openSetup(plain.p, 'Indoor'); assert.equal(plain.p.view, 'setup'); plain.p.onDestroy();
 });
 
 test('shared BACK actions keep Record pitch and add Edit last, Pin tools and Off without changing current', t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   for (const phase of ['rest', 'climb']) {
-    const h = inputDevice(); const p = h.p; click(p, 'Outdoor'); click(p, 'Begin session');
+    const h = inputDevice(); const p = h.p; click(p, 'Climbing'); click(p, 'Begin session');
     p.session.backOther = 'Edit last'; h.key('BACK'); assert.equal(p.view, 'live'); assert.equal(p.session.attempts.length, 0);
     p.startPitch(now, false); now++; finishAttempt(p.session, now); const last = p.session.attempts[0];
     if (phase === 'climb') p.startPitch(now, true);
@@ -3508,7 +3238,7 @@ test('real control profiles seed only relevant future-session settings in standa
     const h = inputDevice({ extension }); const p = h.p;
     const profile = validateActivity({ controls });
     p.records.set(activityKey(mode), JSON.stringify(profile));
-    click(p, mode === 'Boulder' ? 'Bouldering' : mode);
+    openSetup(p, mode);
     const expected = mode === 'Outdoor' ? { autoPitchStart: true, autoPitchFinish: false, leadFalls: true,
       ...(extension ? {} : { autoLock: true, backClimb: 'Edit last', backOther: 'Off' }) } :
       { auto: false, ...(mode === 'Indoor' ? { leadFalls: true } : {}), ...(extension ? {} : { autoLock: true }) };
@@ -3526,7 +3256,7 @@ test('real control profiles seed only relevant future-session settings in standa
 
 test('Defaults navigation and real save/clear affect future starts while active control choices remain unchanged', () => {
   const h = inputDevice(); const p = h.p;
-  click(p, 'Outdoor'); p.setup.autoLock = true; p.setup.leadFalls = false; p.setup.backOther = 'Edit last';
+  click(p, 'Climbing'); p.setup.autoLock = true; p.setup.leadFalls = false; p.setup.backOther = 'Edit last';
   click(p, 'Display'); focusLabel(h, 'Defaults'); h.key('SELECT'); assert.equal(p.view, 'defaults');
   focusLabel(h, 'Save defaults'); h.key('SELECT');
   const saved = JSON.parse(p.records.get(activityKey('Outdoor')));
@@ -3544,7 +3274,7 @@ test('Defaults navigation and real save/clear affect future starts while active 
 });
 
 test('Next and Previous keep focus only for same-view repeats; raw buttons without an action are skipped', () => {
-  const h = inputDevice(); const p = h.p; click(p, 'Outdoor'); click(p, 'Begin session');
+  const h = inputDevice(); const p = h.p; click(p, 'Climbing'); click(p, 'Begin session');
   p.chooseRoute(guidedRoute(8), true); click(p, 'Guide'); focusLabel(h, 'Next');
   h.key('SELECT'); assert.equal(p.guidePage, 1); assert.equal(focusedButton(p).spec.text, 'Next');
   h.key('SELECT'); assert.equal(p.guidePage, 2); assert.equal(focusedButton(p).spec.text, 'Next');
@@ -3564,7 +3294,7 @@ test('saved grade/style/trip pages paginate through real standalone keys and Wor
   t.mock.method(Date, 'now', () => now);
   for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
     const h = inputDevice({ extension }), p = h.p;
-    click(p, mode === 'Boulder' ? 'Bouldering' : mode); click(p, 'Begin session');
+    openSetup(p, mode); click(p, 'Begin session');
     const boulder = mode === 'Boulder', system = boulder ? 'V' : 'YDS';
     const discipline = boulder ? 'boulder' : mode === 'Outdoor' ? 'rock' : 'lead';
     const grades = boulder ? ['V3', 'V3', 'V0', 'V1', 'V2', 'V5', null] : ['5.10a/b', '5.10a/b', '5.8', '5.9', '5.10a', '5.11a', null];
@@ -3586,7 +3316,7 @@ test('saved grade/style/trip pages paginate through real standalone keys and Wor
       if (heading.startsWith('Sends by grade')) gradeRows.push(...body);
       assert.doesNotMatch(heading, /^(Sent grades|Grade attempts\/sends)/);
       if (heading.startsWith('Style counts')) styleRows.push(...body);
-      if (heading.startsWith('Outdoor trip')) tripRows.push(...body);
+      if (heading.startsWith('Climbing trip')) tripRows.push(...body);
       const boxes = p.widgets.filter(w => ['text', 'button'].includes(w.type)).map(w => w.spec);
       for (const b of boxes.filter(b => b.click_func)) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.text);
       for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
@@ -3620,7 +3350,7 @@ test('real places/Track/Compass work from setup through a session in both apps w
     p.request=async data=>{requests.push(data);return {ok:true};};
     const area=validateArea({name:'Saved area',source:'Test pack',routes:[outdoorRoute('Climbing route')],approach:[[-122.4,37.7],[-122.399,37.701]],lines:[],osm:true,
       places:[{kind:'Crag',name:'Granite crag',point:{lat:37.701,lon:-122.4}}, {kind:'Water',name:'Creek spring',point:{lat:37.702,lon:-122.4}}]});
-    p.records.set('climb-area',JSON.stringify(area));click(p,mode==='Boulder'?'Bouldering':mode);click(p,'Controls');click(p,'Maps');
+    p.records.set('climb-area',JSON.stringify(area));click(p,mode==='Boulder'?'Bouldering':'Climbing');click(p,'Controls');click(p,'Maps');
     checkButtons();
     if(extension)click(p,'Search crags');else{focusLabel(h,'Search crags');h.key('SELECT');}
     assert.equal(p.view,'places');checkButtons();click(p,'Crags');checkButtons();click(p,'Granite crag');checkButtons();click(p,'Set target');checkButtons();
@@ -3660,7 +3390,7 @@ test('Search crags browses saved sectors before start without an active area or 
     let reads=0;
     const sector=validateArea({name:'Sector 1',source:'Test pack',routes:[outdoorRoute('Stored crag')],approach:[],lines:[]});
     const h=inputDevice({extension,realMaps:true,listSectors:()=>[{name:'Sector 1',count:1}],readSector:name=>{assert.equal(name,'Sector 1');reads++;return sector;}}),p=h.p;
-    p.request=()=>assert.fail('No network request');click(p,'Outdoor');click(p,'Controls');click(p,'Maps');click(p,'Search crags');
+    p.request=()=>assert.fail('No network request');click(p, 'Climbing');click(p,'Controls');click(p,'Maps');click(p,'Search crags');
     assert.equal(p.mapArea,null);assert.equal(reads,0);click(p,'Saved sectors');assert.equal(reads,0);
     click(p,'Sector 1');assert.equal(reads,1);click(p,'≈ Stored crag');click(p,'Set target');
     assert.equal(p.mapTarget.name,'Stored crag');assert.equal(p.mapTarget.kind,'Crag');assert.equal(p.mapArea,null);
@@ -3670,7 +3400,7 @@ test('Search crags browses saved sectors before start without an active area or 
 });
 
 test('temporary target validation copies only known fields and leaving a mode or destroying clears it', () => {
-  const h=inputDevice({realMaps:true}),p=h.p;click(p,'Outdoor');p.openMaps();
+  const h=inputDevice({realMaps:true}),p=h.p;click(p, 'Climbing');p.openMaps();
   const value={kind:'Water',name:'  Spring  ',point:{lat:37.7,lon:-122.4,altitude:100},unknown:true};
   assert.equal(p.chooseMapTarget(value),true);assert.deepEqual(p.mapTarget,{kind:'Water',name:'Spring',point:{lat:37.7,lon:-122.4}});
   value.point.lat=1;assert.equal(p.mapTarget.point.lat,37.7);const target=p.mapTarget;
@@ -3680,7 +3410,7 @@ test('temporary target validation copies only known fields and leaving a mode or
   p.show('home');assert.equal(p.mapTarget,null);click(p,'Bouldering');p.openMaps();
   assert.equal(p.chooseMapTarget({kind:'View',name:'View',point:{lat:37.7,lon:-122.4}}),true);
   p.show('home');assert.equal(p.mapTarget,null);
-  p.show('home');click(p,'Outdoor');p.openMaps();p.chooseMapTarget({kind:'Crag',name:'Crag',point:{lat:37.7,lon:-122.4}});
+  p.show('home');click(p, 'Climbing');p.openMaps();p.chooseMapTarget({kind:'Crag',name:'Crag',point:{lat:37.7,lon:-122.4}});
   p.onDestroy();assert.equal(p.mapTarget,null);assert.equal(p.placesPicker,null);
 });
 
@@ -3688,7 +3418,7 @@ test('real saved-sector picker accepts complete 41–120 character route names i
   for(const extension of [false,true])for(const name of ['R'.repeat(41),'R'.repeat(118)+'🧗']) {
     const sector=validateArea({name:'Saved sector '+ 'S'.repeat(80),source:'Test pack',routes:[outdoorRoute(name)],approach:[],lines:[]});
     const h=inputDevice({extension,realMaps:true,listSectors:()=>[{name:sector.name,count:1}],readSector:()=>sector}),p=h.p;
-    click(p,'Outdoor');click(p,'Controls');click(p,'Maps');click(p,'Search crags');click(p,'Saved sectors');
+    click(p, 'Climbing');click(p,'Controls');click(p,'Maps');click(p,'Search crags');click(p,'Saved sectors');
     p.widgets.find(w=>w.type==='button'&&w.spec.y===173).spec.click_func();
     p.widgets.find(w=>w.type==='button'&&w.spec.y===173).spec.click_func();click(p,'Set target');
     assert.equal(p.view,'map');assert.equal(p.mapTarget.name,name);assert.equal(p.mapTarget.kind,'Crag');
@@ -3730,7 +3460,7 @@ test('phone HR profiles record frozen thresholds and saved zone shares through r
     };
     const { p } = inputDevice(options);
     p.request = async data => data.method === 'climbActivity' ? { profile: phoneProfile } : { ok: true };
-    click(p, mode === 'Boulder' ? 'Bouldering' : mode);
+    openSetup(p, mode);
     click(p, 'Display'); click(p, 'Load phone'); await flushPromises();
     assert.equal(p.displayNotice, 'Phone display saved');
     const range = profileZoneRange(profile);
@@ -3780,7 +3510,7 @@ test('phone HR profiles record frozen thresholds and saved zone shares through r
 test('Indoor lead-fall controls preserve Auto absence, defaults, cancellation and round bounds in both variants', () => {
   for (const extension of [false, true]) {
     const { p } = inputDevice({ extension });
-    click(p, 'Indoor'); click(p, 'Controls');
+    openSetup(p, 'Indoor'); click(p, 'Controls');
     assert.ok(p.widgets.some(w => w.spec.text === 'Lead falls: Auto' && w.spec.y === 229));
     click(p, 'Lead falls: Auto'); click(p, 'Lead falls: On'); click(p, 'Lead falls: Off');
     click(p, 'Back'); click(p, 'Begin session');
@@ -3816,7 +3546,7 @@ test('Indoor lead-fall controls preserve Auto absence, defaults, cancellation an
     p.onDestroy();
     for (const mode of ['Boulder', 'Outdoor']) {
       const q = inputDevice({ extension }).p;
-      click(q, mode === 'Boulder' ? 'Bouldering' : mode); click(q, 'Controls');
+      openSetup(q, mode); click(q, 'Controls');
       assert.equal(q.widgets.some(w => w.spec.text === 'Lead falls: Auto'), false);
       q.onDestroy();
     }
@@ -3839,7 +3569,7 @@ test('manual Indoor lead records only twelve real fall confirmations while total
         onChange(callback) { altitudeCallbacks.push(callback); } offChange() {}
         getAltitude() { reads++; return altitude; }
       }, background: { start() {}, stop() {} } }).p;
-    click(p, 'Indoor'); click(p, 'Controls'); click(p, 'Lead falls: Auto');
+    openSetup(p, 'Indoor'); click(p, 'Controls'); click(p, 'Lead falls: Auto');
     click(p, 'Back'); click(p, 'Begin session');
     p.tick(); assert.equal(starts, 0); assert.equal(reads, 0);
     for (const value of [100, 104, 107, 103, 105, 100]) { now += 1000; p.altitudeChanged(value); }
@@ -3903,7 +3633,7 @@ test('falls-only detection resets across toggles, pause, blur and background wit
       getCurrent() { return { x: 0, y: 0, z: 980.665 }; }
     }
     const { p } = inputDevice({ extension, Accelerometer: Motion, Gyroscope: Motion, background: { start() {}, stop() {} } });
-    click(p, 'Indoor'); click(p, 'Begin session'); p.show('controls'); click(p, 'Lead falls: Auto');
+    openSetup(p, 'Indoor'); click(p, 'Begin session'); p.show('controls'); click(p, 'Lead falls: Auto');
     p.show('live'); click(p, 'Start climb');
     const sample = altitude => { now += 1000; p.altitudeChanged(altitude); };
     sample(100); sample(107); sample(103);
@@ -3949,7 +3679,7 @@ test('Indoor lead-fall policy follows Auto only when absent and never records ro
   for (const extension of [false, true]) for (const auto of [false, true]) for (const policy of [undefined, true, false])
     for (const discipline of ['lead', 'top-rope', 'boulder']) {
       const p = inputDevice({ extension }).p;
-      click(p, 'Indoor'); p.setup.discipline = discipline;
+      openSetup(p, 'Indoor'); p.setup.discipline = discipline;
       p.setup.system = discipline === 'boulder' ? 'V' : 'YDS'; p.defaultGrade();
       p.setup.auto = auto;
       if (policy !== undefined) p.setup.leadFalls = policy;
@@ -3971,7 +3701,7 @@ test('Indoor falls-off hides detector fall activity and stale tracking controls 
   t.mock.method(Date, 'now', () => now);
   for (const extension of [false, true]) {
     const p = inputDevice({ extension }).p;
-    click(p, 'Indoor'); p.setup.auto = true; p.setup.leadFalls = false;
+    openSetup(p, 'Indoor'); p.setup.auto = true; p.setup.leadFalls = false;
     click(p, 'Begin session');
     for (const altitude of [100, 100, 103.2, 103.5, 106, 103, 104.6]) { now += 1000; p.altitudeChanged(altitude); }
     assert.equal(p.session.current.auto, true);
@@ -4153,11 +3883,10 @@ test('memo send is explicit, confirmed, pin-specific, saved-acknowledged and sta
   assert.equal(p.noteMessage, 'Session memo');
 });
 
-test('imported library and Data buttons remain inside the circle through the shared button helper', () => {
+test('Data buttons remain inside the circle through the shared button helper', () => {
   const specs = [];
   const p = page({ createWidget: (type, spec) => { if (type === 'button') specs.push(spec); return {}; } });
   p.setup = { mode: 'Indoor' };
-  p.openLibrary(); p.libraryView();
   p.session = createSession('Indoor', 0); p.initDataSensors({}); p.dataView();
   for (const b of specs) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) {
     assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
@@ -4383,7 +4112,7 @@ test('first actual extension click establishes initial focus for recovered and n
     };
     if (recovered) click('Options');
     else {
-      const stale = p.widgets.find(w => w.spec.text === 'Indoor');
+      const stale = p.widgets.find(w => w.spec.text === 'Climbing');
       click('Bouldering');
       assert.equal(timers, 1);
       assert.equal(subscriptions, 0);
@@ -5179,7 +4908,7 @@ test('GPS wall rejection clears live position before maps/pins and reset discard
 test('Live phone status updates dynamically and closing covers replacement, finish, background and destruction', async t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
-  const { p } = inputDevice({ extension: false }); click(p, 'Indoor'); click(p, 'Begin session'); p.show('phone');
+  const { p } = inputDevice({ extension: false }); openSetup(p, 'Indoor'); click(p, 'Begin session'); p.show('phone');
   p.phoneStatus = 'Phone unavailable'; now += 1000; p.tick();
   assert.equal(p.dynamic.phoneStatus.value, 'Phone unavailable');
   p.onPause(); p.phoneStatus = 'Late'; p.tick();
@@ -5211,7 +4940,7 @@ test('voice settings use real native views, persist per app and cancel stale con
     const options = { extension, historyStorage: storage, playVoice: (...args) => spoken.push(args) };
     const h = inputDevice(options), p = h.p;
     assert.equal(p.voiceLanguage, '');
-    click(p, mode === 'Boulder' ? 'Bouldering' : mode);
+    openSetup(p, mode);
     click(p, 'Display'); click(p, 'Alerts: 0');
     const origin = p.view;
     click(p, 'Voice');
@@ -5237,7 +4966,7 @@ test('voice settings use real native views, persist per app and cancel stale con
     p.onDestroy();
     const q = inputDevice(options).p;
     assert.equal(q.voiceLanguage, 'en');
-    click(q, mode === 'Boulder' ? 'Bouldering' : mode);
+    openSetup(q, mode);
     click(q, 'Begin session');
     q.show('displayAlerts'); click(q, 'Voice');
     fail = true; click(q, 'Español');
@@ -5261,7 +4990,7 @@ test('real activity, pressure, nutrition and workout boundaries speak exact cue 
     now = 1000;
     const cues = [];
     const { p } = inputDevice({ extension, playVoice: (language, cue) => cues.push([language, cue]) });
-    click(p, 'Outdoor'); click(p, 'Begin session'); p.voiceLanguage = 'en';
+    click(p, 'Climbing'); click(p, 'Begin session'); p.voiceLanguage = 'en';
     p.activityProfile = validateActivity({ alerts: { timeMinutes: 1, lowHr: 100 } });
     p.tick(); now += 60000; p.tick(); p.tick();
     assert.deepEqual(cues, [['en', 'time']]);
@@ -5305,7 +5034,7 @@ test('voice pacing and cleanup block stale, paused, hidden and recording playbac
   for (const extension of [false, true]) {
     const { p } = inputDevice({ extension, stopCue() { stopped++; }, playVoice: (_, cue) => cues.push(cue),
       start: () => () => {} });
-    click(p, 'Indoor'); click(p, 'Begin session');
+    openSetup(p, 'Indoor'); click(p, 'Begin session');
     assert.equal(p.speakAlert('time'), false);
     p.voiceLanguage = 'fr';
     assert.equal(p.speakAlert('time'), true);
@@ -5334,7 +5063,7 @@ test('voice stops on preview exit, Music, background, finish and teardown withou
     const h = inputDevice({ extension, stopCue() { stops++; }, playVoice() {},
       background: { start() {}, stop() {} }, launchApp() {} });
     const p = h.p;
-    click(p, 'Indoor'); click(p, 'Begin session'); p.voiceLanguage = 'en';
+    openSetup(p, 'Indoor'); click(p, 'Begin session'); p.voiceLanguage = 'en';
     p.show('displayAlerts'); click(p, 'Voice'); click(p, 'Try voice');
     const stale = p.widgets.find(w => w.spec.text === 'Try voice').spec.click_func;
     const previewStops = stops;
@@ -6034,7 +5763,7 @@ test('Outdoor Breaks is independent from Live and requires fresh consent that ha
     const h = recoveryDevice('Outdoor', extension); const p = h.p;
     assert.equal(p.session.pauseSync, false); p.livePhone = true;
     p.show('menu');
-    for (const label of ['Climb setup', 'Previous climbs', 'Outdoor phases', 'Data', 'Back', 'Breaks']) assert.ok(p.widgets.some(w => w.spec.text === label));
+    for (const label of ['Climb setup', 'Previous climbs', 'Climbing phases', 'Data', 'Back', 'Breaks']) assert.ok(p.widgets.some(w => w.spec.text === label));
     click(p, 'Breaks'); click(p, 'Share pauses: Off');
     const consent = p.widgets.find(w => w.spec.text === 'Enable sharing');
     const text = p.widgets.map(w => w.spec.text).filter(Boolean).join(' ');
@@ -6202,117 +5931,6 @@ test('first Outdoor descent GPS stores trailhead acquisition time beside start b
   const boulder = signalsPage({ setup: { gpsEnabled: true } }); boulder.p.saveSetup(); boulder.gps();
   assert.equal(boulder.p.session.gps.startAt, undefined);
 });
-
-function notesPlan(mode, description) {
-  const exercise = { discipline: mode === 'Boulder' ? 'boulder' : 'lead', system: mode === 'Boulder' ? 'V' : 'YDS', grade: mode === 'Boulder' ? 'V3' : '5.9', reps: 2, restSeconds: 10 };
-  return validatePlan({ exercises: [exercise, { ...exercise }], rounds: 10, ...(description ? { description } : {}) });
-}
-
-test('workout Notes pages preserve previews, focus-first Back, bounds and both app variants', () => {
-  for (const extension of [false, true]) for (const mode of ['Indoor', 'Boulder']) {
-    const h = inputDevice({ extension });
-    const { p } = h;
-    p.setup = { mode, plan: notesPlan(mode, 'W'.repeat(240)) };
-    const before = JSON.stringify(p.setup);
-    p.show('workout');
-    const step = p.widgets.find(w => w.spec.text === '1/2 · 10 rnd');
-    const notes = p.widgets.find(w => w.spec.text === 'Notes');
-    assert.equal(step.spec.w, 190); assert.equal(step.spec.text_size, 22);
-    assert.equal(notes.spec.x, 280); assert.equal(notes.spec.h, 52);
-    assert.ok(step.spec.x + step.spec.w <= notes.spec.x);
-    click(p, '1/2 · 10 rnd'); assert.equal(p.previewStep, 1);
-    click(p, 'Notes'); assert.equal(p.view, 'description');
-    const lines = p.descriptionLines.slice();
-    assert.equal(lines.join(''), 'W'.repeat(240));
-    assert.ok(lines.length > 6);
-    assert.equal(p.widgets.filter(w => w.type === 'text' && w.spec.y >= 109 && w.spec.y <= 269).length, 6);
-    const textRows = p.widgets.filter(w => w.type === 'text').map(w => w.spec).sort((a, b) => a.y - b.y);
-    for (let i = 1; i < textRows.length; i++) assert.ok(textRows[i - 1].y + textRows[i - 1].h <= textRows[i].y);
-    const buttons = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
-    for (const b of buttons) { assert.ok(b.h >= 52); assert.ok(b.x >= 0 && b.x + b.w <= 480); }
-    click(p, 'Next'); assert.equal(p.descriptionPage, 1);
-    click(p, 'Previous'); assert.equal(p.descriptionPage, 0);
-    while (p.widgets.some(w => w.spec.text === 'Next')) click(p, 'Next');
-    assert.equal(p.descriptionPage, Math.ceil(lines.length / 6) - 1);
-    click(p, 'Back'); assert.equal(p.view, 'workout'); assert.equal(p.previewStep, 1);
-    assert.equal(p.descriptionLines, null);
-    click(p, 'Notes');
-    if (extension) p.back();
-    else {
-      h.key('DOWN'); assert.equal(p.buttonFocus.active(), true);
-      h.key('BACK'); assert.equal(p.view, 'description'); assert.equal(p.buttonFocus.active(), false);
-      h.key('BACK');
-    }
-    assert.equal(p.view, 'workout'); assert.equal(p.previewStep, 1);
-    assert.equal(JSON.stringify(p.setup), before);
-    assert.equal(p.session, null); assert.equal(p.writes.length, 0); assert.equal(p.checkpoints.length, 0);
-    p.onDestroy();
-  }
-});
-
-test('description wrapping preserves newlines, Unicode and long words with wide-character breaks', () => {
-  const p = page();
-  const text = 'First line\r\n\rSecond line\n' + '界'.repeat(40) + '😀'.repeat(40) + 'W'.repeat(40);
-  const lines = p.wrapDescription(text);
-  assert.deepEqual(lines.slice(0, 3), ['First line', '', 'Second line']);
-  assert.equal(lines.slice(3).join(''), '界'.repeat(40) + '😀'.repeat(40) + 'W'.repeat(40));
-  for (const line of lines.slice(3)) {
-    assert.ok(Array.from(line).length <= 20);
-    assert.ok(!/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/.test(line));
-  }
-});
-
-test('legacy previews retain full-width Step and stale plan loads cannot replace open Notes', async () => {
-  for (const mode of ['Indoor', 'Boulder']) {
-    const { p } = inputDevice();
-    p.setup = { mode, plan: notesPlan(mode) }; p.show('workout');
-    const step = p.widgets.find(w => w.spec.text === 'Step 1/2 · 10 rounds');
-    assert.equal(step.spec.w, 324); assert.equal(step.spec.x, 78);
-    assert.ok(!p.widgets.some(w => w.spec.text === 'Notes'));
-    p.setup.plan = notesPlan(mode, 'Original instructions'); p.render();
-    let resolve;
-    p.request = () => new Promise(done => { resolve = done; });
-    const pending = p.loadWorkout();
-    click(p, 'Notes');
-    resolve({ plan: notesPlan(mode, 'Late replacement') }); await pending;
-    assert.equal(p.view, 'description'); assert.equal(p.descriptionPlan, p.setup.plan);
-    assert.deepEqual(p.descriptionLines, ['Original instructions']);
-    p.setup.plan = notesPlan(mode, 'New plan'); p.render();
-    assert.equal(p.view, 'workout'); assert.equal(p.descriptionLines, null);
-    click(p, 'Notes'); assert.deepEqual(p.descriptionLines, ['New plan']);
-    p.onDestroy();
-  }
-});
-
-
-test('workout preview distinguishes required grades, any grade, manual entry and time minimums', () => {
-  for (const extension of [false, true]) {
-    const { p } = inputDevice({ extension });
-    const exercises = [
-      { discipline: 'boulder', system: 'V', grade: 'V0', reps: 2, restSeconds: 0 },
-      { discipline: 'boulder', system: 'V', grade: 'V3', reps: 2, restSeconds: 10, anyGrade: true, climbSeconds: 30 },
-      { discipline: 'boulder', system: 'V', grade: 'V3', reps: 2, restSeconds: 15, open: true },
-      { discipline: 'lead', system: 'YDS', grade: '5.10a', reps: 2, restSeconds: 900, climbSeconds: 3600 }
-    ];
-    p.setup = { mode: 'Boulder', plan: validatePlan({ exercises, rounds: 1, description: 'Coach instructions' }) };
-    const expected = [
-      ['2 × V0', 'No time minimum · Rest 0s'],
-      ['2 × Any grade', 'Min 30s · Rest 10s'],
-      ['1 × Any grade', 'Manual entry · Rest 15s'],
-      ['2 × 5.10a YDS', 'Min 3600s · Rest 900s']
-    ];
-    p.show('workout');
-    expected.forEach(([grade, timing], i) => {
-      assert.ok(p.widgets.some(w => w.spec.text === grade));
-      const row = p.widgets.find(w => w.spec.text === timing);
-      assert.equal(row.spec.w, 328); assert.equal(row.spec.text_size, 19);
-      click(p, `${i + 1}/4 · 1 rnd`);
-    });
-    assert.ok(p.widgets.some(w => w.spec.text === expected[0][0]));
-    p.onDestroy();
-  }
-});
-
 
 test('Outdoor live controls expose no travel Lap and legacy BACK values do nothing', () => {
   const p = page(); p.session = createSession('Outdoor', 1000); setPhase(p.session, 'approach', 1000); p.show('live');
@@ -6713,7 +6331,7 @@ test('full or unreadable history blocks a new start in both variants', () => {
   for (const extension of [false, true]) {
     for (const index of [Array.from({ length: 12 }, (_, id) => ({ id })), null, [null]]) {
       const { p } = inputDevice({ extension, loadIndex: () => index });
-      click(p, 'Indoor'); click(p, 'Begin session');
+      openSetup(p, 'Indoor'); click(p, 'Begin session');
       assert.equal(p.view, 'capacity');
       assert.ok(!p.session);
       click(p, 'Back');
@@ -6732,7 +6350,7 @@ test('failed watch history writes preserve the frozen endpoint until verified re
     } });
     p.syncStatus = p.renderSyncStatus;
     p.request = async () => { requests++; return { ok: false, reason: requests === 1 ? 'full' : 'verify' }; };
-    click(p, 'Indoor'); click(p, 'Begin session');
+    openSetup(p, 'Indoor'); click(p, 'Begin session');
     p.show('finish'); click(p, 'Save & finish');
     assert.equal(p.view, 'saveRetry'); assert.equal(requests, 0);
     const frozen = JSON.parse(disk.get('current'));
@@ -6751,7 +6369,7 @@ test('first crown step chooses a route, with explicit shared GPS warning and fil
   for (const extension of [false, true]) for (const delta of [1, -1]) {
     const rows = ['First', 'Second', 'Third'].map(name => ({ ...bookRow(), name }));
     const { p, crown } = inputDevice({ extension, realSectors: true, nearbyBook: () => rows });
-    click(p, 'Outdoor');
+    click(p, 'Climbing');
     p.mapTarget = { name: 'Offline', point: rows[0].point }; p.mapTargetMode = 'Outdoor';
     p.openSectors(); click(p, 'Route book'); click(p, 'Target · Offline');
     if (extension) click(p, p.widgets.find(w => w.type === 'button' && w.spec.text.startsWith('First')).spec.text);
@@ -6787,13 +6405,13 @@ test('GPS page reports host mode only when active and supported without changing
       start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
       getSetting() { reads++; if (mode === null) throw Error(); return { mode }; }
     } });
-    click(p, 'Outdoor'); click(p, 'Begin session');
+    click(p, 'Climbing'); click(p, 'Begin session');
     const title = () => p.widgets.find(w => w.spec.y === 47)?.spec.text;
     p.show('gps');
     assert.equal(reads, 0);
     click(p, 'Enable GPS');
     for (const [value, expected] of [[0, 'Watch GPS · Accuracy'], [1, 'Watch GPS · Auto'], [4, 'Watch GPS · Super saving'],
-      [null, 'OUTDOOR GPS'], [9, 'OUTDOOR GPS']]) {
+      [null, 'CLIMBING GPS'], [9, 'CLIMBING GPS']]) {
       mode = value;
       p.render();
       assert.equal(title(), expected);
@@ -6802,25 +6420,27 @@ test('GPS page reports host mode only when active and supported without changing
   }
 });
 
-test('home picker exposes HR straps directly and keeps rock-only Outdoor setup', () => {
+test('home picker offers Climbing and Bouldering without Training or workout setup', () => {
   for (const extension of [false, true]) {
     const { p } = inputDevice({ extension });
     p.show('home');
     const entries = p.widgets.filter(w => w.type === 'button');
-    assert.deepEqual(entries.map(w => w.spec.text), ['Indoor', 'Bouldering', 'Outdoor', 'Logbook', 'HR straps']);
+    assert.deepEqual(entries.map(w => w.spec.text), ['Climbing', 'Bouldering', 'Logbook', 'HR straps']);
     entries.forEach(entry => assert.equal(entry.spec.normal_color, 0x000000));
-    const indoor = entries.find(w => w.spec.text === 'Indoor');
-    assert.equal(indoor.spec.y, 214); assert.equal(indoor.spec.h, 52);
-    entries.filter(w => w !== indoor).forEach(sibling => assert.ok(indoor.spec.text_size > sibling.spec.text_size));
+    const climbing = entries.find(w => w.spec.text === 'Climbing');
+    assert.equal(climbing.spec.y, 214); assert.equal(climbing.spec.h, 52);
+    entries.filter(w => w !== climbing).forEach(sibling => assert.ok(climbing.spec.text_size > sibling.spec.text_size));
     entries.sort((a, b) => a.spec.y - b.spec.y);
     for (let i = 1; i < entries.length; i++) {
       const a = entries[i - 1].spec, b = entries[i].spec;
       assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y, `${a.text} overlaps ${b.text}`);
     }
     click(p, 'HR straps'); assert.equal(p.view, 'straps');
-    p.show('home'); click(p, 'Outdoor'); assert.equal(p.setup.mode, 'Outdoor');
-    assert.equal(p.setup.discipline, 'rock');
-    assert.equal(p.widgets.some(w => w.spec.text === 'Rock' && w.type === 'button'), false);
+    p.show('home'); click(p, 'Climbing'); assert.equal(p.setup.mode, 'Outdoor');
+    assert.equal(p.setup.discipline, 'lead');
+    assert.equal(p.widgets.some(w => w.spec.text === 'Lead' && w.type === 'button'), true);
+    click(p, 'Lead'); assert.equal(p.setup.discipline, 'top-rope');
+    assert.equal(p.widgets.some(w => w.spec.text === 'Top rope' && w.type === 'button'), true);
     click(p, p.setup.system);
     assert.equal(p.setup.system, 'French');
     const beforeGrade = p.setup.grade;
@@ -6840,7 +6460,7 @@ test('home HR straps button opens strap setup directly and crown selection remai
       const crown = inputDevice();
       assert.equal(crown.crown(1), true); assert.equal(focusedButton(crown.p).spec.text, 'HR straps');
       now += 100;
-      assert.equal(crown.crown(-1), true); assert.equal(focusedButton(crown.p).spec.text, 'Indoor');
+      assert.equal(crown.crown(-1), true); assert.equal(focusedButton(crown.p).spec.text, 'Climbing');
       crown.p.onDestroy();
     }
     p.onDestroy();

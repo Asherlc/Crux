@@ -1,6 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recoverOutdoorPhase, recordSample, detectedFalls, recordTrace, getTotals, updateAttempt, removeAttempt, serializeSession, restoreSession } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recoverOutdoorPhase, recordSample, detectedFalls, recordTrace, getTotals, updateAttempt, removeAttempt, serializeSession, restoreSession, modes, recordingDisciplines } from '../common/session.js';
+
+test('new Outdoor sessions record lead and top-rope while retaining legacy rock compatibility', () => {
+  assert.deepEqual(recordingDisciplines.Outdoor, ['lead', 'top-rope']);
+  assert.ok(modes.Outdoor.includes('rock'));
+  const session = createSession('Outdoor', 0);
+  assert.equal(session.discipline, 'lead');
+  startAttempt(session, 1, { discipline: 'top-rope' });
+  finishAttempt(session, 2);
+  startAttempt(session, 3, { discipline: 'rock' });
+  finishAttempt(session, 4);
+  assert.deepEqual(session.attempts.map(attempt => attempt.discipline), ['top-rope', 'rock']);
+});
+
+test('Outdoor fall eligibility includes lead and legacy rock but excludes top-rope', () => {
+  for (const discipline of ['lead', 'rock', 'top-rope']) {
+    const session = createSession('Outdoor', 0, { discipline });
+    const attempt = startAttempt(session, 1);
+    recordSample(session, { fallM: 2, at: 2 });
+    finishAttempt(session, 3);
+    assert.equal(detectedFalls(session, attempt).length, discipline === 'top-rope' ? 0 : 1);
+  }
+});
 
 test('legacy active and paused outdoor travel recover through transitions and retain elapsed duration', () => {
   const active = createSession('Outdoor', 0);

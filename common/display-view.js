@@ -1,6 +1,7 @@
 import { storage } from './store.js';
 import { activityFields, validateActivity, activityKey, readActivity, shortcutActions, controlDefaults } from './activity.js';
 
+const profileNames = { Indoor: 'CLIMBING', Outdoor: 'CLIMBING', Boulder: 'BOULDERING' };
 const settings = [
   ['lowHr', 'Low HR', [0, 30, 40, 50, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240]],
   ['highHr', 'High HR', [0, 30, 40, 50, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240]],
@@ -148,7 +149,7 @@ export const displayViews = {
     const profile = this.activityProfile;
     const pages = profile ? profile.pages : [];
     const index = (this.displayPage || 0) % Math.max(1, pages.length);
-    this.text(`${this.displayMode.toUpperCase()} DISPLAY`, 39, 23);
+    this.text(`${profileNames[this.displayMode]} DISPLAY`, 39, 23);
     this.button(pages.length ? `Page ${index + 1}/${pages.length}` : 'Default data pages', 84, () => {
       this.displayPage = pages.length ? (index + 1) % pages.length : 0; this.render();
     });
@@ -203,7 +204,7 @@ export const displayViews = {
     const relevant = controlDefaults(mode, controlValues, this.isWorkout);
     const values = currentControls(this);
     const rows = controlRows.filter(([key]) => Object.prototype.hasOwnProperty.call(relevant, key));
-    this.text(`${mode.toUpperCase()} DEFAULTS`, 39, 23);
+    this.text(`${profileNames[mode]} DEFAULTS`, 39, 23);
     this.text((this.displayNotice || (this.session ? 'Session · future starts only' : 'For future starts on this watch')).slice(0, 34), 79, 16);
     rows.forEach(([key, label, fallback], index) => {
       const value = values[key] === undefined ? (mode === 'Indoor' && key === 'leadFalls' ? 'Follow Auto' : fallback) : values[key];

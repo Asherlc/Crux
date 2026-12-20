@@ -14,7 +14,6 @@ import { courseGuidance } from './guidance.js';
 export { decodeStrap } from './accessories.js';
 export * from './logbook.js';
 export { fitBytes } from './transfer.js';
-import { trainingStart } from './training.js';
 export * from './training.js';
 import { validateArea, regionRequest, parseRegionResponse, areaSearchRequest, parseAreaSearchResponse } from '../common/areas.js';
 import { wallFix, rememberFix, addPin, nextRoutePitch, mergedRouteMatches, usableRoute, routeKey } from '../common/watch-gps.js';
@@ -28,12 +27,12 @@ export function grades(system) {
   return JSON.stringify(ladders[system]);
 }
 
-export function start(mode, now, automatic, health, settings = '{}', plan = '') {
+export function start(mode, now, automatic, health, settings = '{}') {
   if (mode === 'Hangboard') throw new Error('Hangboard workouts are no longer supported');
   const system = mode === 'Boulder' ? 'V' : 'YDS';
-  const record = plan ? JSON.parse(trainingStart(plan, now)) : session.createSession(mode, Number(now), { system });
+  const record = session.createSession(mode, Number(now), { system });
   const options = JSON.parse(settings);
-  record.auto = record.mode !== 'Hangboard' && automatic === 'true';
+  record.auto = ['Indoor', 'Boulder'].includes(record.mode) && automatic === 'true';
   if (options.lowMoves !== undefined) record.lowTraverse = Boolean(options.lowMoves);
   if (options.leadFalls !== undefined) record.leadFalls = Boolean(options.leadFalls);
   if (mode === 'Outdoor') {
@@ -46,10 +45,11 @@ export function start(mode, now, automatic, health, settings = '{}', plan = '') 
 }
 
 export function choices(mode, discipline) {
-  if (!recordingDisciplines[mode]?.includes(discipline)) throw new Error('Invalid discipline');
+  if (!recordingDisciplines[mode]?.includes(discipline) && !(mode === 'Outdoor' && discipline === 'rock')) throw new Error('Invalid discipline');
   const systems = systemsByDiscipline[discipline] || [];
-  return JSON.stringify({ disciplines: recordingDisciplines[mode], systems,
-    grades: Object.fromEntries(systems.map(system => [system, discipline === 'rock' ? outdoorGrades[system] : discipline === 'boulder' ? boulderGrades[system] : ladders[system]])), styles });
+  const disciplines = mode === 'Outdoor' && discipline === 'rock' ? [...recordingDisciplines[mode], 'rock'] : recordingDisciplines[mode];
+  return JSON.stringify({ disciplines, systems,
+    grades: Object.fromEntries(systems.map(system => [system, mode === 'Outdoor' && ['rock', 'lead', 'top-rope'].includes(discipline) ? outdoorGrades[system] : discipline === 'boulder' ? boulderGrades[system] : ladders[system]])), styles });
 }
 
 export function falls(json, index) {
@@ -60,13 +60,14 @@ export function falls(json, index) {
 export const configure = edit((record, now, value) => {
   if (record.phase !== 'rest') throw new Error('Configuration is only available at rest');
   const options = JSON.parse(value);
-  if (!recordingDisciplines[record.mode]?.includes(options.discipline) || !systemsByDiscipline[options.discipline]?.includes(options.system) || !validGrade(options.system, options.grade, options.discipline)) throw new Error('Invalid climbing configuration');
+  const legacyRock = record.mode === 'Outdoor' && record.discipline === 'rock' && options.discipline === 'rock';
+  if ((!recordingDisciplines[record.mode]?.includes(options.discipline) && !legacyRock) || !systemsByDiscipline[options.discipline]?.includes(options.system) || !validGrade(options.system, options.grade, options.discipline, record.mode)) throw new Error('Invalid climbing configuration');
   delete record.selectedRoute;
   Object.assign(record, { discipline: options.discipline, system: options.system, grade: options.grade });
 });
 
-function validGrade(system, grade, discipline) {
-  return discipline === 'rock' ? Array.isArray(outdoorGrades[system]) && outdoorGrades[system].includes(grade) : gradeIndex(system, grade, discipline) >= 0;
+function validGrade(system, grade, discipline, mode) {
+  return mode === 'Outdoor' && ['rock', 'lead', 'top-rope'].includes(discipline) ? Array.isArray(outdoorGrades[system]) && outdoorGrades[system].includes(grade) : gradeIndex(system, grade, discipline) >= 0;
 }
 
 export const settings = edit((record, now, value) => {
@@ -104,7 +105,7 @@ function begin(record, now, grade, linked, point = null, sampledAt = now) {
   const system = pitch?.system || record.system;
   const discipline = pitch?.discipline || record.discipline;
   grade = pitch?.grade || grade;
-  if (!validGrade(system, grade, discipline)) throw new Error('Invalid grade');
+  if (!validGrade(system, grade, discipline, record.mode)) throw new Error('Invalid grade');
   const nextPitch = linked || Boolean(pitch && selected.routeIndex !== null);
   const current = session.startAttempt(record, now, { grade, system, discipline, nextPitch });
   delete record.appleBelay;
@@ -140,12 +141,12 @@ export function linkGuide(json, through) {
 
 export const startAttempt = edit((record, now, grade, point) => begin(record, now, grade, false, JSON.parse(point || 'null')));
 export const nextPitch = edit((record, now, grade, point) => {
-  if (record.mode !== 'Outdoor' || record.discipline !== 'rock') throw new Error('Next pitch requires outdoor rock climbing');
+  if (record.mode !== 'Outdoor' || !['rock', 'lead', 'top-rope'].includes(record.discipline)) throw new Error('Next pitch requires roped climbing');
   if (record.phase === 'climb') {
     session.finishAttempt(record, now).unreviewed = true;
     suggestPitch(record);
   }
-  if (!record.attempts.length) throw new Error('Next pitch requires a completed outdoor pitch');
+  if (!record.attempts.length) throw new Error('Next pitch requires a completed pitch');
   begin(record, now, grade, true, JSON.parse(point || 'null'));
 });
 export const finishAttempt = edit((record, now, style) => {
@@ -227,7 +228,7 @@ export function sample(json, time, grade, reading) {
       motionSample(window, 'accel', at, { x, y, z });
       motionSample(window, 'gyro', at, { x: gx, y: gy, z: gz });
     }
-    if (record.auto || (record.mode === 'Outdoor' && record.autoPitchStart === true)) record.grade = grade;
+    if (record.mode === 'Outdoor' ? record.autoPitchStart === true : record.auto) record.grade = grade;
     record.appleDetector ??= {};
     autoSample(record, record.appleDetector, now, validAltitude, detectClimb, consumeMotion(window, now), record.mode === 'Outdoor' ? startedAt => {
       begin(record, startedAt, grade, false, point, now);
@@ -309,7 +310,7 @@ export function filteredFix(state, json, point, now) {
 export function routeNextGrade(json) { return JSON.stringify(nextRoutePitch(session.restoreSession(json))); }
 export function selectRoute(json, route) {
   const record = session.restoreSession(json);
-  if (record.phase !== 'rest' || record.mode !== 'Outdoor') throw new Error('Select a route at rest outdoors');
+  if (record.phase !== 'rest' || record.mode !== 'Outdoor') throw new Error('Select a route while resting');
   if (!route) delete record.selectedRoute;
   else {
     const selected = JSON.parse(route);

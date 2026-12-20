@@ -40,12 +40,12 @@ test('comparison admits local day minus 41 and same-day finishes, rejecting inel
   const sameDay = session(selected.startedAt - 60000, 1);
   const duplicate = session(prior.startedAt, 1);
   const entries = history([boundary, prior, sameDay, duplicate, selected,
-    session(at(-41, 0) - 60000, 1), session(at(1), 1), session(at(-2), 1, 'Outdoor'),
+    session(at(-41, 0) - 60000, 1), session(at(1), 1), session(at(-2), 1, 'Outdoor'), session(at(-6), 1, 'Boulder'),
     session(at(-3), undefined), { ...session(at(0, 17), 1), finishedAt: selected.startedAt + 1 },
     { ...session(at(-4), 1), phase: 'climb' }]);
   entries.push({ session: session(at(-5), 100), trainingExcluded: true });
   const before = JSON.stringify(entries);
-  assert.deepEqual(compareLoad(selected, entries), { load: 3, count: 3, low: null, high: null, band: null });
+  assert.deepEqual(compareLoad(selected, entries), { load: 3, count: 4, low: null, high: null, band: null });
   assert.equal(JSON.stringify(entries), before);
 });
 

@@ -145,9 +145,9 @@ export function recordedLaps(session) {
   return result;
 }
 
-export const modes = { Indoor: ['lead', 'top-rope', 'boulder'], Boulder: ['boulder'], Outdoor: outdoorDisciplines, Hangboard: ['hangboard'] };
+export const modes = { Indoor: ['lead', 'top-rope', 'boulder'], Boulder: ['boulder'], Outdoor: ['lead', 'top-rope', ...outdoorDisciplines], Hangboard: ['hangboard'] };
 // Keep historical disciplines in modes for reading and importing older logs.
-export const recordingDisciplines = { ...modes, Outdoor: ['rock'] };
+export const recordingDisciplines = { ...modes, Outdoor: ['lead', 'top-rope'] };
 export const styles = ['Onsight', 'Flash', 'Redpoint', 'Repeat', 'Attempt'];
 
 export function createSession(mode, now, options = {}) {
@@ -283,7 +283,7 @@ export function finishSession(session, now) {
 const MAX_FALL_EVENTS = 12;
 function fallEligible(session, attempt) {
   return session && attempt && ((session.mode === 'Indoor' && attempt.discipline === 'lead') ||
-    (session.mode === 'Outdoor' && attempt.discipline === 'rock'));
+    (session.mode === 'Outdoor' && ['lead', 'rock'].includes(attempt.discipline)));
 }
 function validFallAt(session, attempt, at, end) {
   return Number.isSafeInteger(at) && Number.isFinite(attempt.startedAt) && at >= attempt.startedAt && at <= end &&

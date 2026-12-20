@@ -4,8 +4,6 @@ import { validatePlan, targets } from '../common/workouts.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { validPlan, planProgress } from '../common/watch.js';
 import { createSession, startAttempt, pauseSession, resumeSession, finishSession, serializeSession, restoreSession } from '../common/session.js';
-import { saveWorkout, readWorkout } from '../common/training.js';
-import { readDefaultPlan, readPlan, schedulePlan, planKey } from '../common/companion.js';
 
 const first = { discipline: 'hangboard', name: ' Half crimp ', climbSeconds: 10, restSeconds: 5, reps: 2, category: 'Training' };
 const second = { discipline: 'hangboard', name: 'Open hand', climbSeconds: 6, restSeconds: 0, reps: 1 };
@@ -135,15 +133,4 @@ test('paused and recovered Hangboard sessions freeze elapsed time and finish at 
   assert.equal(hangProgress(recovered, 200000).elapsedMs, 11000);
   assert.equal(hangProgress({ ...recovered, pausedMs: NaN }, 200000), null);
   assert.equal(hangProgress(recovered, NaN), null);
-});
-
-test('validated Hangboard plans remain readable as named/default but cannot become scheduled targets', () => {
-  const map = new Map();
-  const storage = { getItem: key => map.get(key) || null, setItem: (key, value) => map.set(key, value) };
-  saveWorkout(storage, 'Hang strength', plan);
-  assert.deepEqual(readWorkout(storage, 'Hang strength'), validatePlan(plan));
-  storage.setItem(planKey, JSON.stringify(plan));
-  assert.deepEqual(readDefaultPlan(storage), validatePlan(plan));
-  assert.throws(() => schedulePlan(storage, ['2026-12-18'], plan), /Hangboard/);
-  assert.equal(readPlan(storage, new Date(2026, 11, 18, 12).getTime()), null);
 });

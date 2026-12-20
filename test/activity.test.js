@@ -7,6 +7,7 @@ import { createSession } from '../common/session.js';
 const defaults = () => ({ pages: [], autoScroll: 0, alerts: { lowHr: 0, highHr: 0, timeMinutes: 0, distanceM: 0, ascentM: 0 } });
 
 test('field ids have stable legacy order and labels match the existing data pool', () => {
+  assert.equal(activityFields.find(field => field.id === 'distance').label, 'Route distance');
   assert.deepEqual(activityFields.slice(0, 47).map(field => field.id), [
     'time', 'day', 'active', 'climb', 'rest', 'routes', 'currentRoute', 'lastRoute', 'currentHR', 'lastHR', 'sessionHR', 'ascent',
     'nowAscent', 'falls', 'altitude', 'distance', 'phaseGain', 'phaseLoss', 'phase', 'gpsFixes', 'battery', 'skin', 'skinRange',

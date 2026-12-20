@@ -59,7 +59,7 @@ struct SessionDetail: View {
                     RecoveryReadout(recovery: recovery)
                 }
                 LabeledContent("Effort", value: shown.effort.map { "RPE \(Int($0))" } ?? "Not set")
-                Toggle("Exclude from training", isOn: Binding(get: { shown.trainingExcluded }, set: { value in
+                Toggle("Exclude from load", isOn: Binding(get: { shown.trainingExcluded }, set: { value in
                     book.setExcluded(shown, value)
                 }))
                 TextField("Session notes", text: $notes)

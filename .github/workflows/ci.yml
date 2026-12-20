@@ -31,20 +31,14 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm run workout
-      - run: |
-          npm run fit
-          npm run terrain
-          npm run journal
-          npm run planner
-          npm run routes
       - name: Stage release files
         shell: bash
         run: |
           set -euo pipefail
           mkdir release-files
-          cp dist/*.zab .workout/dist/*.zab dist/Crux-{FIT,Terrain,Journal,Planner,Routes}.html release-files/
+          cp dist/*.zab .workout/dist/*.zab release-files/
           files=(release-files/*)
-          test "${#files[@]}" -eq 7
+          test "${#files[@]}" -eq 2
           for file in "${files[@]}"; do
             test -s "$file"
           done

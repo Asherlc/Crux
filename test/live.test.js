@@ -97,7 +97,7 @@ test('missing and unsupported HR source values retain legacy frame shape without
 test('fall scalars roundtrip measured and edited previous/current maxima without private events', async () => {
   for (const mode of ['Indoor', 'Outdoor']) {
     const h = harness(mode), s = h.page.session;
-    startAttempt(s, 0, { discipline: mode === 'Indoor' ? 'lead' : 'rock' });
+    startAttempt(s, 0, { discipline: 'lead' });
     recordSample(s, { fallM: 4.25, at: 500 });
     finishAttempt(s, 1000);
     // Saved/manual values, rather than raw event magnitudes, are authoritative.
