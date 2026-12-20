@@ -180,6 +180,8 @@ final class CruxCoreTests: XCTestCase {
         let plan = #"{"exercises":[{"discipline":"hangboard","name":"20 mm edge","climbSeconds":7,"restSeconds":53,"reps":2}],"rounds":1}"#
         let valid = try core.trainingPlan(plan)
         XCTAssertThrowsError(try core.trainingStart(valid, now: 1000))
+        let mixed = #"{"exercises":[{"discipline":"lead","system":"YDS","grade":"5.8","reps":1,"restSeconds":5},{"discipline":"hangboard","name":"20 mm edge","climbSeconds":7,"restSeconds":53,"reps":2}],"rounds":1}"#
+        XCTAssertThrowsError(try core.trainingStart(mixed, now: 1000))
         XCTAssertThrowsError(try core.trainingPlan(#"{"exercises":[{"discipline":"hangboard","name":"","climbSeconds":7,"restSeconds":10,"reps":2}]}"#))
     }
 

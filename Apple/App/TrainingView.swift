@@ -227,6 +227,9 @@ struct TrainingView: View {
             libraryJSON = try book.core.editLibrary(libraryJSON, name: name, plan: plan, replace: replace)
             if plan != nil, let saved = try libraryItems().first(where: { $0.name == name }) {
                 selectWorkout(saved)
+            } else if plan == nil, loadedWorkout?.name == name {
+                loadedWorkout = nil
+                readOnlyPlan = nil
             }
         } catch { book.error = error.localizedDescription }
     }

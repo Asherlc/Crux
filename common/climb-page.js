@@ -212,10 +212,9 @@ return BasePage({
     this.render();
     this.sendPause();
   },
-  sample(sample) {
+  sample(sample, now = Date.now()) {
     if (!this.foreground()) return;
     if (!this.session || ['paused', 'finished'].includes(this.session.phase)) return;
-    const now = Date.now();
     const clean = { ...sample };
     if ('heartRate' in sample) {
       const valid = Number.isFinite(sample.heartRate) && sample.heartRate > 0 && sample.heartRate <= 254;
@@ -534,7 +533,7 @@ return BasePage({
     if (!this.session || ['paused', 'finished'].includes(this.session.phase)) return;
     const now = Date.now();
     if (Number.isFinite(this.altSampleAt) && now <= this.altSampleAt) return;
-    this.sample({ altitude });
+    this.sample({ altitude }, now);
     if (!this.session || !Number.isFinite(altitude) || altitude < -500 || altitude > 9000) return;
     this.altSampleAt = now;
     const previousPhase = this.session.phase;

@@ -4,7 +4,7 @@ import { planProgress, movePlan } from '../common/watch.js';
 import { saveWorkout, removeWorkout, parseLibrary } from '../common/training.js';
 import { memory } from './storage.js';
 import { createSession } from '../common/session.js';
-import { readCalendar, schedulePlan, clearScheduledPlan, climbingDay } from '../common/companion.js';
+import { readCalendar, schedulePlan, clearScheduledPlan, climbingDay, isHangPlan } from '../common/companion.js';
 import { readPrograms, saveProgram, removeProgram, startProgram, readActive, leaveProgram } from '../common/programs.js';
 import { validateProgram, shiftDay } from '../common/program.js';
 
@@ -15,9 +15,8 @@ export function trainingProgress(json, now) {
 }
 export function trainingStart(json, now) {
   const plan = validatePlan(JSON.parse(json));
+  if (isHangPlan(plan)) throw new Error('Hangboard workouts are no longer supported');
   const first = targets(plan)[0];
-  const hangboard = first.discipline === 'hangboard';
-  if (hangboard) throw new Error('Hangboard workouts are no longer supported');
   const session = createSession('Indoor', Number(now), { system: first.system || 'YDS' });
   session.plan = plan;
   session.planStartedAt = Number(now);

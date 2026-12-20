@@ -6916,6 +6916,24 @@ test('an auto-started Outdoor pitch keeps the detector base for a stable high be
   }
 });
 
+test('altitude sampling uses one timestamp and keeps auto-start baseline and latest height', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now++);
+  const { p } = inputDevice();
+  p.session = createSession('Outdoor', 10000, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+  p.session.autoPitchStart = true;
+  p.session.autoPitchFinish = false;
+  for (const height of [100, 100, 103.2, 103.5, 106]) {
+    now += 1000;
+    p.altitudeChanged(height);
+    assert.equal(p.altAt, p.altSampleAt);
+  }
+  assert.equal(p.session.current.auto, true);
+  assert.equal(p.session.current.startAltitude, 100);
+  assert.equal(p.session.current.highestAltitude, 106);
+  p.onDestroy();
+});
+
 test('height alone cannot link a new route across lowering, weak readings, a pause or manual override', t => {
   let now = 10000;
   t.mock.method(Date, 'now', () => now);
