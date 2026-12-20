@@ -3,21 +3,50 @@ import CruxCore
 
 struct MetricsSettings: View {
     @AppStorage("customZones") private var customZones = false
+    @AppStorage("metric_zone1") private var zone1 = 90
+    @AppStorage("metric_zone2") private var zone2 = 110
+    @AppStorage("metric_zone3") private var zone3 = 130
+    @AppStorage("metric_zone4") private var zone4 = 150
+    @AppStorage("metric_zone5") private var zone5 = 170
+    @AppStorage("metric_low_hr") private var lowHR = 0
+    @AppStorage("metric_high_hr") private var highHR = 0
     let fields: [MetricField]
 
-    static func enabled(_ key: String) -> Bool {
-        UserDefaults.standard.object(forKey: "metric_\(key)") as? Bool ?? ["hr", "ascent", "phaseTime"].contains(key)
+    static func enabled(_ key: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: "metric_\(key)") as? Bool ?? ["hr", "ascent", "phaseTime"].contains(key)
     }
 
-    static func profile(_ core: CruxCore) throws -> String {
-        let selected = try core.metricFields().map(\.id).filter(enabled)
+    private static func normalizedZoneStarts(_ values: [Int]) -> [Int] {
+        values.enumerated().map { index, saved in saved == 0 ? 90 + index * 20 : saved }
+    }
+
+    private static func zoneStarts(_ defaults: UserDefaults) -> [Int] {
+        normalizedZoneStarts((1...5).map { defaults.integer(forKey: "metric_zone\($0)") })
+    }
+
+    private static func validZoneStarts(_ starts: [Int]) -> Bool {
+        starts.count == 5 && starts.allSatisfy { (30...240).contains($0) } && zip(starts, starts.dropFirst()).allSatisfy(<)
+    }
+
+    private static func validHRLimit(_ value: Int) -> Bool { (30...240).contains(value) }
+
+    private static func conflictingHRLimits(_ low: Int, _ high: Int) -> Bool {
+        validHRLimit(low) && validHRLimit(high) && low >= high
+    }
+
+    static func profile(_ core: CruxCore, defaults: UserDefaults = .standard) throws -> String {
+        let selected = try core.metricFields().map(\.id).filter { enabled($0, defaults: defaults) }
         let pages = stride(from: 0, to: selected.count, by: 6).map { Array(selected.dropFirst($0).prefix(6)) }
-        let alerts: [String: Int] = ["timeMinutes": UserDefaults.standard.integer(forKey: "metric_time"),
-            "distanceM": UserDefaults.standard.integer(forKey: "metric_distance"), "ascentM": UserDefaults.standard.integer(forKey: "metric_ascent_alert"),
-            "lowHr": UserDefaults.standard.integer(forKey: "metric_low_hr"), "highHr": UserDefaults.standard.integer(forKey: "metric_high_hr")]
-        let starts = (1...5).map { UserDefaults.standard.integer(forKey: "metric_zone\($0)") == 0 ? 90 + ($0 - 1) * 20 : UserDefaults.standard.integer(forKey: "metric_zone\($0)") }
+        let lowHR = defaults.integer(forKey: "metric_low_hr")
+        let highHR = defaults.integer(forKey: "metric_high_hr")
+        let conflictingHR = conflictingHRLimits(lowHR, highHR)
+        let alerts: [String: Int] = ["timeMinutes": defaults.integer(forKey: "metric_time"),
+            "distanceM": defaults.integer(forKey: "metric_distance"), "ascentM": defaults.integer(forKey: "metric_ascent_alert"),
+            "lowHr": conflictingHR || !validHRLimit(lowHR) ? 0 : lowHR,
+            "highHr": conflictingHR || !validHRLimit(highHR) ? 0 : highHR]
+        let starts = zoneStarts(defaults)
         var value: [String: Any] = ["pages": pages, "alerts": alerts]
-        if UserDefaults.standard.bool(forKey: "customZones") { value["zoneStarts"] = starts }
+        if defaults.bool(forKey: "customZones") && validZoneStarts(starts) { value["zoneStarts"] = starts }
         let data = try JSONSerialization.data(withJSONObject: value)
         return String(decoding: data, as: UTF8.self)
     }
@@ -38,10 +67,21 @@ struct MetricsSettings: View {
             Section("Heart rate zones") {
                 Toggle("Custom zones", isOn: $customZones)
                 if customZones {
-                    Text("Set each lower limit above the previous one.")
+                    if !Self.validZoneStarts(Self.normalizedZoneStarts([zone1, zone2, zone3, zone4, zone5])) {
+                        Text("Zone starts must be between 30 and 240 bpm and increase at every zone. Recording will use default zones until corrected.")
+                            .font(.footnote).foregroundStyle(.orange)
+                    } else {
+                        Text("Set each lower limit above the previous one.")
+                    }
                     ForEach(1...5, id: \.self) { index in
                         Threshold("Zone \(index) bpm", "metric_zone\(index)", 30...240, initial: 90 + (index - 1) * 20)
                     }
+                }
+            }
+            if Self.conflictingHRLimits(lowHR, highHR) {
+                Section {
+                    Text("Low HR must be below High HR. Both alerts are off for recording until corrected.")
+                        .font(.footnote).foregroundStyle(.orange)
                 }
             }
         }

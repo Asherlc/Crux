@@ -156,6 +156,10 @@ final class CruxCoreTests: XCTestCase {
         let raw = #"{"exercises":[{"discipline":"lead","system":"YDS","grade":"5.8","reps":1,"restSeconds":5},{"discipline":"top-rope","system":"YDS","grade":"5.9","reps":1,"restSeconds":5}],"rounds":1}"#
         let library = try core.editLibrary("[]", name: "Wall", plan: raw)
         XCTAssertThrowsError(try core.editLibrary(library, name: "Wall", plan: raw))
+        let edited = #"{"exercises":[{"discipline":"boulder","system":"V","grade":"V3","reps":2,"restSeconds":10}],"rounds":2}"#
+        let replaced = try core.editLibrary(library, name: "Wall", plan: edited, replace: true)
+        XCTAssertTrue(replaced.contains("V3"))
+        XCTAssertThrowsError(try core.editLibrary(library, name: "Wall", plan: raw, replace: false))
         XCTAssertEqual(try core.editLibrary(library, name: "Wall", plan: nil), "[]")
         let date = "2027-03-15"
         let calendar = try core.scheduleTraining("{}", date: date, plan: raw)

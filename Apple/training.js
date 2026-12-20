@@ -44,9 +44,9 @@ export function clearTrainingSchedule(calendarJSON, date) {
   return storage.value;
 }
 
-export function editLibrary(raw, name, plan) {
+export function editLibrary(raw, name, plan, replace = 'false') {
   const storage = memory(raw);
-  if (plan) saveWorkout(storage, name, JSON.parse(plan));
+  if (plan) saveWorkout(storage, name, JSON.parse(plan), replace === 'true');
   else removeWorkout(storage, name);
   return trainingLibrary(storage.value);
 }

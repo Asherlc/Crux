@@ -2333,6 +2333,7 @@ test('selected session load context receives complete history while retaining re
   assert.ok(labels.includes(`Load context · ${expected.band} relative to earlier Outdoor sessions`));
   assert.ok(labels.some(label => label.startsWith('8 prior measured Outdoor sessions · 42 calendar days · quartiles ')));
   assert.ok(labels.includes('10 AU'));
+  assert.ok(labels.includes('Session load = effort × active minutes. Active minutes include climbing and rest, plus any travel and preparation in older sessions. Pauses are excluded. Measured in arbitrary units (AU). Unrated sessions are omitted.'));
 });
 
 

@@ -262,6 +262,7 @@ export function nearby(json, lat, lon) {
 }
 // Return the same validated pitch data for offline and GPS-based selection.
 export function routeRows(json, lat, lon) {
+  if ((lat === '') !== (lon === '')) throw new Error('Route lookup needs both coordinates or neither');
   const rows = lat === '' ? JSON.parse(json).flatMap(area => area.routes || []) : JSON.parse(nearby(json, lat, lon));
   const unique = new Map();
   for (const route of rows) {

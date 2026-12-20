@@ -83,7 +83,7 @@ const hangTotals = entries => entries.reduce((total, { session }) => {
 }, { sessions: 0, holds: 0, hangMs: 0, unavailable: 0 });
 const hangLabel = total => total.sessions && total.sessions === total.unavailable ? 'Hangboard timing unavailable' : `${total.holds} completed timed holds · ${duration(total.hangMs)} hanging${total.unavailable ? ` · ${total.unavailable} sessions unavailable` : ''}`;
 const coordinates = point => point && Number.isFinite(point.lat) && Number.isFinite(point.lon) ? `${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}` : null;
-const loadExplanation = 'Session load = effort × session minutes, excluding pauses and including climbing and rest. Measured in arbitrary units (AU). Unrated sessions are omitted.';
+const loadExplanation = 'Session load = effort × active minutes. Active minutes include climbing and rest, plus any travel and preparation in older sessions. Pauses are excluded. Measured in arbitrary units (AU). Unrated sessions are omitted.';
 const loadText = value => value === null ? 'Not rated' : `${Math.round(value * 10) / 10} AU`;
 const bars = (values, keys = Object.keys(values), format = value => value) => {
   const maximum = Math.max(1, ...Object.keys(values).map(key => values[key]));

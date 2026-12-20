@@ -6488,8 +6488,10 @@ test('workout preview distinguishes required grades, any grade, manual entry and
 test('Outdoor live controls expose no travel Lap and legacy BACK values do nothing', () => {
   const p = page(); p.session = createSession('Outdoor', 1000); setPhase(p.session, 'approach', 1000); p.show('live');
   assert.equal(p.widgets.some(w => w.type === 'button' && w.spec.text === 'Lap'), false);
-  p.session.backOther = 'Lap'; p.handleKey('BACK'); assert.equal(p.session.travelLaps, undefined);
-  p.session.backOther = 'Phase menu'; p.handleKey('BACK'); assert.notEqual(p.view, 'outdoorPhases');
+  p.session.backOther = 'Lap'; assert.equal(p.handleKey('BACK', 'CLICK'), false); assert.equal(p.session.travelLaps, undefined);
+  assert.equal(p.view, 'live');
+  p.session.backOther = 'Phase menu'; assert.equal(p.handleKey('BACK', 'CLICK'), false);
+  assert.equal(p.view, 'live'); assert.equal(p.session.phase, 'approach');
 });
 
 test('Outdoor nutrition seeds only new sessions and its shared editor returns through button or physical Back', async t => {
