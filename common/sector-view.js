@@ -113,14 +113,17 @@ export const sectorViews = {
         this.render();
       });
     });
-    if (!items.length) this.text(offline ? 'No offline sectors' : 'No phone sectors', 192, 23);
+    if (!items.length) {
+      this.text(offline ? 'No offline sectors' : 'No phone sectors', 192, 23);
+      if (offline) this.text('Save routes in phone Areas', 236, 17);
+    }
     const routeCount = this.sectorOffline.reduce((n, item) => n + item.count, 0);
     this.text((this.sectorNotice || `${count(this.sectorOffline.length, 'sector')} · ${count(routeCount, 'route')} offline`).slice(0, 36), 315, 16);
     if (!offline && items.length) this.button('Get all', 345, () => this.confirmSectorDownload(items), true, pages > 1 ? 80 : 140, pages > 1 ? 155 : 200);
     if (pages > 1) this.button('More', 345, () => { this.sectorPage = (page + 1) % pages; this.render(); }, false, offline ? 80 : 245, 155);
     if (offline) {
       const setup = this.setup, session = this.session || null, phase = session && session.phase, current = session && session.current;
-      this.button('OpenBeta', 345, () => {
+      this.button('Route book', 345, () => {
         if (this.setup !== setup || (this.session || null) !== session ||
             (session && (session.phase !== phase || session.current !== current))) return;
         this.openBook();

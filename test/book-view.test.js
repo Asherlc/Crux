@@ -4,51 +4,23 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validFix, rangeTo } from '../common/outdoor.js';
 import { gradeRank } from '../common/grades.js';
-import { preferCrag, routeSignature, bookGuide } from '../common/watch-gps.js';
+import { preferCrag, routeSignature, bookGuide, routeMatches } from '../common/watch-gps.js';
 
 const source = readFileSync(new URL('../common/book-view.js', import.meta.url), 'utf8');
 const readerSource = readFileSync(new URL('../common/route-book.js', import.meta.url), 'utf8');
 const origin = { lat: 40, lon: -105 };
 const reference = (name = 'Alpine route', grade = '5.9', lon = -105, location = 'Colorado / North face') => ({ name, grade, point: { lat: 40, lon }, location });
-function asset(rows) {
-  const cells = new Map();
-  for (const row of rows) {
-    const key = (Math.floor(row.point.lat * 100) + 9000) * 36000 + Math.floor(row.point.lon * 100) + 18000;
-    if (!cells.has(key)) cells.set(key, []);
-    cells.get(key).push([row.point.lat, row.point.lon, row.location, [[row.name, row.grade]]]);
-  }
-  const entries = [...cells].sort((a, b) => a[0] - b[0]);
-  const header = Buffer.alloc(8 + (entries.length + 1) * 8);
-  header.writeUInt32LE(0x31585243, 0); header.writeUInt32LE(entries.length, 4);
-  let offset = header.length;
-  const chunks = [];
-  entries.forEach(([key, groups], index) => {
-    const json = JSON.stringify(groups).split('').map(character => character.charCodeAt(0) > 127
-      ? String.fromCharCode(92) + 'u' + character.charCodeAt(0).toString(16).padStart(4, '0') : character).join('');
-    const chunk = Buffer.from(json);
-    header.writeUInt32LE(key, 8 + index * 8); header.writeUInt32LE(offset, 12 + index * 8);
-    chunks.push(chunk); offset += chunk.length;
-  });
-  header.writeUInt32LE(0xffffffff, 8 + entries.length * 8); header.writeUInt32LE(offset, 12 + entries.length * 8);
-  return Buffer.concat([header, ...chunks]);
-}
 function harness(rows = [reference()], options = {}) {
-  const bytes = asset(rows);
-  const calls = { opens: 0, closes: 0, lookups: [], ranges: 0, ranks: 0, cache: 0, prepared: [], chosen: [], committed: [] };
+  const calls = { opens: 0, lookups: [], ranges: 0, ranks: 0, cache: 0, prepared: [], chosen: [], committed: [] };
   let damaged = false;
-  const handle = {};
-  const nearbyBook = new Function('openAssetsSync', 'readSync', 'closeSync', 'O_RDONLY', 'validFix', 'rangeTo', 'gradeRank',
+  const nearbySectors = point => { calls.opens++; if (damaged) throw Error('Missing sector'); return rows.map(row => ({ name: row.name, point: row.point, location: row.location,
+    pitches: [{ discipline: 'rock', system: 'YDS', grade: row.grade }] })); };
+  const nearbyBook = new Function('nearbySectors', 'validFix', 'rangeTo', 'gradeRank', 'routeMatches',
     readerSource.replace(/^import .*;\n/gm, '').replace('export function nearbyBook', 'function nearbyBook') + '\nreturn nearbyBook;')(
-      ({ path }) => { assert.equal(path, 'raw/openbeta.dat'); calls.opens++; return damaged ? -1 : handle; },
-      ({ fd, buffer, options }) => {
-        assert.equal(fd, handle);
-        const length = Math.max(0, Math.min(options.length, bytes.length - options.position));
-        new Uint8Array(buffer).set(bytes.subarray(options.position, options.position + length), options.offset);
-        return length;
-      }, ({ fd }) => { assert.equal(fd, handle); calls.closes++; return 0; }, 0, validFix, rangeTo, gradeRank);
+      nearbySectors, validFix, rangeTo, gradeRank, routeMatches);
   const views = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature', 'mapPoint',
     source.replace(/^import .*;\n/gm, '').replace('export const bookViews', 'const bookViews') + '\nreturn bookViews;')(
-      point => { calls.lookups.push({ ...point }); return nearbyBook(point); }, validFix, (a, b) => { calls.ranges++; return rangeTo(a, b); }, (...args) => { calls.ranks++; return gradeRank(...args); }, preferCrag, routeSignature, mapPoint);
+      (point, matches) => { calls.lookups.push({ ...point }); return nearbyBook(point, matches); }, validFix, (a, b) => { calls.ranges++; return rangeTo(a, b); }, (...args) => { calls.ranks++; return gradeRank(...args); }, preferCrag, routeSignature, mapPoint);
   const p = Object.assign({}, views, {
     alive: true, view: 'sectors', session: null, setup: { mode: 'Outdoor' }, gpsEnabled: false, fix: null,
     mapArea: { name: 'Saved crag', routes: [{ point: { ...origin } }], approach: [] }, mapTarget: null,
@@ -106,7 +78,7 @@ test('manual setup lookup is explicit offline work and prepares only a confirmed
   assert.equal(h.p.view, 'book'); assert.equal(h.calls.cache, 1); assert.equal(h.calls.opens, 0);
   layout(h.p);
   h.click('Map · Saved crag');
-  assert.equal(h.calls.opens, 1); assert.equal(h.calls.closes, 1);
+  assert.equal(h.calls.opens, 1);
   assert.match(h.text(), /Map · Saved crag/);
   assert.deepEqual(h.calls.prepared, []);
   h.pick();
@@ -239,7 +211,7 @@ test('rows remain hardest-first and all dense results are reachable three at a t
   assert.equal(h.calls.lookups.length, 1);
 });
 
-test('native name prefix and exact grade filters combine and reset without new asset reads', () => {
+test('native name prefix and exact grade filters combine and reset without new sector reads', () => {
   const h = harness([reference('Alpine route', '5.10a'), reference('Another route', '5.8'), reference('Beta route', '5.10a')]);
   h.p.openBook(); h.click('Map · Saved crag'); h.click('Name'); layout(h.p);
   h.click('ABCDEF'); layout(h.p); h.click('A'); h.click('Done');
@@ -265,7 +237,7 @@ test('Unlisted remains visible through automatic name grade and detail screens',
   }
 });
 
-test('missing locations empty matches and asset errors keep clear paths back without network', () => {
+test('missing locations empty matches and sector errors keep clear paths back without network', () => {
   const h = harness([], { mapArea: null });
   h.p.session = { mode: 'Outdoor', phase: 'rest', current: null }; h.p.gpsEnabled = true;
   h.p.openBook(); layout(h.p); assert.match(h.text(), /Use GPS or select a saved map/);
@@ -467,7 +439,7 @@ const cragRows = () => [
   reference('Sun Wall', '5.7', -105, 'Sun Wall, Colorado')
 ];
 
-test('manual book lookup prioritizes the target while preserving duplicates and exact name/grade filters', () => {
+test('manual book lookup prioritizes the target, preserves exact duplicate references and applies name/grade filters', () => {
   const target = Object.freeze({ kind: 'Crag', name: 'Sun Wall', point: Object.freeze({ ...origin }), toJSON() { throw Error('Never serialize target'); } });
   const h = harness(cragRows(), { mapTarget: target });
   h.p.openBook(); h.click('Target · Sun Wall');
@@ -501,7 +473,7 @@ test('automatic book preference still requires a fresh nearby GPS fix on confirm
   assert.equal(h.p.mapTarget, target);
 });
 
-test('automatic book ignores non-crag and far targets and never adds a distant matching asset row', () => {
+test('automatic book ignores non-crag and far targets and never adds a distant matching sector row', () => {
   const rows = [...cragRows(), reference('Far target', '5.15d', -105.01, 'Far wall, Colorado')];
   for (const target of [null, { kind: 'Water', name: 'Sun Wall', point: origin }, { kind: 'Crag', name: 'Far target', point: { lat: 40, lon: -105.01 } }]) {
     const h = harness(rows, { mapTarget: target }); h.auto();

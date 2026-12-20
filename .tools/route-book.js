@@ -1,6 +1,6 @@
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
-import { pathToFileURL, fileURLToPath } from 'node:url';
+import { readFile, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { validFix } from '../common/outdoor.js';
 import { gradeRank } from '../common/grades.js';
 
@@ -136,10 +136,6 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   check(process.argv.length === 3, 'Usage: node .tools/route-book.js routes.json');
   const rows = JSON.parse(await readFile(process.argv[2], 'utf8'));
   const { buffer, counts } = buildBook(rows);
-  for (const relative of ['../assets/round480/raw/openbeta.dat', '../.workout/assets/round480/raw/openbeta.dat']) {
-    const path = fileURLToPath(new URL(relative, import.meta.url));
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, buffer);
-  }
+  await writeFile(new URL('./openbeta.dat', import.meta.url), buffer);
   console.log(JSON.stringify(counts));
 }

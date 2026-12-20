@@ -25,7 +25,7 @@ Compared with [COROS Outdoor Climb](https://support.coros.com/hc/en-us/articles/
 | --- | --- | --- |
 | Start at the wall and track the day | Ready | Choose the starting phase. Approach, preparation, climbing, rest and descent share one activity, with separate phase totals. Rock, ice, mixed, alpine and aid have discipline-specific scales. |
 | Find a crag and route offline | Partial | Fresh GPS finds candidates within 150 m. The watch prioritizes the selected crag, sorts ties by distance and can filter by first grade. Full names, estimated range and shared-point warnings aid selection. Identical coordinates still need your judgment. |
-| Get names and grades without a phone | Partial | The bundled OpenBeta book supplies names and approximate overall grades for US and Canadian rock routes. Complete local guides can fill individual pitch grades. Coverage depends on the pack. |
+| Get names and grades without a phone | Partial | Downloaded sectors are available offline and supply route names and approximate single-grade references. The phone must download them before the watch is offline. |
 | Locate a route against a steep wall | Field check | Jump filtering helps with isolated bad fixes. Reflections can still move the apparent position. Crux can display a supported host GPS mode but cannot switch it automatically. |
 | Finish a single pitch | Field check | Outdoor starts are manual. Optional auto-finish looks for a return to starting height. Linked climbs and multipitch guides have guards against early closure. |
 | Belay, continue or change line | Field check | A known guide prefills the next pitch. Otherwise a stable elevated stop can suggest linking the next effort. Transition follows the suggestion. New route overrides it. Short or traversing pitches may require manual input. |
@@ -48,6 +48,6 @@ Synthetic readings exercised the single-pitch return, an elevated rest followed 
 
 Use a known gym circuit to check missed starts, false attempts and rest timing. Compare route suggestions with a known dense crag and check guide advancement against a familiar multipitch route. Review existing recordings for fall estimates. No deliberate fall is needed.
 
-[Recording controls](README.md#record-a-climb) · [Offline route library](README.md#bundled-openbeta-routes) · [Phone review and workouts](README.md#phone-logbook-and-workouts)
+[Recording controls](README.md#record-a-climb) · [Route library](README.md#route-library) · [Phone review and workouts](README.md#phone-logbook-and-workouts)
 
 Automated coverage includes [watch interactions](test/watch-page.test.js), [detection](test/detection.test.js), [route selection](test/book-view.test.js), [phone Areas](test/area-phone.test.js), [pitch review](test/pitch-profile.test.js), [Logbook](test/logbook.test.js) and [workouts](test/workouts.test.js).

@@ -164,7 +164,7 @@ export function nearbySectors(point, names) {
     if (!area) continue;
     for (const route of area.routes) {
       const range = rangeTo(point, route.point);
-      if (range && range.metres <= 150) routes.push({ ...route, metres: Math.round(range.metres) });
+      if (range && range.metres <= 150) routes.push({ ...route, location: item.name, metres: Math.round(range.metres) });
     }
   }
   return routes;

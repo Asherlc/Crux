@@ -89,7 +89,7 @@ function guidedRoute(count = 5, name = 'Granite wall') {
     ({ discipline: 'rock', system: 'YDS', grade: ['5.8', '5.10a', '5.9', '5.11a', '5.10b'][index % 5] })) };
 }
 function bookRow(name = 'Book route', grade = '5.10b/c', point = { lat: 37.7, lon: -122.4 }) {
-  return { name, grade, point: { ...point }, location: 'OpenBeta crag', metres: 0 };
+  return { name, grade, point: { ...point }, location: 'Route book crag', metres: 0 };
 }
 function bookRoute(row = bookRow()) {
   return { name: row.name, point: { ...row.point }, pitches: [{ discipline: 'rock', system: 'YDS', grade: row.grade }] };
@@ -402,7 +402,7 @@ test('real book guide confirmation seeds P1 and continues P2 in both apps before
       assert.equal(p.openBook({ rows: [row], switching: false, prompt: null }), true);
     } else {
       p.mapTarget = { name: 'Offline', point: row.point }; p.mapTargetMode = 'Outdoor';
-      p.openSectors(); click(p, 'OpenBeta'); click(p, 'Target · Offline');
+      p.openSectors(); click(p, 'Route book'); click(p, 'Target · Offline');
     }
     p.mapArea = { name: 'Guide cache', routes: [guide], approach: [] };
     const local = p.localBookGuide;
@@ -440,7 +440,7 @@ test('book guide changes require review again and stale owner confirmation canno
     const { p } = inputDevice({ extension, realSectors: true, nearbyBook: () => [row] });
     click(p, 'Outdoor'); p.mapArea = { routes: [guide] };
     p.mapTarget = { name: 'Offline', point: row.point }; p.mapTargetMode = 'Outdoor';
-    p.openSectors(); click(p, 'OpenBeta'); click(p, 'Target · Offline'); click(p, 'Book route · 5.10b/c');
+    p.openSectors(); click(p, 'Route book'); click(p, 'Target · Offline'); click(p, 'Book route · 5.10b/c');
     guide.pitches[0].grade = '5.9';
     click(p, 'Prepare route'); assert.equal(p.view, 'book'); assert.equal(p.preparedRoute || null, null);
     assert.match(p.bookPicker.notice, /changed/);
@@ -1352,7 +1352,7 @@ test('Mountain travel excludes navigation-cached fixes older than five seconds w
   }
 });
 
-test('OpenBeta automatic start revalidates fresh GPS and commits only on explicit confirmation in both apps', () => {
+test('Route book automatic start revalidates fresh GPS and commits only on explicit confirmation in both apps', () => {
   for (const extension of [false, true]) {
     let reads = 0, fix = { lat: 37.7, lon: -122.4 };
     const { p } = recoveryDevice('Outdoor', extension, { nearbyBook(point) { reads++; assert.deepEqual(point, fix); return [bookRow()]; } });
@@ -1372,11 +1372,35 @@ test('OpenBeta automatic start revalidates fresh GPS and commits only on explici
     assert.equal(p.session.current.routeName, 'Book route');
     assert.equal(p.session.current.linkedPitch, false);
     assert.deepEqual(p.session.selectedRoute.route, bookRoute());
+    assert.equal(Object.hasOwn(p.session.selectedRoute.route, 'location'), false);
     assert.equal(reads, 1); p.onDestroy();
   }
 });
 
-test('OpenBeta coexists with local guides and dense sector roots without extra reads or duplicate guides', () => {
+test('regional route reaches both start screens with one sector read', () => {
+  const js = readFileSync(new URL('../common/route-book.js', import.meta.url), 'utf8')
+    .replace(/^import .*;\n/gm, '').replace('export function', 'function');
+  const real = new Function('validFix', 'rangeTo', 'gradeRank', 'routeMatches', js + '\nreturn nearbyBook;')(
+    validFix, rangeTo, gradeRank, routeMatches);
+  for (const extension of [true, false]) {
+    let reads = 0;
+    const row = bookRow('Downloaded');
+    const route = { ...bookRoute(row), location: 'Wall' };
+    const { p } = recoveryDevice('Outdoor', extension, {
+      nearbyBook: real,
+      nearbySectorNames: () => ['Wall'],
+      nearbySectors() { reads++; return [route]; }
+    });
+    p.gpsEnabled = true; p.liveFix = () => row.point; p.requestRouteStart();
+    assert.equal(p.view, 'book'); assert.equal(reads, 1);
+    click(p, 'Downloaded · 5.10b/c'); click(p, 'Start route');
+    assert.equal(p.session.current.routeName, row.name);
+    assert.deepEqual(p.session.selectedRoute.route, bookRoute(row));
+    p.onDestroy();
+  }
+});
+
+test('Route book coexists with local guides and dense sector roots without extra reads or duplicate guides', () => {
   for (const dense of [false, true]) {
     let reads = 0, files = 0;
     const { p } = recoveryDevice('Outdoor', false, {
@@ -1392,7 +1416,7 @@ test('OpenBeta coexists with local guides and dense sector roots without extra r
     assert.deepEqual(prompt.bookRows.map(row => row.name), ['Book']);
     assert.equal(prompt.routes[0].name, 'Local');
     const fileReads = files;
-    click(p, 'OpenBeta'); assert.equal(p.bookPicker.prompt, prompt);
+    click(p, 'Route book'); assert.equal(p.bookPicker.prompt, prompt);
     click(p, 'Back'); assert.equal(p.routePrompt, prompt); assert.equal(p.view, 'routePrompt');
     assert.equal(reads, 1); assert.equal(files, fileReads);
     click(p, 'Cancel'); assert.equal(p.routePrompt, null); assert.equal(p.session.current, null);
@@ -1436,11 +1460,11 @@ test('manual book preparation is explicit, GPS-free and survives approach before
   for (const extension of [false, true]) {
     let reads = 0;
     const { p } = inputDevice({ extension, realSectors: true, nearbyBook() { reads++; return [bookRow()]; } });
-    click(p, 'Outdoor'); click(p, 'Routes'); click(p, 'OpenBeta');
+    click(p, 'Outdoor'); click(p, 'Routes'); click(p, 'Route book');
     assert.equal(p.view, 'book'); assert.equal(reads, 0); assert.equal(p.session, null);
     assert.equal(p.gpsEnabled, false);
     p.mapTarget = { name: 'Offline crag', point: bookRow().point }; p.mapTargetMode = 'Outdoor';
-    p.back(); click(p, 'OpenBeta');
+    p.back(); click(p, 'Route book');
     click(p, 'Target · Offline crag'); click(p, 'Book route · 5.10b/c'); click(p, 'Prepare route');
     assert.equal(p.view, 'setup'); assert.equal(p.session, null); assert.equal(p.checkpoints.length, 0);
     assert.equal(p.setup.grade, '5.10b/c'); assert.equal(p.gpsEnabled, false);
@@ -1474,7 +1498,7 @@ test('manual book previews do not mutate Boulder or active pitches, and Outdoor 
     if (climbing) p.toggleClimb();
     const before = JSON.stringify(p.session);
     p.mapTarget = { name: 'Offline', point: bookRow().point }; p.mapTargetMode = mode;
-    p.openSectors(); click(p, 'OpenBeta'); click(p, 'Target · Offline'); click(p, 'Book route · 5.10b/c');
+    p.openSectors(); click(p, 'Route book'); click(p, 'Target · Offline'); click(p, 'Book route · 5.10b/c');
     if (mode === 'Outdoor' && !climbing) {
       click(p, 'Use route'); assert.equal(p.session.current, null); assert.equal(p.session.selectedRoute.route.name, 'Book route');
     } else {
@@ -1490,7 +1514,7 @@ test('book lifecycle discards stale actions and returns to a usable owner on foc
     const { p } = inputDevice({ extension, realSectors: true, nearbyBook: () => [bookRow()] });
     click(p, 'Outdoor'); if (active) click(p, 'Begin session');
     p.mapTarget = { name: 'Offline', point: bookRow().point }; p.mapTargetMode = 'Outdoor';
-    p.openSectors(); click(p, 'OpenBeta'); click(p, 'Target · Offline'); click(p, 'Book route · 5.10b/c');
+    p.openSectors(); click(p, 'Route book'); click(p, 'Target · Offline'); click(p, 'Book route · 5.10b/c');
     const stale = p.widgets.find(w => ['Prepare route', 'Use route'].includes(w.spec.text)).spec.click_func;
     p.onPause(); assert.equal(p.bookPicker, null); assert.equal(p.routePrompt, null);
     stale(); assert.equal(p.preparedRoute || null, null);
@@ -1521,7 +1545,7 @@ test('manual book labels map and approach origins, handles asset failure, and ke
     const { p } = inputDevice({ realSectors: true, nearbyBook(fix) { point = fix; throw Error('Asset unavailable'); } });
     click(p, 'Outdoor');
     p.mapArea = { name: 'Saved crag', routes: origin === 'Map' ? [bookRoute()] : [], approach: [[-122.4, 37.7]] };
-    click(p, 'Routes'); click(p, 'OpenBeta'); click(p, origin + ' · Saved crag');
+    click(p, 'Routes'); click(p, 'Route book'); click(p, origin + ' · Saved crag');
     assert.deepEqual(point, bookRow().point); assert.match(p.bookPicker.notice, /unavailable/);
     assert.equal(p.session, null); assert.equal(p.gpsEnabled, false);
     click(p, 'Back'); click(p, 'Back'); assert.equal(p.view, 'sectors'); p.onDestroy();
@@ -1529,18 +1553,18 @@ test('manual book labels map and approach origins, handles asset failure, and ke
   const { p } = inputDevice({ realSectors: true, nearbyBook: () => [bookRow()] });
   click(p, 'Bouldering');
   p.mapTarget = { name: 'Offline', point: bookRow().point }; p.mapTargetMode = 'Boulder';
-  p.openSectors(); click(p, 'OpenBeta'); click(p, 'Target · Offline'); click(p, 'Book route · 5.10b/c');
+  p.openSectors(); click(p, 'Route book'); click(p, 'Target · Offline'); click(p, 'Book route · 5.10b/c');
   assert.equal(p.widgets.some(w => w.spec.text === 'Prepare route'), false);
   assert.equal(p.prepareRoute(bookRoute()), false); assert.equal(p.setup.discipline, 'boulder'); p.onDestroy();
 });
 
-test('OpenBeta root controls and armed setup buttons fit the circle without overlap', () => {
+test('Route book root controls and armed setup buttons fit the circle without overlap', () => {
   const { p } = recoveryDevice('Outdoor', false, { nearbyBook: () => [bookRow()] });
   p.gpsEnabled = true; p.liveFix = () => bookRow().point;
   p.mapArea = { routes: [outdoorRoute('Local')] }; p.requestRouteStart();
   const footer = p.widgets.filter(w => w.type === 'button' && w.spec.y === 392).map(w => w.spec);
-  assert.deepEqual(footer.map(b => [b.text, b.x, b.w]), [['OpenBeta', 125, 110], ['Cancel', 245, 110]]);
-  click(p, 'OpenBeta'); click(p, 'Unlisted');
+  assert.deepEqual(footer.map(b => [b.text, b.x, b.w]), [['Route book', 125, 110], ['Cancel', 245, 110]]);
+  click(p, 'Route book'); click(p, 'Unlisted');
   assert.equal(p.session.current.routeName || null, null); assert.equal(p.routePrompt, null); assert.equal(p.bookPicker, null);
   p.onDestroy();
   const h = inputDevice(); click(h.p, 'Outdoor'); h.p.prepareRoute(bookRoute(bookRow('A very long route name')));
@@ -1571,11 +1595,11 @@ test('rapid repeated book confirmation starts exactly one pitch and stale sector
     p.gpsEnabled = true;
     p.liveFix = () => bookRow().point;
     p.openSectors();
-    const oldEntry = p.widgets.find(w => w.spec.text === 'OpenBeta').spec.click_func;
+    const oldEntry = p.widgets.find(w => w.spec.text === 'Route book').spec.click_func;
     p.render();
     oldEntry();
     assert.equal(p.bookPicker, null);
-    click(p, 'OpenBeta');
+    click(p, 'Route book');
     click(p, 'Live GPS');
     click(p, 'Book route · 5.10b/c');
     const use = p.widgets.find(w => w.spec.text === 'Use route').spec.click_func;
@@ -4324,12 +4348,12 @@ test('Indoor falls-off hides detector fall activity and stale tracking controls 
   }
 });
 
-test('0.43.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.44.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.43.0');
+  assert.equal(pkg.version, '0.44.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 43, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 44, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -7323,7 +7347,7 @@ test('first crown step chooses a route, with explicit shared GPS warning and fil
     const { p, crown } = inputDevice({ extension, realSectors: true, nearbyBook: () => rows });
     click(p, 'Outdoor');
     p.mapTarget = { name: 'Offline', point: rows[0].point }; p.mapTargetMode = 'Outdoor';
-    p.openSectors(); click(p, 'OpenBeta'); click(p, 'Target · Offline');
+    p.openSectors(); click(p, 'Route book'); click(p, 'Target · Offline');
     if (extension) click(p, p.widgets.find(w => w.type === 'button' && w.spec.text.startsWith('First')).spec.text);
     else {
       crown(-delta);

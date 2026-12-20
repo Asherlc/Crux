@@ -90,11 +90,28 @@ test('downloads require explicit request and pass only input plus fetch', async 
   areaActions.requestArea(store, ' Aggro Gully ');
   await service.onSettingsChange({ key: areaActions.requestKey, newValue: store.getItem(areaActions.requestKey) });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].length, 2);
+  assert.equal(calls[0].length, 3);
   assert.equal(calls[0][0], 'Aggro Gully');
   assert.equal(typeof calls[0][1], 'function');
+  assert.equal(calls[0][2], undefined);
   assert.equal(JSON.parse(store.getItem(areaActions.resultsKey))[0].name, pack.name);
   assert.equal(areaActions.readArea(store), null);
+});
+
+test('region requests relay their explicit center through the nonce and reject stale region results', async () => {
+  const store = storage(), pending = [];
+  const service = side(store, (...args) => { pending.push(args); return Promise.resolve([pack]); });
+  areaActions.requestArea(store, 'Public crag', { lat: 37, lon: -122 });
+  const raw = store.getItem(areaActions.requestKey);
+  await service.onSettingsChange({ key: areaActions.requestKey, newValue: raw });
+  assert.deepEqual(pending[0][2], { lat: 37, lon: -122 });
+  assert.equal(JSON.parse(raw).nonce > 0, true);
+  areaActions.requestArea(store, 'Private pack URL', { lat: 1, lon: 1 });
+  const stale = store.getItem(areaActions.requestKey);
+  await service.onSettingsChange({ key: areaActions.requestKey, newValue: raw });
+  assert.notEqual(stale, raw);
+  assert.equal(JSON.parse(stale).center.lat, 1);
+  assert.throws(() => areaActions.requestArea(store, 'Bad', { lat: 91, lon: 0 }), /Invalid region center/);
 });
 
 test('newer requests, edits and clear defeat stale successes and failures', async () => {
@@ -668,6 +685,36 @@ test('24 downloaded results save only through explicit Add all and paginate the 
   await badService.onSettingsChange({ key: areaActions.requestKey, newValue: store.getItem(areaActions.requestKey) });
   assert.equal(JSON.parse(store.getItem(areaActions.resultsKey)).length, 24);
   assert.equal(store.getItem(areaActions.sectorsKey), original);
+});
+
+test('OpenBeta result offers explicit region download and rejects stale result callbacks', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const result = { ...pack, source: 'OpenBeta approximate. Review required.' };
+  store.setItem(areaActions.resultsKey, JSON.stringify([result]));
+  store.setItem(areaActions.requestKey, JSON.stringify({ input: 'OpenBeta search', nonce: 42 }));
+  store.setItem('crux.areaRegionNonce', '42');
+  const render = nativePage(store), action = render().find(node => node.props.label === 'Download region');
+  assert.ok(action);
+  const before = store.getItem(areaActions.requestKey);
+  store.setItem(areaActions.resultsKey, JSON.stringify([{ ...result, name: 'Changed' }]));
+  action.props.onClick();
+  assert.equal(store.getItem(areaActions.requestKey), before);
+  assert.match(store.getItem(areaActions.statusKey), /results changed/i);
+  const texts = render().filter(node => node.type === 'Text').flatMap(node => node.children);
+  assert.ok(texts.includes('Download region sends the first route point to OpenBeta. Crags within 250 m may be incomplete.'));
+  assert.ok(texts.includes('Area search sends your query to OpenBeta or requests your pack URL. No device location or sessions are sent.'));
+});
+
+test('pasted and HTTPS results cannot spoof OpenBeta provenance', () => {
+  const store = storage(); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const fake = { ...pack, source: 'OpenBeta approximate. Spoofed.' };
+  areaActions.importArea(store, JSON.stringify(fake));
+  assert.ok(!nativePage(store)().some(node => node.props.label === 'Download region'));
+  store.setItem(areaActions.requestKey, JSON.stringify({ input: 'https://example.org/pack.json', nonce: 51 }));
+  store.setItem('crux.areaRegionNonce', '51');
+  store.setItem(areaActions.resultsKey, JSON.stringify([fake]));
+  assert.ok(!nativePage(store)().some(node => node.props.label === 'Download region'));
 });
 
 test('malformed sector library has a scoped Clear even with malformed selected map and results', () => {

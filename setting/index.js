@@ -230,6 +230,15 @@ AppSettingsPage({
           const selected = readArea(storage);
           const resultsSnapshot = storage.getItem(resultsKey);
           const selectedSnapshot = storage.getItem(areaKey);
+          const regionRequestSnapshot = storage.getItem('crux.areaRequest');
+          let regionResultsAreOpenBeta = false;
+          let regionNonce = null;
+          try {
+            const request = JSON.parse(regionRequestSnapshot || 'null');
+            if (request && Number.isFinite(request.nonce)) regionNonce = request.nonce;
+            regionResultsAreOpenBeta = regionNonce !== null && !/^https:\/\//i.test(request.input) &&
+              storage.getItem('crux.areaRegionNonce') === String(regionNonce);
+          } catch {}
           if (placeRemoval && (placeRemoval.storage !== storage || placeRemoval.raw !== selectedSnapshot)) placeRemoval = null;
           const results = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
           const resultPage = paginate(results, 'areaResultsPage');
@@ -292,7 +301,7 @@ AppSettingsPage({
               cancelDownload(storage); storage.setItem(inputKey, value);
             } }),
             button('Download', () => areaAction(() => requestArea(storage, storage.getItem(inputKey) || ''))),
-            text('Only Download contacts the supplied host or OpenBeta. No sessions or device location are sent. The host receives the requested URL or area name.'),
+            text('Area search sends your query to OpenBeta or requests your pack URL. No device location or sessions are sent.'),
             TextInput({ label: 'Paste area pack JSON (offline)', multiline: true, value: storage.getItem(pasteKey) || '', onChange: value => {
               cancelDownload(storage); storage.setItem(pasteKey, value);
             } }),
@@ -302,6 +311,7 @@ AppSettingsPage({
             ...(selected?.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
             ...(selected && view.areaReviewResult ? [button('Review selected map', () => setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null }))] : []),
             heading('Results'),
+            ...(regionResultsAreOpenBeta ? [text('Download region sends the first route point to OpenBeta. Crags within 250 m may be incomplete.')] : []),
             ...(results.length ? [button('Add all results', () => reviewed(() => {
               saveSectors(storage, results);
               setView({ sectorConfirm: null, sectorPage: 0 });
@@ -317,6 +327,15 @@ AppSettingsPage({
                   storage.setItem(statusKey, 'Selected. Load the area on the watch while connected.');
                 })),
               ]),
+              ...(regionResultsAreOpenBeta && area.routes.length ? [
+                button('Download region', () => reviewed(() => {
+                  if (storage.getItem('crux.areaRequest') !== regionRequestSnapshot ||
+                    storage.getItem('crux.areaRegionNonce') !== String(regionNonce)) {
+                    throw new Error('OpenBeta result changed. Review the current results before downloading a region.');
+                  }
+                  requestArea(storage, 'OpenBeta region', area.routes[0].point);
+                })),
+              ] : []),
             ])),
             ...(!results.length ? [text('No results yet. Download or validate a pasted pack.')] : []),
             resultPage.controls,

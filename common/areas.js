@@ -1,10 +1,12 @@
-import { validFix, maxRoutePitches } from './outdoor.js';
+import { validFix, maxRoutePitches, rangeTo } from './outdoor.js';
 import { usableRoute, countLabel } from './watch-gps.js';
 
 const MAX_BYTES = 22 * 1024;
 export const placeKinds = ['Crag', 'Trailhead', 'Parking', 'Water', 'Toilets', 'Camp', 'Hut', 'View', 'Peak', 'Other'];
 const OPENBETA = 'https://api.openbeta.io';
-const QUERY = 'query Areas($name: String!, $limit: Int!) { areas(filter:{area_name:{match:$name}},limit:$limit) { area_name pathTokens metadata {lat lng} climbs { name grades {yds} metadata {lat lng} type {sport trad} pitches { pitchNumber grades {yds} } } } }';
+const AREA_FIELDS = 'area_name pathTokens metadata {lat lng} climbs { name grades {yds} metadata {lat lng} type {sport trad} pitches { pitchNumber grades {yds} } }';
+const QUERY = 'query Areas($name: String!, $limit: Int!) { areas(filter:{area_name:{match:$name}},limit:$limit) { ' + AREA_FIELDS + ' } }';
+const REGION_QUERY = 'query Region($bbox: [Float]!) { areas: cragsWithin(filter:{bbox:$bbox,zoom:15}) { ' + AREA_FIELDS + ' } }';
 
 function fail(message) { throw new Error(message); }
 function record(value) {
@@ -243,12 +245,12 @@ function openBetaAreas(value, sectorLimit, oversized) {
       if (!entries.length) fail('An OpenBeta route exceeds the area size limit');
       groups.push(entries);
       entries = [];
-      if (groups.length >= sectorLimit) fail('OpenBeta result exceeds 24 sectors. Use a more specific area name.');
+      if (groups.length >= sectorLimit) return null;
     }
     entries.push(entry);
   }
   groups.push(entries);
-  if (groups.length > sectorLimit) fail('OpenBeta result exceeds 24 sectors. Use a more specific area name.');
+  if (groups.length > sectorLimit) return null;
   return groups.map((group, index) => {
     const suffix = groups.length > 1 ? ' [' + (index + 1) + '/' + groups.length + ']' : '';
     return validateArea(sector(group, name.slice(0, 120 - suffix.length) + suffix));
@@ -257,28 +259,48 @@ function openBetaAreas(value, sectorLimit, oversized) {
 
 // input is an explicit HTTPS pack URL or a 3–60 character OpenBeta area name.
 // fetchFn is Zepp's fetch({url, method, headers, body}); never sends credentials.
-export async function downloadAreas(input, fetchFn) {
+export async function downloadAreas(input, fetchFn, center) {
   if (typeof input !== 'string' || typeof fetchFn !== 'function') fail('Supply an area name or HTTPS URL and fetch');
   input = input.trim();
-  if (/^https:\/\//i.test(input)) {
+  if (center === undefined && /^https:\/\//i.test(input)) {
     if (!/^https:\/\/[^\s/@?#]+(?:[/?#][^\s]*)?$/i.test(input)) fail('Invalid HTTPS pack URL');
     const body = await request(fetchFn, { url: input, method: 'GET' });
     const pack = Array.isArray(body) ? body : [body];
     if (!pack.length || pack.length > 6) fail('Pack must contain 1–6 areas');
     return pack.map(validateArea);
   }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(input) || input.length < 3 || input.length > 60) fail('Area name must be 3–60 characters (or use HTTPS)');
+  if (center === undefined && (/^[a-z][a-z0-9+.-]*:/i.test(input) || input.length < 3 || input.length > 60)) fail('Area name must be 3–60 characters (or use HTTPS)');
+  let query = QUERY, variables = { name: input, limit: 6 };
+  if (center !== undefined) {
+    if (!record(center) || !validFix({ lat: center.lat, lon: center.lon })) fail('Invalid region center');
+    query = REGION_QUERY;
+    const dy = 250 / 6371000 * 180 / Math.PI, dx = dy / Math.max(0.01, Math.cos(center.lat * Math.PI / 180));
+    variables = { bbox: [Math.max(-180, center.lon - dx), Math.max(-90, center.lat - dy),
+      Math.min(180, center.lon + dx), Math.min(90, center.lat + dy)] };
+  }
   const body = await request(fetchFn, { url: OPENBETA, method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query: QUERY, variables: { name: input, limit: 6 } }) });
-  if (!record(body) || (body.errors && body.errors.length) || !body.data || !Array.isArray(body.data.areas)) fail('OpenBeta API error');
-  if (body.data.areas.length > 6) fail('OpenBeta returned more than 6 matched areas');
-  const oversized = body.data.areas.reduce((count, area) => count +
+    body: JSON.stringify({ query, variables }) });
+  if (!record(body) || (body.errors && body.errors.length) || !body.data) fail('OpenBeta API error');
+  let matched = body.data.areas;
+  if (!Array.isArray(matched)) fail('OpenBeta API error');
+  if (!center && matched.length > 6) fail('OpenBeta returned more than 6 matched areas');
+  if (center) {
+    matched = matched.map(area => {
+      if (!record(area) || !record(area.metadata) || !validFix({ lat: area.metadata.lat, lon: area.metadata.lng })) return null;
+      return { area, distance: rangeTo(center, { lat: area.metadata.lat, lon: area.metadata.lng }) };
+    }).filter(item => item && item.distance && item.distance.metres <= 250)
+      .sort((a, b) => a.distance.metres - b.distance.metres).map(item => item.area);
+  }
+  const oversized = matched.reduce((count, area) => count +
     (record(area) && Array.isArray(area.climbs) ? area.climbs.filter(climb =>
       record(climb) && Array.isArray(climb.pitches) && climb.pitches.length > maxRoutePitches).length : 0), 0);
   const areas = [];
-  for (const matched of body.data.areas) {
-    areas.push(...openBetaAreas(matched, 24 - areas.length, oversized));
+  for (const area of matched) {
+    if (center && areas.length === 24) break;
+    const candidate = openBetaAreas(area, 24 - areas.length, oversized);
+    if (candidate) areas.push(...candidate);
+    else if (!center) fail('OpenBeta result exceeds 24 sectors. Use a more specific area name.');
   }
-  if (!areas.length) fail('No supported areas found. ' + oversizedNotice(oversized));
+  if (!areas.length) fail((center ? 'No supported crags within 250 m. ' : 'No supported areas found. ') + oversizedNotice(oversized));
   return areas;
 }

@@ -54,31 +54,32 @@ test('offline browsing before a session uses no network, pages all sectors/route
   p.backSectors();assert.equal(p.view,'setup');assert.equal(h.calls.length,0);
 });
 
-test('OpenBeta is centered when alone, shares the offline More row, and never replaces phone controls', async () => {
+test('Route book is centered when alone, shares the offline More row, and never replaces phone controls', async () => {
   for (const size of [0, 1, 4]) {
     const h = harness(Array.from({ length: size }, (_, i) => area('Sector ' + i)));
     const { p } = h;
     p.openSectors();
-    const book = p.buttons.find(b => b.label === 'OpenBeta');
+    if (size === 0) assert.ok(h.values().includes('Save routes in phone Areas'));
+    const book = p.buttons.find(b => b.label === 'Route book');
     assert.ok(book);
     assert.equal(book.y, 345);
     assert.deepEqual([book.x, book.w], size > 3 ? [245, 155] : [140, 200]);
     noOverlap(p);
     if (size > 3) assert.deepEqual(p.buttons.filter(b => b.y === 345).map(b => [b.label, b.x, b.w]),
-      [['More', 80, 155], ['OpenBeta', 245, 155]]);
-    h.click('OpenBeta');
+      [['More', 80, 155], ['Route book', 245, 155]]);
+    h.click('Route book');
     assert.deepEqual(p.bookCalls, [[]]);
     await h.click('Phone list');
-    assert.equal(p.buttons.some(b => b.label === 'OpenBeta'), false);
+    assert.equal(p.buttons.some(b => b.label === 'Route book'), false);
   }
 });
 
-test('stale OpenBeta entries reject changed setup, session, phase and current attempt', () => {
+test('stale Route book entries reject changed setup, session, phase and current attempt', () => {
   for (const change of ['setup', 'session', 'phase', 'current']) {
     const { p } = harness([area()], 'gps');
     p.session = { mode: 'Outdoor', phase: 'rest', current: null };
     p.openSectors();
-    const action = p.buttons.find(b => b.label === 'OpenBeta').action;
+    const action = p.buttons.find(b => b.label === 'Route book').action;
     if (change === 'setup') p.setup = { ...p.setup };
     if (change === 'session') p.session = { ...p.session };
     if (change === 'phase') p.session.phase = 'climb';

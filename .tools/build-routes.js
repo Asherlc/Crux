@@ -4,7 +4,7 @@ import { routeBookGroups } from './route-book.js';
 import { inertRouteData } from './routes.js';
 
 const connected = process.argv.includes('--catalogue');
-const groups = routeBookGroups(await readFile('assets/round480/raw/openbeta.dat'));
+const groups = routeBookGroups(await readFile('.tools/openbeta.dat'));
 const start = connected
   ? 'import { mountCatalogue } from "./.tools/catalogue-view.js"; mountCatalogue(document, mount());'
   : 'mount();';

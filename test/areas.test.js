@@ -107,6 +107,44 @@ test('OpenBeta uses variables, region labels, known pitch grades and route-grade
   assert.doesNotMatch(result.source, /[;:]/);
 });
 
+test('OpenBeta region query uses bounded bbox, filters crag centers and orders nearest crags', async () => {
+  const near = { ...beta([climb()]).data.areas[0], area_name: 'Near', metadata: { lat: 38.0005, lng: -120 }, climbs: [
+    { ...climb(), name: 'Far route', metadata: { lat: 38.01, lng: -120 } },
+    { ...climb(), name: 'Near route', metadata: { lat: 38.0005, lng: -120 } },
+  ] };
+  const nearer = { ...near, area_name: 'Nearest', metadata: { lat: 38, lng: -120 }, climbs: [{ ...climb(), name: 'Nearest route', metadata: {} }] };
+  let sent;
+  const result = await downloadAreas('https://example.org/should-not-fetch', async request => { assert.equal(request.url, 'https://api.openbeta.io'); assert.equal(request.method, 'POST'); sent = JSON.parse(request.body); return { body: JSON.stringify({ data: { areas: [near, nearer] } }) }; }, { lat: 38, lon: -120 });
+  assert.match(sent.query, /cragsWithin\(filter:\{bbox:\$bbox,zoom:15\}\)/);
+  assert.match(sent.query, /areas:\s*cragsWithin/);
+  assert.deepEqual(Object.keys(sent.variables), ['bbox']);
+  assert.equal(sent.variables.bbox.length, 4);
+  assert.ok(sent.variables.bbox.every(Number.isFinite));
+  assert.deepEqual(result.flatMap(area => area.routes.map(route => route.name)), ['Nearest route', 'Far route', 'Near route']);
+  assert.deepEqual(result[0].routes[0].point, { lat: 38, lon: -120 });
+  await assert.rejects(downloadAreas('Region', fetchBody({ data: { areas: [near] } }), { lat: 91, lon: 0 }), /Invalid region center/);
+});
+
+test('region download retains nearby crag and omits crag centered beyond 250 m', async () => {
+  const nearby = { ...beta([climb()]).data.areas[0], area_name: 'Nearby', metadata: { lat: 38, lng: -120 } };
+  const distant = { ...beta([climb()]).data.areas[0], area_name: 'Distant', metadata: { lat: 38.01, lng: -120 } };
+  const results = await downloadAreas('OpenBeta region', fetchBody({ data: { areas: [distant, nearby] } }), { lat: 38, lon: -120 });
+  assert.equal(results.length, 1);
+  assert.match(results[0].name, /^Nearby/);
+  assert.ok(results[0].routes.length > 0);
+});
+
+test('region result skips an entire crag when its sectors exceed remaining capacity and handles empty/API errors', async () => {
+  const sectorCrag = (name, count) => ({ ...beta(Array.from({ length: count }, (_, i) => ({ ...climb(), name: name + i, metadata: { lat: 38, lng: -120 } }))).data.areas[0], area_name: name });
+  const body = { data: { areas: [sectorCrag('Fits', 30), ...Array.from({ length: 22 }, (_, i) => sectorCrag('Small' + i, 1)), sectorCrag('Too many', 31), sectorCrag('Last fits', 1)] } };
+  const results = await downloadAreas('Region', fetchBody(body), { lat: 38, lon: -120 });
+  assert.equal(results.length, 24);
+  assert.ok(results.every(area => !area.name.startsWith('Too many')));
+  assert.ok(results.some(area => area.name.startsWith('Last fits')));
+  await assert.rejects(downloadAreas('Region', fetchBody({ data: { areas: [] } }), { lat: 38, lon: -120 }), /No supported crags/);
+  await assert.rejects(downloadAreas('Region', fetchBody({ errors: [{ message: 'failed' }] }), { lat: 38, lon: -120 }), /OpenBeta API error/);
+});
+
 test('OpenBeta retains supported overflow and discloses whole oversized and unsupported climbs', async () => {
   const climbs = [ { ...climb(), type: { boulder: true } }, { ...climb(), grades: { yds: '5.16a' } },
     { ...climb(), pitches: Array(65).fill({ grades: { yds: '5.8' } }) },

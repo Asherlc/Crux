@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { routeEntries, searchRoutes, routeArea, inertRouteData, mount } from '../.tools/routes.js';
 import { encodeBook, routeBookGroups } from '../.tools/route-book.js';
 import { validateArea } from '../common/areas.js';
@@ -74,9 +74,15 @@ test('inert JSON blocks closing scripts, HTML and separators without changing da
   const encoded=inertRouteData(data);
   assert.equal(/[<>&\u2028\u2029]/.test(encoded),false); assert.deepEqual(JSON.parse(encoded),data);
   const build=readFileSync(new URL('../.tools/build-routes.js',import.meta.url),'utf8');
-  assert.match(build,/routeBookGroups\(await readFile\('assets\/round480\/raw\/openbeta.dat'\)\)/);
+  assert.match(build,/routeBookGroups\(await readFile\('\.tools\/openbeta\.dat'\)\)/);
   assert.match(build,/inertRouteData\(groups\)/);assert.match(build,/Crux-Routes.html/);
   assert.ok(html.includes("connect-src 'none'"));
+});
+
+test('OpenBeta snapshot lives only in the desktop tools directory', () => {
+  assert.equal(existsSync(new URL('../assets/round480/raw/openbeta.dat', import.meta.url)), false);
+  assert.equal(existsSync(new URL('../.workout/assets/round480/raw/openbeta.dat', import.meta.url)), false);
+  assert.equal(existsSync(new URL('../.tools/openbeta.dat', import.meta.url)), true);
 });
 
 test('native DOM uses safe full names, bounded paging and reviewed duplicate records', async () => {

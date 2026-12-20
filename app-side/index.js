@@ -82,11 +82,13 @@ AppSideService(BaseSideService({
       const request = JSON.parse(newValue);
       if (!request || typeof request.input !== 'string' || !Number.isFinite(request.nonce)) return;
       // Only explicit Download actions write this request. Never include session or location data.
-      const areas = await downloadAreas(request.input, fetch);
+      const areas = await downloadAreas(request.input, fetch, request.center);
       if (this.settings.getItem(requestKey) !== newValue) return;
       if (!Array.isArray(areas) || areas.length < 1 || areas.length > 24) throw new Error('Download must return 1–24 areas');
       this.settings.setItem(resultsKey, JSON.stringify(areas.map(validateArea)));
-      this.settings.setItem(statusKey, 'Download complete. Select an area for the watch.');
+      const openBeta = !/^https:\/\//i.test(request.input);
+      this.settings.setItem('crux.areaRegionNonce', openBeta ? String(request.nonce) : 'null');
+      this.settings.setItem(statusKey, 'Download complete. Select an area for the watch.' + (request.center ? ' Coverage may be partial; nearest matching crags were included first.' : ''));
     } catch (error) {
       if (this.settings.getItem(requestKey) === newValue) this.settings.setItem(statusKey, 'Download failed: ' + (error.message || String(error)));
     }

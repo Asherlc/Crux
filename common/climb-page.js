@@ -1376,6 +1376,7 @@ return BasePage({
     try {
       const names = nearbySectorNames(row.point);
       if (names.length > 0 && names.length <= 2) return bookGuide(row, [nearbySectors(row.point, names)]);
+      if (names.length > 2 && row.location && names.includes(row.location)) return bookGuide(row, [nearbySectors(row.point, [row.location])]);
     } catch (_) { /* Keep summary selection available when sectors cannot be read. */ }
     return null;
   },
@@ -1718,11 +1719,14 @@ return BasePage({
         names = names.filter(matches).concat(names.filter(name => !matches(name)));
       }
       const picker = names.length > 2;
-      const routes = this.startRouteMatches(fix, picker ? [] : names);
+      let routes = this.startRouteMatches(fix, picker ? [] : names);
       let bookRows = [];
       try {
+        const rows = nearbyBook(fix, routes);
+        const sectorKeys = new Set(rows.map(routeKey));
+        routes = routes.filter(route => !route.location || !sectorKeys.has(routeKey(route)));
         const listed = new Set(routes.map(routeKey));
-        bookRows = nearbyBook(fix).filter(row => !listed.has(routeKey(row)));
+        bookRows = rows.filter(row => !listed.has(routeKey(row)));
       } catch (_) { /* Keep the existing local/manual path if assets are unavailable. */ }
       if (routes.length || picker) {
         this.routeNotice = '';
@@ -1792,8 +1796,10 @@ return BasePage({
     if (s.current) { finishAttempt(s, now); s.attempts[s.attempts.length - 1].unreviewed = true; }
     if (switching) s.selectedRoute = null;
     if (route) {
-      s.selectedRoute = { route: JSON.parse(JSON.stringify(route)), routeIndex: null };
-      Object.assign(s, route.pitches[0]);
+      const selected = { name: route.name, point: { lat: route.point.lat, lon: route.point.lon },
+        pitches: route.pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade })) };
+      s.selectedRoute = { route: selected, routeIndex: null };
+      Object.assign(s, selected.pitches[0]);
     }
     this.routePrompt = null;
     this.startPitch(now, false);
@@ -1869,7 +1875,7 @@ return BasePage({
       this.button('Sectors', 392, () => this.back(), false, 125, 110);
       this.button('Cancel', 392, () => { this.routePrompt = null; this.show('live'); }, false, 245, 110);
     } else if (prompt.bookRows && prompt.bookRows.length) {
-      this.button('OpenBeta', 392, () => {
+      this.button('Route book', 392, () => {
         if (!this.openBook({ rows: prompt.bookRows, switching: prompt.switching, prompt })) {
           this.routeNotice = 'Fresh nearby GPS needed'; this.render();
         }

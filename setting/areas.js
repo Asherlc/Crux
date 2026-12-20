@@ -1,4 +1,5 @@
 import { validateArea } from '../common/areas.js';
+import { validFix } from '../common/outdoor.js';
 
 export const areaKey = 'crux.area';
 export const requestKey = 'crux.areaRequest';
@@ -119,14 +120,15 @@ export function cancelDownload(storage) {
   storage.setItem(statusKey, '');
 }
 
-export function requestArea(storage, input) {
+export function requestArea(storage, input, center) {
   if (typeof input !== 'string' || !input.trim()) throw new Error('Enter an area name or HTTPS pack URL.');
+  if (center !== undefined && (!center || !validFix({ lat: center.lat, lon: center.lon }))) throw new Error('Invalid region center.');
   const previous = JSON.parse(storage.getItem(requestKey) || 'null');
   const nonce = Math.max(Date.now(), lastNonce + 1, previous ? previous.nonce + 1 : 0);
   lastNonce = nonce;
   storage.setItem(statusKey, 'Loading areas…');
   resetAreaView(storage);
-  storage.setItem(requestKey, JSON.stringify({ input: input.trim(), nonce }));
+  storage.setItem(requestKey, JSON.stringify({ input: input.trim(), nonce, ...(center ? { center: { lat: center.lat, lon: center.lon } } : {}) }));
 }
 
 export function importArea(storage, json) {
