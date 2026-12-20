@@ -37,6 +37,10 @@ Update the watch app and its Zepp phone settings/side component together for 0.4
 
 The extension collects Crux samples and reads available native workout fields only while focused. Leaving its page stops Crux collection. Returning starts a new measurement interval. Normal Crux and Crux Workout have independent watch and phone-settings storage, including history, workouts and areas. Configure the app you actually use. Neither can retroactively write a Crux session into native Zepp activity history. See the [official Workout Extension guide](https://docs.zepp.com/docs/guides/workout-extension/quick-start/) for compatibility and focus restrictions.
 
+## CI and releases
+
+GitHub Actions runs tests, builds both watch apps and the five HTML tools on pull requests, pushes to `main`, and `v*` tag pushes. It also runs manually from the Actions tab. Successful runs upload the seven build files as the `crux-release` artifact. A matching `v` plus the `package.json` version publishes those files as a GitHub release with generated notes.
+
 ## Record a climb
 
 Tap **Indoor**, **Bouldering** or **Outdoor** to set up a climb. **Hangboard** and **Logbook** are also on Home. **More** opens Mountain and HR straps. In standalone Crux, turn the crown or press UP/DOWN to center an activity, then press SELECT. Climbing shows green arrows and the grade. Red bars mark rest or pause. For larger readings, configure a one- or two-field display page in the phone Watch tab. A dash means the measurement is unavailable.
