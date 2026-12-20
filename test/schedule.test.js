@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scheduleView } from '../setting/schedule.js';
 import { saveProgram, readActive, startProgram, activeProgramKey, programsKey } from '../common/programs.js';
-import { schedulePlan, readHistory, saveClimb } from '../common/companion.js';
+import { calendarKey, schedulePlan, readHistory, saveClimb } from '../common/companion.js';
 import { createSession, startAttempt, finishAttempt, finishSession } from '../common/session.js';
 import { localDate } from '../common/workouts.js';
 import { shiftDay } from '../common/program.js';
@@ -77,6 +77,8 @@ test('measured matching sessions count reps and timed holds, while other plans d
   const skipped = savedSession(store, at + 15000, 'Boulder', plan('V2', 2));
   skipped.attempts[0].grade = 'V3'; saveClimb(store, skipped);
   const hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 1, restSeconds: 0, reps: 1 }], rounds: 1 };
+  // A retired one-off must not hide the climbing program or its completion count.
+  store.setItem(calendarKey, JSON.stringify({ [localDate()]: hang }));
   const active = readActive(store);
   active.program.weeks[0].days[2] = { name: 'Timed holds', plan: hang };
   store.setItem(activeProgramKey, JSON.stringify(active));

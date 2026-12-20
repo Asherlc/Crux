@@ -216,7 +216,7 @@ export const scheduleViews = {
       this.text(details, 263, 14);
     } else {
       const mode = day && day.plan && ['Boulder', 'Indoor'].find(mode => validPlan(day.plan, mode));
-      this.text(!cache ? 'Sync a calendar from Zepp' : mode ? 'Open ' + mode + ' to use' : day ? 'Rest or note day' : 'No planned workout', 199, 21);
+      this.text(!cache ? 'Sync a calendar from Zepp' : mode ? 'Open ' + mode + ' to use' : day?.plan ? 'Unsupported workout · open on phone' : day ? 'Rest or note day' : 'No planned workout', 199, 21);
       if (!cache) button(this.scheduleRequest ? 'Syncing…' : 'Sync phone', 245, () => sync(this, context), true);
     }
     if (!this.scheduleNotice && cache && dayIndex(shiftDay(cache.start, 13), context.day) > 0) this.text('Calendar expired · sync from phone', 304, 16);

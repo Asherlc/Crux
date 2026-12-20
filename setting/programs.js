@@ -101,7 +101,7 @@ export function programView(storage, refresh = () => {}) {
             if (!latest || JSON.stringify(latest.plan) !== JSON.stringify(item.plan)) throw Error('Workout changed. Choose it again.');
             putDay({ name: latest.name, plan: latest.plan });
           }))])));
-        if (!library.length) children.push(text('Save a named workout in the Workout editor first.'));
+        if (!climbing.length) children.push(text(library.length ? 'No climbing workouts available. Legacy Hangboard workouts cannot be assigned to programs.' : 'Save a named workout in the Workout editor first.'));
       } catch (error) { children.push(text(error.message)); }
     }
     if (day?.plan) children.push(row(['Copy workout', 'Move workout'].map(label => button(label, () => act(() => {

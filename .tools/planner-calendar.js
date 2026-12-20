@@ -302,7 +302,6 @@ export function mount(root = document) {
     const value = $('workout-select').value;
     const item = /^(0|[1-9]\d*)$/.test(value) && library[Number(value)];
     if (!item) throw Error('Choose a workout from the library.');
-    if (isHangPlan(item.plan)) throw Error('Hangboard workouts cannot be scheduled from the desktop planner.');
     return item;
   };
   function libraryChanged() {
@@ -318,6 +317,7 @@ export function mount(root = document) {
     if (editor) return;
     if (typeof $('workout-dialog').showModal !== 'function') throw Error('Workout editing needs a browser with native dialog support.');
     const original = mode === 'new' ? null : chosenWorkout();
+    if (original && isHangPlan(original.plan)) throw Error('Hangboard workouts cannot be edited in the desktop planner.');
     const token = { mode, original, base: library, opener };
     const initial = original ? { name: original.name, plan: validatePlan(original.plan) } : null;
     operation++; revision++; dragging = null; editor = token;

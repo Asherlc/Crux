@@ -538,10 +538,10 @@ return BasePage({
     if (!this.session || !Number.isFinite(altitude) || altitude < -500 || altitude > 9000) return;
     this.altSampleAt = now;
     const previousPhase = this.session.phase;
-    autoSample(this.session, this.detector, now, altitude, detect, consumeMotion(this.motionWindow || {}, now), startedAt => {
+    autoSample(this.session, this.detector, now, altitude, detect, consumeMotion(this.motionWindow || {}, now), (startedAt, base) => {
       const selected = this.session.selectedRoute;
       const routePitch = selected && selected.routeIndex !== null ? nextRoutePitch(this.session) : null;
-      this.startPitch(startedAt, Boolean(this.nextPitch || routePitch), true, now);
+      this.startPitch(startedAt, Boolean(this.nextPitch || routePitch), true, now, base);
     });
     if (previousPhase !== this.session.phase) {
       if (this.session.phase === 'climb' && this.session.mode !== 'Outdoor') this.stampAttemptPoint();
@@ -1544,7 +1544,7 @@ return BasePage({
     s.nextPitch = this.nextPitch;
     if (pitch) this.pitchPrefill = pitch;
   },
-  startPitch(now, linked, detected = false, sampledAt = now) {
+  startPitch(now, linked, detected = false, sampledAt = now, detectedBase) {
     const s = this.session;
     if (s.current || s.phase === 'paused') return;
     const selected = s.selectedRoute;
@@ -1562,13 +1562,14 @@ return BasePage({
     this.closeGuide();
     if (s.phase !== 'rest') setPhase(s, 'rest', now);
     const a = startAttempt(s, now, { discipline: s.discipline, system: s.system, grade: s.grade, nextPitch: linked });
+    if (detected && Number.isFinite(detectedBase)) a.startAltitude = detectedBase;
     a.linkedPitch = Boolean(linked && s.attempts.length);
     this.attachRoute(a, a.linkedPitch);
     this.stampAttemptPoint();
     if (Number.isFinite(this.lastAltitude) && this.lastAltitude >= -500 && this.lastAltitude <= 9000 && Number.isFinite(this.altAt) && sampledAt >= this.altAt && sampledAt - this.altAt <= 5000) recordSample(s, { altitude: this.lastAltitude });
     this.belay = s.mode === 'Outdoor' && Number.isFinite(a.startAltitude) &&
       (!s.selectedRoute || s.selectedRoute.route.pitches.length === 1)
-      ? { attempt: a, at: this.altAt, last: a.startAltitude, since: null } : null;
+      ? { attempt: a, at: this.altAt, last: this.lastAltitude, since: null } : null;
     this.nextPitch = false;
     this.pitchPrefill = { discipline: s.discipline, system: s.system, grade: s.grade };
     if (!detected) { this.resetDetector(); this.persist(); this.show('live'); }

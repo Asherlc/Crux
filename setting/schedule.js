@@ -1,6 +1,6 @@
 import { shiftDay, dayIndex } from '../common/program.js';
-import { readPrograms, readActive, startProgram, leaveProgram, scheduledDay, activeProgramKey } from '../common/programs.js';
-import { readHistory, readCalendar, isHangPlan } from '../common/companion.js';
+import { readPrograms, readActive, startProgram, leaveProgram, activeProgramKey } from '../common/programs.js';
+import { readHistory, readCalendar, climbingDay, isHangPlan } from '../common/companion.js';
 import { completion } from '../common/calendar.js';
 import { validDate, localDate } from '../common/workouts.js';
 
@@ -110,10 +110,10 @@ export function scheduleView(storage, refresh = () => {}, history) {
       let date = null;
       try { date = shiftDay(active.start, weekIndex * 7 + index); } catch (_) {}
       if (!date) { children.push(text('Date out of range')); continue; }
-      const slot = scheduledDay(active, calendar, date);
+      const slot = climbingDay(active, calendar, date);
       let label = 'Open day';
       let detail = '';
-      if (Object.prototype.hasOwnProperty.call(calendar, date)) label = 'Override · Scheduled workout';
+      if (calendar[date] && !isHangPlan(calendar[date])) label = 'Override · Scheduled workout';
       else if (slot) label = slot.plan ? `Program · ${slot.name}` : `Program rest · ${slot.name}`;
       if (slot?.plan) detail = completion(sessions, date, slot.plan);
       children.push(text(`${date} · ${label}${detail ? ` · ${detail}` : ''}`));

@@ -462,8 +462,11 @@ struct WorkoutPreset {
         var exercise: [String: Any] = ["restSeconds": restSeconds, "reps": repetitions]
         exercise["category"] = category
         let choices = try core.choices(mode: "Indoor", discipline: discipline)
+        guard let system = choices.systems.first, choices.grades[system]?.contains(grade) == true else {
+            throw CocoaError(.coderInvalidValue)
+        }
         exercise["discipline"] = discipline
-        exercise["system"] = choices.systems.first
+        exercise["system"] = system
         exercise["grade"] = grade
         exercise["climbSeconds"] = 0
         exercise["offset"] = 0

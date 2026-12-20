@@ -80,6 +80,25 @@ test('initial calendar is open, first clean import needs no confirmation and out
   await h.open('library', [{ name: 'Routes', plan: plan() }]); assert.equal(h.calls.confirms.length, 0);
 });
 
+test('legacy Hangboard library items stay removable and downloadable but cannot be edited, duplicated or scheduled', async () => {
+  const h = harness();
+  const hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
+  await h.open('library', [{ name: 'Holds', plan: hang }]);
+  assert.equal(h.$('assign-workout').disabled, true);
+  await h.click('edit-workout');
+  assert.match(h.$('status').textContent, /cannot be edited/);
+  await h.click('duplicate-workout');
+  assert.match(h.$('status').textContent, /cannot be edited/);
+  await h.click('download-workout');
+  assert.deepEqual(JSON.parse(h.$('output-json').value), [{ name: 'Holds', plan: hang }]);
+  h.calls.answer = false;
+  await h.click('remove-workout');
+  assert.equal(h.$('edit-workout').disabled, false);
+  h.calls.answer = true;
+  await h.click('remove-workout');
+  assert.equal(h.$('edit-workout').disabled, true);
+});
+
 test('malformed, oversized and declined replacements retain program text and day selection', async () => {
   const h = harness(); await h.open('program', program()); await h.$('calendar').children[1].emit('click');
   await h.input('description', 'Still typing'); const before = await h.output();

@@ -5,7 +5,7 @@ import { saveMemo, readMemo, clearMemo, memoKey } from '../common/companion.js';
 import { setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity, hasRecorded, historyKey, setSessionNotes } from '../common/companion.js';
 import { attemptKey, editAttempt, editPin, resetAttempt, setFavoritePin, getTotals, cropEntry } from '../common/companion.js';
 import { reschedulePlan, readCalendar, schedulePlan, clearScheduledPlan, readSchedule, calendarKey } from '../common/companion.js';
-import { readActive, startProgram, saveProgram, readPrograms, activeProgramKey, programsKey } from '../common/programs.js';
+import { readActive, startProgram, leaveProgram, saveProgram, readPrograms, activeProgramKey, programsKey } from '../common/programs.js';
 import { shiftDay } from '../common/program.js';
 import { routeCatalog } from '../common/outdoor.js';
 import { zoneLoad, loadDays, trainingSources } from '../common/load.js';
@@ -1256,13 +1256,40 @@ test('legacy Hangboard defaults and calendar entries never become targets or res
   store.setItem(calendarKey, JSON.stringify({ [date]: hang, '2026-03-08': scheduledWorkout('V2') }));
   assert.equal(readPlan(store, now), null);
   const schedule = readSchedule(store, now);
-  assert.ok(schedule.days[0] && !Object.hasOwn(schedule.days[0], 'plan'));
+  assert.equal(schedule.days[0], null);
   assert.equal(schedule.days[1].plan.grade, 'V2');
   assert.deepEqual(readCalendar(store)[date], hang);
   assert.throws(() => schedulePlan(store, ['2026-03-09'], hang), /Hangboard/);
   assert.throws(() => reschedulePlan(store, date, '2026-03-09', 'move'), /Hangboard/);
   clearScheduledPlan(store, date);
   assert.equal(Object.hasOwn(readCalendar(store), date), false);
+});
+
+test('legacy Hangboard one-offs fall through to active program days and climbing defaults', () => {
+  const store = storage(), date = '2026-03-07', now = new Date(2026, 2, 7, 12).getTime();
+  const hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
+  const programPlan = scheduledWorkout('V4');
+  const program = { name: 'Climb block', description: '', weeks: [{ goal: '', days: [{ name: 'Routes', plan: programPlan }, ...Array(6).fill(null)] }] };
+  startProgram(store, program, date);
+  store.setItem(calendarKey, JSON.stringify({ [date]: hang }));
+  assert.deepEqual(readPlan(store, now), programPlan);
+  assert.deepEqual(readSchedule(store, now).days[0], { name: 'Routes', plan: programPlan, week: 1, goal: '' });
+
+  leaveProgram(store);
+  store.setItem(planKey, JSON.stringify(scheduledWorkout('V5')));
+  assert.deepEqual(readPlan(store, now), scheduledWorkout('V5'));
+  assert.equal(readSchedule(store, now).days[0], null);
+});
+
+test('legacy Hangboard program days suppress the default and remain visibly unavailable', () => {
+  const store = storage(), date = '2026-03-07', now = new Date(2026, 2, 7, 12).getTime();
+  const hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
+  const program = { name: 'Hang block', description: '', weeks: [{ goal: '', days: [{ name: 'Holds', plan: hang }, ...Array(6).fill(null)] }] };
+  store.setItem(planKey, JSON.stringify(scheduledWorkout('V5')));
+  startProgram(store, program, date);
+  assert.equal(readPlan(store, now), null);
+  const slot = readSchedule(store, now).days[0];
+  assert.ok(slot && !Object.hasOwn(slot, 'plan'));
 });
 
 test('reschedule move uses exactly one calendar write at full capacity and supports explicit replacement', () => {

@@ -553,6 +553,10 @@ export function readDefaultPlan(storage) {
 
 export const isHangPlan = plan => Boolean(plan && (plan.exercises || [plan]).some(step => step.discipline === 'hangboard'));
 
+export function climbingDay(active, calendar, date) {
+  return scheduledDay(active, isHangPlan(calendar[date]) ? null : calendar, date);
+}
+
 export function readCalendar(storage) {
   const calendar = JSON.parse(storage.getItem(calendarKey) || '{}');
   if (!calendar || typeof calendar !== 'object' || Array.isArray(calendar) || Object.keys(calendar).length > 16) throw new Error('Invalid workout calendar');
@@ -630,8 +634,7 @@ function activeForSchedule(storage) {
 export function readPlan(storage, now = Date.now()) {
   const calendar = readCalendar(storage);
   const today = localDate(now);
-  if (Object.prototype.hasOwnProperty.call(calendar, today)) return isHangPlan(calendar[today]) ? null : calendar[today];
-  const day = scheduledDay(activeForSchedule(storage), calendar, today);
+  const day = climbingDay(activeForSchedule(storage), calendar, today);
   const plan = day === null ? readDefaultPlan(storage) : day.plan || null;
   return isHangPlan(plan) ? null : plan;
 }
@@ -641,7 +644,7 @@ export function readSchedule(storage, now = Date.now()) {
   const calendar = readCalendar(storage);
   const active = readActive(storage);
   return validateSchedule({ start, days: Array.from({ length: 14 }, (_, index) => {
-    const day = scheduledDay(active, calendar, shiftDay(start, index));
+    const day = climbingDay(active, calendar, shiftDay(start, index));
     if (!day?.plan || !isHangPlan(day.plan)) return day;
     const { plan, ...details } = day;
     return details;

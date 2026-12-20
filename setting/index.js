@@ -31,13 +31,13 @@ import { programView } from './programs.js';
 import { scheduleView } from './schedule.js';
 import { calendarView } from './calendar.js';
 import { pitchProfile } from './pitch-profile.js';
-import { readActive, scheduledDay } from '../common/programs.js';
+import { readActive } from '../common/programs.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
 import { readLibrary, readWorkout, saveWorkout, removeWorkout, readPreferences, setPreference, newExercise, preferenceDisciplines, libraryKey, preferencesKey } from '../common/training.js';
 import { targets, localDate, validDate } from '../common/workouts.js';
-import { readDefaultPlan, readCalendar, schedulePlan, clearScheduledPlan, isHangPlan } from '../common/companion.js';
+import { readDefaultPlan, readCalendar, isHangPlan, climbingDay } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
 import { readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors, readDestination, saveDestination, removeDestination, setDestinationAutoRefresh, regionDownloadedAtKey } from './areas.js';
 import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, getTotals, validatePlan, planKey } from '../common/companion.js';
@@ -485,12 +485,11 @@ AppSettingsPage({
         let program = null, damagedProgram = false;
         try { program = readActive(storage); }
         catch (_) { damagedProgram = true; }
-        const slot = scheduledDay(program, calendar, today);
+        const skippedLegacyOneOff = Object.prototype.hasOwnProperty.call(calendar, today) && isHangPlan(calendar[today]);
+        const slot = climbingDay(program, calendar, today);
         const active = slot === null ? activeDefault : isHangPlan(slot.plan) ? null : slot.plan || null;
         let activeSource;
-        if (Object.prototype.hasOwnProperty.call(calendar, today) && isHangPlan(calendar[today])) {
-          activeSource = 'Today’s legacy Hangboard workout is unavailable in Crux.';
-        } else if (Object.prototype.hasOwnProperty.call(calendar, today)) {
+        if (Object.prototype.hasOwnProperty.call(calendar, today) && !skippedLegacyOneOff) {
           activeSource = 'Today uses a scheduled one-off workout.';
         } else if (slot?.plan && isHangPlan(slot.plan)) {
           activeSource = 'Today’s legacy Hangboard program workout is unavailable in Crux.';
@@ -503,6 +502,7 @@ AppSettingsPage({
         } else {
           activeSource = 'No workout target is active today.';
         }
+        if (skippedLegacyOneOff) activeSource += ' A legacy Hangboard one-off was skipped.';
         if (damagedProgram) activeSource += ' Open Schedule to leave the damaged program or choose a replacement.';
         const summary = plan => {
           if (!plan) return 'None';

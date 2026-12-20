@@ -24,6 +24,13 @@ final class WorkoutPresetTests: XCTestCase {
     }
 
     @MainActor
+    func testUnavailableGradeCannotBecomeAnEditablePreset() async throws {
+        let core = try CruxCore()
+        let raw = #"{"exercises":[{"discipline":"lead","system":"YDS","grade":"unavailable","reps":1,"restSeconds":0,"climbSeconds":0,"offset":0}],"rounds":1}"#
+        XCTAssertNil(WorkoutPreset(validatedPlan: raw, core: core))
+    }
+
+    @MainActor
     func testClimbingPresetUsesCanonicalFieldsAndRejectsAdvancedPlans() async throws {
         let core = try CruxCore()
         let choices = try core.choices(mode: "Indoor", discipline: "lead")
@@ -53,5 +60,12 @@ final class WorkoutPresetTests: XCTestCase {
         let timed = #"{"exercises":[{"discipline":"lead","system":"YDS","grade":"5.8","reps":1,"restSeconds":0,"climbSeconds":30,"offset":0}],"rounds":1}"#
         XCTAssertNil(WorkoutPreset(validatedPlan: try core.trainingPlan(multi), core: core))
         XCTAssertNil(WorkoutPreset(validatedPlan: try core.trainingPlan(timed), core: core))
+    }
+
+    @MainActor
+    func testPresetRejectsGradeOutsideFirstSystemChoices() async throws {
+        let core = try CruxCore()
+        let raw = #"{"exercises":[{"discipline":"lead","system":"French","grade":"6a","reps":2,"restSeconds":30}],"rounds":1}"#
+        XCTAssertNil(WorkoutPreset(validatedPlan: try core.trainingPlan(raw), core: core))
     }
 }

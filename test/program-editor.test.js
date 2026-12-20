@@ -94,6 +94,14 @@ test('week and library lists stay bounded and stale selections cannot assign cha
   assert.equal(saved.weeks.length, 16); assert.equal(saved.weeks[15].days[0].name, 'Workout 5');
 });
 
+test('program picker explains that legacy Hangboard workouts cannot be assigned', () => {
+  const store = storage();
+  training.saveWorkout(store, 'Holds', { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 });
+  const ui = page(store);
+  ui.click('Assign named workout');
+  assert.match(ui.texts(), /Legacy Hangboard workouts cannot be assigned to programs/);
+});
+
 test('save/remove confirmations reject stale data and stale actions after cancel or navigation', () => {
   const store = storage(); programs.saveProgram(store, program('Block'));
   const ui = page(store);

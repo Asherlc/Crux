@@ -148,7 +148,7 @@ export function autoSample(session, state, now, altitude, detect, motion, startO
   const ordinaryStart = session.mode !== 'Outdoor' && session.auto === true;
   if (result.start && session.phase === 'rest' && (outdoorStart || ordinaryStart)) {
     const startedAt = Math.max(session.phaseStartedAt, Math.min(now, result.startedAt));
-    if (outdoorStart && startOutdoorPitch) startOutdoorPitch(startedAt);
+    if (outdoorStart && startOutdoorPitch) startOutdoorPitch(startedAt, result.base);
     else startAttempt(session, startedAt, { discipline, system: session.system, grade: session.grade });
     if (session.current) {
       session.current.startAltitude = result.base;

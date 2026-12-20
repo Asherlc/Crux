@@ -128,7 +128,7 @@ test('rest, open, incompatible and all fourteen days can be browsed offline', t 
   h.click('Later');
   assert.match(h.text(), /Recovery[\s\S]*Week 2 · Easy week[\s\S]*Rest or note day/);
   h.click('Later');
-  assert.match(h.text(), /Rest or note day/);
+  assert.match(h.text(), /Unsupported workout · open on phone/);
   assert.equal(h.has('Use'), false);
   for (let i = 2; i < 13; i++) h.click('Later');
   assert.equal(h.has('Later'), false);
@@ -517,7 +517,7 @@ test('incompatible plans name a mode that can use the complete workout', t => {
     h.records.set(KEY, JSON.stringify(calendar(localDate(), plan)));
     h.page.openSchedule();
     if (destination) assert.match(h.text(), new RegExp('Open ' + destination + ' to use'));
-    else assert.match(h.text(), /Rest or note day/);
+    else assert.match(h.text(), /Unsupported workout · open on phone/);
     assert.doesNotMatch(h.text(), /Open Hangboard to use/);
     assert.equal(h.has('Use'), false);
     assertLayout(h.page);

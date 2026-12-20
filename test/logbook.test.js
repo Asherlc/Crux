@@ -172,13 +172,15 @@ test('Workout summary reads each source once and derives the same target as the 
     readDefaultPlan: value => { calls.saved++; return companion.readDefaultPlan(value); },
     readCalendar: value => { calls.calendar++; return companion.readCalendar(value); },
     readActive: value => { calls.active++; return programStorage.readActive(value); },
-    scheduledDay: (...args) => { calls.day++; return programStorage.scheduledDay(...args); },
+    climbingDay: (...args) => { calls.day++; return companion.climbingDay(...args); },
   });
+  const legacyHang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
   for (const day of [null, { name: 'Rest' }, { name: 'Routes', plan }]) {
     days[0] = day;
     programStorage.startProgram(store, { name: 'Block', description: '', weeks: [{ goal: '', days }] }, today, true);
-    for (const oneOff of [false, true]) {
-      if (oneOff) companion.schedulePlan(store, [today], { ...plan, reps: 7 });
+    for (const oneOff of [false, true, 'legacy']) {
+      if (oneOff === true) companion.schedulePlan(store, [today], { ...plan, reps: 7 });
+      if (oneOff === 'legacy') store.setItem(companion.calendarKey, JSON.stringify({ [today]: legacyHang }));
       for (const key of Object.keys(calls)) calls[key] = 0;
       const nodes = ui.render();
       assert.deepEqual(calls, { saved: 1, calendar: 1, active: 1, day: 1 });

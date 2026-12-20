@@ -6885,6 +6885,37 @@ test('a stable high belay advances an unlisted or overall-grade route without ch
   }
 });
 
+test('an auto-started Outdoor pitch keeps the detector base for a stable high belay estimate', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const { p } = inputDevice({ extension });
+    p.workoutForeground = extension;
+    p.session = createSession('Outdoor', now, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+    p.session.autoPitchStart = true;
+    p.session.autoPitchFinish = false;
+    for (const height of [100, 100, 103.2, 103.5, 106]) {
+      now += 1000;
+      p.altitudeChanged(height);
+    }
+    assert.equal(p.session.current.auto, true);
+    assert.equal(p.session.current.startAltitude, 100);
+    assert.equal(p.session.current.highestAltitude, 106);
+    assert.equal(p.belay.attempt, p.session.current);
+    assert.equal(p.belay.last, 106);
+    for (const height of [106, 106, 106, 106, 106, 106]) {
+      now += 1000;
+      p.altitudeChanged(height);
+    }
+    p.transitionPhase();
+    assert.equal(p.session.phase, 'rest');
+    assert.equal(p.session.attempts.length, 1);
+    assert.equal(p.session.attempts[0].startAltitude, 100);
+    assert.equal(p.belay.ready, true);
+    p.onDestroy();
+  }
+});
+
 test('height alone cannot link a new route across lowering, weak readings, a pause or manual override', t => {
   let now = 10000;
   t.mock.method(Date, 'now', () => now);
