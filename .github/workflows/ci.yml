@@ -76,8 +76,8 @@ jobs:
             test "$(plutil -extract ITSAppUsesNonExemptEncryption raw "$bundle/Info.plist")" = false
           done
 
-  app-store:
-    name: Release iPhone and Apple Watch
+  testflight:
+    name: Upload iPhone and Apple Watch to TestFlight
     needs: [build, apple]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.ASC_APP_ID != ''
     runs-on: xcode-27
@@ -85,7 +85,7 @@ jobs:
     environment: app-store-connect
     concurrency:
       group: crux-app-store
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v7
         with:
@@ -127,7 +127,7 @@ jobs:
         with:
           p12-file-base64: ${{ secrets.APPSTORE_CERTIFICATES_FILE_BASE64 }}
           p12-password: ${{ secrets.APPSTORE_CERTIFICATES_PASSWORD }}
-      - name: Sign and submit the tested commit for automatic release
+      - name: Sign and upload the tested commit to TestFlight
         env:
           GH_TOKEN: ${{ github.token }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}

@@ -68,9 +68,9 @@ Choose **Climbing** (Lead or Top rope), **Bouldering** or **Logbook** from the w
 
 Each transition saves the session locally. While recording, sensor-only changes are checkpointed every 15 seconds and when leaving the foreground. Finished sessions transfer to the paired app through WatchConnectivity. The receiving device keeps the original Crux JSON and does not write another Health workout. Open a logbook entry and tap **Sync session** to resend its original recording. Corrections and notes stay local to the device where you made them.
 
-### Automatic App Store release
+### Automatic TestFlight upload and App Store release
 
-CI tests the shared package and archives the iPhone app with its embedded Watch app without signing. On pushes to `main`, once both the Zepp and Apple jobs pass, the App Store job signs that commit, exports the IPA and submits the processed build for automatic release after Apple approval. Zepp releases still use version tags.
+CI tests the shared package and archives the iPhone app with its embedded Watch app without signing. On each tested push to `main`, once both the Zepp and Apple jobs pass and App Store Connect is configured, the queued release job signs that commit, exports the IPA and uploads the build to TestFlight. The existing internal TestFlight group receives uploaded builds automatically. The job checks App Store version state after upload and submits for automatic release after Apple approval only when it is safe to do so. A pending App Store review does not block the TestFlight upload. Zepp releases still use version tags.
 
 To enable delivery, prepare the following in order.
 
@@ -79,7 +79,7 @@ To enable delivery, prepare the following in order.
 3. Set environment variables `APPLE_TEAM_ID`, `APPSTORE_ISSUER_ID`, `APPSTORE_API_KEY_ID` and environment secrets `APPSTORE_API_PRIVATE_KEY` (the P8 contents), `APPSTORE_CERTIFICATES_FILE_BASE64` (the distribution P12) and `APPSTORE_CERTIFICATES_PASSWORD`. The API key needs permission to download profiles, upload builds and submit for review.
 4. Set **repository** Actions variable `ASC_APP_ID` to the numeric Crux app ID last. Until set, the release job is skipped. Rerun the latest main push workflow or push to main to publish. Remove the variable to disable future releases.
 
-The first submission uses the prepared 1.0 listing. Later releases use `1.0.<CI run number>` and copy the live version’s text. Each retry gets a new build number. An existing review or unrelated draft defers publication until a subsequent run. If validation fails after staging, correct the listing and rerun the original main workflow while its commit is still current.
+The first submission uses the prepared 1.0 listing. Later releases use `1.0.<CI run number>` and copy the live version’s text. Each retry gets a new build number. An existing review or unrelated draft defers App Store submission after the TestFlight upload. The job does not change a pending review or TestFlight group. If validation fails after staging, correct the listing and rerun the original main workflow while its commit is still current.
 
 ### Verify an Apple build
 
