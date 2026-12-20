@@ -79,7 +79,7 @@ struct Entry: Identifiable {
 
     var id: Int64 { session.startedAt }
     var date: Date { Date(timeIntervalSince1970: Double(id) / 1000) }
-    var title: String { session.mode == "Boulder" ? "Bouldering" : session.mode }
+    var title: String { session.mode == "Boulder" ? "Bouldering" : ["Indoor", "Outdoor"].contains(session.mode) ? "Climbing" : session.mode }
 
     @MainActor
     init(_ json: String, core: CruxCore) throws {
@@ -351,7 +351,7 @@ final class Logbook {
         if active.session.appleHealth == true {
             starting = true
             Task {
-                await workout.start(active.date, recovering: true, paused: active.session.phase == "paused", outdoor: active.session.mode == "Outdoor")
+                await workout.start(active.date, recovering: true, paused: active.session.phase == "paused")
                 starting = false
             }
         }
@@ -395,7 +395,7 @@ final class Logbook {
             let json = try core.start(mode: mode, now: now, automatic: automatic, health: allowed, settings: settings, plan: plan)
             return try core.configureMetrics(json, profile: MetricsSettings.profile(core))
         }
-        if let active, allowed { await workout.start(active.date, recovering: false, paused: false, outdoor: active.session.mode == "Outdoor") }
+        if let active, allowed { await workout.start(active.date, recovering: false, paused: false) }
     }
 
     func configure(discipline: String, system: String, grade: String) {

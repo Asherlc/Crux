@@ -144,7 +144,7 @@ export function autoSample(session, state, now, altitude, detect, motion, startO
   if (!kind) return {};
   const result = detect(state, now, altitude, kind, motion, session.current,
     kind === 'boulder' && session.auto && session.lowTraverse === true);
-  const outdoorStart = session.mode === 'Outdoor' && discipline === 'rock' && session.autoPitchStart === true;
+  const outdoorStart = session.mode === 'Outdoor' && ['lead', 'top-rope', 'rock'].includes(discipline) && session.autoPitchStart === true;
   const ordinaryStart = session.mode !== 'Outdoor' && session.auto === true;
   if (result.start && session.phase === 'rest' && (outdoorStart || ordinaryStart)) {
     const startedAt = Math.max(session.phaseStartedAt, Math.min(now, result.startedAt));

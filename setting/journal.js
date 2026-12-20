@@ -1,3 +1,4 @@
+import { historyMode } from '../common/load.js';
 import { readHistory, attemptKey, editAttempt, editPin, samePin, setFavoritePin } from '../common/companion.js';
 import { readArea, selectArea, areaKey } from './areas.js';
 import { validateArea, placeKinds } from '../common/areas.js';
@@ -60,14 +61,14 @@ export function savedPinsView(storage, history, openSession, refresh) {
       name: details.name || `Pin ${item.slot}`, kind: placeKinds.includes(details.kind) ? details.kind : 'Other', point: { lat: point.lat, lon: point.lon },
     }] };
   };
-  const children = [text('Saved pins'), text('Outdoor and Boulder pins from retained sessions on this phone. Favorites stay with their session. Add to map creates a separate location copy only after confirmation.'),
+  const children = [text('Saved pins'), text('Climbing and Bouldering pins from retained sessions on this phone. Favorites stay with their session. Add to map creates a separate location copy only after confirmation.'),
     button(state.favorites ? 'Show all pins' : 'Favorites only', () => change({ favorites: !state.favorites, page: 0 })),
     View({}, ['All', ...pinKinds].map(kind => button(`${state.kind === kind ? '✓ ' : ''}${kind}`, () => change({ kind, page: 0 })))),
     text('Pin includes bare, unnamed watch pins.'),
     TextInput({ label: 'Search pin names / notes', value: state.query, onChange: query => change({ query: String(query).slice(0, 100), page: 0 }) }),
     text(`${pins.length} matching ${pins.length === 1 ? 'pin' : 'pins'} · page ${state.page + 1} of ${Math.max(1, Math.ceil(pins.length / 5))}`),
     ...pins.slice(state.page * 5, state.page * 5 + 5).map(item => View({}, [
-      text(`${new Date(item.startedAt).toLocaleString()} · ${item.mode} · pin ${item.slot}`),
+      text(`${new Date(item.startedAt).toLocaleString()} · ${historyMode(item.mode)} · pin ${item.slot}`),
       text(`${item.details.name || 'Unnamed'} · ${item.details.kind} · ${item.point.lat.toFixed(5)}, ${item.point.lon.toFixed(5)}`),
       ...(item.details.note ? [text(item.details.note)] : []),
       button(`${item.favorite ? 'Unstar' : 'Star'} pin ${item.slot}`, () => act(() => {
@@ -88,7 +89,7 @@ export function savedPinsView(storage, history, openSession, refresh) {
         openSession(item.startedAt);
       }, false)),
     ])),
-    ...(!pins.length ? [text('No saved pins match. Record GPS pins in Outdoor or Boulder, then sync the session to this phone.')] : []),
+    ...(!pins.length ? [text('No saved pins match. Record GPS pins in Climbing or Bouldering, then sync the session to this phone.')] : []),
     ...(state.page ? [button('Previous saved pins', () => change({ page: state.page - 1 }))] : []),
     ...((state.page + 1) * 5 < pins.length ? [button('Next saved pins', () => change({ page: state.page + 1 }))] : []),
   ];
@@ -110,7 +111,7 @@ export function savedPinsView(storage, history, openSession, refresh) {
 }
 
 export function parseCover(raw, startedAt) {
-  if (typeof raw !== 'string' || raw.length > 60200) throw Error('Cover JSON is too large. Use a JPEG cover from Crux-Journal.html.');
+  if (typeof raw !== 'string' || raw.length > 60200) throw Error('Cover JSON is too large. Use a JPEG data URL up to 60000 characters.');
   const value = JSON.parse(raw);
   if (!value || Array.isArray(value) || Object.keys(value).length !== 2 || !Object.prototype.hasOwnProperty.call(value, 'cover')
       || !Number.isSafeInteger(value.startedAt) || value.startedAt < 0 || value.startedAt !== startedAt) throw Error('Cover must match this session.');
@@ -174,7 +175,7 @@ export function journalView(storage, entry, refresh = () => {}, editingElsewhere
   if (!state.open) return View({}, children);
   children.push(text(session.mode === 'Hangboard' ? 'Private session journal. Audio transfers separately from the watch.' : 'Beta and pin details are phone-only. Watch originals stay unchanged.'),
     button('Copy Journal JSON', () => act(() => { state.copy = !state.copy; })),
-    ...(state.copy ? [text('Copy into offline Crux-Journal.html. This includes the optional effort rating, session notes, route names and notes, beta, GPS and HR when recorded. Audio is separate. No upload. Keep the copied file private.'),
+    ...(state.copy ? [text('Export this journal JSON for backup or compatible Crux imports. It includes the optional effort rating, session notes, route names and notes, beta, GPS and HR when recorded. Audio is separate. No upload. Keep the copied data private.'),
       TextInput({ label: 'Journal JSON', multiline: true, value: JSON.stringify({ ...session, journal: { notes: entry.notes || '', routes: entry.routes || {},
         ...(Number.isFinite(entry.effort) && entry.effort >= 0 && entry.effort <= 10 ? { effort: entry.effort } : {}) } }), onChange: () => {} })] : []));
   if (session.mode === 'Hangboard') return View({}, children);
@@ -230,7 +231,7 @@ export function journalView(storage, entry, refresh = () => {}, editingElsewhere
     try { children.push(typeof Image === 'function' ? Image({ src: cover, width: '100%' }) : text('Cover saved. This settings host cannot display images.')); }
     catch (_) { children.push(text('Cover saved. This settings host cannot display images.')); }
   }
-  children.push(text('One local cover is kept on this phone, independent of history. Import the cover JSON from offline Crux-Journal.html, JPEG up to 480 pixels and 60000 data URL characters. No network image links.'),
+  children.push(text('One local cover is kept on this phone, independent of history. Import JPEG cover JSON, up to 480 pixels and 60000 data URL characters. No network image links.'),
     button('Import cover JSON', () => edit({ type: 'cover', raw: '' })));
   if (rawCover) children.push(button('Clear phone cover', () => edit({ type: 'clear', expected: rawCover })));
   const editor = state.editor;

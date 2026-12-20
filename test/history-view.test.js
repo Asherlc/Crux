@@ -24,7 +24,7 @@ test('saved 3D travel Stats stay compact, preserve overall trip and omit unknown
   };
   const original = JSON.stringify(s), pages = h.historyPages(s), page = pages.find(page => page.title === '3D travel');
   assert.deepEqual(page.rows, ['Travel: 15 m', 'Horizontal: 13 m', 'Height pairs: 1/2 legs', 'Fallback: horizontal', 'Approach + descent only']);
-  assert.ok(pages.find(page => page.title === 'Outdoor trip').rows.includes('Trip distance: 35 m'));
+  assert.ok(pages.find(page => page.title === 'Climbing trip').rows.includes('Trip distance: 35 m'));
   assert.ok(page.rows.every(row => row.length < 32)); assert.equal(JSON.stringify(s), original);
   delete s.phaseStats.descent.horizontalM;
   assert.ok(h.historyPages(s).find(page => page.title === '3D travel').rows.includes('Height pairs: —'));
@@ -32,16 +32,16 @@ test('saved 3D travel Stats stay compact, preserve overall trip and omit unknown
   assert.deepEqual(h.historyPages(s).find(page => page.title === '3D travel').rows.slice(0, 3), ['Travel: —', 'Horizontal: —', 'Height pairs: —']);
   s.distance3D = false;
   assert.ok(!h.historyPages(s).some(page => page.title === '3D travel'));
-  assert.ok(h.historyPages(s).find(page => page.title === 'Outdoor trip').rows.includes('GPS distance: —'));
+  assert.ok(h.historyPages(s).find(page => page.title === 'Climbing trip').rows.includes('GPS distance: —'));
 });
 
 test('Outdoor history shows climb and rest by default while retaining legacy travel times and laps', () => {
   const h = harness(), s = createSession('Outdoor', 1000);
   finishSession(s, 61000);
   let pages = h.historyPages(s);
-  assert.deepEqual(pages.find(page => page.title === 'Outdoor phases').rows.slice(0, 4),
+  assert.deepEqual(pages.find(page => page.title === 'Climbing phases').rows.slice(0, 4),
     ['Routes: 0', 'Pitches: 0', 'Climb: 0:00', 'Rest/belay: 1:00']);
-  assert.equal(pages.find(page => page.title === 'Outdoor phases').rows.some(row => row.startsWith('Approach:')), false);
+  assert.equal(pages.find(page => page.title === 'Climbing phases').rows.some(row => row.startsWith('Approach:')), false);
   s.durations = { approach: 10000, prep: 5000, descent: 20000 };
   s.phase = 'finished'; s.finishedAt = 61000;
   pages = h.historyPages(s);
@@ -108,7 +108,7 @@ test('Hangboard saved review uses real holds/timing and missing HR remains unava
   for (const row of ['Duration: 0:10', 'Hanging: 0:04', 'Holds: 2/2', 'Rounds: 1', 'Steps: 1', 'Average: —', 'Maximum: —']) assert.ok(rows.includes(row), row);
   assert.equal(rows.some(row => /^Climbs:|^Sends:|^Pitches:/.test(row)), false);
   assert.equal(rows.some(row => row.includes('0 bpm')), false);
-  assert.equal(h.historyPages(s).some(page => ['Sends by grade', 'Style counts', 'Outdoor trip'].includes(page.title)), false);
+  assert.equal(h.historyPages(s).some(page => ['Sends by grade', 'Style counts', 'Climbing trip'].includes(page.title)), false);
 });
 
 test('grade pages include failed tries, split grades, explicit scales and groups once, with session style counts', () => {
@@ -174,7 +174,7 @@ test('empty climbing sessions show no invented grade and all style counts as zer
   }
 });
 
-test('Outdoor trip sums sampled GPS/gain/loss across every phase separately from entered climb height', () => {
+test('Climbing trip sums sampled GPS/gain/loss across every phase separately from entered climb height', () => {
   const h = harness(); const s = createSession('Outdoor', 1000, { discipline: 'rock', system: 'YDS' });
   startAttempt(s, 2000, { grade: '5.8' }); finishAttempt(s, 3000, { ascentM: 999 }); finishSession(s, 4000);
   s.phaseStats = {
@@ -185,18 +185,18 @@ test('Outdoor trip sums sampled GPS/gain/loss across every phase separately from
     descent: { altCount: 2, gainM: 2, lossM: 30, gpsCount: 4, distanceM: 60 }
   };
   const before = JSON.stringify(s), pages = h.historyPages(s);
-  assert.deepEqual(pages.find(page => page.title === 'Outdoor trip').rows,
+  assert.deepEqual(pages.find(page => page.title === 'Climbing trip').rows,
     ['GPS distance: 75 m', 'Total gain: 26 m', 'Total loss: 36 m', 'All phases · measured only']);
   assert.ok(pages.find(page => page.title === 'Climbing totals').rows.includes('Ascent: 999 m'));
   assert.equal(JSON.stringify(s), before);
   for (const phaseStats of [{}, { rest: { altCount: 0, gpsCount: 0, gainM: 100, lossM: 100, distanceM: 100 } },
     { climb: { altCount: 1, gpsCount: 1, gainM: NaN, lossM: Infinity, distanceM: NaN } }]) {
     s.phaseStats = phaseStats;
-    assert.deepEqual(h.historyPages(s).find(page => page.title === 'Outdoor trip').rows.slice(0, 3),
+    assert.deepEqual(h.historyPages(s).find(page => page.title === 'Climbing trip').rows.slice(0, 3),
       ['GPS distance: —', 'Total gain: —', 'Total loss: —']);
   }
   s.phaseStats = { approach: { altCount: 1, gpsCount: 1, gainM: 0, lossM: 0, distanceM: 0 } };
-  assert.deepEqual(h.historyPages(s).find(page => page.title === 'Outdoor trip').rows.slice(0, 3),
+  assert.deepEqual(h.historyPages(s).find(page => page.title === 'Climbing trip').rows.slice(0, 3),
     ['GPS distance: 0 m', 'Total gain: 0 m', 'Total loss: 0 m']);
 });
 
@@ -328,7 +328,7 @@ test('Outdoor laps interleave real manual splits and phase-end records after tri
     'Approach 1* · 0:02 · 11.1 m', 'Approach 2 · 0:01 · —',
     'Climb 1 · 0:02 · 5.9', 'Descent 1 · 0:02 · —',
   ] }]);
-  assert.equal(pages.findIndex(page => page.title === 'Laps · * manual'), pages.findIndex(page => page.title === 'Outdoor trip') + 1);
+  assert.equal(pages.findIndex(page => page.title === 'Laps · * manual'), pages.findIndex(page => page.title === 'Climbing trip') + 1);
   assert.ok(pages.find(page => page.title === 'Climbing totals').rows.includes('Ascent: 99 m'));
   assert.equal(JSON.stringify(s), before);
   assert.equal(s.travelLaps[0].manual, true);
@@ -403,7 +403,7 @@ test('legacy timed climbs remain reviewable but untimed or malformed lap sets ar
     const before = JSON.stringify(copy);
     assert.equal(recordedLaps(copy), null);
     assert.deepEqual(lapPages(h, copy), []);
-    assert.ok(h.historyPages(copy).some(page => page.title === 'Outdoor trip'));
+    assert.ok(h.historyPages(copy).some(page => page.title === 'Climbing trip'));
     assert.equal(JSON.stringify(copy), before);
   }
 });
@@ -739,7 +739,7 @@ test('saved Outdoor motion retains measured trip and manual lap history', () => 
   assert.equal(laps.length, 1);
   assert.ok(laps[0].rows.some(row => row.startsWith('Approach 1D ·')));
   assert.ok(laps[0].rows.some(row => row.startsWith('Approach 2* ·')));
-  const position = pages.findIndex(page => page.title === 'Outdoor trip');
+  const position = pages.findIndex(page => page.title === 'Climbing trip');
   assert.equal(pages[position + 2].title, 'Laps · D auto * manual');
   assert.deepEqual(pages[position].rows.slice(0, 3), ['GPS distance: 22.2 m', 'Total gain: 2 m', 'Total loss: 0 m']);
   assert.ok(pages.some(page => page.title === 'Mountain'));
@@ -823,7 +823,7 @@ test('edited fall summaries remain independent and grouped attempts never acquir
   assert.deepEqual(fallPages(h, s), expected);
   const totals = pages.find(page => page.title === 'Climbing totals');
   assert.ok(totals.rows.includes('Falls: 0')); assert.ok(totals.rows.includes('Max fall: 200 m'));
-  assert.ok(pages.find(page => page.title === 'Outdoor phases').rows.includes('Pitches: 5'));
+  assert.ok(pages.find(page => page.title === 'Climbing phases').rows.includes('Pitches: 5'));
   assert.ok(expected.flatMap(page => page.rows.slice(1)).every(row => row.startsWith('Climb 1 ·')));
   assert.equal(JSON.stringify(s), before);
 });

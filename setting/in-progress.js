@@ -222,7 +222,7 @@ export function inProgressView(storage, refresh) {
     finishedAt: s.pausedAt
   };
   const totals = getTotals(s, s.pausedAt);
-  const children = [text('Outdoor in progress'), text('As of pause · ' + new Date(s.pausedAt).toLocaleString()), text(`${duration(totals.totalDuration)} active · ${s.attempts.length} completed climbs · ${totals.pitches} completed pitches`), ...(s.current ? [text('Current pitch in progress at pause · not counted as completed')] : []), button(saved.expanded ? 'Hide paused details' : 'Show paused details', () => update(value => {
+  const children = [text('Climbing in progress'), text('As of pause · ' + new Date(s.pausedAt).toLocaleString()), text(`${duration(totals.totalDuration)} active · ${s.attempts.length} completed climbs · ${totals.pitches} completed pitches`), ...(s.current ? [text('Current pitch in progress at pause · not counted as completed')] : []), button(saved.expanded ? 'Hide paused details' : 'Show paused details', () => update(value => {
     value.expanded = !value.expanded;
   })), ...(saved.confirm ? [text('Clear the retained stats and GPS/pins?'), button('Confirm clear paused snapshot', () => update(value => {
     value.session = null;

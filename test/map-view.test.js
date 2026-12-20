@@ -224,7 +224,7 @@ test('cached areas survive sessions and offline route browsing reaches all thirt
   const old=p.mapArea;
   p.session={startedAt:2,mode:'Boulder',phase:'rest',trace:[]};p.openMaps();
   assert.equal(p.mapArea,old);
-  h.click('Routes');assert.ok(p.texts.includes('Browse · choose at Outdoor rest'));
+  h.click('Routes');assert.ok(p.texts.includes('Browse · choose at rest'));
 });
 
 test('Search crags stays accessible without an area before start and during Outdoor/Boulder sessions', () => {

@@ -1,3 +1,4 @@
+import { historyMode } from '../common/load.js';
 import * as L from 'leaflet';
 import { mountMedia } from './live-media.js';
 
@@ -57,7 +58,7 @@ function draw(state) {
   layer.clearLayers();
   if (state.summary) {
     const { mode, elapsed, climbs, track } = state.summary;
-    $('title').textContent = mode + ' activity';
+    $('title').textContent = historyMode(mode) + ' activity';
     $('people').textContent = Math.round(elapsed / 60000) + ' min elapsed · ' + climbs + ' climbs';
     $('warning').hidden = true;
     let line = [];

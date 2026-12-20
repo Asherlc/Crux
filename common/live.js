@@ -56,7 +56,7 @@ function frameFor(page, now) {
     reps, done: progress ? number(progress.done) : null, goal: progress ? number(progress.goal) : null
   };
   if (['Indoor', 'Outdoor'].includes(s.mode)) {
-    const active = current && phase === 'climb' && current.discipline === (s.mode === 'Indoor' ? 'lead' : 'rock');
+    const active = current && phase === 'climb' && (s.mode === 'Indoor' ? current.discipline === 'lead' : ['lead', 'rock'].includes(current.discipline));
     const known = [totals.maxFallM, current && current.maxFallM]
       .filter(value => Number.isFinite(value) && value >= 0 && value <= 10000000);
     if (active || known.length) {

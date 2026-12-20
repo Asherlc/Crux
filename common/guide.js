@@ -79,9 +79,12 @@ export function linkPitches(session, attempt, through) {
   const pitches = state.route.pitches.slice(state.first - 1, through);
   attempt.pitchCount = pitches.length;
   attempt.grade = hardest.grade;
-  attempt.discipline = hardest.discipline;
+  const discipline = ['lead', 'top-rope'].includes(attempt.discipline) ? attempt.discipline : hardest.discipline;
+  attempt.discipline = discipline;
   attempt.system = hardest.system;
-  if (pitches.length > 1) attempt.guidePitches = pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade }));
+  if (pitches.length > 1) attempt.guidePitches = pitches.map(({ discipline: pitchDiscipline, system, grade }) => ({
+    discipline: ['lead', 'top-rope'].includes(discipline) ? discipline : pitchDiscipline, system, grade
+  }));
   else delete attempt.guidePitches;
   return true;
 }

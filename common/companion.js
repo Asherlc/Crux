@@ -10,7 +10,7 @@ import { cropSession } from './crop.js';
 import { pitchResult } from './pitch-grades.js';
 import { readActive, scheduledDay, startProgram } from './programs.js';
 import { shiftDay, dayIndex, validateSchedule } from './program.js';
-import { trainingSources, loadDays } from './load.js';
+import { trainingSources, loadDays, matchesMode } from './load.js';
 
 export function bulkJSON(entries) {
   if (!entries.length || entries.length > 100) throw Error('Select 1 to 100 active activities.');
@@ -226,10 +226,10 @@ export function editAttempt(storage, startedAt, key, changes, now = Date.now()) 
     const effective = { ...attempt, ...current };
     if (fields.length !== 1 || entry.session.mode !== 'Outdoor' || current.excluded === true ||
         !Number.isInteger(effective.pitchCount) || effective.pitchCount < 2 || effective.pitchCount > maxRoutePitches ||
-        (changes.pitchGrades !== null && !pitchResult(effective, changes.pitchGrades))) throw new Error('Invalid pitch grades for this Outdoor group');
+        (changes.pitchGrades !== null && !pitchResult(effective, changes.pitchGrades))) throw new Error('Invalid pitch grades for this route');
   }
   const allowed = ['grade', 'style', 'falls', 'maxFallM', 'pitchCount', 'ascentM', 'excluded', 'beta', 'pitchGrades'];
-  const rankGrade = entry.session.mode === 'Outdoor' && attempt.discipline === 'rock' ? gradeRank : gradeIndex;
+  const rankGrade = entry.session.mode === 'Outdoor' && ['rock', 'lead', 'top-rope'].includes(attempt.discipline) ? gradeRank : gradeIndex;
   Object.keys(changes).forEach(field => {
     const value = changes[field];
     if (!allowed.includes(field)) throw new Error('Unsupported phone edit');
@@ -278,7 +278,7 @@ function activePin(storage, startedAt, slot, point, now) {
   if (!Number.isInteger(slot) || slot < 1 || slot > 12) throw new Error('Pin slot must be 1–12');
   const history = readStoredHistory(storage, now);
   const entry = activeEntry(history, startedAt);
-  if (!['Outdoor', 'Boulder'].includes(entry.session.mode)) throw new Error('Pins require an Outdoor or Boulder session');
+  if (!['Outdoor', 'Boulder'].includes(entry.session.mode)) throw new Error('Pins require a climbing or bouldering session');
   const session = applyCrop(entry).session;
   const saved = session.gps && Array.isArray(session.gps.pins) && session.gps.pins[slot - 1];
   if (!samePin(saved, point)) throw new Error('Saved pin changed. Reload before editing');
@@ -675,7 +675,7 @@ export function aggregate(history, period = 'all', mode = 'all', now = Date.now(
   const start = periodStart(period, now);
   const entries = history.filter(({ session }) => {
     const date = localDate(session.startedAt);
-    return (mode === 'all' || session.mode === mode) && session.startedAt <= now && (period === 'all' || session.startedAt >= start) &&
+    return matchesMode(session.mode, mode) && session.startedAt <= now && (period === 'all' || session.startedAt >= start) &&
       (!range || ((!range.from || date >= range.from) && (!range.to || date <= range.to)));
   });
   const result = { entries, sessionLoad: 0, ratedSessions: 0, attempts: 0, indoorAttempts: 0, outdoorPitches: 0, climbMs: 0, ascentM: 0, ascentCount: 0, sends: 0, grades: {}, styles: {}, hardest: {}, trend: {} };

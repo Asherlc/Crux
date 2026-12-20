@@ -75,7 +75,7 @@ test('inert JSON blocks closing scripts, HTML and separators without changing da
   assert.equal(/[<>&\u2028\u2029]/.test(encoded),false); assert.deepEqual(JSON.parse(encoded),data);
   const build=readFileSync(new URL('../.tools/build-routes.js',import.meta.url),'utf8');
   assert.match(build,/routeBookGroups\(await readFile\('\.tools\/openbeta\.dat'\)\)/);
-  assert.match(build,/inertRouteData\(groups\)/);assert.match(build,/Crux-Routes.html/);
+  assert.match(build,/inertRouteData\(groups\)/);assert.match(build,/catalogueServer\(html\)/);
   assert.ok(html.includes("connect-src 'none'"));
 });
 

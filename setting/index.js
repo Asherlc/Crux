@@ -57,7 +57,7 @@ function resetDetailTools(storage) {
   activityDetails(storage, null);
   detailTools = null;
 }
-const names = { all: 'All', week: 'This week', month: 'This month', year: 'This year', lead: 'Lead', 'top-rope': 'Top rope', boulder: 'Bouldering', Indoor: 'Indoor climbing', Boulder: 'Bouldering', Outdoor: 'Outdoor climbing', Hangboard: 'Hangboard' };
+const names = { all: 'All', week: 'This week', month: 'This month', year: 'This year', lead: 'Lead', 'top-rope': 'Top rope', boulder: 'Bouldering', Climbing: 'Climbing', Indoor: 'Climbing', Boulder: 'Bouldering', Outdoor: 'Climbing', Hangboard: 'Hangboard' };
 const human = value => names[value] || value;
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
 const heading = value => Text({ style: { color: '#b9f36b', fontSize: '22px', fontWeight: 'bold', marginBottom: '12px' } }, [value]);
@@ -69,7 +69,8 @@ const duration = ms => {
 };
 const measure = (value, unit) => Number.isFinite(value) ? `${Math.round(value)} ${unit}` : 'Unavailable';
 const ascent = (value, count = 0, attempts = 0) => attempts > 0 && count === 0 ? 'Unavailable' : measure(value, 'm') + (count < attempts ? ' (partial)' : '');
-const volume = stats => `${stats.indoorAttempts} indoor/boulder attempts · ${stats.outdoorPitches} outdoor pitches`;
+const trendMode = mode => ['Indoor', 'Outdoor'].includes(mode) ? 'Climbing' : mode || 'all';
+const volume = stats => `${stats.attempts} climb entries · ${stats.outdoorPitches} pitches`;
 const sendRate = stats => stats.attempts ? `${Math.round(stats.sends / stats.attempts * 100)}%` : '—';
 const hangTotals = entries => entries.reduce((total, { session }) => {
   if (session.mode !== 'Hangboard') return total;
@@ -191,7 +192,7 @@ AppSettingsPage({
           ...(memo ? [text(`${new Date(memo.startedAt).toLocaleString()} · ${memo.pin === 0 ? 'Session' : 'Pin ' + memo.pin}`),
             button('Voice memo', guarded(() => change(!open))),
             ...(open ? [TextInput({ label: 'Voice memo JSON', multiline: true, value: JSON.stringify(memo), onChange: () => {} }),
-              text('Copy this separate audio JSON into offline Crux-FIT.html or Crux-Journal.html. Playback depends on codec support. Audio stays local. Keep this copy private.') ] : []),
+              text('Export this separate audio JSON for backup or compatible Crux imports. Playback depends on codec support. Audio stays local. Keep this copy private.') ] : []),
           ] : [text(memoError ? 'Stored memo could not be read: ' + memoError : 'No voice memo transferred yet.')]),
           ...(memo || memoError ? [button('Clear memo', guarded(() => act(() => { clearMemo(storage); change(false); })))] : []),
         ]);
@@ -300,7 +301,7 @@ AppSettingsPage({
               ...lines.items.map(line => text(`Line ${line.index + 1} · ${line.name} · ${line.kind}`)),
               ...((selected.lineLabels || []).length ? [lines.controls] : []),
               TextInput({ label: 'Copy selected JSON', multiline: true, value: JSON.stringify(selected), onChange: () => {} }),
-              text('Copy this pack into the offline terrain tool. Source attribution is included when supplied.'),
+              text('Export this area pack as JSON for backup or use in compatible Crux apps. Source attribution is included when supplied.'),
             ];
           }
           content = card([
@@ -757,16 +758,16 @@ AppSettingsPage({
           text('On the watch, open Workout and tap Load workout for today’s phone target, or load a named workout from its library. Schedule lists dated and program days. Open days use the saved default when available.'),
         ]);
       } else if (view.tab === 'Trends') {
-        const mode = view.mode || 'all';
+        const mode = trendMode(view.mode);
         const changeTrend = changes => {
           const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-          if (latest.tab !== 'Trends' || (latest.mode || 'all') !== mode || Boolean(latest.periods) !== Boolean(view.periods) || Boolean(latest.rollingTraining) !== Boolean(view.rollingTraining)) return;
+          if (latest.tab !== 'Trends' || trendMode(latest.mode) !== mode || Boolean(latest.periods) !== Boolean(view.periods) || Boolean(latest.rollingTraining) !== Boolean(view.rollingTraining)) return;
           storage.setItem(viewKey, JSON.stringify({ ...latest, ...changes }));
         };
         const changeZones = changes => {
           try {
             const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-            if (latest.tab !== 'Trends' || (latest.mode || 'all') !== mode || (latest.period || 'all') !== (view.period || 'all') ||
+            if (latest.tab !== 'Trends' || trendMode(latest.mode) !== mode || (latest.period || 'all') !== (view.period || 'all') ||
                 JSON.stringify(latest.dateRange || null) !== JSON.stringify(view.dateRange || null) || latest.periods || latest.rollingTraining ||
                 Boolean(latest.hrZonesOpen) !== Boolean(view.hrZonesOpen) || latest.zoneSet !== view.zoneSet || latest.selected !== view.selected) return;
             storage.setItem(viewKey, JSON.stringify({ ...latest, ...changes }));
@@ -775,7 +776,7 @@ AppSettingsPage({
         const trendControls = [
           heading('Trends'),
           text('Activities excluded from training keep their activity counts and skip training totals.'),
-          chips(['all', 'Indoor', 'Boulder', 'Outdoor', ...(history.some(entry => entry.session.mode === 'Hangboard') ? ['Hangboard'] : [])], mode, mode => changeTrend({ mode, trendPage: 0, zoneSet: -1 })),
+          chips(['all', 'Climbing', 'Boulder', ...(history.some(entry => entry.session.mode === 'Hangboard') ? ['Hangboard'] : [])], mode, mode => changeTrend({ mode, trendPage: 0, zoneSet: -1 })),
           ...(view.periods || view.rollingTraining ? [button('Back to activity trends', () => changeTrend({ periods: false, rollingTraining: false }))] : []),
           ...(!view.periods ? [button('Compare periods', () => changeTrend({ periods: true, rollingTraining: false }))] : []),
           ...(!view.rollingTraining ? [button('Show rolling training', () => changeTrend({ periods: false, rollingTraining: true }))] : []),
@@ -960,7 +961,7 @@ AppSettingsPage({
             offset => { if (Number.isInteger(offset)) changeDetail({ effortPosition: offset }); },
             index => { if (detail.effortOpen) reviewClimb(index); }, selected.routes) : null;
           const ladderFor = a => (a.discipline === 'boulder' ? boulderGrades[a.system] :
-            session.mode === 'Outdoor' && a.discipline === 'rock' ? outdoorGrades[a.system] : grades[a.system]) || [];
+            session.mode === 'Outdoor' && ['rock', 'lead', 'top-rope'].includes(a.discipline) ? outdoorGrades[a.system] : grades[a.system]) || [];
           const breakdown = !hangboard && detail.breakdown ? gradeBreakdown(session.attempts) : [];
           const breakdownPage = Math.max(0, Math.min(detail.breakdownPage || 0, Math.ceil(breakdown.length / 5) - 1));
           const longest = Math.max(1, ...session.attempts.map(a => a.duration || 0));
@@ -1046,7 +1047,7 @@ AppSettingsPage({
             ...(waypointVisits.items.length ? [heading('Waypoint visits'), ...waypointVisits.items.map(visit => text(`${visit.course} · ${visit.name} · ${new Date(visit.at).toLocaleString()} · ${duration(visit.durationMs)} active time`)), waypointVisits.controls] : []),
             button('Export FIT', () => setView({ exportSession: view.exportSession === session.startedAt ? null : session.startedAt })),
             ...(view.exportSession === session.startedAt ? [
-              text('Copy this session JSON into the offline Crux FIT HTML tool to create FIT. No upload. This includes heart-rate and location data when recorded.'),
+              text('Export this session as JSON for backup or compatible data transfer. It includes heart-rate and location data when recorded.'),
               TextInput({ label: 'Session JSON', multiline: true, value: JSON.stringify(session), onChange: () => {} }),
             ] : []),
             TextInput({ label: 'Effort (0–10)', value: selected.effort === undefined ? '' : String(selected.effort), onChange: value => changeEffort(value, false, true) }),
@@ -1164,7 +1165,7 @@ AppSettingsPage({
                     TextInput({ label: 'Lead falls', value: imported && !Number.isInteger(a.falls) ? '' : String(a.falls || 0), onChange: value => { if (imported && !value.trim()) return; edit({ falls: Number(value) }); } }),
                     TextInput({ label: 'Longest fall (m, blank if unknown)', value: Number.isFinite(a.maxFallM) ? String(a.maxFallM) : '', onChange: value => edit({ maxFallM: value.trim() === '' ? null : Number(value) }) }),
                   ] : []),
-                  ...(session.mode === 'Outdoor' && !pitchOverride ? [TextInput({ label: 'Linked outdoor pitches', value: String(a.pitchCount || 1), onChange: value => edit({ pitchCount: Number(value) }) })] : []),
+                  ...(session.mode === 'Outdoor' && !pitchOverride ? [TextInput({ label: 'Linked climbing pitches', value: String(a.pitchCount || 1), onChange: value => edit({ pitchCount: Number(value) }) })] : []),
                   text(selected.edits[key] ? 'Phone overrides active.' : 'Watch version.'),
                   button('Reset to watch version', () => act(() => { resetAttempt(storage, session.startedAt, key); setView({}); })),
                   ...(view.confirmExcludeKey === key ? [

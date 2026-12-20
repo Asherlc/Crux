@@ -98,6 +98,9 @@ test('unfinished, future and other-mode sessions are excluded from the selected 
   const indoor=loadTrends(history,now,'Indoor');
   assert.equal(indoor.current.sessions,0);
   assert.equal(indoor.current.load,null);
+  const climbing=loadTrends(history,now,'Climbing');
+  assert.equal(climbing.current.sessions,1);
+  assert.equal(climbing.current.load,2);
 });
 
 test('training-excluded entries do not affect rolling counts, measurements or ratio coverage', () => {

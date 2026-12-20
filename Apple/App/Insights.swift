@@ -15,7 +15,7 @@ struct Insights: View {
                 ForEach(["week", "month", "year"], id: \.self) { Text($0.capitalized) }
             }
             Picker("Activity", selection: $mode) {
-                ForEach(["all", "Indoor", "Boulder", "Outdoor"] + (hasHangboardHistory ? ["Hangboard"] : []), id: \.self) { Text($0.capitalized) }
+                ForEach(["all", "Climbing", "Boulder"] + (hasHangboardHistory ? ["Hangboard"] : []), id: \.self) { Text($0.capitalized) }
             }
             if let problem { Text(problem) }
             Section(mode == "Hangboard" ? "Holds" : "Sends") {

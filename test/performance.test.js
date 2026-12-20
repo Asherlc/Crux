@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { recoverySummary } from '../common/recovery.js';
-import { zoneLoad, loadTrends, loadDays, trainingSources } from '../common/load.js';
+import { historyMode, zoneLoad, loadTrends, loadDays, trainingSources } from '../common/load.js';
 import { compareLoad, loadSeries } from '../common/load-comparison.js';
 import { localDay } from '../common/analytics.js';
 
 const source = readFileSync(new URL('../setting/performance.js', import.meta.url), 'utf8');
-const { sessionPerformance, trainingView } = new Function('View', 'Text', 'recoverySummary', 'zoneLoad', 'loadTrends', 'loadDays', 'trainingSources', 'compareLoad', 'loadSeries', 'localDay',
+const { sessionPerformance, trainingView } = new Function('historyMode', 'View', 'Text', 'recoverySummary', 'zoneLoad', 'loadTrends', 'loadDays', 'trainingSources', 'compareLoad', 'loadSeries', 'localDay',
   source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {sessionPerformance, trainingView};')(
-  (props, children) => ({type:'View',props,children}), (props, children) => ({type:'Text',props,children}),
+  historyMode, (props, children) => ({type:'View',props,children}), (props, children) => ({type:'Text',props,children}),
   recoverySummary, zoneLoad, loadTrends, loadDays, trainingSources, compareLoad, loadSeries, localDay);
 const range = [90,110,130,150,170,190];
 const now = () => new Date(2026,4,15,18).getTime();
@@ -208,13 +208,13 @@ test('session comparison labels observed same-mode quartiles without changing AU
     const selected = entry(0, load).session;
     const expected = compareLoad(selected, history), before = JSON.stringify([selected, history]);
     const labels = texts(sessionPerformance(selected, history));
-    assert.ok(labels.includes(`Load context · ${expected.band} relative to earlier Outdoor sessions`));
-    assert.ok(labels.includes(`${expected.count} prior measured Outdoor sessions · 42 calendar days · quartiles ${Math.round(expected.low * 10) / 10}–${Math.round(expected.high * 10) / 10} AU`));
+    assert.ok(labels.includes(`Load context · ${expected.band} relative to earlier Climbing sessions`));
+    assert.ok(labels.includes(`${expected.count} prior measured Climbing sessions · 42 calendar days · quartiles ${Math.round(expected.low * 10) / 10}–${Math.round(expected.high * 10) / 10} AU`));
     assert.ok(labels.includes(`${load} AU`));
     assert.equal(JSON.stringify([selected, history]), before);
   }
   const labels = texts(sessionPerformance(entry(0).session, history.slice(0, 5)));
-  assert.ok(labels.includes('Load context needs 6 earlier Outdoor sessions with HR load in 42 days · 5 available'));
+  assert.ok(labels.includes('Load context needs 6 earlier Climbing sessions with HR load in 42 days · 5 available'));
   assert.equal(texts(sessionPerformance(entry(0).session)).some(label => label.startsWith('Load context')), false);
 });
 
@@ -300,7 +300,7 @@ test('overnight zero load, unknown coverage and malformed splits keep measured a
 test('selected overlapping recordings disclose zone-load omission even without HR while keeping observed data', t => {
   t.mock.method(Date, 'now', now);
   const accepted = entry(1, 2), measured = entry(1, 1), missing = entry(1, null);
-  const notice = 'Another Outdoor session overlaps. This activity is left out of zone load totals.';
+  const notice = 'Another Climbing session overlaps. This activity is left out of zone load totals.';
   const history = [accepted, measured, missing], before = JSON.stringify(history);
   assert.ok(texts(sessionPerformance(measured.session, history)).includes(notice));
   assert.ok(texts(sessionPerformance(measured.session, history)).includes('1 AU'));

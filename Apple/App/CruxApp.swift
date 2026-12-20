@@ -114,10 +114,7 @@ struct Recorder: View {
         action("Bouldering", "figure.climbing", primary: true) {
             Task { await book.start("Boulder", automatic: automatic, health: health, settings: sessionSettings) }
         }
-        action("Indoor", "mountain.2.fill") {
-            Task { await book.start("Indoor", automatic: automatic, health: health, settings: sessionSettings) }
-        }
-        action("Outdoor", "mountain.2.fill") {
+        action("Climbing", "mountain.2.fill") {
             Task { await book.start("Outdoor", automatic: automatic, health: health, settings: sessionSettings) }
         }
         NavigationLink { TrainingView(book: book) } label: { Label("Training plans", systemImage: "timer") }
@@ -158,7 +155,7 @@ struct Recorder: View {
 
     private var settings: some View {
         Form {
-            Toggle("Auto detect indoor climbs", isOn: $automatic)
+            Toggle("Auto detect training and bouldering", isOn: $automatic)
             Toggle("Lock while climbing", isOn: $autoLock)
             Toggle("Apple Health", isOn: $health)
             NavigationLink("Heart rate strap") { StrapSettings(book: book) }
@@ -174,15 +171,11 @@ struct Recorder: View {
                 }
             if !book.areaNames.isEmpty { Text("Saved areas: " + book.areaNames.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary) }
             #endif
-            Text("New Outdoor sessions detect pitch starts by default. Turn Outdoor pitch auto-start off to start manually.")
+            Text("Roped climbing detects pitch starts by default. Turn pitch auto-start off to start manually.")
                 .font(.footnote).foregroundStyle(.secondary)
-            if automatic {
-                Text("Indoor and bouldering follow Auto detection.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
             Toggle("Lead fall estimates", isOn: $leadFalls)
-            Toggle("Outdoor pitch auto-finish", isOn: $pitchAutoFinish)
-            Toggle("Outdoor pitch auto-start", isOn: $autoPitchStart)
+            Toggle("Pitch auto-finish", isOn: $pitchAutoFinish)
+            Toggle("Pitch auto-start", isOn: $autoPitchStart)
             Toggle("Boulder low moves", isOn: $lowMoves)
             if automatic {
                 Text("Set the grade before climbing. Review detected climbs before saving.")
@@ -305,7 +298,9 @@ struct Recorder: View {
                 if record.selectedRoute == nil {
                     if book.disciplines.count > 1 {
                         Picker("Discipline", selection: Binding(get: { record.discipline }, set: book.setDiscipline)) {
-                            ForEach(book.disciplines, id: \.self) { Text($0.capitalized).tag($0) }
+                            ForEach(book.disciplines, id: \.self) { discipline in
+                                Text(discipline == "top-rope" ? "Top rope" : discipline.capitalized).tag(discipline)
+                            }
                         }
                     }
                     Picker("Grade system", selection: Binding(get: { record.system ?? "" }, set: book.setSystem)) {

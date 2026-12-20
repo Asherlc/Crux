@@ -509,7 +509,7 @@ test('More describes only a calendar actually saved on the watch', t => {
 test('incompatible plans name a mode that can use the complete workout', t => {
   const mixed = { exercises: [lead, boulder], rounds: 2 };
   for (const [mode, plan, destination] of [
-    ['Boulder', mixed, 'Indoor'],
+    ['Boulder', mixed, 'Training'],
     ['Indoor', hang, null]
   ]) {
     const h = harness(t);

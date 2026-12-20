@@ -153,16 +153,40 @@ final class RecordingTests: XCTestCase {
     func testOutdoorRockValidationUsesExpandedYDSGrades() async throws {
         let core = try CruxCore()
         XCTAssertThrowsError(try core.choices(mode: "Indoor", discipline: "rock"))
-        XCTAssertEqual(try core.choices(mode: "Outdoor", discipline: "rock").disciplines, ["rock"])
+        XCTAssertEqual(try core.choices(mode: "Outdoor", discipline: "rock").disciplines, ["lead", "top-rope", "rock"])
+        XCTAssertEqual(try core.choices(mode: "Outdoor", discipline: "lead").disciplines, ["lead", "top-rope"])
+        XCTAssertFalse(try core.choices(mode: "Indoor", discipline: "lead").grades["YDS"]?.contains("5.10+") ?? false)
         for historical in ["ice", "mixed", "alpine", "aid"] {
             XCTAssertThrowsError(try core.choices(mode: "Outdoor", discipline: historical))
         }
         var json = try core.start(mode: "Outdoor", now: 0)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        legacy["discipline"] = "rock"
+        json = String(decoding: try JSONSerialization.data(withJSONObject: legacy), as: UTF8.self)
         XCTAssertThrowsError(try core.configure(json, discipline: "rock", system: "YDS", grade: "5.99", now: 1))
-        json = try core.configure(json, discipline: "rock", system: "YDS", grade: "5.10a", now: 1)
-        XCTAssertThrowsError(try core.nextPitch(json, grade: "5.10a", now: 2))
-        json = try core.startAttempt(json, grade: "5.10a", now: 3)
+        json = try core.configure(json, discipline: "rock", system: "YDS", grade: "5.10+", now: 1)
+        XCTAssertThrowsError(try core.nextPitch(json, grade: "5.10+", now: 2))
+        json = try core.startAttempt(json, grade: "5.10+", now: 3)
         XCTAssertThrowsError(try core.startAttempt(try core.finishAttempt(json, style: "Attempt", now: 4), grade: "5.99", now: 5))
+    }
+
+    @MainActor
+    func testOutdoorTopRopeUsesExpandedGradesAndPreservesStyleAcrossGuidePitches() async throws {
+        let core = try CruxCore()
+        let choices = try core.choices(mode: "Outdoor", discipline: "top-rope")
+        XCTAssertTrue(choices.grades["YDS"]?.contains("5.10+") == true)
+        var json = try core.start(mode: "Outdoor", now: 0)
+        json = try core.configure(json, discipline: "top-rope", system: "YDS", grade: "5.10+", now: 1)
+        let route = #"{"name":"Guide","point":{"lat":37,"lon":-122},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"},{"discipline":"rock","system":"YDS","grade":"5.9"}]}"#
+        json = try core.selectRoute(json, route: route)
+        let first = try core.startAttempt(json, grade: "5.10+", now: 2)
+        let second = try core.nextPitch(first, grade: "5.10+", now: 3)
+        for (raw, grade) in [(first, "5.8"), (second, "5.9")] {
+            let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+            let pitch = try XCTUnwrap(record["current"] as? [String: Any])
+            XCTAssertEqual(pitch["discipline"] as? String, "top-rope")
+            XCTAssertEqual(pitch["grade"] as? String, grade)
+        }
     }
 
     @MainActor

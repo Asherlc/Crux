@@ -9,7 +9,7 @@ import * as hangboard from '../common/hangboard.js';
 import * as load from '../common/load.js';
 
 const source = readFileSync(new URL('../setting/compare.js', import.meta.url), 'utf8');
-const native = { View: (props, children = []) => ({ type: 'View', props, children }),
+const native = { historyMode: load.historyMode, View: (props, children = []) => ({ type: 'View', props, children }),
   Text: (props, children = []) => ({ type: 'Text', props, children }),
   Button: props => ({ type: 'Button', props, children: [] }) };
 const { compareView } = new Function(...Object.keys(native), 'readHistory', 'sessionLoad', 'analyze', 'localDay', 'gradeRank', 'getTotals', 'hangProgress', 'zoneLoad',
@@ -38,7 +38,7 @@ function activity(store, mode, startedAt, grade = '5.9', durationMs = 60000, asc
 }
 const all = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...(tree.children || []).flatMap(all)];
 const texts = tree => all(tree).filter(node => node.type === 'Text').flatMap(node => node.children).map(String);
-const pickLabel = entry => `${analytics.localDay(entry.session.startedAt)} ${new Date(entry.session.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${entry.title || entry.session.mode} · ${entry.session.mode}`;
+const pickLabel = entry => `${analytics.localDay(entry.session.startedAt)} ${new Date(entry.session.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${entry.title || load.historyMode(entry.session.mode)} · ${load.historyMode(entry.session.mode)}`;
 function harness(store, current, history) {
   store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: current.session.startedAt }));
   let refreshes = 0;
@@ -65,7 +65,7 @@ test('comparison starts collapsed, defaults to same mode and shows named metrics
   assert.equal(all(tree).some(node => node.type === 'Button' && node.props.label.includes('Boulder')), false);
   ui.click(tree, pickLabel({ ...same, title: 'Granite day' })); tree = ui.render();
   const output = texts(tree);
-  assert.ok(output.includes(`First · Outdoor · ${analytics.localDay(day)} · Outdoor`));
+  assert.ok(output.includes(`First · Climbing · ${analytics.localDay(day)} · Climbing`));
   assert.ok(output.includes('Ascent · 9 m / 10 m · Δ -1 m'), JSON.stringify(output));
   assert.ok(output.some(value => value.startsWith('Hardest sent · YDS · 5.9')));
   assert.ok(output.some(value => value.startsWith('YDS 5.9 sends · 1 / 1')));
@@ -102,7 +102,7 @@ test('comparison callbacks are inert after a render, tab switch, selection chang
   ui.render(); staleRenderButton.props.onClick();
   assert.equal(ui.refreshes(), 0);
   tree = ui.render(); ui.click(tree, 'Compare activities'); tree = ui.render();
-  const choose = all(tree).find(node => node.type === 'Button' && node.props.label.includes('Outdoor'));
+  const choose = all(tree).find(node => node.type === 'Button' && node.props.label.includes('Climbing'));
   store.setItem('crux.view', JSON.stringify({ tab: 'Trends', selected: current.session.startedAt })); choose.props.onClick();
   assert.equal(ui.refreshes(), 1);
   store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: current.session.startedAt + 1 }));

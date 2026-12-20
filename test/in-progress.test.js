@@ -301,7 +301,7 @@ test('native card is compact, retained after resume, expands measured current/co
   };
   let tree = inProgressView(store, refresh),
     summary = words(tree);
-  assert.match(summary, /Outdoor in progress/);
+  assert.match(summary, /Climbing in progress/);
   assert.match(summary, /As of pause/);
   assert.match(summary, /1 completed climbs.*1 completed pitches/);
   assert.match(summary, /Current pitch/);

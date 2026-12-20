@@ -41,7 +41,7 @@ test('route prefills validate pitches and follow linked pitch counts after recov
   assert.equal(usableRoute({ ...route, pitches: [] }), false);
   const s = createSession('Outdoor', 0);
   s.selectedRoute = { route, routeIndex: null };
-  assert.deepEqual(nextRoutePitch(s), route.pitches[0]);
+  assert.deepEqual(nextRoutePitch(s), { ...route.pitches[0], discipline: 'lead' });
   const a = startAttempt(s, 1000, route.pitches[0]);
   s.selectedRoute.routeIndex = a.routeIndex;
   finishAttempt(s, 2000);
@@ -52,6 +52,14 @@ test('route prefills validate pitches and follow linked pitch counts after recov
   assert.equal(countLabel(1, 'climb'), '1 climb');
   assert.equal(countLabel(1, 'send'), '1 send');
   assert.equal(countLabel(2, 'pitch', 'pitches'), '2 pitches');
+});
+
+test('route prefill follows an Outdoor top-rope selection while catalog routes remain rock', () => {
+  const s = createSession('Outdoor', 0, { discipline: 'top-rope' });
+  s.selectedRoute = { route, routeIndex: null };
+  const pitch = nextRoutePitch(s);
+  assert.deepEqual(pitch, { ...route.pitches[0], discipline: 'top-rope' });
+  assert.equal(route.pitches[0].discipline, 'rock');
 });
 
 test('route prompts include all nearby matches and rank hardest pitch within scale', () => {
@@ -254,10 +262,10 @@ test('guidebook route eligibility accepts 31 and 64 pitches without changing lin
     assert.equal(usableRoute(long), true);
     const s = createSession('Outdoor', 0);
     s.selectedRoute = { route: long, routeIndex: null };
-    assert.deepEqual(nextRoutePitch(s), pitches[0]);
+    assert.deepEqual(nextRoutePitch(s), { ...pitches[0], discipline: 'lead' });
     s.selectedRoute.routeIndex = 1;
     s.attempts = [{ routeIndex: 1, pitchCount: count - 1 }];
-    assert.deepEqual(nextRoutePitch(JSON.parse(JSON.stringify(s))), pitches[count - 1]);
+    assert.deepEqual(nextRoutePitch(JSON.parse(JSON.stringify(s))), { ...pitches[count - 1], discipline: 'lead' });
     s.attempts[0].pitchCount = count;
     assert.equal(nextRoutePitch(s), null);
   }

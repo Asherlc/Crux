@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { guideState, guideHardest, linkPitches } from '../common/guide.js';
 import { createSession, startAttempt, finishAttempt } from '../common/session.js';
+import { pitchLabels } from '../common/pitch-grades.js';
 
 const pitch = (grade, discipline = 'rock', system = 'YDS') => ({ discipline, system, grade });
 const route = (name = 'Long wall', pitches = [pitch('5.9'), pitch('5.10a'), pitch('5.8')]) => ({ name, point: { lat: 37.7, lon: -122.4 }, pitches });
@@ -45,6 +46,19 @@ test('rest editing is limited to latest selected-route attempt and preview advan
   assert.equal(linkPitches(session, first, 1), false);
   assert.equal(linkPitches(session, second, 4), false);
   assert.equal(second.pitchCount, 1);
+});
+
+test('linked guide pitches preserve the attempt lead or top-rope style for phone labels', () => {
+  for (const discipline of ['lead', 'top-rope']) {
+    const chosen = route(), session = selectedSession(chosen);
+    const attempt = startPitch(session, 1000, chosen);
+    session.discipline = 'top-rope';
+    attempt.discipline = discipline;
+    assert.equal(linkPitches(session, attempt, 2), true);
+    assert.equal(attempt.discipline, discipline);
+    assert.deepEqual(attempt.guidePitches.map(pitch => pitch.discipline), [discipline, discipline]);
+    assert.deepEqual(pitchLabels(attempt), ['5.9', '5.10a']);
+  }
 });
 
 test('overlarge current count can be corrected, and resetting a group removes guide pitches', () => {

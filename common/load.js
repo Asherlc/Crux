@@ -1,6 +1,16 @@
 import { localDay } from './analytics.js';
 import { locatedPauses } from './navigation.js';
 
+// The Climbing history scope includes both free climbing and structured
+// training sessions, while the stored mode remains unchanged.
+export function historyMode(mode) {
+  return mode === 'Indoor' || mode === 'Outdoor' ? 'Climbing' : mode;
+}
+
+export function matchesMode(sessionMode, filter) {
+  return filter === 'all' || sessionMode === filter || historyMode(sessionMode) === filter;
+}
+
 export function validZoneRange(range) {
   if (!Array.isArray(range) || range.length !== 6) return false;
   for (let i = 0; i < 6; i++) {
@@ -103,7 +113,7 @@ export function trainingSources(history, now = Date.now(), mode = 'all') {
         || !Number.isFinite(session.startedAt) || !Number.isFinite(session.finishedAt)
         || !Number.isFinite(new Date(session.startedAt).getTime())
         || !Number.isFinite(new Date(session.finishedAt).getTime())
-        || session.finishedAt > timestamp || (mode !== 'all' && session.mode !== mode)) continue;
+        || session.finishedAt > timestamp || !matchesMode(session.mode, mode)) continue;
     const paused = session.pausedMs === undefined ? 0 : session.pausedMs;
     const active = session.finishedAt - session.startedAt - paused;
     if (!Number.isFinite(paused) || paused < 0 || !(active > 0)) continue;

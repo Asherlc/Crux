@@ -1,3 +1,4 @@
+import { historyMode } from '../common/load.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -29,7 +30,7 @@ function harness(changes = {}) {
   const data = new Map([['crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Calendar' })]]), reads = [], calls = [];
   const storage = { getItem(key) { reads.push(key); return data.get(key); }, setItem() { throw Error('Parent must not write'); } };
   const node = type => (props, children = []) => ({ type, props, children });
-  const native = { View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const native = { historyMode, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   let notes = { events: {}, weeks: {} }, noteError = '', refreshes = 0;
   const dependencies = { ...native, ...calendar, ...program, ...workouts,
     readCalendarNotes() { calls.push(['readNotes']); if (noteError) throw Error(noteError); return notes; },
@@ -92,7 +93,7 @@ test('rest rows do not repeat Rest and child sections render once after actual s
   assert.ok(output.includes('Trip to the crag with the whole club'));
   assert.equal(h.calls.filter(call => call[0] === 'notes' && call[1] !== null).length, 1);
   assert.equal(h.calls.filter(call => call[0] === 'actions' && call[1] !== null).length, 1);
-  const sessionIndex = all(tree).findIndex(node => node.type === 'Button' && node.props.label.startsWith('Indoor ·'));
+  const sessionIndex = all(tree).findIndex(node => node.type === 'Button' && node.props.label.startsWith('Climbing ·'));
   assert.ok(sessionIndex < all(tree).findIndex(node => node.children?.includes('Trip to the crag with the whole club')));
   assert.ok(sessionIndex < all(tree).findIndex(node => node.children?.includes('Actions')));
 });
@@ -129,10 +130,10 @@ test('old render, changed tab, date selection and child refresh callbacks are st
 test('actual entries are bounded to five, preserve order and open exact entry without Calendar redraw', () => {
   const entries = Array.from({ length: 8 }, (_, i) => ({ ...recorded('2026-12-16', 0, 'Indoor', i * 100000), title: 'Visit ' + i }));
   const h = harness({ history: entries }), tree = h.render();
-  assert.equal(labels(tree).filter(value => value.startsWith('Indoor ·')).length, 5);
+  assert.equal(labels(tree).filter(value => value.startsWith('Climbing ·')).length, 5);
   h.click('Next sessions'); const next = h.render();
-  assert.deepEqual(labels(next).filter(value => value.startsWith('Indoor ·')), ['Indoor · Visit 5', 'Indoor · Visit 6', 'Indoor · Visit 7']);
-  const before = h.refreshes(); h.find(next, 'Indoor · Visit 6')();
+  assert.deepEqual(labels(next).filter(value => value.startsWith('Climbing ·')), ['Climbing · Visit 5', 'Climbing · Visit 6', 'Climbing · Visit 7']);
+  const before = h.refreshes(); h.find(next, 'Climbing · Visit 6')();
   assert.equal(h.refreshes(), before);
   assert.ok(h.calls.some(call => call[0] === 'open' && call[1] === entries[6].session.startedAt && call[2] === '2026-12-16'));
 });
@@ -156,7 +157,7 @@ test('notes read errors omit only notes and keep actions, week navigation and en
   const tree = h.render();
   assert.ok(texts(tree).includes('Calendar notes unavailable · Damaged notes'));
   assert.ok(texts(tree).includes('Actions'));
-  assert.ok(labels(tree).some(label => label.startsWith('Indoor ·')));
+  assert.ok(labels(tree).some(label => label.startsWith('Climbing ·')));
   h.find(tree, 'Next week')(); assert.ok(texts(h.render()).includes('Selected · 2026-12-23'));
 });
 

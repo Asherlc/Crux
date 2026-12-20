@@ -163,12 +163,14 @@ test('first twelve detections stay bounded independently of summary totals and i
     s.attempts[0].fallEvents = events;
     assert.ok(!texts(attemptView(s, 0)).includes('Detected fall estimates'));
   }
-  for (const [mode, discipline] of [['Indoor', 'top-rope'], ['Boulder', 'boulder'], ['Outdoor', 'lead']]) {
+  for (const [mode, discipline] of [['Indoor', 'top-rope'], ['Boulder', 'boulder'], ['Outdoor', 'top-rope']]) {
     s.mode = mode;
     s.attempts[0].discipline = discipline;
     s.attempts[0].fallEvents = [[111000, 2]];
     assert.ok(!texts(attemptView(s, 0)).includes('Detected fall estimates'));
   }
+  s.mode = 'Outdoor'; s.attempts[0].discipline = 'lead';
+  assert.ok(texts(attemptView(s, 0)).includes('Detected fall estimates'));
 });
 
 

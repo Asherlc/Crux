@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { logbookView } from '../setting/logbook.js';
 import { journalView } from '../setting/journal.js';
-import { anchorsFor } from '../.tools/journal-data.js';
 import { createSession } from '../common/session.js';
 import { saveClimb, readHistory, editAttempt, attemptKey, historyKey } from '../common/companion.js';
 import { pitchResult, pitchLabels } from '../common/pitch-grades.js';
@@ -67,7 +66,7 @@ test('Outdoor Logbook searches individual valid linked grades alongside harder o
   logbookView(store, null);
 }));
 
-test('phone and desktop Journals retain one entry per linked group with cumulative per-route numbering', () => native(() => {
+test('phone Journal retains one entry per linked group with cumulative per-route numbering', () => native(() => {
   const value = entry([
     attempt(['5.9+', '5.11a']),
     attempt(['5.7', '5.10a', '5.8'], { startedAt: start + 40000, finishedAt: start + 60000 }),
@@ -86,19 +85,6 @@ test('phone and desktop Journals retain one entry per linked group with cumulati
   sequences.forEach(sequence => assert.ok(lines.includes(sequence), sequence));
   assert.equal(lines.filter(line => /^Climb \d+ ·/.test(line)).length, 3);
   assert.match(lines.find(line => line.startsWith('Climb 2 ·')), /P3–5$/);
-  const anchors = anchorsFor(value.session);
-  const climbs = anchors.filter(anchor => anchor.key.startsWith('climb:'));
-  assert.equal(anchors.length, 4, 'one session anchor and one anchor per actual attempt');
-  assert.equal(climbs.length, 3);
-  assert.match(climbs[0].label, /<Ridge & rock> · P1–2$/);
-  assert.match(climbs[1].label, /P3–5$/);
-  assert.match(climbs[2].label, /P1–2$/);
-  climbs.forEach((anchor, i) => {
-    assert.ok(anchor.detail.includes(sequences[i]));
-    assert.equal(anchor.at, value.session.attempts[i].startedAt);
-    assert.ok(anchor.detail.includes('Attempt'));
-    assert.ok(!anchor.detail.includes('Onsight'));
-  });
   assert.equal(JSON.stringify(value), before);
 }));
 
@@ -121,10 +107,6 @@ test('malformed incomplete and mismatched linked lists are omitted without alter
     const before = JSON.stringify(value);
     const tree = openJournal(storage({ tab: 'Logbook', selected: start }), value);
     assert.ok(!texts(tree).some(line => /P1 YDS/.test(line)));
-    const anchors = anchorsFor(value.session);
-    assert.equal(anchors.length, 2);
-    assert.equal(anchors[1].label, 'Climb 1');
-    assert.equal(anchors[1].detail, '5.11a\nAttempt');
     assert.equal(JSON.stringify(value), before);
     const store = storage({ tab: 'Logbook' });
     let book = logbookView(store, [value]);
@@ -137,13 +119,11 @@ test('malformed incomplete and mismatched linked lists are omitted without alter
   for (const mode of ['Indoor', 'Boulder']) {
     const value = entry([valid], { mode });
     assert.ok(!texts(openJournal(storage({ tab: 'Logbook', selected: start }), value)).some(line => /P1 YDS/.test(line)));
-    assert.equal(anchorsFor(value.session)[1].label, 'Climb 1');
-    assert.equal(anchorsFor(value.session)[1].detail, '5.11a\nAttempt');
   }
 }));
 
 
-test('real phone pitch overrides drive both Journals and Logbook search while watch grades stay original', () => native(() => {
+test('real phone pitch overrides drive the Journal and Logbook search while watch grades stay original', () => native(() => {
   const store = storage({ tab: 'Logbook', selected: start });
   const watch = entry([
     attempt(['5.9+', '5.11a']),
@@ -161,10 +141,7 @@ test('real phone pitch overrides drive both Journals and Logbook search while wa
   flatten(tree).find(node => node.props.label === 'Copy Journal JSON').props.onClick();
   const output = flatten(journalView(store, effective)).find(node => node.props.label === 'Journal JSON');
   const exported = JSON.parse(output.props.value);
-  const anchors = anchorsFor(exported).filter(anchor => anchor.key.startsWith('climb:'));
-  assert.equal(anchors.length, 2);
-  assert.match(anchors[0].detail, /P1 YDS 5.9\+ · P2 YDS 5.10b/);
-  assert.match(anchors[1].detail, /P3 YDS 5.7 · P4 YDS 5.10a/);
+  assert.deepEqual(exported.attempts, effective.session.attempts);
   let book = logbookView(store, [effective]);
   flatten(book).find(node => node.props.label === 'Filters').props.onClick();
   for (const query of ['YDS 5.9+', 'YDS 5.10b']) {

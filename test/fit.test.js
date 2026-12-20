@@ -1,6 +1,4 @@
 import test from "node:test";
-import { readFileSync } from "node:fs";
-import vm from "node:vm";
 import assert from "node:assert/strict";
 import { Decoder, Stream, Encoder, Profile } from "@garmin/fitsdk";
 import { encodeSession, encodeGPX, decodeVoiceMemo } from "../common/fit.js";
@@ -212,51 +210,6 @@ test("voice memo rejects malformed, noncanonical, unbounded or nonstandard Base6
   ]) assert.throws(() => decodeVoiceMemo({ ...good, ...patch }));
   for (const memo of [null, [], {}, { pin: 0, opus: "AA==" }, { startedAt: 0, opus: "AA==" }]) assert.throws(() => decodeVoiceMemo(memo));
 });
-
-test("offline voice controls preserve bytes, never autoplay and revoke stale download/playback URLs", async () => {
-  const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
-  const source = read(".tools/build-fit.js").match(/contents: `([\s\S]*?)`, resolveDir/)[1].replace(/^import[^\n]*\n/, "");
-  const html = read(".tools/fit.html");
-  assert.match(html, /media-src blob:/);
-  assert.match(html, /<audio[^>]*controls[^>]*preload="none"/);
-  assert.doesNotMatch(html, /autoplay/);
-  const handlers = {};
-  const blobs = new Map();
-  const revoked = [];
-  const element = name => ({ hidden: true, addEventListener: (event, callback) => { handlers[name + ":" + event] = callback; }, removeAttribute(key) { delete this[key]; } });
-  const input = element("input");
-  const audio = element("audio");
-  let paused = 0;
-  audio.pause = () => { paused += 1; };
-  audio.load = () => {};
-  audio.play = () => { assert.fail("Playback must require user interaction"); };
-  const status = {};
-  const fit = element("fit"); const gpx = element("gpx"); const opus = element("opus");
-  const elements = { textarea: input, "#status": status, "#memo-audio": audio, "#download": fit, "#download-gpx": gpx, "#download-opus": opus,
-    "#create-fit": element("fit-button"), "#create-gpx": element("gpx-button"), "#create-opus": element("opus-button") };
-  let next = 0;
-  vm.runInNewContext(source, { encodeSession, encodeGPX, decodeVoiceMemo, Blob,
-    document: { querySelector: selector => elements[selector] },
-    window: { addEventListener: (name, callback) => { handlers[name] = callback; } },
-    URL: { createObjectURL: blob => { const url = "blob:" + next++; blobs.set(url, blob); return url; }, revokeObjectURL: url => revoked.push(url) } });
-  input.value = JSON.stringify({ startedAt: 0, pin: 12, opus: "AAH+/w==" });
-  handlers["opus-button:click"]();
-  assert.equal(opus.hidden, false); assert.equal(audio.hidden, false); assert.equal(audio.src, opus.href);
-  assert.equal(opus.download, "Crux-memo-0-pin-12.opus");
-  assert.deepEqual(new Uint8Array(await blobs.get(opus.href).arrayBuffer()), Uint8Array.from([0, 1, 254, 255]));
-  handlers["audio:error"](); assert.match(status.textContent, /still downloadable/);
-  assert.equal(opus.hidden, false);
-  const old = opus.href;
-  input.value = "bad"; handlers["input:input"]();
-  assert.ok(revoked.includes(old)); assert.ok(paused > 0); assert.equal(audio.src, undefined);
-  assert.equal(audio.hidden, true); assert.equal(opus.hidden, true);
-  handlers["opus-button:click"](); assert.equal(opus.hidden, true);
-  input.value = JSON.stringify({ ...session(), trace: [[0, 120, -30, -45, -120]] });
-  handlers["input:input"](); handlers["fit-button:click"](); handlers["gpx-button:click"]();
-  assert.equal(fit.hidden, false, status.textContent); assert.equal(gpx.hidden, false, status.textContent);
-  handlers.pagehide(); assert.equal(fit.hidden, true); assert.equal(gpx.hidden, true); assert.equal(opus.hidden, true);
-});
-
 
 test("FIT session includes bounded rounded calories and skips missing or invalid values", () => {
   for (const [value, expected] of [[0, 0], [123.6, 124], [65534.4, 65534]]) {

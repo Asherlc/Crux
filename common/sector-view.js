@@ -142,7 +142,7 @@ export const sectorViews = {
     const revision = this.sectorRoutesRevision = (this.sectorRoutesRevision || 0) + 1;
     const canPreview = !session && this.sectorsOrigin === 'setup';
     const canChoose = this.sectorsOrigin === 'gps' && this.session && this.session.mode === 'Outdoor' && this.session.phase === 'rest';
-    this.text(canChoose ? 'Choose route · no GPS needed' : canPreview ? 'Tap a route to inspect pitches' : 'Browse · choose at Outdoor rest', 72, 16);
+    this.text(canChoose ? 'Choose route · no GPS needed' : canPreview ? 'Tap a route to inspect pitches' : 'Browse · choose at rest', 72, 16);
     this.text((this.sectorNotice || `${page + 1}/${pages} · ${count(routes.length, 'route')}`).slice(0, 34), 105, 14);
     if (!routes.length) this.text('No routes in this sector', 190, 22);
     routes.slice(page * 3, page * 3 + 3).forEach((route, i) => {
@@ -152,7 +152,7 @@ export const sectorViews = {
           this.previewGuide(route, 'sectors'); return;
         }
         if (this.view !== 'sectors' || !this.sectorRoutes || !this.sectorArea || !this.sectorArea.routes.includes(route) || this.sectorsOrigin !== 'gps' || !this.session || this.session.mode !== 'Outdoor' || this.session.phase !== 'rest') {
-          this.sectorNotice = 'Choose at Outdoor rest from GPS'; this.render(); return;
+          this.sectorNotice = 'Choose at rest from GPS'; this.render(); return;
         }
         this.chooseRoute(route, true);
       });

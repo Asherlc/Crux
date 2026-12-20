@@ -63,14 +63,14 @@ export function historyPages(s) {
         ['Min:sec into climb · first 12', ...fallRows.slice(i, i + 4)] });
     }
     if (s.mode === 'Outdoor') {
-      pages.push({ title: 'Outdoor phases', rows: [`Routes: ${t.routes}`, `Pitches: ${t.pitches}`,
+      pages.push({ title: 'Climbing phases', rows: [`Routes: ${t.routes}`, `Pitches: ${t.pitches}`,
         `Climb: ${clock(t.climb)}`, `Rest/belay: ${clock(t.rest)}`] });
       if (t.approach || t.prep || t.descent) pages.push({ title: 'Travel phases', rows: [
         `Approach: ${clock(t.approach)}`, `Preparation: ${clock(t.prep)}`, `Descent: ${clock(t.descent)}`,
       ] });
       const trip = phaseSections(s)[0];
       const travel = travelDistanceSummary(s);
-      pages.push({ title: 'Outdoor trip', rows: [`${travel ? 'Trip distance' : 'GPS distance'}: ${number(trip.distanceM, ' m')}`,
+      pages.push({ title: 'Climbing trip', rows: [`${travel ? 'Trip distance' : 'GPS distance'}: ${number(trip.distanceM, ' m')}`,
         `Total gain: ${number(trip.gainM, ' m')}`, `Total loss: ${number(trip.lossM, ' m')}`, 'All phases · measured only'] });
       if (travel) pages.push({ title: '3D travel', rows: [
         `Travel: ${number(travel.distanceM, ' m')}`, `Horizontal: ${number(travel.horizontalM, ' m')}`,

@@ -16,10 +16,10 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
     private(set) var busy = false
     private(set) var recording = false
 
-    private func configuration(outdoor: Bool) -> HKWorkoutConfiguration {
+    private func configuration() -> HKWorkoutConfiguration {
         let config = HKWorkoutConfiguration()
         config.activityType = .climbing
-        config.locationType = outdoor ? .outdoor : .indoor
+        config.locationType = .unknown
         return config
     }
 
@@ -32,7 +32,7 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
         }
     }
 
-    func start(_ date: Date, recovering: Bool, paused: Bool, outdoor: Bool) async {
+    func start(_ date: Date, recovering: Bool, paused: Bool) async {
         busy = true
         defer { busy = false }
         do {
@@ -46,7 +46,7 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
                     }
                     live = recovered
                 } else {
-                    live = try HKWorkoutSession(healthStore: store, configuration: configuration(outdoor: outdoor))
+                    live = try HKWorkoutSession(healthStore: store, configuration: configuration())
                 }
                 let collector = live.associatedWorkoutBuilder()
                 session = live
@@ -66,7 +66,7 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
                 guard session === live else { return }
             } else {
                 // Earlier iOS versions can save a workout but cannot start a live session.
-                let collector = HKWorkoutBuilder(healthStore: store, configuration: configuration(outdoor: outdoor), device: .local())
+                let collector = HKWorkoutBuilder(healthStore: store, configuration: configuration(), device: .local())
                 builder = collector
                 try await collector.beginCollection(at: date)
             }

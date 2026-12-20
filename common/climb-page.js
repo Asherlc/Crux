@@ -66,7 +66,7 @@ function ascentText(totals, count) {
   const partial = totals.ascentCount < count;
   return `${partial ? '≥' : ''}${partial ? Math.floor(totals.ascentM) : Math.round(totals.ascentM)}`;
 }
-const homeItems = ['Indoor', 'Bouldering', 'Outdoor', 'Logbook'];
+const homeItems = ['Climbing', 'Bouldering', 'Training', 'Logbook'];
 const preferenceKeys = ['auto', 'autoPitchStart', 'autoPitchFinish', 'leadFalls', 'gpsEnabled', 'autoLock', 'backClimb', 'backOther', 'pressureAlert'];
 function title(value) { return value.replace(/(^|[- ])\w/g, letter => letter.toUpperCase()); }
 function pinName(pin, limit = 12) {
@@ -449,7 +449,7 @@ return BasePage({
     this.button('Back', 365, () => this.show(this.pressureReturn), false, 140, 200);
   },
   outdoorMore() {
-    this.text('OUTDOOR OPTIONS', 65, 24, C.cyan);
+    this.text('CLIMBING OPTIONS', 65, 24, C.cyan);
     this.button('Pressure alert', 135, () => this.openPressure(this.session, 'outdoorMore'));
     if (!workout) this.button('BACK shortcuts', 210, () => {
       this.shortcutTarget = this.session; this.shortcutReturn = 'outdoorMore'; this.show('shortcuts');
@@ -1288,7 +1288,7 @@ return BasePage({
       const width = [258, 300, 280][row];
       this.button(label, 214 + offset * 63, () => {
         if (label === 'Logbook') { this.historyPage = 0; this.show('history'); }
-        else this.selectMode(label === 'Bouldering' ? 'Boulder' : label);
+        else this.selectMode(label === 'Bouldering' ? 'Boulder' : label === 'Training' ? 'Indoor' : 'Outdoor');
       }, false, row ? 240 - width / 2 : 131, width, [41, 32, 27][row], !strapsSelected && !offset);
     });
     this.add(ui.widget.FILL_RECT, { x: 169, y: 395, w: 142, h: 1, color: 0x373737 });
@@ -1338,7 +1338,7 @@ return BasePage({
         (system !== 'YDS' && !(pitches.length >= 2 && ['French', 'UIAA'].includes(system)))) return false;
     const selected = { name: route.name.trim(), point: { lat: route.point.lat, lon: route.point.lon },
       pitches: route.pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade })) };
-    Object.assign(this.setup, selected.pitches[0]);
+    Object.assign(this.setup, { system, grade: pitches[0].grade });
     delete this.setup.plan;
     this.preparedRoute = { setup: this.setup, route: selected };
     this.show('setup');
@@ -1347,7 +1347,7 @@ return BasePage({
   preparedRouteForSetup() {
     const prepared = this.preparedRoute;
     if (prepared && prepared.setup === this.setup && this.setup.mode === 'Outdoor' &&
-        ['discipline', 'system', 'grade'].every(key => this.setup[key] === prepared.route.pitches[0][key])) return prepared.route;
+        ['system', 'grade'].every(key => this.setup[key] === prepared.route.pitches[0][key])) return prepared.route;
     this.preparedRoute = null;
     return null;
   },
@@ -1359,7 +1359,7 @@ return BasePage({
   },
   gradeLadder(target) {
     const mode = target.mode || (this.view === 'edit' ? this.editingSession().mode : this.session ? this.session.mode : this.setup.mode);
-    return (target.discipline === 'boulder' ? boulderGrades : mode === 'Outdoor' && target.discipline === 'rock' ? outdoorGrades : grades)[target.system] || [];
+    return (target.discipline === 'boulder' ? boulderGrades : mode === 'Outdoor' && ['rock', 'lead', 'top-rope'].includes(target.discipline) ? outdoorGrades : grades)[target.system] || [];
   },
   gradeControls(target, y) {
     this.button('−', y, () => this.shiftGrade(target, -1), false, 82, 82);
@@ -1382,18 +1382,15 @@ return BasePage({
       const name = Array.from(prepared.name);
       this.button(`${name.length > 12 ? name.slice(0, 11).join('') + '…' : prepared.name} · Clear`, 36,
         () => { this.preparedRoute = null; this.render(); }, false, 130, 220, 16);
-    } else this.text('SET YOUR CLIMB', 44, 24, C.cyan);
-    if (this.setup.mode === 'Outdoor') this.text(title(this.setup.discipline), 92, 24);
-    else {
-      this.button(title(this.setup.discipline), 92, () => {
-        this.gradeRequest = null;
-        this.preparedRoute = null;
-        delete this.setup.plan;
-        this.setup.discipline = cycle(recordingDisciplines[this.setup.mode], this.setup.discipline);
-        this.setup.system = systemsByDiscipline[this.setup.discipline][0];
-        this.defaultGrade(true); this.render();
-      });
-    }
+    } else this.text(this.setup.mode === 'Indoor' ? 'TRAINING' : 'SET YOUR CLIMB', 44, 24, C.cyan);
+    this.button(this.setup.discipline === 'top-rope' ? 'Top rope' : title(this.setup.discipline), 92, () => {
+      this.gradeRequest = null;
+      this.preparedRoute = null;
+      delete this.setup.plan;
+      this.setup.discipline = cycle(recordingDisciplines[this.setup.mode], this.setup.discipline);
+      this.setup.system = systemsByDiscipline[this.setup.discipline][0];
+      this.defaultGrade(true); this.render();
+    });
     this.button(this.setup.system, 152, () => {
       this.gradeRequest = null;
       this.preparedRoute = null;
@@ -1674,7 +1671,7 @@ return BasePage({
       const selected = { name: route.name, point: { lat: route.point.lat, lon: route.point.lon },
         pitches: route.pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade })) };
       s.selectedRoute = { route: selected, routeIndex: null };
-      Object.assign(s, selected.pitches[0]);
+      Object.assign(s, nextRoutePitch(s));
     }
     this.routePrompt = null;
     this.startPitch(now, false);
@@ -1834,7 +1831,7 @@ return BasePage({
       }
     }
     sportIcon(this.add(ui.widget.CANVAS, { x: 356, y: 88, w: 72, h: 72 }),
-      rest ? 'rest' : s.mode === 'Outdoor' ? 'Outdoor' : s.mode === 'Boulder' ? 'Bouldering' : 'Indoor');
+      rest ? 'rest' : s.mode === 'Outdoor' || s.mode === 'Indoor' ? 'Climbing' : s.mode === 'Boulder' ? 'Bouldering' : 'Training');
     if (grade) {
       this.text(grade, 68, grade.length > 9 ? 30 : grade.length > 7 ? 38 : grade.length > 5 ? 48 : 58, C.white, 'liveGrade');
       this.text('', 131, 25, accent, 'clock');
@@ -1931,7 +1928,7 @@ return BasePage({
       [paused ? 'Resume' : 'Pause', () => { this.detector = {}; paused ? this.resumeTracking() : this.pauseTracking(); this.persist(); this.show('live'); }],
       ['Climb setup', () => { this.setup = { mode: this.session.mode, discipline: this.session.discipline, system: this.session.system, grade: this.session.grade, plan: this.session.plan }; this.show('setup'); }],
       ['Previous climbs', () => { this.routePage = 0; this.show('routes'); }],
-      [this.session.mode === 'Outdoor' ? 'Outdoor phases' : 'Finish session', () => this.show(this.session.mode === 'Outdoor' ? 'outdoor' : 'finish')],
+      [this.session.mode === 'Outdoor' ? 'Climbing phases' : 'Finish session', () => this.show(this.session.mode === 'Outdoor' ? 'outdoor' : 'finish')],
       [workout ? 'Tracking controls' : 'Auto / wrist lock', () => this.show('controls')],
       ['Back', () => this.show('live')]
     ];
@@ -2041,7 +2038,7 @@ return BasePage({
   },
   outdoorControls() {
     const s = this.session;
-    this.text('OUTDOOR CONTROLS', 48, 23, C.cyan);
+    this.text('CLIMBING CONTROLS', 48, 23, C.cyan);
     this.button('More controls', 105, () => this.show('outdoorMore'));
     this.button(`Nutrition: ${s.nutritionMinutes ? s.nutritionMinutes + ' min' : 'Off'}`, 167, () => this.editNutrition());
     if (!workout) this.button(`Auto lock: ${s.autoLock ? '10s' : 'Off'}`, 229, () => this.toggleAutoLock());
@@ -2154,7 +2151,7 @@ return BasePage({
     });
   },
   outdoor() {
-    this.text('OUTDOOR', 42, 24, C.cyan);
+    this.text('CLIMBING', 42, 24, C.cyan);
     this.button(this.nextPitch ? 'New route' : 'Next pitch', 141, () => {
       if (!this.session.attempts.length) { this.nextPitch = false; this.show('live'); return; }
       this.belay = null;
@@ -2168,7 +2165,7 @@ return BasePage({
       this.persist(); this.show('live');
     });
     this.button('GPS / nearby routes', 197, () => this.show('gps'));
-    this.button('Outdoor controls', 253, () => this.show('outdoorControls'));
+    this.button('Climbing controls', 253, () => this.show('outdoorControls'));
     this.button('Finish session', 309, () => this.show('finish'));
     this.button('Back', 371, () => this.show('live'), false, 140, 200);
   },
@@ -2256,7 +2253,7 @@ return BasePage({
       try { mode = this.geolocation.getSetting().mode; } catch (_) { /* Older firmware. */ }
     }
     const setting = Number.isInteger(mode) && ['Accuracy', 'Auto', 'Balance', 'Power saving', 'Super saving', 'Custom'][mode];
-    const title = this.session.mode === 'Boulder' ? 'BOULDER GPS' : 'OUTDOOR GPS';
+    const title = this.session.mode === 'Boulder' ? 'BOULDER GPS' : 'CLIMBING GPS';
     this.text(setting ? 'Watch GPS · ' + setting : title, 47, setting ? 20 : 24, C.cyan);
     this.text('', 91, 20, C.muted, 'gpsStatus');
     this.text('', 125, 24, C.white, 'gpsRange');
@@ -2414,8 +2411,9 @@ return BasePage({
       pitches: route.pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade })) };
     this.belay = null;
     this.session.selectedRoute = { route: selected, routeIndex: null };
-    Object.assign(this.session, selected.pitches[0]);
-    this.setup = { mode: 'Outdoor', ...selected.pitches[0] };
+    const first = nextRoutePitch(this.session);
+    Object.assign(this.session, first);
+    this.setup = { mode: 'Outdoor', ...first };
     this.nextPitch = false;
     this.detector = {};
     this.persist(); this.show('live');
@@ -2640,7 +2638,8 @@ return BasePage({
     const start = (this.historyPage || 0) * 3;
     index.slice(start, start + 3).forEach((entry, i) => {
       const date = new Date(Number(entry.id));
-      this.button(`${date.getMonth() + 1}/${date.getDate()} · ${entry.mode === 'Outdoor' && entry.mountain ? 'Mountain' : entry.mode}${entry.mode === 'Hangboard' || entry.mountain ? '' : ' · ' + entry.count}`, 116 + i * 65, () => {
+      const label = entry.mountain ? 'Mountain' : ['Indoor', 'Outdoor'].includes(entry.mode) ? 'Climbing' : entry.mode;
+      this.button(`${date.getMonth() + 1}/${date.getDate()} · ${label}${entry.mode === 'Hangboard' || entry.mountain ? '' : ' · ' + entry.count}`, 116 + i * 65, () => {
         this.openSavedHistory(entry);
       });
     });
@@ -2651,7 +2650,7 @@ return BasePage({
   summary() {
     if (this.saved.mode === 'Hangboard') { this.hangSummary(); return; }
     const totals = getTotals(this.saved, this.saved.finishedAt);
-    this.text(this.saved.mountain ? 'MOUNTAIN' : this.saved.mode.toUpperCase(), 24, 22, C.cyan);
+    this.text(this.saved.mountain ? 'MOUNTAIN' : ['Indoor', 'Outdoor'].includes(this.saved.mode) ? 'CLIMBING' : this.saved.mode.toUpperCase(), 24, 22, C.cyan);
     this.savedDuration(clock(totals.totalDuration), 64, 40);
     if (this.saved.mode === 'Outdoor' && this.saved.mountain && !this.saved.attempts.length) {
       const trip = phaseSections(this.saved)[0];

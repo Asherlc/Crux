@@ -134,7 +134,7 @@ export function programView(storage, refresh = () => {}) {
       if (!programs.length) children.push(text('No saved programs. Build a draft or import a program JSON.'));
     } catch (error) { children.push(text('Program library unavailable. ' + error.message)); }
   } else {
-    children.push(text('Paste program JSON from the desktop tool. Validate and review it before replacing the program draft.'),
+    children.push(text('Paste a compatible program JSON file. Validate and review it before replacing the program draft.'),
       TextInput({ label: 'Paste program JSON', multiline: true, value: state.importRaw, onChange: value => edit(() => { state.importRaw = String(value); state.preview = null; state.confirm = null; }) }),
       button('Validate program JSON', () => act(() => { state.preview = validateProgram(state.importRaw); state.previewWeek = 0; state.confirm = null; })));
     if (state.preview) {
@@ -151,7 +151,7 @@ export function programView(storage, refresh = () => {}) {
     }
     children.push(button('Export current program', () => act(() => { validateProgram(state.draft); state.exportType = 'draft'; })),
       button('Export named workouts', () => act(() => { state.exportType = 'workouts'; })),
-      text('Copy JSON for the desktop program tool. Named workout export contains only saved workout names and plan copies.'));
+      text('Export program JSON for backup or compatible Crux imports. Named workout export contains only saved workout names and plan copies.'));
     if (state.exportType) {
       try {
         const value = state.exportType === 'workouts' ? readLibrary(storage) : state.exportType === 'draft' ? validateProgram(state.draft) : readPrograms(storage).find(program => program.name === state.exportName);

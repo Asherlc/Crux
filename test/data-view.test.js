@@ -286,14 +286,14 @@ test('native workout strings remain literal, stale altitude is hidden, and outdo
   p.dataState.page = 2; const view = p.dataPageFields(100000).join(' ');
   assert.match(view, /Now ascent: 5 m/); assert.match(view, /Falls: 1/); assert.match(view, /Altitude: —/);
   p.session.phaseStats = { approach: { distanceM: 20, gpsCount: 1 }, climb: { distanceM: 30, gpsCount: 1, gainM: 5, lossM: 1, altCount: 2 } };
-  p.dataState.page = 3; assert.match(p.dataPageFields(100000).join(' '), /Outdoor dist: 50 m/);
+  p.dataState.page = 3; assert.match(p.dataPageFields(100000).join(' '), /Route distance: 50 m/);
 });
 
 test('phase distance, gain, loss, and GPS count are blank without measurements', () => {
   const p = page({ ...createSession('Outdoor', 0), phaseStats: { rest: { distanceM: 0, gainM: 0, lossM: 0, gpsCount: 0, altCount: 0 } } });
   p.initDataSensors({}); p.dataState.page = 3;
   const fields = p.dataPageFields(1000).join(' ');
-  assert.match(fields, /Outdoor dist: —/);
+  assert.match(fields, /Route distance: —/);
   assert.match(fields, /Phase gain: —/);
   assert.match(fields, /Phase loss: —/);
   assert.match(fields, /GPS fixes: —/);

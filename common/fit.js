@@ -44,7 +44,7 @@ export function importedSummary(session, fit = true, avg = null, max = null) {
   return result;
 }
 
-// The Zepp phone service and offline tools share this encoder. The watch never imports it.
+// The Zepp phone service and Field Room share this encoder. The watch never imports it.
 function validateSession(session) {
   check(session && typeof session === "object", "Paste a completed session object");
   const { startedAt, finishedAt } = session;

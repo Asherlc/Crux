@@ -1,5 +1,5 @@
 import { recoverySummary } from '../common/recovery.js';
-import { zoneLoad, loadTrends, loadDays, trainingSources } from '../common/load.js';
+import { historyMode, zoneLoad, loadTrends, loadDays, trainingSources } from '../common/load.js';
 import { compareLoad, loadSeries } from '../common/load-comparison.js';
 import { localDay } from '../common/analytics.js';
 
@@ -60,7 +60,7 @@ export function sessionPerformance(session, history) {
   const duplicate = session && Array.isArray(history) && history.length > 1 && trainingSources(history, now, session.mode).duplicates.includes(session);
   if (load === null && !hasRecovery && !duplicate) return null;
   const children = [];
-  if (duplicate) children.push(text(`Another ${session.mode} session overlaps. This activity is left out of zone load totals.`, C.coral));
+  if (duplicate) children.push(text(`Another ${historyMode(session.mode)} session overlaps. This activity is left out of zone load totals.`, C.coral));
   if (load !== null) {
     children.push(heading('Zone load estimate'), text(loadLabel(load), C.lime, { fontSize: '25px', fontWeight: 'bold' }));
     if (session.hrZoneSource === 'device') children.push(text('Zone thresholds · watch profile', C.muted));
@@ -71,9 +71,9 @@ export function sessionPerformance(session, history) {
     if (Array.isArray(history)) {
       const comparison = compareLoad(session, history);
       if (comparison) {
-        if (comparison.band) children.push(text(`Load context · ${comparison.band} relative to earlier ${session.mode} sessions`, C.cyan),
-          text(`${comparison.count} prior measured ${session.mode} sessions · 42 calendar days · quartiles ${number(comparison.low)}–${number(comparison.high)} AU`, C.muted));
-        else children.push(text(`Load context needs 6 earlier ${session.mode} sessions with HR load in 42 days · ${comparison.count} available`, C.muted));
+        if (comparison.band) children.push(text(`Load context · ${comparison.band} relative to earlier ${historyMode(session.mode)} sessions`, C.cyan),
+          text(`${comparison.count} prior measured ${historyMode(session.mode)} sessions · 42 calendar days · quartiles ${number(comparison.low)}–${number(comparison.high)} AU`, C.muted));
+        else children.push(text(`Load context needs 6 earlier ${historyMode(session.mode)} sessions with HR load in 42 days · ${comparison.count} available`, C.muted));
       }
     }
     const days = loadDays(session);
@@ -161,7 +161,7 @@ function recoveryTrend(history, mode, now, days) {
     text(`${min} to ${max} bpm · lime 60 s / cyan 120 s`, C.muted), plot(marks, '100px'),
     text('Each position is a measured session, oldest to newest. Spacing is by session order. Positive means HR decreased. Negative means HR rose. Gaps have no dot.', C.muted, { fontSize: '12px' }));
   recent.forEach(entry => children.push(View({ style: { marginTop: '8px' } }, [
-    text(`${localDay(entry.session.startedAt)} · ${entry.session.mode}`),
+    text(`${localDay(entry.session.startedAt)} · ${historyMode(entry.session.mode)}`),
     text(`60 s · ${signed(entry.recovery.drop60)} / 120 s · ${signed(entry.recovery.drop120)}`, C.muted),
   ])));
   return View({ style: { marginTop: '18px' } }, children);

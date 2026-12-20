@@ -446,6 +446,7 @@ import { Decoder, Stream } from '@garmin/fitsdk';
 
 function measuredSession() {
   const climb = session(Date.UTC(2026, 11, 18, 12), 'Outdoor', '5.8', 'Redpoint');
+  climb.attempts[0].discipline = 'rock';
   const first = climb.attempts[0];
   climb.attempts = ['5.8', '5.11b/c', '5.12'].map((grade, index) => ({ ...first, grade,
     startedAt: first.startedAt + index * 1100, finishedAt: first.finishedAt + index * 1100,
@@ -676,7 +677,7 @@ test('invalid pin edits cannot change location slots or storage and optional ide
   assert.equal(store.getItem('crux.history'), before);
   for (const mode of ['Indoor', 'Hangboard']) {
     s.mode = mode; saveClimb(store, s);
-    assert.throws(() => editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails()), /Outdoor or Boulder/);
+    assert.throws(() => editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails()), /climbing or bouldering/);
   }
 });
 
@@ -1009,7 +1010,7 @@ test('favorite and pin edits share active identity guards and injected history t
   restoreActivity(store, s.startedAt, 100000, 100002);
   for (const mode of ['Indoor', 'Hangboard']) {
     saveClimb(store, { ...s, mode }, 100003);
-    assert.throws(() => setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], true, 100004), /Outdoor or Boulder/);
+    assert.throws(() => setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], true, 100004), /climbing or bouldering/);
   }
 });
 
@@ -1405,7 +1406,7 @@ test('reschedule operations preserve readPlan and 14-day sync parity across loca
 
 
 function linkedSession() {
-  const s = session(5000, 'Outdoor', '5.10a');
+  const s = session(5000, 'Outdoor', '5.10a'); s.attempts[0].discipline = 'rock';
   Object.assign(s.attempts[0], { pitchCount: 2, routeName: 'Different pitches', point: { lat: 37, lon: -122 },
     guidePitches: [{ discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.10a' }] });
   return s;

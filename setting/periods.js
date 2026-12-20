@@ -26,8 +26,7 @@ function metrics(mode, hasHangboard) {
   const result = [['sessions', 'Sessions'], ['days', 'Active days'], ['activeMs', 'Activity time']];
   if (mode !== 'Hangboard') {
     result.push(['climbMs', 'Climbing time'], ['attempts', 'Climb entries'], ['sends', 'Sends']);
-    if (mode === 'all') result.push(['indoorAttempts', 'Indoor / Boulder attempts']);
-    if (mode === 'all' || mode === 'Outdoor') result.push(['outdoorPitches', 'Outdoor pitches']);
+    if (mode === 'all' || mode === 'Climbing') result.push(['outdoorPitches', 'Climbing pitches']);
   }
   if ((mode === 'all' || mode === 'Hangboard') && hasHangboard) result.push(['holds', 'Timed holds'], ['hangMs', 'Hold time']);
   result.push(['zoneLoad', 'Zone load estimate']);
@@ -60,7 +59,7 @@ function partial(stats, unit) {
 function viewMatches(storage, mode) {
   try {
     const view = JSON.parse(storage.getItem('crux.view') || '{}');
-    return view.tab === 'Trends' && view.periods === true && (view.mode || 'all') === mode;
+    return view.tab === 'Trends' && view.periods === true && ((view.mode || 'all') === mode || (mode === 'Climbing' && ['Indoor', 'Outdoor'].includes(view.mode)));
   } catch (_) { return false; }
 }
 const dateError = 'Use ordered YYYY-MM-DD dates through today';

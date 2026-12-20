@@ -1,3 +1,4 @@
+import { historyMode } from '../common/load.js';
 import { calendarWeek } from '../common/calendar.js';
 import { shiftDay } from '../common/program.js';
 import { localDate, validDate } from '../common/workouts.js';
@@ -95,7 +96,7 @@ export function calendarView(storage, context, refresh = () => {}) {
   for (const entry of entries.slice(state.page * 5, state.page * 5 + 5)) {
     const session = entry.session;
     const label = entry.title || session.title || new Date(session.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    children.push(button(`${session.mode} · ${label}`, () => act(() => context.openEntry(session.startedAt, state.date), false)));
+    children.push(button(`${historyMode(session.mode)} · ${label}`, () => act(() => context.openEntry(session.startedAt, state.date), false)));
   }
   if (pages > 1) children.push(row([
     ...(state.page > 0 ? [button('Previous sessions', () => act(() => { state.page--; }))] : []),

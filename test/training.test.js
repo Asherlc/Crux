@@ -1,3 +1,4 @@
+import { historyMode } from '../common/load.js';
 import { pitchLabels, pitchRanges, pitchResult } from '../common/pitch-grades.js';
 import * as loadData from '../common/load.js';
 import { readImports } from '../common/import.js';
@@ -142,7 +143,7 @@ test('side methods return validated names, named plan and preferences and reply 
 function page(store, overrides = {}) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const native = { View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+  const native = { historyMode, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const loadCalendar = (path, deps, result) => new Function(...Object.keys(deps), source(path).replace(/^export /gm, '') + '\nreturn ' + result + ';')(...Object.values(deps));
   const calendarDeps = { ...native, ...shared, ...calendarData, ...programData };
   const pitchGradesView = loadCalendar('../setting/pitch-grades.js', { ...native, ...shared }, 'pitchGradesView');

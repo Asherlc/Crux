@@ -1,3 +1,5 @@
+export const profileNames = { Indoor: 'Training', Outdoor: 'Climbing', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
+
 // Stable field order also preserves the legacy custom-field indices 0–26.
 export const activityFields = [
   { id: 'time', label: 'Time', group: 'Time' },
@@ -15,7 +17,7 @@ export const activityFields = [
   { id: 'nowAscent', label: 'Now ascent', group: 'Terrain' },
   { id: 'falls', label: 'Falls', group: 'Climb' },
   { id: 'altitude', label: 'Altitude', group: 'Terrain' },
-  { id: 'distance', label: 'Outdoor dist', group: 'Terrain' },
+  { id: 'distance', label: 'Route distance', group: 'Terrain' },
   { id: 'phaseGain', label: 'Phase gain', group: 'Terrain' },
   { id: 'phaseLoss', label: 'Phase loss', group: 'Terrain' },
   { id: 'phase', label: 'Phase', group: 'Climb' },

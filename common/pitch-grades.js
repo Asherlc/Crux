@@ -18,11 +18,12 @@ function result(attempt, values, guide) {
         || !['discipline', 'system', 'grade'].every(key => own(value, key))
         || value.discipline !== attempt.discipline || value.system !== attempt.system)) return null;
     const label = guide ? value.grade : value;
-    const pitch = { discipline: attempt.discipline, system: attempt.system, grade: label };
+    const gradeDiscipline = ['lead', 'top-rope'].includes(attempt.discipline) ? 'rock' : attempt.discipline;
+    const pitch = { discipline: gradeDiscipline, system: attempt.system, grade: label };
     if (typeof label !== 'string' || !validOutdoorPitch(pitch)) return null;
-    const rank = gradeRank(pitch.system, label, pitch.discipline);
+    const rank = gradeRank(pitch.system, label, gradeDiscipline);
     if (rank > hardest) { hardest = rank; grade = label; }
-    guidePitches.push(pitch);
+    guidePitches.push({ ...pitch, discipline: attempt.discipline });
   }
   return { grade, guidePitches };
 }

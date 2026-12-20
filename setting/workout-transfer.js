@@ -45,7 +45,7 @@ export function workoutTransferView(storage, refresh, library = [], summary = ()
   const children = [row([button('Import workouts', () => act(() => { if (state.pane !== 'import') { clear(state); state.pane = 'import'; } })),
     button('Export workout', () => act(() => { clear(state); state.pane = 'export'; }))])];
   if (state.pane === 'import') {
-    children.push(text('Paste a workout JSON array from the desktop tool. Review and save one named workout at a time.'),
+    children.push(text('Paste a compatible workout JSON array. Review and save one named workout at a time.'),
       TextInput({ label: 'Workout JSON to import', multiline: true, value: state.raw, onChange: value => act(() => {
         state.items = null; state.confirm = null; state.destination = ''; state.exported = null;
         const raw = String(value);
@@ -96,7 +96,7 @@ export function workoutTransferView(storage, refresh, library = [], summary = ()
     children.push(button('Cancel import', () => act(() => { clear(state); state.pane = ''; })));
   }
   if (state.pane === 'export') {
-    children.push(text('Choose one saved workout, then select and copy its JSON for the desktop tool.'));
+    children.push(text('Choose one saved workout and export its JSON for backup or compatible Crux imports.'));
     if (!library.length) children.push(text('No saved workouts to export.'));
     state.page = Math.max(0, Math.min(state.page, Math.ceil(library.length / 5) - 1));
     for (const item of library.slice(state.page * 5, state.page * 5 + 5)) {

@@ -50,6 +50,19 @@ test('groups of 2, 31 and 64 preserve order and independent canonical snapshots'
   assert.equal(pitchResult(a, ['5.7', '5.8']).grade, '5.8');
 });
 
+test('lead and top-rope groups accept rock grade ladders and retain their recording discipline', () => {
+  for (const discipline of ['lead', 'top-rope']) {
+    const a = attempt(2, { discipline });
+    const resolved = pitchResult(a, ['5.9', '5.11a']);
+    assert.equal(resolved.grade, '5.11a');
+    assert.deepEqual(resolved.guidePitches, [
+      { discipline, system: 'YDS', grade: '5.9' },
+      { discipline, system: 'YDS', grade: '5.11a' }
+    ]);
+    assert.deepEqual(pitchLabels({ ...a, ...resolved }), ['5.9', '5.11a']);
+  }
+});
+
 test('manual, malformed and out-of-range counts or labels fail without coercion', () => {
   for (const count of [undefined, null, 0, 1, 65, 2.5, '2', NaN, Infinity]) {
     assert.equal(pitchResult({ ...attempt(), pitchCount: count }, ['5.7', '5.8']), null);
@@ -69,7 +82,7 @@ test('manual, malformed and out-of-range counts or labels fail without coercion'
 
 test('unknown or unrelated scales and inherited attempt fields are rejected safely', () => {
   for (const a of [null, [], {}, Object.create(attempt()),
-    attempt(2, { discipline: 'boulder', system: 'V' }), attempt(2, { discipline: 'lead' }),
+    attempt(2, { discipline: 'boulder', system: 'V' }),
     attempt(2, { system: 'constructor' }), attempt(2, { system: '__proto__' }),
     attempt(2, { system: {} }), attempt(2, { discipline: 'unknown' })]) {
     assert.equal(pitchResult(a, ['5.7', '5.8']), null);
