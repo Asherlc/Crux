@@ -17,6 +17,10 @@ targets:
   Crux:
     type: application
     platform: iOS
+    info:
+      path: Phone-Info.plist
+      properties:
+        ITSAppUsesNonExemptEncryption: false
     deploymentTarget: "17.0"
     sources: [App]
     dependencies:
@@ -35,6 +39,7 @@ targets:
     info:
       path: Watch-Info.plist
       properties:
+        ITSAppUsesNonExemptEncryption: false
         WKBackgroundModes: [workout-processing]
     deploymentTarget: "10.0"
     sources: [App]
