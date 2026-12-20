@@ -1,6 +1,6 @@
 import { validFix } from '../common/outdoor.js';
 
-const providers = { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', thecrag: 'theCrag' };
+const providers = { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', thecrag: 'theCrag', kaya: 'KAYA' };
 const pageSize = 5;
 
 function coordinates(latitude, longitude) {
@@ -76,23 +76,26 @@ export function mountCatalogue(root = document, addRoute) {
     const pages = Math.ceil(matches.length / pageSize);
     $('pager').hidden = false;
     $('count').textContent = matches.length
-      ? `${matches.length} ${areas ? 'area' : 'route'}${matches.length === 1 ? '' : 's'} · Page ${page + 1} of ${pages}`
+      ? `${matches.length} ${areas ? 'area' : $('mode').value === 'kaya' ? 'climb' : 'route'}${matches.length === 1 ? '' : 's'} · Page ${page + 1} of ${pages}`
       : areas ? 'No areas found.' : 'No matching routes.';
     $('previous').hidden = $('next').hidden = pages <= 1;
     $('previous').disabled = page === 0;
     $('next').disabled = page + 1 >= pages;
     $('results').replaceChildren(...matches.slice(page * pageSize, (page + 1) * pageSize).map(entry => {
-      const { provider, name, location, grade, point, areaPoint, guide } = entry;
+      const { provider, name, location, grade, point, areaPoint, guide, readOnly, kind } = entry;
       const row = node('article', '', 'route-row'), copy = node('div', '', 'route-copy');
-      const button = node('button', areas ? 'View routes' : 'Add to map');
-      button.type = 'button';
-      row.append(copy, button);
-      copy.append(node('h3', name), node('p', providers[provider] + (areas ? '' : ' · YDS ' + grade), 'meta'));
+      row.append(copy);
+      copy.append(node('h3', name), node('p', providers[provider] + (areas || readOnly ? (grade ? ' · ' + grade : '') : ' · YDS ' + grade), 'meta'));
+      if (readOnly && kind) copy.append(node('p', kind === 'boulder' ? 'Boulder' : kind, 'meta'));
       if (location) copy.append(node('p', location));
       if (validFix(point)) {
         const scope = areas || areaPoint ? 'Area point' : 'Route point';
         copy.append(node('p', `${scope} · ${point.lat}, ${point.lon}`, 'coordinates'));
       }
+      if (readOnly) return row;
+      const button = node('button', areas ? 'View routes' : 'Add to map');
+      button.type = 'button';
+      row.append(button);
       if (areas) {
         button.addEventListener('click', () => {
           if (token === revision) return request({ action: 'routes', provider, id: entry.id });
@@ -135,11 +138,14 @@ export function mountCatalogue(root = document, addRoute) {
   function setMode() {
     clear();
     const mode = $('mode').value;
-    for (const id of ['areas', 'nearby', 'logbook']) $(id).hidden = id !== mode;
-    $('search').textContent = mode === 'logbook' ? 'Load page' : 'Find areas';
+    for (const id of ['areas', 'nearby', 'logbook']) $(id).hidden = id !== (mode === 'kaya' ? 'areas' : mode);
+    $('name-label').textContent = mode === 'kaya' ? 'Climb name' : 'Area name';
+    $('name').placeholder = mode === 'kaya' ? 'e.g. Supercrack' : 'e.g. Yosemite Valley';
+    $('search').textContent = mode === 'logbook' ? 'Load page' : mode === 'kaya' ? 'Find climbs' : 'Find areas';
     const target = mode === 'nearby' ? 'coordinates and radius to OpenBeta' : 'area name to Mountain Project and OpenBeta';
     $('disclosure').textContent = mode === 'logbook'
       ? 'Load page sends your key and page number through this computer to theCrag only. The key is cleared immediately. No public lookup uses your logbook.'
+      : mode === 'kaya' ? 'Find climbs sends the trimmed climb name to KAYA through this computer. No coordinates or account key are sent. YDS routes can be added. Other outdoor results are read only.'
       : `Find areas sends your ${target} through this computer. View routes sends the area ID to its provider for direct routes only.`;
   }
 
@@ -157,7 +163,7 @@ export function mountCatalogue(root = document, addRoute) {
         return request({ action, ...coordinates($('lat'), $('lon')), radius });
       }
       const name = $('name').value.trim();
-      if (!name) throw Error('Enter an area name.');
+      if (!name) throw Error(action === 'kaya' ? 'Enter a climb name.' : 'Enter an area name.');
       return request({ action, name });
     } catch (error) { $('status').textContent = error.message; }
   }

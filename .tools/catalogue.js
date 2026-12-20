@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { ClimbingCatalogueSearch } from '@dofek/climbing-catalogue';
 import { MountainProjectCatalogueAdapter } from '@dofek/climbing-catalogue/mountain-project';
 import { OpenBetaCatalogueAdapter } from '@dofek/climbing-catalogue/openbeta';
+import { KayaCatalogueAdapter } from '@dofek/climbing-catalogue/kaya';
 import { TheCragAccessError, TheCragLogbookClient } from '@dofek/climbing-catalogue/thecrag';
 import { outdoorGrades } from '../common/grades.js';
 import { pitchResult } from '../common/pitch-grades.js';
@@ -14,8 +15,8 @@ function routesForMap(provider, candidates, notice) {
   const routes = [];
   const seen = new Set();
   for (const route of candidates) {
-    if (seen.has(route.externalId) || !usable(route.name) || route.kind !== 'route') continue;
-    if (provider !== 'thecrag') {
+    if (seen.has(route.externalId) || !usable(route.name) || (provider !== 'kaya' && route.kind !== 'route')) continue;
+    if (provider !== 'thecrag' && provider !== 'kaya') {
       const types = route.tags?.filter(tag => tag.kind === 'climb_type' && tag.scope === 'direct');
       if (!types?.length || !types.every(tag => /^(sport|trad|tr|top rope)$/i.test(tag.label))) continue;
     }
@@ -23,12 +24,15 @@ function routesForMap(provider, candidates, notice) {
     const guide = labels && route.pitches.every((pitch, index) => pitch.pitchNumber === index + 1)
       && pitchResult({ discipline: 'rock', system: 'YDS', pitchCount: labels.length }, labels);
     const grade = outdoorGrades.YDS.includes(route.grade) ? route.grade : guide?.grade;
-    if (!grade) continue;
+    const kayaRoutesTag = route.tags?.some(tag => tag.kind === 'climb_type' && tag.scope === 'direct' && tag.label === 'Routes');
+    const readOnly = provider === 'kaya' && (route.kind !== 'route' || !kayaRoutesTag || !grade);
+    if (!grade && !readOnly) continue;
     const areas = route.locations.filter(location => location.scope === 'area');
     const exact = route.locations.find(location => location.scope === 'climb')?.coordinates;
     const coords = exact ?? areas.findLast(area => area.coordinates)?.coordinates;
     routes.push({
-      provider, externalId: route.externalId, name: route.name, grade,
+      provider, externalId: route.externalId, name: route.name, grade: grade ?? (typeof route.grade === 'string' ? route.grade : ''),
+      ...(readOnly ? { readOnly: true, kind: route.kind } : {}),
       location: areas.map(area => area.name).filter(Boolean).join(' / '),
       point: point(coords) ?? null, areaPoint: !exact && !!coords,
       ...(guide ? { guide: labels } : {})
@@ -41,6 +45,14 @@ function routesForMap(provider, candidates, notice) {
 
 export async function lookup(input, fetchFn = fetch, signal = AbortSignal.timeout(30000)) {
   const request = (url, options) => fetchFn(url, { ...options, signal });
+  if (input.action === 'kaya') {
+    if (!usable(input.name)) throw Error('Invalid climb name');
+    const adapter = new KayaCatalogueAdapter(request, async () => null);
+    const source = await adapter.search({ providerId: 'kaya', name: input.name.trim(), externalId: null,
+      sourceUrl: null, setting: 'outdoor', kind: null, locations: [] });
+    return routesForMap('kaya', source.candidates.filter(candidate => candidate.setting === 'outdoor'),
+      source.complete ? 'KAYA results · outdoor climbs.' : 'Partial KAYA results. Search may not include every matching climb.');
+  }
   if (input.action === 'logbook') {
     if (typeof input.key !== 'string' || !input.key.trim() || !Number.isSafeInteger(input.page) || input.page < 1)
       throw Error('Invalid logbook request');

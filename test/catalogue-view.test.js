@@ -55,6 +55,26 @@ test('fragment is opt-in, scriptless and distinct from the bundled book', () => 
   assert.equal(h.calls.length, 0);
 });
 
+test('KAYA mode keeps the climb name visible and renders mixed outdoor results read only', async () => {
+  const rows = [
+    { provider: 'kaya', externalId: '31', name: 'Supercrack', grade: '5.10a', location: 'Way Rambo', point: { lat: 38.1, lon: -109.6 } },
+    { provider: 'kaya', externalId: '32', name: 'Supercrack', grade: 'V4', kind: 'boulder', location: 'Way Rambo', point: null, readOnly: true }
+  ];
+  const h = harness({ routes: rows, notice: 'Partial KAYA results.' });
+  h.mode('kaya');
+  assert.equal(h.$('areas').hidden, false);
+  assert.equal(h.$('name-label').textContent, 'Climb name');
+  assert.equal(h.$('name').placeholder, 'e.g. Supercrack');
+  h.$('name').value = ' Supercrack ';
+  await h.search();
+  assert.deepEqual(JSON.parse(h.calls[0].body), { action: 'kaya', name: 'Supercrack' });
+  assert.match(h.$('count').textContent, /2 climbs/);
+  assert.match(h.text(), /KAYA · YDS 5.10a.*Way Rambo.*KAYA · V4.*Boulder.*Way Rambo/);
+  assert.equal(walk(h.$('results').children[1]).some(el => el.tag === 'button'), false);
+  h.button(0).click();
+  assert.equal(h.added.length, 1);
+});
+
 test('explicit area and direct route lookups, text-only results, published guide and add rejection', async () => {
   const area = { provider: 'mountain-project', id: '42', name: '<b>Rock</b>', location: 'West', point: route.point };
   const guided = { ...route, provider: area.provider, areaPoint: true, guide: ['5.7', '5.9'] };

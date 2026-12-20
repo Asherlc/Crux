@@ -5,7 +5,7 @@ import { pitchResult } from '../common/pitch-grades.js';
 import { routeKey } from '../common/watch-gps.js';
 
 const SOURCE = 'OpenBeta CC0 · 2026-12-13. Approximate points and overall grades only. Pitch counts unknown.';
-const sources = new Map([['openbeta', 'OpenBeta'], ['mountain-project', 'Mountain Project'], ['thecrag', 'theCrag']]);
+const sources = new Map([['openbeta', 'OpenBeta'], ['mountain-project', 'Mountain Project'], ['thecrag', 'theCrag'], ['kaya', 'KAYA']]);
 const PAGE = 15, REVIEW = 6;
 const YDS = new Set(outdoorGrades.YDS);
 function rockPitches(labels) {
@@ -130,7 +130,7 @@ export function mount(root = document) {
     if (entry.guide) rockPitches(entry.guide);
     let id = bookCount;
     while (entries[id]) id++;
-    const scope = entry.areaPoint ? 'Approximate area point' : entry.provider === 'thecrag' ? 'Manual point' : 'Approximate point';
+    const scope = entry.areaPoint ? 'Approximate area point' : entry.provider === 'thecrag' ? 'Manual point' : entry.provider === 'kaya' ? 'Approximate manual point' : 'Approximate point';
     entries[id] = { ...entry, id, location: [entry.location, scope].filter(Boolean).join(' · ') };
     if (entry.guide) guides.set(id, [...entry.guide]);
     selected.add(id);

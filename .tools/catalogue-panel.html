@@ -1,16 +1,17 @@
 <details class="panel" id="catalogue" style="margin:0 0 20px">
-  <summary><strong class="brand">Online catalogue</strong> · Optional · Mountain Project, OpenBeta &amp; theCrag</summary>
+  <summary><strong class="brand">Online catalogue</strong> · Optional · Mountain Project, OpenBeta, theCrag &amp; KAYA</summary>
   <div class="actions" style="align-items:end">
     <div style="flex:1 1 14rem;min-width:0">
       <label for="catalogue-mode">Find routes online</label>
       <select id="catalogue-mode" autocomplete="off">
         <option value="areas">By area name</option>
+        <option value="kaya">By climb name on KAYA</option>
         <option value="nearby">Near coordinates</option>
         <option value="logbook">My theCrag logbook</option>
       </select>
     </div>
     <div id="catalogue-areas" style="flex:2 1 16rem;min-width:0">
-      <label for="catalogue-name">Area name</label>
+      <label id="catalogue-name-label" for="catalogue-name">Area name</label>
       <input id="catalogue-name" type="search" maxlength="120" autocomplete="off" placeholder="e.g. Yosemite Valley">
     </div>
     <div id="catalogue-nearby" class="nearby" style="flex:3 1 28rem;margin:0;min-width:0" hidden>

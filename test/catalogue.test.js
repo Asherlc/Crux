@@ -109,6 +109,33 @@ test('private page never sends a public request, returns private notes or guesse
   assert.doesNotMatch(JSON.stringify(result), /private note|private-test-key|12033|12034|epoch|account/i);
 });
 
+test('KAYA name search uses its public adapter, keeps coordinates and literal non-YDS climbs read only', async () => {
+  let payload;
+  const result = await lookup({ action: 'kaya', name: ' Supercrack ' }, async (url, options) => {
+    assert.equal(url, 'https://kaya-beta.kayaclimb.com/graphql');
+    assert.equal(new Headers(options.headers).has('authorization'), false);
+    payload = JSON.parse(options.body);
+    return response({ webSearchForClimb: [
+      { id: '31', slug: 'supercrack', name: 'Supercrack', climb_type: { name: 'Routes' }, grade: { name: '5.10a' },
+        gym: null, board: null, destination: { id: 'd1', name: 'Indian Creek', latitude: 38.0, longitude: -109.5 },
+        area: { id: 'a1', name: 'Way Rambo', latitude: 38.1, longitude: -109.6 }, subarea: null, angle: null },
+      { id: '32', slug: 'boulder', name: 'Supercrack Boulder', climb_type: { name: 'Bouldering' }, grade: { name: 'V4' },
+        gym: null, board: null, destination: { id: 'd1', name: 'Indian Creek', latitude: 38.0, longitude: -109.5 },
+        area: null, subarea: null, angle: null }
+    ] });
+  });
+  assert.equal(payload.variables.name, 'Supercrack');
+  assert.deepEqual(result.routes.map(item => [item.name, item.grade, item.readOnly, item.kind, item.point]), [
+    ['Supercrack', '5.10a', undefined, undefined, { lat: 38.1, lon: -109.6 }],
+    ['Supercrack Boulder', 'V4', true, 'boulder', { lat: 38, lon: -109.5 }]
+  ]);
+  assert.equal(result.routes[0].provider, 'kaya');
+  assert.match(routeArea(result.routes, [0], 'Indian Creek').source, /KAYA/);
+  assert.match(result.notice, /KAYA results/);
+  await assert.rejects(lookup({ action: 'kaya', name: '  ' }, async () => assert.fail('no request')));
+  await assert.rejects(lookup({ action: 'kaya', name: 'x'.repeat(121) }, async () => assert.fail('no request')));
+});
+
 test('local server enforces origin, host, type and body size and sanitizes failures', async t => {
   let calls = 0;
   const server = catalogueServer('library', async () => { calls++; throw Error('secret'); });

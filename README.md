@@ -395,6 +395,7 @@ Each selected map area allows 22 KiB, 30 routes, 64 pitches per route, 160 appro
 After `npm ci`, run `npm run catalogue` from this checkout and open the printed localhost address on the same computer. Expand **Online catalogue**. The server listens on 127.0.0.1 until you press Ctrl+C. Keep it private. The standalone **Crux-Routes.html** continues to work entirely offline.
 
 - **By area name** sends the name to Mountain Project and OpenBeta. Choose **View routes** under the right area to request its direct routes from that provider. Try **Northeast Face** under Cragmont Park. If one provider fails, you can still use the other.
+- **By climb name on KAYA** sends only the climb name to KAYA. Results may be incomplete. You can add outdoor routes with supported YDS grades to the map. Check approximate area points or enter missing coordinates locally. Boulders and other grades are for reference only.
 - **Near coordinates** sends the entered location and radius to OpenBeta. The results are partial. Each search shows up to 25 areas per provider. Direct route lists stop at 200. Try a smaller subarea for a large crag.
 - **My theCrag logbook** uses your [personal supporter key](https://www.thecrag.com/en/article/logbookreadapi). **Load page** sends the key through the local server to theCrag for one page of your ascents. Crux clears the key field, omits private notes from results and never uses the logbook to query public sources. Enter missing coordinates yourself. Clear results and your selection when finished.
 
