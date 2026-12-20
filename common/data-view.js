@@ -328,7 +328,7 @@ export const dataViews = {
     if (this.workoutForeground === true && native > 3 && page === phone + 3) return 'ZEPP EFFECT';
     if (hill && index === last) return 'HILL PROGRESS';
     if (course && index === last - Number(hill)) return 'WAYPOINT';
-    return 'LIVE DATA';
+    return 'LIVE STATS';
   },
   dataView() {
     const now = Date.now();

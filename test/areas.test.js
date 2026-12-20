@@ -95,16 +95,19 @@ test('explicit HTTPS pack fetches only that URL using GET with no credentials', 
 test('normalized catalogue results convert grades, preserve pitches, and suffix the provider name', () => {
   const climbs = [
     climb({ name: 'Linked', pitches: [{ pitchNumber: 2, grades: { yds: '5.10a' } }, { pitchNumber: 1, grades: { yds: '5.8-' } }] }),
+    climb({ name: 'Overall grade', grade: '5.10b', pitches: [] }),
     climb({ name: 'V problem', kind: 'boulder', grade: 'v6', pitches: [], tags: [] }),
     climb({ name: 'Font problem', kind: 'boulder', grade: '7A', pitches: [], tags: [] }),
     climb({ name: 'Bad type', tags: [{ scope: 'direct', kind: 'climb_type', label: 'Aid' }] })
   ];
   const [pack] = cataloguePacks([result(climbs)]);
   assert.equal(pack.name, 'Gully (Oregon, Test Region) [openbeta]');
-  assert.deepEqual(pack.routes.map(r => r.name), ['Linked', 'V problem', 'Font problem']);
+  assert.deepEqual(pack.routes.map(r => r.name), ['Linked', 'Overall grade', 'V problem', 'Font problem']);
   assert.deepEqual(pack.routes[0].pitches, [pitch('5.8-'), pitch('5.10a')]);
-  assert.deepEqual(pack.routes[1].pitches, [{ discipline: 'boulder', system: 'V', grade: 'V6' }]);
-  assert.deepEqual(pack.routes[2].pitches, [{ discipline: 'boulder', system: 'Font', grade: '7A' }]);
+  assert.deepEqual(pack.routes[1].pitches, [pitch('5.10b')]);
+  assert.match(pack.source, /1 climb uses overall route grades with unknown pitch count/);
+  assert.deepEqual(pack.routes[2].pitches, [{ discipline: 'boulder', system: 'V', grade: 'V6' }]);
+  assert.deepEqual(pack.routes[3].pitches, [{ discipline: 'boulder', system: 'Font', grade: '7A' }]);
   assert.match(pack.source, /1 unsupported climb omitted/);
   assert.deepEqual(validateArea(pack), pack);
 });

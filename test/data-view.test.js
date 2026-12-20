@@ -670,7 +670,7 @@ test('hill and waypoint transitions preserve real custom editor and never turn a
   assert.equal(p.dataState.page, 5); assert.equal(p.dataHeading(1000), 'WAYPOINT');
   p.mapHill = hill; p.updateData(1000); p.dataState.page = 6; p.dataView();
   p.mapFollowing = null; p.updateData(1000);
-  assert.equal(p.dataState.page, 0); assert.equal(p.dataHeading(1000), 'LIVE DATA');
+  assert.equal(p.dataState.page, 0); assert.equal(p.dataHeading(1000), 'LIVE STATS');
   p.fields = []; p.buttons = []; p.dataView();
   assert.equal(p.buttons.filter(button => button.text.endsWith(' ›')).length, 0);
 });
@@ -705,7 +705,7 @@ test('expired hill-only progress redraws during sampling and cannot become the c
   const before = p.renderCount || 0;
   p.sampleData(3501);
   assert.equal(p.dataState.page, 0); assert.equal(p.renderCount, before + 1);
-  assert.equal(p.dataHeading(3501), 'LIVE DATA');
+  assert.equal(p.dataHeading(3501), 'LIVE STATS');
   p.fields = []; p.buttons = []; t.mock.method(Date, 'now', () => 3501); p.dataView();
   assert.deepEqual(p.buttons.map(button => button.text), ['Next', 'Back']);
   assert.equal(p.fields.filter(field => /^data\d+$/.test(field.key || '')).length, 5);

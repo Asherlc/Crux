@@ -110,7 +110,7 @@ test('Boulder saved sectors show only valid single pitch problems and select at 
   h.records.set('Boulders', pack);
   p.session = { mode: 'Boulder', phase: 'rest' };
   p.openSectors(); h.click('Boulders · 4'); h.click('Browse problems');
-  assert.deepEqual(p.buttons.filter(b => b.y === 137 || b.y === 217).map(b => b.label), ['Route 0', 'Route 1']);
+  assert.deepEqual(p.buttons.filter(b => /^Route /.test(b.label)).map(b => b.label), ['Route 0', 'Route 1']);
   h.click('Route 0');
   assert.deepEqual(p.chosen[0], [pack.routes[0], true]);
 });

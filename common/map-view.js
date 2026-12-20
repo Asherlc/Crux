@@ -458,7 +458,7 @@ export const mapViews = {
       controls.push(['Prev', () => this.moveMapWaypoint(-1)], ['Next', () => this.moveMapWaypoint(1)]);
       if (this.mapMode === 'return') controls.push(['Restart', () => this.restartReturn()]);
     }
-    if (active(this)) controls.push(['Data', () => { if (active(this)) this.openData('map'); }]);
+    if (active(this)) controls.push(['Stats', () => { if (active(this)) this.openData('map'); }]);
     if (controls.length) {
       const width = controls.length === 1 ? 160 : controls.length === 4 ? 80 : 100;
       const start = 240 - (controls.length * width + (controls.length - 1) * 5) / 2;

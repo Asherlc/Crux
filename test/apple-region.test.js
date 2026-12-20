@@ -42,6 +42,23 @@ test('regional downloads use catalogue radius discovery and check inputs before 
   await assert.rejects(downloadAreas('Garden', () => ({ body: ' '.repeat(1048577) })), /unavailable/);
 });
 
+test('regional lookup rounds coordinates to three decimals and filters against the full precision center', async () => {
+  const calls = [];
+  // The crag is within 250 m of this fix but outside 250 m of the rounded center.
+  const preciseCenter = { lat: 38.00151, lon: -120.00151 };
+  const [pack] = await downloadAreas('', async request => {
+    calls.push(request);
+    return fixture(request);
+  }, preciseCenter, 250);
+  const lookup = calls.find(call => call.url === 'https://api.openbeta.io');
+  assert.ok(lookup);
+  const request = JSON.parse(lookup.body);
+  assert.ok(request.query.includes('cragsWithin'));
+  assert.ok(Math.abs((request.variables.bbox[1] + request.variables.bbox[3]) / 2 - 38.002) < 1e-9);
+  assert.ok(Math.abs((request.variables.bbox[0] + request.variables.bbox[2]) / 2 + 120.002) < 1e-9);
+  assert.equal(pack.routes[0].name, 'Ramp');
+});
+
 function problemFixture({ url, body }) {
   if (url.includes('mountainproject.com/api/v2/search')) {
     if (JSON.parse(body).types[0] !== 'Route') return { status: 503, body: '' };

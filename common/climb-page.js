@@ -52,7 +52,7 @@ import { recoveryViews } from './recovery-view.js';
 import { pauseViews } from './pause-view.js';
 import { historyViews } from './history-view.js';
 
-const C = { bg: 0x000000, white: 0xffffff, lime: 0x74f896, slate: 0x171819, muted: 0xb2b4b7, cyan: 0x81e0da, coral: 0xff645b };
+const C = { bg: 0x000000, white: 0xffffff, lime: 0x74f896, slate: 0x545f69, muted: 0xb2b4b7, cyan: 0x81e0da, coral: 0xff645b };
 function clock(ms) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -1047,10 +1047,6 @@ return BasePage({
       spec.normal_color = C.bg;
       spec.color = size >= 30 ? C.white : size >= 25 ? 0xcfcfcf : 0x929292;
     }
-    if (!primary && ['setup', 'live', 'menu', 'style', 'edit', 'history'].includes(view)) {
-      spec.normal_color = C.bg;
-      if (w >= 300 && y > 80) this.add(ui.widget.FILL_RECT, { x, y: y - 2, w, h: 1, color: 0x373737 });
-    }
     const button = this.add(ui.widget.BUTTON, spec);
     if (this.buttonFocus) this.buttonFocus.add(button, spec, view, preferred);
   },
@@ -1849,7 +1845,7 @@ return BasePage({
       if (guided) this.button('Guide', 318, () => this.openGuide('live'), false, 215, 85, 22);
       this.button('Options', 318, () => this.show('menu'), false, guided ? 310 : 245, guided ? 90 : 155, guided ? 22 : 24);
     } else {
-      this.button('Data', 318, () => this.openData('live'), false, 80, 150);
+      this.button('Live stats', 318, () => this.openData('live'), false, 80, 150, 22);
       this.button('Options', 318, () => this.show('menu'), false, 245, 155);
     }
     this.add(ui.widget.FILL_RECT, { x: 100, y: 374, w: 280, h: 1, color: 0x444444 });
@@ -1917,7 +1913,7 @@ return BasePage({
     ];
     actions.forEach(([label, fn], i) => {
       if (label === 'Back') {
-        this.button('Data', 77 + i * 56, () => this.openData('menu'), false, 80, 150);
+        this.button('Live stats', 77 + i * 56, () => this.openData('menu'), false, 80, 150, 22);
         this.button(label, 77 + i * 56, fn, false, 245, 155);
       } else if (label === 'Climb setup' && this.session.mode === 'Outdoor') {
         this.button(label, 77 + i * 56, fn, false, 80, 150);

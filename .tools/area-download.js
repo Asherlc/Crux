@@ -7,6 +7,11 @@ import { MAX_BYTES, bytes, validateArea } from '../common/areas.js';
 
 function fail(message) { throw new Error(message); }
 const position = coords => coords && { lat: coords.latitude, lon: coords.longitude };
+// Rounding both axes can shift the center by up to 79 m. Use a fixed
+// margin for discovery, then apply the requested radius locally.
+function discoverNearby(catalogue, center, radiusM) {
+  return catalogue.searchNearby(+center.lat.toFixed(3), +center.lon.toFixed(3), radiusM + 80);
+}
 
 async function request(fetchFn, options) {
   const response = await fetchFn(options);
@@ -147,7 +152,7 @@ export async function findProblems({ name, center }, fetchFn) {
   if (center !== undefined) {
     if (name !== undefined || !validFix(center)) fail('Supply only a valid center');
     // Round before discovery. Keep the original fix on the phone for local ranking.
-    const sources = await catalogue.searchNearby(+center.lat.toFixed(3), +center.lon.toFixed(3), 250);
+    const sources = await discoverNearby(catalogue, center, 250);
     const available = sources.filter(s => s.status === 'ok');
     if (!available.length) fail('Catalogue unavailable');
     const areas = available.flatMap(s => s.areas.map(area => ({ area, source: s.providerId,
@@ -187,12 +192,15 @@ export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
     if (![250, 1000, 5000].includes(radiusM)) fail('Region radius must be 250, 1000, or 5000 m');
   } else if (/^[a-z][a-z0-9+.-]*:/i.test(input) || input.length < 3 || input.length > 60) fail('Area name must be 3–60 characters');
   const catalogue = phoneCatalogue(fetchFn);
-  const sources = center ? await catalogue.searchNearby(center.lat, center.lon, radiusM) : await catalogue.searchAreas(input);
+  const sources = center ? await discoverNearby(catalogue, center, radiusM) : await catalogue.searchAreas(input);
   if (!sources.some(s => s.status === 'ok')) fail('Catalogue unavailable. Try again later.');
   // Fetch one area per source at a time and retain the catalogue's source order.
   const results = await Promise.all(sources.filter(s => s.status === 'ok').map(async source => {
     const packs = [];
-    const areas = source.areas.slice();
+    const distance = area => rangeTo(center, position(area.coordinates))?.metres ?? Infinity;
+    const areas = center
+      ? source.areas.filter(a => distance(a) <= radiusM).sort((a, b) => distance(a) - distance(b))
+      : source.areas.slice();
     if (!center) {
       const matches = a => a.name.toLowerCase().includes(input.toLowerCase());
       areas.sort((a, b) => Number(matches(b)) - Number(matches(a)));

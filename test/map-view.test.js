@@ -503,14 +503,14 @@ test('shared storage preserves area and session data across interleaved writes a
   assert.equal(afterClear.loadSaved('1').attempts[0].grade,'5.9');
 });
 
-test('approach controls stay centered with Data while return retains Restart in its four-button row', () => {
+test('approach controls stay centered with Stats while return retains Restart in its four-button row', () => {
   const h = harness(area), {p} = h;p.openMaps();h.click('Approach');
   const approach = p.buttons.filter(b => b.y === 345);
-  assert.deepEqual(approach.map(b => b.label), ['Prev','Next','Data']);
+  assert.deepEqual(approach.map(b => b.label), ['Prev','Next','Stats']);
   assert.equal((approach[0].x + approach[2].x + approach[2].w) / 2,240);
   h.click('Back');h.click('Return');
   assert.deepEqual(p.buttons.filter(b => b.y === 345).map(b => [b.label,b.x,b.w]),
-    [['Prev',72.5,80],['Next',157.5,80],['Restart',242.5,80],['Data',327.5,80]]);
+    [['Prev',72.5,80],['Next',157.5,80],['Restart',242.5,80],['Stats',327.5,80]]);
 });
 
 test('Maps settings toggle reverse approach, orientation and optional alerts without new view dispatch', () => {
@@ -604,9 +604,15 @@ test('Boulder area route browsing filters mixed and malformed problems while kee
   const mixed = { ...problem, name: 'Mixed', pitches: [...problem.pitches, { discipline: 'rock', system: 'YDS', grade: '5.9' }] };
   const malformed = { ...problem, name: 'Bad grade', pitches: [{ discipline: 'boulder', system: 'V', grade: 'V99' }] };
   const h = harness({ ...area, routes: [problem, area.routes[0]] }), { p } = h;
-  p.session.mode = 'Boulder'; p.openMaps(); h.click('Routes');
-  assert.deepEqual(p.buttons.filter(b => b.y === 143).map(b => b.label), ['Problem']);
-  assert.equal(p.mapArea.routes.length, 2);
+  p.session.mode = 'Boulder'; p.openMaps();
+  p.mapArea.routes.push(mixed, malformed);
+  h.click('Routes');
+  const names = p.mapArea.routes.map(r => r.name);
+  assert.deepEqual(p.buttons.map(b => b.label).filter(label => names.includes(label)), ['Problem']);
+  assert.equal(p.mapArea.routes.length, 4);
+  assert.equal(p.mapArea.routes[1].name, area.routes[0].name);
+  assert.equal(p.mapArea.routes[2].pitches.length, 2);
+  assert.equal(p.mapArea.routes[3].pitches[0].grade, 'V99');
   assert.equal(usableProblem(mixed), false);
   assert.equal(usableProblem(malformed), false);
 });
@@ -804,7 +810,7 @@ test('setup previews and track use higher wide controls while setup summary coun
   assert.deepEqual(p.buttons.filter(b=>b.y===370).map(b=>[b.label,b.w]),[['Profile',90],['Zoom',90],['Back',90]]);
   h.click('Profile');assert.equal(p.buttons.some(b=>b.label==='Zoom'),false);assert.match(p.dynamic.mapSummary.value,/↑30 ↓0 m/);
   h.click('Map');p.backMaps();p.session={startedAt:2,mode:'Outdoor',phase:'rest',trace:[]};p.openMaps();h.click('Track');
-  assert.deepEqual(p.buttons.filter(b=>b.y===345).map(b=>[b.label,b.x,b.w]),[['Data',160,160]]);
+  assert.deepEqual(p.buttons.filter(b=>b.y===345).map(b=>[b.label,b.x,b.w]),[['Stats',160,160]]);
   assert.deepEqual(p.buttons.filter(b=>b.y===399).map(b=>[b.label,b.w]),[['Profile',78],['Zoom',71],['Back',66]]);
 });
 
@@ -1023,29 +1029,29 @@ test('directional zoom clamps and resets pan only on change, touch wraps and Bac
   h.click('Approach');for(let i=0;i<6;i++)h.click('Zoom');assert.equal(p.mapViewport.zoom,1);
 });
 
-test('active Data is available once on every map/profile including Track and Return with bounded two-row controls', () => {
+test('active Stats is available once on every map/profile including Track and Return with bounded two-row controls', () => {
   for(const mode of ['approach','track','return'])for(const profile of [false,true])for(const deviceMode of ['Outdoor','Boulder']){
     const h=harness(area),p=h.p;p.session.mode=deviceMode;p.openMaps();p.openMap(mode,profile);
-    const data=p.buttons.filter(b=>b.label==='Data');assert.equal(data.length,1);
+    const data=p.buttons.filter(b=>b.label==='Stats');assert.equal(data.length,1);
     assert.ok(new Set(p.buttons.map(b=>b.y)).size<=2);
     const clamp=b=>{const vertical=Math.max(Math.abs(b.y-240),Math.abs(b.y+52-240));const half=Math.sqrt(240*240-vertical*vertical)-3;const x=Math.max(b.x,Math.ceil(240-half));return {...b,x,w:Math.min(b.w,Math.floor(240+half)-x)};};
     const controls=p.buttons.map(clamp);
     for(const button of controls){assert.ok(button.w>0);assert.ok(button.label.length*button.size*.54<=button.w,button.label);}
     for(let i=0;i<controls.length;i++)for(const b of controls.slice(i+1)){const a=controls[i];assert.ok(a.y+52<=b.y||b.y+52<=a.y||a.x+a.w<=b.x||b.x+b.w<=a.x);}
-    h.click('Data');assert.equal(p.dataOpened,'map');assert.equal(p.view,'data');
+    h.click('Stats');assert.equal(p.dataOpened,'map');assert.equal(p.view,'data');
   }
-  const h=harness(area),p=h.p;p.session=null;p.openMaps();h.click('Approach');assert.equal(p.buttons.some(b=>b.label==='Data'),false);
-  p.session={startedAt:2,mode:'Outdoor',phase:'paused',trace:[]};p.openMaps();h.click('Track');assert.equal(p.buttons.some(b=>b.label==='Data'),false);
+  const h=harness(area),p=h.p;p.session=null;p.openMaps();h.click('Approach');assert.equal(p.buttons.some(b=>b.label==='Stats'),false);
+  p.session={startedAt:2,mode:'Outdoor',phase:'paused',trace:[]};p.openMaps();h.click('Track');assert.equal(p.buttons.some(b=>b.label==='Stats'),false);
 });
 
 
-test('Appearance explains missing offline area and Data cannot open after the session pauses', () => {
+test('Appearance explains missing offline area and Stats cannot open after the session pauses', () => {
   const h=harness(),p=h.p;p.openMaps();h.click('Settings');h.click('Appearance');
   assert.ok(p.texts.includes('No offline area saved'));
   h.click('Back');h.click('Back');h.click('Track');
-  const old=p.buttons.find(button=>button.label==='Data').action;
+  const old=p.buttons.find(button=>button.label==='Stats').action;
   p.session.phase='paused';old();assert.equal(p.dataOpened,undefined);assert.equal(p.view,'map');
-  p.render();assert.equal(p.buttons.some(button=>button.label==='Data'),false);
+  p.render();assert.equal(p.buttons.some(button=>button.label==='Stats'),false);
 });
 
 test('saved daylight preview uses the route book origin, no GPS, and returns to Settings', t => {

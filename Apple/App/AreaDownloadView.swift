@@ -58,7 +58,7 @@ struct AreaDownloadView: View {
                 if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
             }
             Section {
-                Text("Search sends the area name or coordinates you enter to the catalogue sources, Mountain Project and OpenBeta. Downloaded packs sync to your paired watch.")
+                Text("Name searches go to Mountain Project and OpenBeta. For nearby searches, your phone rounds coordinates to three decimal places before sending them to OpenBeta. It filters results locally using your original coordinates and radius. Downloaded packs sync to your paired watch.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

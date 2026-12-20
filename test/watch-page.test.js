@@ -716,7 +716,7 @@ test('real Appearance persists and touch Data preserves every active map and pro
       assert.ok(p.dynamic.mapTopo.value.includes('© OpenStreetMap · ODbL'));
       p.mapViewport = { zoom: 4, panX: 14, panY: -9 };
       const viewport = { ...p.mapViewport };
-      const data = p.widgets.find(w => w.spec.text === 'Data').spec.click_func;
+      const data = p.widgets.find(w => w.spec.text === 'Stats').spec.click_func;
       data(); assert.equal(p.view, 'data'); assert.equal(p.dataOrigin, 'map');
       data(); assert.equal(p.view, 'data', 'old map tap cannot run from Data');
       click(p, 'Back'); assert.equal(p.view, 'map');
@@ -724,7 +724,7 @@ test('real Appearance persists and touch Data preserves every active map and pro
       assert.deepEqual(p.mapViewport, viewport); bounds();
       assert.equal(p.gpsEnabled, consent); assert.equal(JSON.stringify(p.session), session);
     }
-    const oldData = p.widgets.find(w => w.spec.text === 'Data').spec.click_func;
+    const oldData = p.widgets.find(w => w.spec.text === 'Stats').spec.click_func;
     p.onPause(); oldData(); assert.equal(p.view, 'map');
     p.onDestroy(); oldData(); assert.equal(p.alive, false);
     const next = inputDevice({ extension, realMaps: true }).p;
@@ -782,7 +782,7 @@ test('real map pan listeners detach before canvas deletion and cannot move repla
       p.mapViewport = { zoom: 4, panX: 0, panY: 0 };
       drag(old.listeners); assert.equal(p.mapViewport.panX, p.mapProfile ? 0 : 20);
       if (action === 'data') {
-        if (extension) click(p, 'Data'); else p.handleKey('SHORTCUT', 'CLICK');
+        if (extension) click(p, 'Stats'); else p.handleKey('SHORTCUT', 'CLICK');
         assert.equal(p.view, 'data'); assert.equal(old.listeners.size, 0);
         click(p, 'Back');
       } else click(p, action === 'profile' ? 'Profile' : 'Map');
@@ -2628,7 +2628,7 @@ test('normal entry still registers keys and reserves a touch Data path', () => {
   p.text = () => {};
   p.button = (label, _, action) => actions.set(label, action);
   p.menu();
-  actions.get('Data')();
+  actions.get('Live stats')();
   assert.equal(p.view, 'data');
   p.onDestroy();
 });
@@ -4132,7 +4132,7 @@ test('first actual extension click establishes initial focus for recovered and n
     tick();
     assert.equal(polls, 1);
     if (!recovered) click('Options');
-    click('Data');
+    click('Live stats');
     assert.ok(p.displayedDataFields(now).some(line => line.includes('2:00')));
     click('Back');
     click('Back');
@@ -4745,6 +4745,27 @@ test('Display, controls, compass and live Data buttons stay inside the circle wi
   p.initDataSensors({}); p.dataTextProperty = 'text';
   p.live(); p.controls(); p.openDisplay(); p.displayView(); p.displayAlertsView();
   for (const b of specs) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
+});
+
+test('Live stats buttons are visible and open data on watch and extension', () => {
+  for (const extension of [false, true]) for (const auto of [false, true]) {
+    const { p } = inputDevice({ extension });
+    p.session = createSession('Boulder', 0); p.session.auto = auto; p.view = 'live'; p.render();
+    const liveStats = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Live stats');
+    const start = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Start climb');
+    const options = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Options');
+    for (const button of [liveStats, options]) {
+      assert.equal(button.spec.normal_color, 0x545f69);
+      assert.ok(button.spec.radius > 0);
+    }
+    assert.equal(start.spec.normal_color, auto ? 0x545f69 : 0x74f896);
+    liveStats.spec.click_func(); assert.equal(p.view, 'data'); p.back(); assert.equal(p.view, 'live');
+    p.show('menu');
+    const menuStats = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Live stats');
+    assert.ok(menuStats); assert.equal(menuStats.spec.normal_color, 0x545f69);
+    menuStats.spec.click_func(); assert.equal(p.view, 'data'); p.back(); assert.equal(p.view, 'menu');
+    p.onDestroy();
+  }
 });
 
 test('real Data key navigation calls moveData and resets selected page on each entry', () => {
@@ -5858,7 +5879,7 @@ test('Outdoor Breaks is independent from Live and requires fresh consent that ha
     const h = recoveryDevice('Outdoor', extension); const p = h.p;
     assert.equal(p.session.pauseSync, false); p.livePhone = true;
     p.show('menu');
-    for (const label of ['Climb setup', 'Previous climbs', 'Climbing phases', 'Data', 'Back', 'Breaks']) assert.ok(p.widgets.some(w => w.spec.text === label));
+    for (const label of ['Climb setup', 'Previous climbs', 'Climbing phases', 'Live stats', 'Back', 'Breaks']) assert.ok(p.widgets.some(w => w.spec.text === label));
     click(p, 'Breaks'); click(p, 'Share pauses: Off');
     const consent = p.widgets.find(w => w.spec.text === 'Enable sharing');
     const text = p.widgets.map(w => w.spec.text).filter(Boolean).join(' ');

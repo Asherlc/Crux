@@ -47,7 +47,8 @@ export function activityView(storage) {
       action(latest);
     } catch (error) { setState({ message: error.message || String(error) }); }
   };
-  const choices = (values, selected, onChange) => row(values.map(value => button((value === selected ? '✓ ' : '') + value, () => onChange(value))));
+  const choices = (values, selected, onChange, label = value => value) => row(values.map(value =>
+    button((value === selected ? '✓ ' : '') + label(value), () => onChange(value))));
   const reset = state.confirmReset ? [
     text(`Reset ${profileNames[mode]} only? This removes its saved phone profile and draft. Other modes are kept.`),
     button('Confirm reset ' + profileNames[mode], () => act(latest => {
@@ -204,7 +205,8 @@ export function activityView(storage) {
       text(zonePreview),
       button('Use watch zones', () => switchZones('watch')),
       title('Native watch shortcut'),
-      choices(shortcutActions, draft.shortcut || 'Default', action => update({ shortcut: action === 'Default' ? undefined : action })),
+      choices(shortcutActions, draft.shortcut || 'Default', action => update({ shortcut: action === 'Default' ? undefined : action }),
+        action => action === 'Data' ? 'Live stats' : action),
       text('Requires a supported shortcut key on the normal app live page. BACK, SELECT and tracking shortcuts keep their existing actions.'),
       text('Map opens the Maps menu for Climbing or Bouldering without enabling GPS. Music asks for confirmation before opening the watch Music app and may interrupt tracking.'),
     ];
