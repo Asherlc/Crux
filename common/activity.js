@@ -58,7 +58,7 @@ export const activityFields = [
 export const shortcutActions = ['Default', 'Data', 'Compass', 'Map', 'Music', 'Off'];
 export const backActions = ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route'];
 
-const booleanControls = ['auto', 'autoLock', 'autoPitchFinish', 'leadFalls'];
+const booleanControls = ['auto', 'autoLock', 'autoPitchStart', 'autoPitchFinish', 'leadFalls'];
 const backControls = ['backClimb', 'backOther'];
 const controlKeys = [...booleanControls, 'startPhase', ...backControls];
 const retiredControlValues = { startPhase: ['rest', 'approach'], backClimb: ['Lap', 'Phase menu'], backOther: ['Lap', 'Phase menu'] };

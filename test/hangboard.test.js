@@ -137,13 +137,13 @@ test('paused and recovered Hangboard sessions freeze elapsed time and finish at 
   assert.equal(hangProgress(recovered, NaN), null);
 });
 
-test('validated Hangboard plans work as named, default, and scheduled plans without interval expansion', () => {
+test('validated Hangboard plans remain readable as named/default but cannot become scheduled targets', () => {
   const map = new Map();
   const storage = { getItem: key => map.get(key) || null, setItem: (key, value) => map.set(key, value) };
   saveWorkout(storage, 'Hang strength', plan);
   assert.deepEqual(readWorkout(storage, 'Hang strength'), validatePlan(plan));
   storage.setItem(planKey, JSON.stringify(plan));
   assert.deepEqual(readDefaultPlan(storage), validatePlan(plan));
-  schedulePlan(storage, ['2026-12-18'], plan);
-  assert.deepEqual(readPlan(storage, new Date(2026, 11, 18, 12).getTime()), validatePlan(plan));
+  assert.throws(() => schedulePlan(storage, ['2026-12-18'], plan), /Hangboard/);
+  assert.equal(readPlan(storage, new Date(2026, 11, 18, 12).getTime()), null);
 });

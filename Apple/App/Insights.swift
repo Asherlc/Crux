@@ -7,6 +7,7 @@ struct Insights: View {
     @State private var mode = "all"
     @State private var periods: [Period] = []
     @State private var problem: String?
+    private var hasHangboardHistory: Bool { book.history.contains { $0.session.mode == "Hangboard" } }
 
     var body: some View {
         List {
@@ -14,7 +15,7 @@ struct Insights: View {
                 ForEach(["week", "month", "year"], id: \.self) { Text($0.capitalized) }
             }
             Picker("Activity", selection: $mode) {
-                ForEach(["all", "Indoor", "Boulder", "Outdoor", "Hangboard"], id: \.self) { Text($0.capitalized) }
+                ForEach(["all", "Indoor", "Boulder", "Outdoor"] + (hasHangboardHistory ? ["Hangboard"] : []), id: \.self) { Text($0.capitalized) }
             }
             if let problem { Text(problem) }
             Section(mode == "Hangboard" ? "Holds" : "Sends") {
@@ -33,8 +34,10 @@ struct Insights: View {
                         LabeledContent("Sessions", value: "\(period.sessions)")
                         LabeledContent("Sends", value: "\(period.sends) / \(period.attempts)")
                         LabeledContent("Climbing", value: Duration.milliseconds(period.climbMs).formatted())
-                        LabeledContent("Holds", value: "\(period.holds)")
-                        LabeledContent("Hanging", value: Duration.milliseconds(period.hangMs).formatted())
+                        if hasHangboardHistory {
+                            LabeledContent("Holds", value: "\(period.holds)")
+                            LabeledContent("Hanging", value: Duration.milliseconds(period.hangMs).formatted())
+                        }
                         if let load = period.zoneLoad { LabeledContent("Zone load", value: load.formatted()) }
                         ForEach(period.grades.indices, id: \.self) { index in
                             let row = period.grades[index]
@@ -55,6 +58,7 @@ struct Insights: View {
             }
         }
         .navigationTitle("Trends")
+        .onAppear { if mode == "Hangboard" && !hasHangboardHistory { mode = "all" } }
         .task(id: unit + mode) {
             do { periods = try book.trends(unit: unit, mode: mode); problem = nil }
             catch { problem = error.localizedDescription; periods = [] }

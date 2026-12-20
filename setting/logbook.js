@@ -58,6 +58,7 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
     state.revision++; if (redraw) refresh();
   };
   const activeIds = new Set(history.map(entry => entry.session.startedAt));
+  const hasHangboardHistory = history.some(entry => entry.session.mode === 'Hangboard');
   state.selected = new Set([...state.selected].filter(id => activeIds.has(id)));
   const filter = entries => entries.filter(entry => {
     const s = entry.session, date = localDay(s.startedAt);
@@ -69,7 +70,7 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
   const children = [button(state.filters ? 'Hide filters' : 'Filters', () => act(() => { state.filters = !state.filters; })),
     text(`${filtered.length} of ${history.length} activities`)];
   if (state.filters) children.push(
-    row(Object.keys(names).map(mode => button(`${state.mode === mode ? '✓ ' : ''}${names[mode]}`, () => change({ mode })))),
+    row(Object.keys(names).filter(mode => mode !== 'Hangboard' || hasHangboardHistory).map(mode => button(`${state.mode === mode ? '✓ ' : ''}${names[mode]}`, () => change({ mode })))),
     TextInput({ label: 'Search activities', value: state.query, onChange: query => change({ query: String(query).slice(0, 200) }) }),
     TextInput({ label: 'From date (YYYY-MM-DD)', value: state.from, onChange: from => act(() => { state.from = String(from).slice(0, 10); }) }),
     TextInput({ label: 'To date (YYYY-MM-DD)', value: state.to, onChange: to => act(() => { state.to = String(to).slice(0, 10); }) }),

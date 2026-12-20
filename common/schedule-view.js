@@ -7,10 +7,10 @@ function short(value, length = 28) {
   const chars = Array.from(value);
   return chars.length > length ? chars.slice(0, length - 1).join('') + '…' : value;
 }
-const disciplines = { lead: 'Lead', 'top-rope': 'Top rope', boulder: 'Boulder', hangboard: 'Hangboard' };
+const disciplines = { lead: 'Lead', 'top-rope': 'Top rope', boulder: 'Boulder' };
 function eligible(page) {
   return page.alive && !page.focusLost && !page.session && page.setup &&
-    ['Indoor', 'Boulder', 'Hangboard'].includes(page.setup.mode);
+    ['Indoor', 'Boulder'].includes(page.setup.mode);
 }
 function current(page, context) {
   return eligible(page) && page.view === 'schedule' && page.scheduleContext === context &&
@@ -111,13 +111,13 @@ export const scheduleViews = {
     const index = cache ? dayIndex(cache.start, localDate()) : -1;
     const day = index >= 0 && index < 14 ? cache.days[index] : null;
     if (!day || !day.plan || !validPlan(day.plan, this.setup.mode)) { this.scheduleCache = null; return false; }
-    begin(this, this.setup.mode === 'Hangboard' ? 'hangSetup' : 'setup', true);
+    begin(this, 'setup', true);
     return true;
   },
   openSchedule() {
     if (!eligible(this)) return;
     readCache(this);
-    begin(this, this.view === 'setup' || this.view === 'hangSetup' ? this.view : 'workout', false);
+    begin(this, this.view === 'setup' ? this.view : 'workout', false);
   },
   cancelSchedule() {
     stopRequest(this);
@@ -215,8 +215,8 @@ export const scheduleViews = {
       if (details.length > 43) details = details.replace('s work /', 's /');
       this.text(details, 263, 14);
     } else {
-      const mode = day && day.plan && ['Boulder', 'Indoor', 'Hangboard'].find(mode => validPlan(day.plan, mode));
-      this.text(!cache ? 'Sync a calendar from Zepp' : mode ? 'Open ' + mode + ' to use' : day ? 'Rest or note day' : 'No planned workout', 199, 21);
+      const mode = day && day.plan && ['Boulder', 'Indoor'].find(mode => validPlan(day.plan, mode));
+      this.text(!cache ? 'Sync a calendar from Zepp' : mode ? 'Open ' + mode + ' to use' : day?.plan ? 'Unsupported workout · open on phone' : day ? 'Rest or note day' : 'No planned workout', 199, 21);
       if (!cache) button(this.scheduleRequest ? 'Syncing…' : 'Sync phone', 245, () => sync(this, context), true);
     }
     if (!this.scheduleNotice && cache && dayIndex(shiftDay(cache.start, 13), context.day) > 0) this.text('Calendar expired · sync from phone', 304, 16);

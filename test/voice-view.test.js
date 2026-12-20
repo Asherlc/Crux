@@ -173,17 +173,16 @@ test('speech and media stop failures never escape, and preview does not claim su
   h.p.show('voice'); h.click('Try voice'); assert.equal(h.p.voiceNotice, 'Voice unavailable · try again');
 });
 
-test('Hangboard Options splits Sound and Voice before and during sessions without changing opt-ins', () => {
-  for (const active of [false, true]) {
-    const h = harness(); h.p.setup = { mode: 'Hangboard' }; h.p.hangSound = false;
-    if (active) h.p.session = { mode: 'Hangboard', phase: 'rest', hangSound: false };
+test('legacy active Hangboard Options keeps Sound and Voice controls available', () => {
+  {
+    const h = harness(); h.p.session = { mode: 'Hangboard', phase: 'rest', hangSound: false };
     h.p.show('hangControls'); layout(h.p);
     const sound = h.p.buttons.find(b => b.label === 'Sound: Off'), voice = h.p.buttons.find(b => b.label === 'Voice');
     assert.deepEqual([sound.x, sound.w, sound.y], [80, 155, 195]);
     assert.deepEqual([voice.x, voice.w, voice.y], [245, 155, 195]);
     h.click('Voice'); assert.equal(h.p.view, 'voice'); layout(h.p);
     assert.equal(h.calls.writes.length, 0); assert.equal(h.calls.persists, 0);
-    assert.equal(active ? h.p.session.hangSound : h.p.hangSound, false);
+    assert.equal(h.p.session.hangSound, false);
   }
 });
 
@@ -201,13 +200,11 @@ test('Hangboard speech replaces tones even with Sound off and preserves all stag
   }
 });
 
-test('Hangboard Voice launch rejects replaced setup session mode and foreground', () => {
-  for (const change of ['session', 'setup', 'mode', 'view', 'foreground']) {
-    const h = harness(); h.p.setup = { mode: 'Hangboard' }; h.p.show('hangControls');
+test('legacy active Hangboard Voice launch rejects stale session, view and foreground', () => {
+  for (const change of ['session', 'view', 'foreground']) {
+    const h = harness(); h.p.session = { mode: 'Hangboard', phase: 'rest', hangSound: false }; h.p.show('hangControls');
     const old = h.p.buttons.find(b => b.label === 'Voice').action;
-    if (change === 'session') h.p.session = { mode: 'Hangboard', phase: 'rest' };
-    if (change === 'setup') h.p.setup = { mode: 'Hangboard' };
-    if (change === 'mode') h.p.setup.mode = 'Indoor';
+    if (change === 'session') h.p.session = { mode: 'Hangboard', phase: 'rest', hangSound: false };
     if (change === 'view') h.p.view = 'live';
     if (change === 'foreground') h.p.focusLost = true;
     const before = h.p.view; old(); assert.equal(h.p.view, before, change);

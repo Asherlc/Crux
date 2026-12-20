@@ -71,10 +71,7 @@ final class FITTransfer {
 
     func enqueue(id: Int64) {
         guard enabled, id >= enabledAt else { return }
-        var queue = pending()
-        guard !queue.contains(where: { $0.id == id }) else { return }
-        queue.append(Pending(id: id, gpsAllowed: includeGPS))
-        if queue.count > 32 { queue.removeFirst(queue.count - 32) }
+        guard let queue = FITPendingQueue.append(PendingFIT(id: id, gpsAllowed: includeGPS), to: pending()) else { return }
         save(queue)
         retryPending()
     }
@@ -126,11 +123,11 @@ final class FITTransfer {
         }
     }
 
-    private func pending() -> [Pending] {
-        guard let data = defaults.data(forKey: queueKey), let items = try? JSONDecoder().decode([Pending].self, from: data) else { return [] }
-        return Array(items.suffix(32))
+    private func pending() -> [PendingFIT] {
+        guard let data = defaults.data(forKey: queueKey) else { return [] }
+        return FITPendingQueue.decode(data)
     }
-    private func save(_ items: [Pending]) {
+    private func save(_ items: [PendingFIT]) {
         if let data = try? JSONEncoder().encode(items) { defaults.set(data, forKey: queueKey) }
         pendingCount = items.count
     }
@@ -144,7 +141,16 @@ final class FITTransfer {
     }
 }
 
-private struct Pending: Codable { let id: Int64; let gpsAllowed: Bool }
+struct PendingFIT: Codable, Equatable { let id: Int64; let gpsAllowed: Bool }
+enum FITPendingQueue {
+    static func decode(_ data: Data) -> [PendingFIT] {
+        (try? JSONDecoder().decode([PendingFIT].self, from: data)) ?? []
+    }
+    static func append(_ item: PendingFIT, to items: [PendingFIT]) -> [PendingFIT]? {
+        guard !items.contains(where: { $0.id == item.id }) else { return nil }
+        return items + [item]
+    }
+}
 private enum TransferError: Error { case invalidURL, rejected }
 
 enum FITUploadRequest {

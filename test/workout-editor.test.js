@@ -129,34 +129,21 @@ test('resolved grades update source exercise labels without rebuilding inputs', 
   assert.deepEqual(h.labels(), ['5.15d · Lead · 2 reps']);
 });
 
-test('new preset switches preserve metadata without replacement prompts until exercises were changed', () => {
+test('workout type offers climbing only and preserves climbing edits', () => {
   const h = harness(); h.input('workout-name', 'Kept'); h.input('workout-rounds', '2'); h.input('workout-description', 'Training');
-  h.input('workout-type', 'Hangboard');
-  assert.equal(h.nodes().some(node => node.textContent === 'Replace exercises'), false);
-  assert.equal(h.field('hold-name').value, 'Edge');
+  assert.deepEqual(h.field('workout-type').children.map(option => option.value), ['Indoor', 'Bouldering']);
   h.input('workout-type', 'Bouldering');
   assert.equal(h.field('step-discipline').value, 'boulder');
   assert.equal(h.field('workout-name').value, 'Kept'); assert.equal(h.field('workout-rounds').value, '2');
   assert.equal(h.field('workout-description').value, 'Training');
-  h.input('step-reps', '8'); h.input('workout-type', 'Hangboard');
-  assert.ok(h.button('Replace exercises')); assert.equal(h.field('workout-type').value, 'Bouldering');
-  assert.equal(h.doc.activeElement, h.button('Keep editing'));
-  h.click('Keep editing'); assert.equal(h.field('step-reps').value, '8');
-  h.input('workout-type', 'Hangboard'); h.click('Replace exercises');
-  assert.equal(h.field('hold-name').value, 'Edge');
 });
 
-test('existing incompatible mode switches require confirmation and compatible switches preserve exercises', () => {
-  const item = { name: 'Saved', plan: { exercises: [climbing(), climbing('V2', 'boulder', 'V')], rounds: 3, sets: [{ start: 1, end: 2, repeats: 2 }] } };
-  const h = harness(item); h.input('workout-type', 'Hangboard');
-  assert.equal(h.field('step-discipline').value, 'lead');
-  h.click('Keep editing'); h.input('workout-type', 'Hangboard'); h.click('Replace exercises');
-  assert.equal(h.nodes().some(node => node.id === 'set-0-start'), false);
-  assert.equal(h.field('workout-rounds').value, '3');
-  h.click('Save workout'); assert.equal(h.saved[0].plan.exercises[0].discipline, 'hangboard');
-  const b = harness({ name: 'Boulder', plan: { exercises: [climbing('V3', 'boulder', 'V')], rounds: 1 } });
-  b.input('workout-type', 'Indoor');
-  assert.equal(b.field('step-grade').value, 'V3'); assert.equal(b.nodes().some(node => node.textContent === 'Replace exercises'), false);
+test('opening an existing Hangboard workout is rejected without changing the saved plan', () => {
+  const plan = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 7, restSeconds: 20, reps: 3 }], rounds: 1 };
+  const h = harness({ name: 'Holds', plan });
+  assert.match(h.text(), /Hangboard plans are not supported/);
+  assert.equal(h.saved.length, 0);
+  h.click('Cancel'); assert.equal(h.cancelled(), 1);
 });
 
 test('exercise duplicate move and remove preserve fixed set positions and use bounded source rows', () => {
@@ -195,17 +182,6 @@ test('open attempts force one manual entry while any-grade and zero timing stay 
   h.input('step-open', true); h.click('Save workout');
   const step = h.saved[0].plan.exercises[0];
   assert.equal(step.reps, 1); assert.equal(step.climbSeconds, 0); assert.equal(step.open, true); assert.equal(step.anyGrade, true);
-});
-
-test('hangboard uses timed holds only and reports shared expansion limits without losing raw drafts', () => {
-  const h = harness(); h.input('workout-type', 'Hangboard'); h.input('workout-name', 'Edges');
-  assert.equal(h.nodes().some(node => node.id === 'step-grade'), false);
-  h.input('hold-name', 'Small edge'); h.input('step-reps', '99'); h.input('workout-rounds', '10'); h.click('Save workout');
-  assert.equal(h.saved.length, 0); assert.match(h.text(), /500 holds/); assert.equal(h.field('step-reps').value, '99');
-  h.input('workout-rounds', '5'); h.input('step-category', 'Training'); h.click('Save workout');
-  const plan = h.saved[0].plan;
-  assert.equal(plan.exercises[0].name, 'Small edge'); assert.equal(plan.exercises[0].category, 'Training');
-  assert.equal(Object.hasOwn(plan.exercises[0], 'grade'), false); assert.equal(Object.hasOwn(plan.exercises[0], 'offset'), false);
 });
 
 test('cancel requires explicit discard only when changed and focuses the inline prompt', () => {
@@ -260,9 +236,9 @@ test('source and repeated-set limits stay bounded and the submitted snapshot is 
 });
 
 test('all user content is native text and descriptions render multiline without remote capabilities', () => {
-  const name = '<img src=x onerror=bad>', h = harness(); h.input('workout-type', 'Hangboard'); h.input('workout-name', name);
-  h.input('hold-name', '<script>bad</script>'); h.input('workout-description', 'First\nSecond');
-  assert.ok(h.labels()[0].includes('<script>bad</script>'));
+  const name = '<img src=x onerror=bad>', h = harness(); h.input('workout-name', name);
+  h.input('workout-description', 'First\nSecond');
+  assert.ok(h.labels()[0].includes('Lead'));
   assert.equal(h.nodes().some(node => ['img', 'script', 'iframe'].includes(node.tagName)), false);
   assert.equal(h.field('workout-description').value, 'First\nSecond');
   h.click('Save workout'); assert.equal(h.saved[0].name, name);
@@ -298,8 +274,8 @@ test('selected resolved summary uses Planner grade labels and omits requirements
   assert.equal(resolved(lead), 'Any grade');
   lead.input('step-open', true);
   assert.equal(resolved(lead), 'Open manual attempt');
-  const hang = harness({ name: 'Holds', plan: { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 7, restSeconds: 20, reps: 3 }], rounds: 1 } });
-  assert.equal(resolved(hang), '7s hang · 20s rest');
+  const legacy = harness({ name: 'Legacy', plan: { exercises: [climbing()], rounds: 1 } });
+  assert.equal(resolved(legacy), 'Resolved grade · YDS 5.9');
 });
 
 

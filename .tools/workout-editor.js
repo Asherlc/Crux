@@ -3,28 +3,26 @@ import { parseLibrary } from '../common/training.js';
 import { grades, boulderGrades, systemsByDiscipline } from '../common/grades.js';
 import { validPlan } from '../common/watch.js';
 
-const modes = { Indoor: 'Indoor', Bouldering: 'Boulder', Hangboard: 'Hangboard' };
+const modes = { Indoor: 'Indoor', Bouldering: 'Boulder' };
 const disciplines = { lead: 'Lead', 'top-rope': 'Top rope', boulder: 'Bouldering' };
 const categories = ['', 'Warm up', 'Training', 'Cool down'];
 const count = (value, noun) => `${value} ${noun}${Number(value) === 1 ? '' : 's'}`;
 const numeric = value => String(value).trim() === '' ? NaN : Number(value);
 function preset(mode) {
-  return mode === 'Hangboard'
-    ? { discipline: 'hangboard', name: 'Edge', climbSeconds: '10', reps: '3', restSeconds: '60', category: '' }
-    : { discipline: mode === 'Bouldering' ? 'boulder' : 'lead', system: mode === 'Bouldering' ? 'V' : 'YDS',
+  return { discipline: mode === 'Bouldering' ? 'boulder' : 'lead', system: mode === 'Bouldering' ? 'V' : 'YDS',
       grade: mode === 'Bouldering' ? 'V2' : '5.9', reps: '3', restSeconds: '60', climbSeconds: '0', offset: '0', anyGrade: false, open: false, category: '' };
 }
 function draftExercise(value) {
   const copy = { ...value, category: value.category || '' };
   for (const key of ['reps', 'restSeconds', 'climbSeconds']) copy[key] = String(value[key] ?? 0);
-  if (value.discipline !== 'hangboard') copy.offset = String(value.offset ?? 0);
+  copy.offset = String(value.offset ?? 0);
   return copy;
 }
 
 function exerciseValue(step) {
   const common = { discipline: step.discipline, reps: numeric(step.reps), restSeconds: numeric(step.restSeconds), climbSeconds: numeric(step.climbSeconds),
     ...(step.category ? { category: step.category } : {}) };
-  return step.discipline === 'hangboard' ? { ...common, name: step.name } : { ...common, system: step.system, grade: step.grade, offset: numeric(step.offset),
+  return { ...common, system: step.system, grade: step.grade, offset: numeric(step.offset),
     ...(step.anyGrade !== undefined ? { anyGrade: step.anyGrade } : {}), ...(step.open !== undefined ? { open: step.open } : {}) };
 }
 
@@ -67,7 +65,10 @@ export function editWorkout(container, item, save, cancel) {
   };
   const error = node('p', form, '', 'danger'); error.setAttribute('role', 'alert'); error.tabIndex = -1;
   let canonical;
-  try { canonical = item ? validatePlan(item.plan) : { exercises: [preset('Indoor')], rounds: 1 }; }
+  try {
+    canonical = item ? validatePlan(item.plan) : { exercises: [preset('Indoor')], rounds: 1 };
+    if (canonical.exercises?.some(step => step.discipline === 'hangboard')) throw Error('Hangboard plans are not supported by this editor');
+  }
   catch (failure) {
     error.textContent = failure.message; error.focus();
     const close = button(form, 'Cancel', () => { finished = true; cancel(); }); close.id = 'cancel-workout';
@@ -76,7 +77,7 @@ export function editWorkout(container, item, save, cancel) {
   const state = { name: item ? item.name : '', description: canonical.description || '', rounds: String(canonical.rounds || 1),
     exercises: (canonical.exercises || [canonical]).map(draftExercise),
     sets: (canonical.sets || []).map(set => ({ start: String(set.start), end: String(set.end), repeats: String(set.repeats) })) };
-  let mode = validPlan(canonical, 'Hangboard') ? 'Hangboard' : validPlan(canonical, 'Boulder') ? 'Bouldering' : 'Indoor';
+  let mode = validPlan(canonical, 'Boulder') ? 'Bouldering' : 'Indoor';
   const baseline = JSON.stringify(state);
   let pristineExercises = JSON.stringify(state.exercises);
   const changed = () => JSON.stringify(state) !== baseline;
@@ -147,8 +148,7 @@ export function editWorkout(container, item, save, cancel) {
   function stepLabel(step) {
     try {
       const target = targets({ exercises: [exerciseValue(step)], rounds: 1 })[0];
-      const title = target.discipline === 'hangboard' ? target.name :
-        (target.open ? 'Open attempt' : target.anyGrade ? 'Any grade' : target.grade) + ' · ' + disciplines[target.discipline];
+      const title = (target.open ? 'Open attempt' : target.anyGrade ? 'Any grade' : target.grade) + ' · ' + disciplines[target.discipline];
       return title + ' · ' + count(target.reps, 'rep');
     } catch (_) { return 'Incomplete exercise'; }
   }
@@ -158,11 +158,10 @@ export function editWorkout(container, item, save, cancel) {
       const plan = validatePlan(candidate()), steps = targets(plan);
       const reps = steps.reduce((sum, step) => sum + step.reps, 0) * plan.rounds;
       const compatible = Object.entries(modes).filter(([, value]) => validPlan(plan, value)).map(([label]) => label).join(' / ');
-      summary.textContent = `${count(plan.exercises.length, 'exercise')} · ${count(plan.rounds, 'round')} · ${count(steps.length, 'step')} per round · ${count(reps, mode === 'Hangboard' ? 'hold' : 'attempt')} · ${compatible}`;
+      summary.textContent = `${count(plan.exercises.length, 'exercise')} · ${count(plan.rounds, 'round')} · ${count(steps.length, 'step')} per round · ${count(reps, 'attempt')} · ${compatible}`;
       if (resolved) {
         const step = targets({ exercises: [plan.exercises[selected]], rounds: 1 })[0];
-        resolved.textContent = step.discipline === 'hangboard' ? `${step.climbSeconds}s hang · ${step.restSeconds}s rest` :
-          step.open ? 'Open manual attempt' : step.anyGrade ? 'Any grade' :
+        resolved.textContent = step.open ? 'Open manual attempt' : step.anyGrade ? 'Any grade' :
           `Resolved grade · ${step.system === 'V' ? step.grade : step.system + ' ' + step.grade}`;
       }
     } catch (failure) { summary.textContent = failure.message; if (resolved) resolved.textContent = 'Correct this draft to resolve the exercise'; }
@@ -173,36 +172,31 @@ export function editWorkout(container, item, save, cancel) {
     node('legend', editor, 'Exercise ' + (selected + 1));
     const fields = grid(editor);
     const update = key => value => { step[key] = value; edited(); };
-    if (mode === 'Hangboard') field(fields, 'Hold name · 1–24 characters', 'hold-name', { value: step.name }, update('name'));
-    else {
-      const allowed = mode === 'Bouldering' ? ['boulder'] : Object.keys(disciplines);
-      field(fields, 'Discipline', 'step-discipline', { value: step.discipline, choices: allowed.map(key => [key, disciplines[key]]) }, value => {
+    const allowed = mode === 'Bouldering' ? ['boulder'] : Object.keys(disciplines);
+    field(fields, 'Discipline', 'step-discipline', { value: step.discipline, choices: allowed.map(key => [key, disciplines[key]]) }, value => {
         step.discipline = value;
         if (!systemsByDiscipline[value].includes(step.system)) step.system = systemsByDiscipline[value][0];
         const ladder = (value === 'boulder' ? boulderGrades : grades)[step.system];
         if (!ladder.includes(step.grade)) step.grade = ladder[0];
         renderSelected('step-discipline'); edited();
       });
-      const ladders = step.discipline === 'boulder' ? boulderGrades : grades;
-      field(fields, 'Scale', 'step-system', { value: step.system, choices: systemsByDiscipline[step.discipline] }, value => {
+    const ladders = step.discipline === 'boulder' ? boulderGrades : grades;
+    field(fields, 'Scale', 'step-system', { value: step.system, choices: systemsByDiscipline[step.discipline] }, value => {
         step.system = value; step.grade = ladders[value][0]; renderSelected('step-system'); edited();
       });
-      field(fields, 'Reference grade', 'step-grade', { value: step.grade, choices: ladders[step.system] }, update('grade'));
-      field(fields, 'Reference offset · −10 to +10', 'step-offset', { type: 'number', value: step.offset, min: -10, max: 10, step: 1 }, update('offset'));
-    }
+    field(fields, 'Reference grade', 'step-grade', { value: step.grade, choices: ladders[step.system] }, update('grade'));
+    field(fields, 'Reference offset · −10 to +10', 'step-offset', { type: 'number', value: step.offset, min: -10, max: 10, step: 1 }, update('offset'));
     field(fields, 'Category', 'step-category', { value: step.category, choices: categories }, update('category'));
     const reps = field(fields, 'Repetitions · 1–99', 'step-reps', { type: 'number', value: step.open ? '1' : step.reps, min: 1, max: 99, step: 1 }, update('reps'));
     field(fields, 'Rest seconds · 0–900', 'step-rest', { type: 'number', value: step.restSeconds, min: 0, max: 900, step: 1 }, update('restSeconds'));
-    const seconds = field(fields, mode === 'Hangboard' ? 'Hang seconds · 1–3600' : 'Minimum climb seconds · 0–3600', 'step-seconds',
-      { type: 'number', value: step.open ? '0' : step.climbSeconds, min: mode === 'Hangboard' ? 1 : 0, max: 3600, step: 1 }, update('climbSeconds'));
+    const seconds = field(fields, 'Minimum climb seconds · 0–3600', 'step-seconds',
+      { type: 'number', value: step.open ? '0' : step.climbSeconds, min: 0, max: 3600, step: 1 }, update('climbSeconds'));
     reps.disabled = seconds.disabled = step.open === true;
-    if (mode !== 'Hangboard') {
-      const any = field(fields, 'Any grade in this discipline', 'step-any-grade', { type: 'checkbox', value: step.anyGrade || step.open }, update('anyGrade'));
-      any.disabled = step.open === true;
-      field(fields, 'Open attempt · one manual entry', 'step-open', { type: 'checkbox', value: step.open }, value => {
+    const any = field(fields, 'Any grade in this discipline', 'step-any-grade', { type: 'checkbox', value: step.anyGrade || step.open }, update('anyGrade'));
+    any.disabled = step.open === true;
+    field(fields, 'Open attempt · one manual entry', 'step-open', { type: 'checkbox', value: step.open }, value => {
         step.open = value; renderSelected('step-open'); edited();
       });
-    }
     resolved = node('p', editor, '', 'muted');
     if (focusId) doc.getElementById(focusId).focus();
   }

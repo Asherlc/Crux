@@ -1,4 +1,4 @@
-import '../app-side/text-encoder.js';
+import './text-encoder.js';
 import { encodeSession } from '../common/fit.js';
 import { restoreSession } from '../common/session.js';
 

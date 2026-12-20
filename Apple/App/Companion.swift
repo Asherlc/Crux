@@ -237,9 +237,15 @@ final class Companion: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        let kind = fileTransfer.file.metadata?["kind"] as? String
         Task { @MainActor in
-            status = error == nil ? "Session transferred" : "Transfer failed. Retry from the logbook."
+            status = Self.fileTransferStatus(kind: kind, succeeded: error == nil)
         }
+    }
+
+    nonisolated static func fileTransferStatus(kind: String?, succeeded: Bool) -> String {
+        let label = kind == "memo" ? "Memo" : kind == "area" ? "Area" : "Session"
+        return succeeded ? "\(label) transferred" : "\(label) transfer failed."
     }
 
     #if os(iOS)

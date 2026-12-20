@@ -23,8 +23,8 @@ public extension CruxCore {
     func trainingStart(_ json: String, now: Int64) throws -> String { try call("trainingStart", json, String(now)) }
     func trainingProgress(_ json: String, now: Int64) throws -> TrainingProgress? { try decode(call("trainingProgress", json, String(now))) }
     func trainingMove(_ json: String, now: Int64, action: String) throws -> TrainingMove { try decode(call("trainingMove", json, String(now), action)) }
-    func editLibrary(_ library: String, name: String, plan: String?) throws -> String {
-        try call("editLibrary", library, name, plan ?? "")
+    func editLibrary(_ library: String, name: String, plan: String?, replace: Bool = false) throws -> String {
+        try call("editLibrary", library, name, plan ?? "", String(replace))
     }
     func trainingLibrary(_ json: String) throws -> String { try call("trainingLibrary", json) }
     func trainingCalendar(_ json: String) throws -> String { try call("trainingCalendar", json) }

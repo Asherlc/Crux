@@ -551,6 +551,12 @@ export function readDefaultPlan(storage) {
   return plan === null ? null : validatePlan(plan);
 }
 
+export const isHangPlan = plan => Boolean(plan && (plan.exercises || [plan]).some(step => step.discipline === 'hangboard'));
+
+export function climbingDay(active, calendar, date) {
+  return scheduledDay(active, isHangPlan(calendar[date]) ? null : calendar, date);
+}
+
 export function readCalendar(storage) {
   const calendar = JSON.parse(storage.getItem(calendarKey) || '{}');
   if (!calendar || typeof calendar !== 'object' || Array.isArray(calendar) || Object.keys(calendar).length > 16) throw new Error('Invalid workout calendar');
@@ -573,6 +579,7 @@ export function schedulePlan(storage, dates, plan) {
   if (!Array.isArray(dates) || !dates.length || dates.some(date => !validDate(date))) throw new Error('Use valid YYYY-MM-DD dates');
   const calendar = readCalendar(storage);
   const validated = validatePlan(plan);
+  if (isHangPlan(validated)) throw new Error('Hangboard workouts cannot be scheduled in Crux.');
   dates.forEach(date => { calendar[date] = validated; });
   writeCalendar(storage, calendar);
 }
@@ -598,6 +605,7 @@ export function reschedulePlan(storage, from, to, action) {
   }
   if (action === 'move') {
     if (!oneOff(from)) throw new Error('Only a dated one-off workout can be moved');
+    if (isHangPlan(calendar[from])) throw new Error('Hangboard workouts cannot be rescheduled in Crux.');
     calendar[to] = calendar[from];
     delete calendar[from];
     writeCalendar(storage, calendar);
@@ -610,6 +618,7 @@ export function reschedulePlan(storage, from, to, action) {
   if (destination < 0 || destination >= active.program.weeks.length * 7) throw new Error('Destination must be within the active program');
   const sourceDays = active.program.weeks[Math.floor(source / 7)].days;
   const destinationDays = active.program.weeks[Math.floor(destination / 7)].days;
+  if (isHangPlan(sourceDays[source % 7]?.plan) || isHangPlan(destinationDays[destination % 7]?.plan)) throw new Error('Hangboard workouts cannot be rescheduled in Crux.');
   const day = sourceDays[source % 7];
   sourceDays[source % 7] = destinationDays[destination % 7];
   destinationDays[destination % 7] = day;
@@ -625,16 +634,21 @@ function activeForSchedule(storage) {
 export function readPlan(storage, now = Date.now()) {
   const calendar = readCalendar(storage);
   const today = localDate(now);
-  if (Object.prototype.hasOwnProperty.call(calendar, today)) return calendar[today];
-  const day = scheduledDay(activeForSchedule(storage), calendar, today);
-  return day === null ? readDefaultPlan(storage) : day.plan || null;
+  const day = climbingDay(activeForSchedule(storage), calendar, today);
+  const plan = day === null ? readDefaultPlan(storage) : day.plan || null;
+  return isHangPlan(plan) ? null : plan;
 }
 
 export function readSchedule(storage, now = Date.now()) {
   const start = localDate(now);
   const calendar = readCalendar(storage);
   const active = readActive(storage);
-  return validateSchedule({ start, days: Array.from({ length: 14 }, (_, index) => scheduledDay(active, calendar, shiftDay(start, index))) });
+  return validateSchedule({ start, days: Array.from({ length: 14 }, (_, index) => {
+    const day = climbingDay(active, calendar, shiftDay(start, index));
+    if (!day?.plan || !isHangPlan(day.plan)) return day;
+    const { plan, ...details } = day;
+    return details;
+  }) });
 }
 
 export function validateRange(range) {

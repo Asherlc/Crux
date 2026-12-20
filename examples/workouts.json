@@ -1,21 +1,5 @@
 [
   {
-    "name": "Hold timer",
-    "plan": {
-      "exercises": [
-        {
-          "discipline": "hangboard",
-          "name": "Demo hold",
-          "climbSeconds": 5,
-          "restSeconds": 3,
-          "reps": 2
-        }
-      ],
-      "rounds": 1,
-      "description": "Demo only. Two five-second timed intervals with a three-second gap. The timer does not confirm actual hanging."
-    }
-  },
-  {
     "name": "Quiet feet",
     "plan": {
       "exercises": [

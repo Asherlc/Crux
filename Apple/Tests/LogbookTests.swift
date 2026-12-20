@@ -75,7 +75,7 @@ final class LogbookTests: XCTestCase {
         let original = try String(contentsOf: originalURL, encoding: .utf8)
         let saved = try XCTUnwrap(book.history.first)
         book.edit(saved, index: 0, grade: "V4", style: "Flash", route: "Orange wall", beta: "", falls: 0,
-                  pitches: 1, effort: 6, climbExcluded: false)
+                  pitches: 1, effort: 6, climbExcluded: false, ascent: nil, longestFall: nil)
         book.editNotes(saved, "Good session")
         XCTAssertEqual(try String(contentsOf: originalURL, encoding: .utf8), original)
         XCTAssertEqual(book.history.first?.session.attempts.first?.grade, "V4")
@@ -88,6 +88,47 @@ final class LogbookTests: XCTestCase {
         XCTAssertEqual(reopened.history.first?.notes, "Good session")
         XCTAssertEqual(reopened.history.first?.session.attempts.first?.grade, "V4")
         XCTAssertEqual(try reopened.trends(unit: "week", mode: "all").last?.sends, 1)
+    }
+
+    @MainActor
+    func testClimbEditClearsMeasurementsKeepsEmptyRouteAndReportsValidationFailure() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let now = milliseconds() - 10000
+        let pack = #"{"name":"Test Crag","source":"test","routes":[{"name":"Recorded route","point":{"lat":37.7,"lon":-119.6},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"}]}],"approach":[],"lines":[]}"#
+        try book.importAreaData(pack)
+        let route = try XCTUnwrap(book.core.routes(areas: book.areaPacks).first)
+        book.save { core, _ in try core.start(mode: "Outdoor", now: now) }
+        book.selectRoute(route)
+        let selected = try XCTUnwrap(book.active)
+        book.save { core, _ in try core.startAttempt(selected.json, grade: "5.8", now: now + 1000) }
+        let climbing = try XCTUnwrap(book.active)
+        book.save { core, _ in try core.finishAttempt(climbing.json, style: "Attempt", now: now + 2000) }
+        let rest = try XCTUnwrap(book.active)
+        book.save { core, _ in try core.finish(rest.json, now: now + 3000) }
+        let entry = try XCTUnwrap(book.history.first)
+        let originalURL = root.appending(path: "\(now).json")
+        let original = try String(contentsOf: originalURL, encoding: .utf8)
+        XCTAssertEqual(entry.session.attempts.first?.routeName, "Recorded route")
+        XCTAssertTrue(book.edit(entry, index: 0, grade: "5.8", style: "Flash", route: "Recorded route", beta: "",
+                                falls: 1, pitches: 1, effort: nil, climbExcluded: false, ascent: 12, longestFall: 4))
+        let edited = try XCTUnwrap(book.history.first)
+        XCTAssertTrue(book.edit(edited, index: 0, grade: "5.8", style: "Flash", route: "", beta: "",
+                                falls: 1, pitches: 1, effort: nil, climbExcluded: false, ascent: nil, longestFall: nil))
+        let cleared = try XCTUnwrap(book.history.first?.session.attempts.first)
+        XCTAssertNil(cleared.ascentM)
+        XCTAssertNil(cleared.maxFallM)
+        XCTAssertEqual(cleared.falls, 1)
+        XCTAssertEqual(cleared.routeName, "")
+        XCTAssertEqual(try String(contentsOf: originalURL, encoding: .utf8), original)
+        XCTAssertFalse(book.edit(try XCTUnwrap(book.history.first), index: 0, grade: "not-a-grade", style: "Flash", route: "",
+                                 beta: "", falls: 1, pitches: 1, effort: nil, climbExcluded: false, ascent: nil, longestFall: nil))
+        XCTAssertNotNil(book.error)
+        let reopened = try Logbook(directory: root)
+        XCTAssertNil(reopened.history.first?.session.attempts.first?.ascentM)
+        XCTAssertNil(reopened.history.first?.session.attempts.first?.maxFallM)
+        XCTAssertEqual(reopened.history.first?.session.attempts.first?.routeName, "")
     }
 
     @MainActor

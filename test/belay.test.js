@@ -46,13 +46,14 @@ test('Apple clears the estimate baseline on an altitude gap, pause and route cha
   record = apple.pause(record, 1200);
   assert.equal(JSON.parse(record).appleBelay, undefined);
 
-  record = sample(apple.start('Outdoor', 0, 'false', 'false'), 1000, 100);
-  record = apple.startAttempt(record, 1100, '5.8');
-  record = sample(record, 2000, 106);
-  record = sample(record, 5000, 106);
-  record = apple.finishAttempt(record, 5100, 'Flash');
-  assert.equal(JSON.parse(record).appleBelay.ready, true);
-  assert.equal(JSON.parse(sample(record, 6000, 102)).appleBelay, undefined);
-  record = apple.selectRoute(record, JSON.stringify({ name: 'Route', point: { lat: 40, lon: -120 }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.8' }] }));
-  assert.equal(JSON.parse(record).appleBelay, undefined);
+  let routeRecord = sample(apple.start('Outdoor', 0, 'false', 'false'), 1000, 100);
+  routeRecord = apple.startAttempt(routeRecord, 1100, '5.8');
+  routeRecord = sample(routeRecord, 2000, 106);
+  routeRecord = sample(routeRecord, 5000, 106);
+  routeRecord = apple.finishAttempt(routeRecord, 5100, 'Flash');
+  assert.equal(JSON.parse(routeRecord).appleBelay.ready, true);
+  const selectRoute = apple.selectRoute(routeRecord, JSON.stringify({ name: 'Route', point: { lat: 40, lon: -120 }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.8' }] }));
+  assert.equal(JSON.parse(selectRoute).appleBelay, undefined);
+  const moved = sample(routeRecord, 6000, 102);
+  assert.equal(JSON.parse(moved).appleBelay, undefined);
 });

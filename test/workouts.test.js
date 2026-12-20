@@ -252,7 +252,7 @@ test('repeated open and any-grade steps retain matching rules and canonical offs
   assert.equal(planProgress(s, 9100).complete, true);
 });
 
-test('descriptions survive extended climbing and Hangboard defaults named plans programs and schedules', () => {
+test('descriptions survive climbing and Hangboard plans while Hangboard scheduling is rejected', () => {
   const hang = { discipline: 'hangboard', name: 'Edge', climbSeconds: 7, restSeconds: 3, reps: 2 };
   for (const base of [blockPlan(), { exercises: [hang, { ...hang, name: 'Jug' }], rounds: 2,
     sets: [{ start: 1, end: 2, repeats: 2 }] }]) {
@@ -265,8 +265,13 @@ test('descriptions survive extended climbing and Hangboard defaults named plans 
     assert.deepEqual(readDefaultPlan(store), checked);
     saveWorkout(store, 'Described', plan);
     assert.deepEqual(readWorkout(store, 'Described'), checked);
-    schedulePlan(store, ['2026-12-18'], plan);
-    assert.deepEqual(readCalendar(store)['2026-12-18'], checked);
+    if (base.exercises?.[0]?.discipline === 'hangboard') {
+      assert.throws(() => schedulePlan(store, ['2026-12-18'], plan), /Hangboard/);
+      assert.deepEqual(readCalendar(store), {});
+    } else {
+      schedulePlan(store, ['2026-12-18'], plan);
+      assert.deepEqual(readCalendar(store)['2026-12-18'], checked);
+    }
     const days = [{ name: 'Practice', plan }, ...Array(6).fill(null)];
     const program = validateProgram({ name: 'Week', weeks: [{ days }] });
     assert.deepEqual(program.weeks[0].days[0].plan, checked);

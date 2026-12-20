@@ -302,7 +302,7 @@ function describedPlan(hang = false) {
   });
 }
 
-test('description typing and immediate same-tree saves use exact latest valid, invalid or cleared text for both editors', () => {
+test('description typing and immediate same-tree saves use exact latest valid, invalid or cleared text', () => {
   const actions = ['Save default', 'Save named workout', 'Overwrite named workout'];
   const values = [
     '  New notes\nRecover fully  ',
@@ -313,18 +313,17 @@ test('description typing and immediate same-tree saves use exact latest valid, i
     'bad\u007fnote',
   ];
 
-  for (const hang of [false, true]) {
+  {
     for (const action of actions) {
       for (const value of values) {
         const store = storage();
-        const original = describedPlan(hang);
-        const key = hang ? 'crux.hangboardDraft' : 'crux.planDraft';
+        const original = describedPlan(false);
+        const key = 'crux.planDraft';
         store.setItem(key, JSON.stringify(original));
         store.setItem(companion.planKey, JSON.stringify(original));
         store.setItem('crux.view', JSON.stringify({
           tab: 'Workout',
           workoutSection: 'Editor',
-          planKind: hang ? 'Hangboard' : 'Climbing',
           libraryName: 'Target',
         }));
         if (action === 'Overwrite named workout') {

@@ -10,6 +10,7 @@ import { validatePlan, targets, validDate, localDate } from '../common/workouts.
 
 const LIMIT = 512 * 1024;
 export function readLibrary(value) { return parseLibrary(value); }
+const isHangPlan = plan => (plan.exercises || [plan]).some(step => step.discipline === 'hangboard');
 export function workoutSummary(plan) {
   const steps = targets(plan);
   const summary = steps.slice(0, 3).map(step => step.discipline === 'hangboard'
@@ -140,7 +141,8 @@ export function mount(root = document) {
     const selectedWorkout = library.findIndex(row => row.name === workoutName);
     $('workout-select').value = library.length ? String(Math.max(0, selectedWorkout)) : '';
     if (library.length) workoutName = library[Math.max(0, selectedWorkout)].name;
-    $('assign-workout').disabled = !library.length;
+    const chosen = library.find(row => row.name === workoutName);
+    $('assign-workout').disabled = !chosen || isHangPlan(chosen.plan);
     $('library-empty').hidden = library.length > 0;
     $('move-day').disabled = $('copy-day').disabled = !day;
     $('open-day').disabled = !day;
@@ -295,7 +297,7 @@ export function mount(root = document) {
     if (!win.confirm(`Remove week ${week + 1} and its assigned days?`)) return;
     update(next => { next.weeks.splice(week, 1); week = Math.min(week, next.weeks.length - 1); selected = week * 7; });
   }));
-  $('workout-select').addEventListener('change', () => { if (editor) return; invalidateOutput(); workoutName = library[Number($('workout-select').value)]?.name || ''; });
+  $('workout-select').addEventListener('change', () => { if (editor) return; invalidateOutput(); workoutName = library[Number($('workout-select').value)]?.name || ''; renderSelection(); });
   const chosenWorkout = () => {
     const value = $('workout-select').value;
     const item = /^(0|[1-9]\d*)$/.test(value) && library[Number(value)];
@@ -315,6 +317,7 @@ export function mount(root = document) {
     if (editor) return;
     if (typeof $('workout-dialog').showModal !== 'function') throw Error('Workout editing needs a browser with native dialog support.');
     const original = mode === 'new' ? null : chosenWorkout();
+    if (original && isHangPlan(original.plan)) throw Error('Hangboard workouts cannot be edited in the desktop planner.');
     const token = { mode, original, base: library, opener };
     const initial = original ? { name: original.name, plan: validatePlan(original.plan) } : null;
     operation++; revision++; dragging = null; editor = token;
@@ -353,6 +356,7 @@ export function mount(root = document) {
     const value = $('workout-select').value;
     const chosen = /^(0|[1-9]\d*)$/.test(value) && library[Number(value)];
     if (!chosen) throw Error('Load a workout library and choose a workout.');
+    if (isHangPlan(chosen.plan)) throw Error('Hangboard workouts cannot be scheduled from the desktop planner.');
     const destination = currentDay();
     if (destination && !win.confirm(`Replace ${destination.name} on ${label(selected)} with ${chosen.name}?`)) return;
     update(next => { next.weeks[Math.floor(selected / 7)].days[selected % 7] = { name: chosen.name, plan: validatePlan(chosen.plan) }; });

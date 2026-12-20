@@ -117,7 +117,7 @@ export function activityView(storage) {
   if (state.section === 'Climbing defaults') {
     const controls = controlDefaults(mode, draft.controls);
     const fields = mode === 'Outdoor' ? [
-      ['autoLock', 'Auto lock'], ['autoPitchFinish', 'Pitch finish'], ['leadFalls', 'Lead falls'],
+      ['autoLock', 'Auto lock'], ['autoPitchStart', 'Pitch start'], ['autoPitchFinish', 'Pitch finish'], ['leadFalls', 'Lead falls'],
       ['backClimb', 'Climbing BACK'], ['backOther', 'Other phases BACK'],
     ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock'], ...(mode === 'Indoor' ? [['leadFalls', 'Lead falls']] : [])];
     const values = field => field.startsWith('back') ? ['Watch default', ...backActions] : ['Watch default', 'On', 'Off'];

@@ -8,7 +8,7 @@ import { memory } from './storage.js';
 export function overlayRead(raw) {
   return JSON.stringify(readHistory(memory(raw)).map(entry => {
     const session = { ...entry.session, attempts: entry.session.attempts.map(attempt => ({ ...attempt,
-      routeName: entry.routes && entry.routes[attempt.routeIndex] && entry.routes[attempt.routeIndex].name || attempt.routeName })) };
+      routeName: entry.routes?.[attempt.routeIndex]?.name ?? attempt.routeName })) };
     return { session: JSON.stringify(session), notes: entry.notes || '', effort: entry.effort ?? null, trainingExcluded: entry.trainingExcluded === true, routes: entry.routes || {},
       excluded: (entry.excluded || []).map(row => ({key: row.key, grade: row.attempt.grade, style: row.attempt.style})) };
   }));

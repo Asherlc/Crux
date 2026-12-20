@@ -4,8 +4,8 @@ import { planProgress, movePlan } from '../common/watch.js';
 import { saveWorkout, removeWorkout, parseLibrary } from '../common/training.js';
 import { memory } from './storage.js';
 import { createSession } from '../common/session.js';
-import { readCalendar, schedulePlan, clearScheduledPlan } from '../common/companion.js';
-import { readPrograms, saveProgram, removeProgram, startProgram, readActive, leaveProgram, scheduledDay } from '../common/programs.js';
+import { readCalendar, schedulePlan, clearScheduledPlan, climbingDay, isHangPlan } from '../common/companion.js';
+import { readPrograms, saveProgram, removeProgram, startProgram, readActive, leaveProgram } from '../common/programs.js';
 import { validateProgram, shiftDay } from '../common/program.js';
 
 export function trainingPlan(json) { return JSON.stringify(validatePlan(JSON.parse(json))); }
@@ -15,14 +15,13 @@ export function trainingProgress(json, now) {
 }
 export function trainingStart(json, now) {
   const plan = validatePlan(JSON.parse(json));
+  if (isHangPlan(plan)) throw new Error('Hangboard workouts are no longer supported');
   const first = targets(plan)[0];
-  const hangboard = first.discipline === 'hangboard';
-  const session = createSession(hangboard ? 'Hangboard' : 'Indoor', Number(now), { system: first.system || 'YDS' });
+  const session = createSession('Indoor', Number(now), { system: first.system || 'YDS' });
   session.plan = plan;
   session.planStartedAt = Number(now);
   session.planManual = false;
-  if (hangboard) session.discipline = 'hangboard';
-  else Object.assign(session, { discipline: first.discipline, grade: first.grade });
+  Object.assign(session, { discipline: first.discipline, grade: first.grade });
   return JSON.stringify(session);
 }
 export function trainingMove(json, now, action) {
@@ -44,9 +43,9 @@ export function clearTrainingSchedule(calendarJSON, date) {
   return storage.value;
 }
 
-export function editLibrary(raw, name, plan) {
+export function editLibrary(raw, name, plan, replace = 'false') {
   const storage = memory(raw);
-  if (plan) saveWorkout(storage, name, JSON.parse(plan));
+  if (plan) saveWorkout(storage, name, JSON.parse(plan), replace === 'true');
   else removeWorkout(storage, name);
   return trainingLibrary(storage.value);
 }
@@ -77,6 +76,6 @@ export function stopTrainingProgram(activeJSON) {
 export function scheduledProgramDay(activeJSON, calendarJSON, date) {
   const active = readActive(memory(activeJSON || 'null'));
   const calendar = readCalendar(memory(calendarJSON || '{}'));
-  return JSON.stringify(scheduledDay(active, calendar, date));
+  return JSON.stringify(climbingDay(active, calendar, date));
 }
 export function trainingProgramDate(start, offset) { return shiftDay(start, Number(offset)); }

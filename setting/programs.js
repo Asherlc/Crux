@@ -94,13 +94,14 @@ export function programView(storage, refresh = () => {}) {
     if (state.picker) {
       try {
         const library = readLibrary(storage);
-        children.push(...page(library, 'libraryPage', 'workouts', item => View({}, [text(item.name), text(summary(item)),
+        const climbing = library.filter(item => (item.plan.exercises || [item.plan]).every(exercise => exercise.discipline !== 'hangboard'));
+        children.push(...page(climbing, 'libraryPage', 'workouts', item => View({}, [text(item.name), text(summary(item)),
           button('Use workout ' + item.name, () => act(() => {
             const latest = readLibrary(storage).find(value => value.name === item.name);
             if (!latest || JSON.stringify(latest.plan) !== JSON.stringify(item.plan)) throw Error('Workout changed. Choose it again.');
             putDay({ name: latest.name, plan: latest.plan });
           }))])));
-        if (!library.length) children.push(text('Save a named workout in the Workout editor first.'));
+        if (!climbing.length) children.push(text(library.length ? 'No climbing workouts available. Legacy Hangboard workouts cannot be assigned to programs.' : 'Save a named workout in the Workout editor first.'));
       } catch (error) { children.push(text(error.message)); }
     }
     if (day?.plan) children.push(row(['Copy workout', 'Move workout'].map(label => button(label, () => act(() => {

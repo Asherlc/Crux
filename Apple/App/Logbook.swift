@@ -250,14 +250,15 @@ final class Logbook {
         return try JSONDecoder().decode([Period].self, from: Data(json.utf8))
     }
 
+    @discardableResult
     func edit(_ entry: Entry, index: Int, grade: String, style: String, route: String, beta: String,
-              falls: Int, pitches: Int, effort: Double?, climbExcluded: Bool, ascent: Double? = nil, longestFall: Double? = nil) {
+              falls: Int, pitches: Int, effort: Double?, climbExcluded: Bool, ascent: Double?, longestFall: Double?) -> Bool {
         do {
             var raw = try overlay(entry)
             let key = try core.keyFor(raw, startedAt: entry.id, index: index)
             var changes: [String: Any] = ["style": style, "beta": beta, "excluded": climbExcluded]
-            if let ascent { changes["ascentM"] = ascent }
-            if let longestFall { changes["maxFallM"] = longestFall }
+            changes["ascentM"] = ascent.map { $0 as Any } ?? NSNull()
+            changes["maxFallM"] = longestFall.map { $0 as Any } ?? NSNull()
             if !grade.isEmpty { changes["grade"] = grade }
             if falls > 0 || entry.session.attempts[index].falls != nil { changes["falls"] = falls }
             if entry.session.mode == "Outdoor" { changes["pitchCount"] = pitches }
@@ -266,7 +267,9 @@ final class Logbook {
             raw = try core.overlayRoute(raw, startedAt: entry.id, index: entry.session.attempts[index].routeIndex ?? index, name: route)
             raw = try core.overlayEffort(raw, startedAt: entry.id, effort: effort.map { String($0) } ?? "")
             try persistOverlay(raw, for: entry)
-        } catch { self.error = error.localizedDescription }
+            error = nil
+            return true
+        } catch { self.error = error.localizedDescription; return false }
     }
 
     func exportURL(_ selected: Set<Int64>) throws -> URL {
@@ -423,9 +426,9 @@ final class Logbook {
         save { try $0.nextPitch(entry.json, grade: grade, now: $1, point: point) }
     }
 
-    func settings(leadFalls: Bool, pitchAutoFinish: Bool, lowMoves: Bool) {
+    func settings(leadFalls: Bool, pitchAutoFinish: Bool, autoPitchStart: Bool?, lowMoves: Bool) {
         guard let active else { return }
-        save { try $0.settings(active.json, leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, lowMoves: lowMoves, now: $1) }
+        save { try $0.settings(active.json, leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: autoPitchStart, lowMoves: lowMoves, now: $1) }
         if let active = self.active { startSensors(active) }
     }
 

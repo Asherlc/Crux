@@ -178,6 +178,7 @@ private struct ClimbEditor: View {
     @State private var height: Double?
     @State private var longest: Double?
     @State private var excluded = false
+    @State private var saveError: String?
 
     var body: some View {
         NavigationStack {
@@ -192,15 +193,20 @@ private struct ClimbEditor: View {
                 TextField("Longest fall (m)", value: $longest, format: .number)
                 TextField("Effort (0–10)", value: $effort, format: .number)
                 TextField("Climb notes", text: $beta).lineLimit(2...5)
+                if let saveError { Text(saveError).font(.footnote).foregroundStyle(.red) }
             }
             .navigationTitle("Edit climb")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        book.edit(entry, index: index, grade: grade, style: style, route: route, beta: beta,
-                                  falls: falls, pitches: pitches, effort: effort, climbExcluded: excluded, ascent: height, longestFall: longest)
-                        dismiss()
+                        if book.edit(entry, index: index, grade: grade, style: style, route: route, beta: beta,
+                                     falls: falls, pitches: pitches, effort: effort, climbExcluded: excluded,
+                                     ascent: height, longestFall: longest) {
+                            dismiss()
+                        } else {
+                            saveError = book.error ?? "Couldn’t save this climb."
+                        }
                     }
                 }
             }
