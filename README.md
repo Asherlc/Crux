@@ -2,7 +2,24 @@
 
 Crux is a Zepp OS climbing logbook with watch recording and phone review in its Zepp settings. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
 
-## Install and preview
+## iPhone and Apple Watch
+
+The native SwiftUI apps share a local Swift package, `Apple/CruxCore`. Zepp imports the modules in `common/` directly. The Apple build bundles the same source with esbuild and runs it offline in QuickJS-NG. Keep climbing rules and the saved session format in those modules. Swift owns the interface, device storage and native integrations.
+
+Use a Mac with Xcode, the iOS and watchOS SDKs, Node and [XcodeGen](https://github.com/yonaskolb/XcodeGen). Run these commands from the repository root.
+
+```sh
+rtk proxy npm ci
+rtk proxy make -C Apple test
+rtk proxy xcodegen generate --spec Apple/project.yml
+rtk proxy open Apple/Crux.xcodeproj
+```
+
+The first build downloads and verifies the pinned QuickJS-NG source. Only the engine is linked. Rerun `make -C Apple test` after changing shared JavaScript and before building in Xcode. Select the Crux scheme for an iPhone simulator or CruxWatch for a paired watch simulator. For physical devices, configure your signing team and matching bundle identifiers.
+
+This first version supports manual bouldering and indoor lead sessions. Each device keeps its own logbook. The detector can process recorded samples in the package tests. Live sensor input, HealthKit workouts and phone–watch sync are still pending. Check sustained memory, responsiveness and battery use on a physical watch before enabling continuous detection.
+
+## Install and preview on Zepp
 
 Use Node **22.22.2+ on 22.x, 24.15+ on 24.x, or 26+**, npm **9+**, and the pinned dependencies. The commands below use RTK. Omit `rtk proxy` if unavailable.
 

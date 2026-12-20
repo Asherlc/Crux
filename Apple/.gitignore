@@ -1,0 +1,6 @@
+Crux.xcodeproj/
+CruxCore/.build/
+CruxCore/.swiftpm/
+CruxCore/Sources/CQuickJS/vendor/
+CruxCore/Sources/CruxCore/core.js
+CruxCore/Sources/CruxCore/QuickJS-LICENSE.txt
