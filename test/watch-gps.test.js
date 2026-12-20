@@ -63,6 +63,31 @@ test('route prompts include all nearby matches and rank hardest pitch within sca
   assert.deepEqual(routeMatches(routes, null), []);
 });
 
+test('route prompts sort by system, grade, then distance while preserving exact ties and inputs', () => {
+  const at = (name, metres, grade) => ({
+    name,
+    point: { lat: point.lat + metres / 111195, lon: point.lon },
+    pitches: [{ discipline: 'rock', system: 'YDS', grade }]
+  });
+  const farther = at('Farther same grade', 140, '5.10a');
+  const tieFirst = at('Tie first', 60, '5.10a');
+  const tieSecond = at('Tie second', 60, '5.10a');
+  const easierCloser = at('Easier closer', 10, '5.9');
+  const harderAtBoundary = at('Harder at boundary', 150, '5.11a');
+  const outside = at('Outside', 151, '5.15d');
+  const input = [farther, tieFirst, tieSecond, easierCloser, harderAtBoundary, outside];
+  const before = input.map(item => ({ route: item, point: { ...item.point }, pitches: item.pitches.map(pitch => ({ ...pitch })) }));
+
+  const result = routeMatches(input, point);
+
+  assert.deepEqual(result, [harderAtBoundary, tieFirst, tieSecond, farther, easierCloser]);
+  assert.equal(result[1], tieFirst);
+  assert.equal(result[2], tieSecond);
+  assert.deepEqual(input, before.map(item => item.route));
+  assert.deepEqual(input.map(item => item.point), before.map(item => item.point));
+  assert.deepEqual(input.map(item => item.pitches), before.map(item => item.pitches));
+});
+
 test('merged route prompts prefer active area duplicates and retain grade sorting and all sources', () => {
   const area = { ...route, name: 'Duplicate' };
   const download = { ...area, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.15a' }] };

@@ -1897,7 +1897,7 @@ function page(audio = {}) {
       startPreparedCourse() { audio.courseStarts = (audio.courseStarts || 0) + 1; this.mapFollowing = 'approach'; },
       tickCourse(now) { if (audio.tickCourse) audio.tickCourse.call(this, now); else if (this.view === 'map') this.updateMap(); }
     },
-    nextRoutePitch, () => null, autoEnabled, routeMatches, modes, systemsByDiscipline, grades, createSession, setPhase,
+    nextRoutePitch, rangeTo, autoEnabled, routeMatches, modes, systemsByDiscipline, grades, createSession, setPhase,
     audio.workout || null, recordPressure, audio.setInterval || (() => 1), audio.clearInterval || (() => {}),
     () => audio.loadCurrent ? audio.loadCurrent(current) : nativeStore ? nativeStore.loadCurrent() : current, audio.HeartRate || class {}, audio.Barometer || class {}, audio.Vibrator || class {},
     audio.onKey || (() => {}), audio.display || {}, libraryViews, dataViews,
@@ -4324,12 +4324,12 @@ test('Indoor falls-off hides detector fall activity and stale tracking controls 
   }
 });
 
-test('0.42.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.43.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.42.0');
+  assert.equal(pkg.version, '0.43.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 42, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 43, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
   }
@@ -4675,7 +4675,11 @@ test('sector prompt keeps compact entries, all pages, prev and long-name linked 
   assert.equal(p.routePrompt.page, 100);
   actions.get('More')();
   assert.equal(p.routePrompt.page, 0);
-  actions.get(name.slice(0, 18) + ' · 5.9')();
+  actions.get(name.slice(0, 17) + '… · 5.9')();
+  assert.equal(p.session.current, null);
+  p.routePromptView();
+  assert.ok(labels.includes('SHARED GPS'));
+  actions.get('Start route')();
   assert.equal(p.session.current.routeName, name);
   assert.equal(p.session.current.grade, '5.9');
   const previous = p.session.current;
@@ -4871,6 +4875,7 @@ test('24 indexed sectors read no files until one is selected and preserve split 
   p.back(); assert.equal(p.routePrompt.level, 'sectors');
   p.routePromptView(); actions.get(first)(); p.routePromptView();
   actions.get('Hard · 5.12a')();
+  p.routePromptView(); actions.get('Start route')();
   assert.ok(reads.every(subset => subset.length === 1 && subset[0] === names[0]));
   assert.equal(p.session.current.grade, '5.12a');
   p.continuePitch();
@@ -4905,6 +4910,7 @@ test('dense picker local map/history choice requires zero sector files and keeps
   assert.equal(reads, 0);
   assert.equal(p.routePrompt.routes.length, 2);
   p.routePromptView(); actions.get('Map route · 5.9')();
+  p.routePromptView(); actions.get('Start route')();
   assert.equal(reads, 0);
   const current = p.session.current;
   p.requestRouteStart(true); p.routePromptView(); actions.get('Cancel')();
@@ -4963,7 +4969,7 @@ test('dense second-level bottom buttons do not overlap and show singular route c
   p.requestRouteStart(); p.choosePromptSector(p.routePrompt, 'A');
   const labels = []; p.text = value => labels.push(value);
   p.routePromptView();
-  assert.ok(labels.includes('1 / 1 · 1 route'));
+  assert.ok(labels.includes('1 route'));
   const sectors = specs.find(b => b.text === 'Sectors');
   const cancel = specs.find(b => b.text === 'Cancel');
   assert.ok(sectors.x + sectors.w < cancel.x);
@@ -7051,6 +7057,8 @@ test('crag target selected on map prioritizes local matches at start while retai
     assert.equal(p.view, 'routePrompt');
     assert.deepEqual(p.routePrompt.routes.map(route => route.name), ['Chosen wall', 'Near target', 'Hard neighbor']);
     click(p, 'Chosen wall · 5.8');
+    assert.equal(p.session.current, null);
+    click(p, 'Start route');
     assert.equal(p.session.current.routeName, 'Chosen wall');
     assert.equal(p.session.current.grade, '5.8');
     assert.equal(p.mapTarget.name, 'Chosen wall');
@@ -7403,4 +7411,144 @@ test('More tools return home on touch, ignore stale actions, and preserve crown 
     }
     p.onDestroy(); stale();
   }
+});
+
+function belayReplay(extension, tick, heights, options = {}) {
+  const { p } = inputDevice({ extension });
+  p.workoutForeground = extension;
+  p.session = createSession('Outdoor', Date.now(), { discipline: 'rock', system: 'YDS', grade: '5.9' });
+  p.session.autoPitchFinish = options.auto !== false;
+  if (options.route) p.chooseRoute(options.route, true);
+  if (!options.missingBase) p.altitudeChanged(100);
+  p.transitionPhase();
+  for (const h of heights) { tick(1000); p.altitudeChanged(h); }
+  if (p.session.current) {
+    p.transitionPhase();
+    click(p, 'Done');
+  }
+  return p;
+}
+
+test('a stable high belay advances an unlisted or overall-grade route without changing recorded rests', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) for (const route of [null, guidedRoute(1)]) {
+    const p = belayReplay(extension, ms => now += ms, [101, 103, 105, 107, 110, 110.2, 110, 110.5], { route });
+    assert.equal(p.session.phase, 'rest');
+    assert.match(p.dynamic.detail.value, /Belay estimate/);
+    assert.equal(p.session.nextPitch, false);
+    assert.ok(!JSON.stringify(p.session).includes('belay'));
+    const end = p.session.attempts[0].finishedAt;
+    for (let i = 0; i < 10; i++) { now += 1000; p.altitudeChanged(110); }
+    if (extension) click(p, 'Next pitch');
+    else p.transitionPhase();
+    assert.equal(p.session.current.routeIndex, 1);
+    assert.equal(p.session.current.linkedPitch, true);
+    assert.equal(p.session.current.routeName, route?.name);
+    assert.equal(p.session.current.startedAt - end, 10000);
+    assert.equal(p.session.attempts.length, 1);
+    p.onDestroy();
+  }
+});
+
+test('height alone cannot link a new route across lowering, weak readings, a pause or manual override', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) for (const reason of ['short', 'spike', 'missing base', 'late', 'lost', 'lower', 'pause', 'manual', 'new']) {
+    const heights = reason === 'short' ? [102, 104, 104, 104, 104] : reason === 'spike' ? [102, 103, 112] :
+      [102, 104, 106, 108, 110, 110, 110, 110];
+    const p = belayReplay(extension, ms => now += ms, heights, { missingBase: reason === 'missing base', auto: reason !== 'manual' });
+    if (reason === 'late') now += 5001;
+    if (reason === 'pause') { p.pauseTracking(); p.persist(); now += 1000; p.resumeTracking(); }
+    if (reason === 'lost' || reason === 'lower') {
+      now += 1000; p.altitudeChanged(reason === 'lost' ? null : 103);
+      now += 1000; p.altitudeChanged(110);
+    }
+    p.updateLive();
+    click(p, reason === 'new' ? 'New route' : 'Start climb');
+    assert.equal(p.session.current.routeIndex, 2, reason);
+    assert.equal(p.session.current.linkedPitch, false, reason);
+    p.onDestroy();
+  }
+});
+
+test('nearby grade filter preserves shared GPS warnings, Back and exact guide revalidation in both apps', () => {
+  for (const extension of [false, true]) {
+    const { p } = recoveryDevice('Outdoor', extension);
+    const routes = ['5.8', '5.9', '5.10a', '5.9', '5.7'].map((grade, i) => outdoorRoute('Wall ' + i, grade));
+    p.mapArea = { routes };
+    p.session.grade = '5.9';
+    p.session.system = 'YDS';
+    p.liveFix = () => ({ lat: 37.6998, lon: -122.4 });
+    p.requestRouteStart();
+    click(p, 'Only 5.9');
+    const texts = () => p.widgets.map(w => w.spec.text);
+    assert.ok(texts().includes('Wall 3 · 5.9'));
+    assert.ok(!texts().includes('Wall 0 · 5.8'));
+    click(p, 'Wall 1 · 5.9');
+    assert.ok(texts().includes('SHARED GPS'));
+    assert.ok(texts().includes('≈22 m · 0° true'));
+    assert.equal(p.session.current, null);
+    const old = p.widgets.find(w => w.spec.text === 'Start route').spec.click_func;
+    click(p, 'Back');
+    assert.ok(texts().includes('All grades'));
+    click(p, 'All grades');
+    old();
+    assert.equal(p.session.current, null);
+    click(p, 'Wall 1 · 5.9');
+    routes[1].pitches[1].grade = '5.10a';
+    click(p, 'Start route');
+    assert.equal(p.session.current, null);
+    assert.match(p.routeNotice, /changed/);
+    click(p, 'Unlisted');
+    assert.equal(p.session.current.routeName, undefined);
+    p.onDestroy();
+  }
+});
+
+test('lost fix at confirmation leaves the active route and attempt untouched', () => {
+  const { p } = recoveryDevice('Outdoor');
+  p.startPitch(Date.now(), false);
+  const active = p.session.current;
+  p.mapArea = { routes: [outdoorRoute('South'), outdoorRoute('North')] };
+  p.liveFix = () => ({ lat: 37.7, lon: -122.4 });
+  p.requestRouteStart(true);
+  click(p, 'South · 5.9');
+  p.liveFix = () => null;
+  click(p, 'Start route');
+  assert.equal(p.session.current, active);
+  assert.equal(p.session.attempts.length, 0);
+  click(p, 'Back'); click(p, 'Cancel');
+  assert.equal(p.view, 'live');
+  p.onDestroy();
+});
+
+test('a return to base auto-finishes a single pitch and the next start gets a new route', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  for (const extension of [false, true]) {
+    const p = belayReplay(extension, ms => now += ms, [102, 104, 106, 108, 108, 108, 108, 106, 104, 102, 100, 100]);
+    assert.equal(p.session.attempts[0].singlePitch, true);
+    assert.equal(p.session.phase, 'rest');
+    p.transitionPhase();
+    assert.equal(p.session.current.routeIndex, 2);
+    assert.equal(p.session.current.linkedPitch, false);
+    p.onDestroy();
+  }
+});
+
+test('a stale belay tap cannot silently start another route and a high sensor step cannot create a belay', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  const p = belayReplay(false, ms => now += ms, [102,104,106,108,108,108,108]);
+  now += 5001;
+  click(p, 'Next pitch');
+  assert.equal(p.session.current, null);
+  click(p, 'Start climb');
+  assert.equal(p.session.current.routeIndex, 2);
+  p.onDestroy();
+  const jump = belayReplay(false, ms => now += ms, [101,140,140,140,140,140]);
+  jump.transitionPhase();
+  assert.equal(jump.session.current.routeIndex, 2);
+  jump.onDestroy();
 });

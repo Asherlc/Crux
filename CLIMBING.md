@@ -1,6 +1,6 @@
 # Crux climbing review
 
-Crux covers the manual journey from starting a climb to reviewing grades and sends. The largest gaps are recognizing single versus multipitch climbs without a guide, identifying one line among nearby routes, and validating automatic detection on real walls.
+Crux covers the manual journey from starting a climb to reviewing grades and sends. Outdoor can suggest a linked pitch from a high stop and help distinguish routes near a shared GPS point. Real-wall accuracy remains unmeasured.
 
 This comparison uses the climbing workflows in the COROS guides below. General navigation, terrain editing, media capture and general fitness tools are outside the assessment. **Ready** means the workflow has automated coverage in Crux. **Partial** identifies a specific missing step. **Field check** means software tests exercise the behavior but cannot establish sensor accuracy or usability on the wall.
 
@@ -24,11 +24,11 @@ Compared with [COROS Outdoor Climb](https://support.coros.com/hc/en-us/articles/
 | Task | Assessment | Experience in Crux |
 | --- | --- | --- |
 | Start at the wall and track the day | Ready | Choose the starting phase. Approach, preparation, climbing, rest and descent share one activity, with separate phase totals. Rock, ice, mixed, alpine and aid have discipline-specific scales. |
-| Find a crag and route offline | Partial | Fresh GPS surfaces candidates within 150 m. Selected crag and local guides influence ordering. Several lines can share one point, so confirm a route or choose Unlisted. |
+| Find a crag and route offline | Partial | Fresh GPS finds candidates within 150 m. The watch prioritizes the selected crag, sorts ties by distance and can filter by first grade. Full names, estimated range and shared-point warnings aid selection. Identical coordinates still need your judgment. |
 | Get names and grades without a phone | Partial | The bundled OpenBeta book supplies names and approximate overall grades for US and Canadian rock routes. Complete local guides can fill individual pitch grades. Coverage depends on the pack. |
 | Locate a route against a steep wall | Field check | Jump filtering helps with isolated bad fixes. Reflections can still move the apparent position. Crux can display a supported host GPS mode but cannot switch it automatically. |
 | Finish a single pitch | Field check | Outdoor starts are manual. Optional auto-finish looks for a return to starting height. Linked climbs and multipitch guides have guards against early closure. |
-| Belay, continue or change line | Partial | Rest, Next pitch and Switch route handle explicit transitions. A known guide can prefill the next pitch. On an unlisted line the climber still decides whether the next effort continues the route. |
+| Belay, continue or change line | Field check | A known guide prefills the next pitch. Otherwise a stable elevated stop can suggest linking the next effort. Transition follows the suggestion. New route overrides it. Short or traversing pitches may require manual input. |
 | Link pitches and correct grades | Ready | Watch and phone accept ordered grades for groups of 2–64 pitches and recompute the hardest grade. One linked effort keeps its own total duration and result. |
 
 ## After the climb
@@ -39,6 +39,10 @@ Compared with [COROS Outdoor Climb](https://support.coros.com/hc/en-us/articles/
 | Correct an entry | Ready | Edit route names, grades, style, falls and pitch count after sync. Compatible phone edits persist on resync. |
 | Track progress by grade | Ready | Review the climb sequence, sends, style and most-sent grades by scale. Comparisons cover retained history, so check the available dates before interpreting trends. |
 | Follow a climbing workout | Ready | Indoor and Boulder workouts combine target grades, repetitions and rests. Use manual confirmation for problems that Auto misses. |
+
+## What the replay verified
+
+Synthetic readings exercised the single-pitch return, an elevated rest followed by pitch two, sensor gaps, lowering, manual overrides and changed route data in the watch tests. A Zepp OS simulator run showed the shared-point review and linked second pitch. These checks establish state transitions and screen behavior only.
 
 ## What still needs testing
 

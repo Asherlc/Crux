@@ -432,14 +432,14 @@ test('Check GPS is limited to running GPS-enabled sessions and saved origin keep
 
 
 test('detail names center above the fixed grade with larger short names and balanced two-line words', () => {
-  for (const name of ['Short', 'W'.repeat(14), 'W'.repeat(15), 'To Bolt Or Not To Be', 'W'.repeat(72), 'W'.repeat(120)]) {
+  for (const name of ['Short', 'W'.repeat(10), 'W'.repeat(11), 'W'.repeat(14), 'W'.repeat(15), 'To Bolt Or Not To Be', 'W'.repeat(72), 'W'.repeat(120)]) {
     const h = harness([reference(name)]); h.auto(); h.pick();
     const lines = h.p.texts.filter(text => text.y >= 80 && text.y < 224);
     const first = lines[0], last = lines[lines.length - 1];
     assert.ok(first.y >= 80);
     assert.ok(last.y + last.h <= 220);
     assert.ok(Math.abs((first.y + last.y + last.h) / 2 - 150) <= 0.5);
-    assert.equal(first.h - 14, name.length <= 14 ? 22 : name.length > 72 ? 13 : 18);
+    assert.equal(first.h - 14, name.length <= 10 ? 32 : name.length <= 14 ? 22 : name.length > 72 ? 13 : 18);
     assert.equal(lines.map(line => line.value).join(''), name);
     assert.equal(h.p.texts.find(text => text.value.includes('YDS ·')).y, 224);
     if (name === 'To Bolt Or Not To Be') assert.deepEqual(lines.map(line => line.value), ['To Bolt Or ', 'Not To Be']);
