@@ -1,8 +1,7 @@
-import { readHistory, validateRange, getTotals, setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity } from '../common/companion.js';
+import { bulkJSON, readHistory, validateRange, getTotals, setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity } from '../common/companion.js';
 import { localDay } from '../common/analytics.js';
 import { validFix } from '../common/outdoor.js';
 import { hangProgress } from '../common/hangboard.js';
-import { bytes } from '../common/areas.js';
 import { pitchLabels } from '../common/pitch-grades.js';
 
 const names = { all: 'All modes', Indoor: 'Indoor climbing', Outdoor: 'Outdoor climbing', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
@@ -42,15 +41,6 @@ function label(entry) {
     volume = `${pitches} ${pitches === 1 ? 'pitch' : 'pitches'}`;
   } else volume = `${s.attempts.length} ${s.attempts.length === 1 ? 'attempt' : 'attempts'}`;
   return `${new Date(s.startedAt).toLocaleString()} · ${entry.title ? entry.title + ' · ' : ''}${names[s.mode] || s.mode} · ${volume}`;
-}
-
-function bulkJSON(entries) {
-  if (!entries.length || entries.length > 100) throw Error('Select 1 to 100 active activities.');
-  const sessions = entries.map(entry => entry.session);
-  if (sessions.some(session => bytes(JSON.stringify(session)) > 2 * 1024 * 1024)) throw Error('A selected session exceeds the 2 MiB converter limit.');
-  const json = JSON.stringify({ sessions });
-  if (bytes(json) > 16 * 1024 * 1024) throw Error('Selected sessions exceed the 16 MiB converter limit. Choose fewer activities.');
-  return json;
 }
 
 // Search and selection stay in memory. Requested JSON is derived from each current render.

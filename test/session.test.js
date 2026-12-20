@@ -1,6 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recordSample, detectedFalls, recordTrace, getTotals, updateAttempt, removeAttempt, serializeSession, restoreSession } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, setPhase, pauseSession, resumeSession, recoverOutdoorPhase, recordSample, detectedFalls, recordTrace, getTotals, updateAttempt, removeAttempt, serializeSession, restoreSession } from '../common/session.js';
+
+test('legacy active and paused outdoor travel recover through transitions and retain elapsed duration', () => {
+  const active = createSession('Outdoor', 0);
+  setPhase(active, 'approach', 1000);
+  active.startPhase = 'approach';
+  assert.equal(recoverOutdoorPhase(active, 6000), true);
+  assert.equal(active.phase, 'rest'); assert.equal(active.durations.approach, 5000);
+  assert.equal(active.travelLap, undefined);
+  assert.equal(active.startPhase, undefined);
+
+  const paused = createSession('Outdoor', 0);
+  setPhase(paused, 'descent', 1000); pauseSession(paused, 5000);
+  assert.equal(recoverOutdoorPhase(paused, 9000), true);
+  assert.equal(paused.phase, 'paused'); assert.equal(paused.pausedPhase, 'rest');
+  assert.equal(paused.durations.descent, 4000); assert.equal(paused.pausedAt, 5000);
+  assert.equal(paused.travelLap, undefined);
+});
+
+test('legacy outdoor recovery safely ignores time reversal and non travel phases', () => {
+  const s = createSession('Outdoor', 0); setPhase(s, 'prep', 1000);
+  const before = serializeSession(s);
+  assert.equal(recoverOutdoorPhase(s, 500), false);
+  assert.equal(serializeSession(s), before);
+  setPhase(s, 'rest', 1000);
+  assert.equal(recoverOutdoorPhase(s, 2000), false);
+});
 
 test('ascent totals count completed known heights including zero without counting linked pitches or live climbs', () => {
   const s = createSession('Outdoor', 0);

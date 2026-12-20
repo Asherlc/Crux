@@ -83,7 +83,7 @@ const hangTotals = entries => entries.reduce((total, { session }) => {
 }, { sessions: 0, holds: 0, hangMs: 0, unavailable: 0 });
 const hangLabel = total => total.sessions && total.sessions === total.unavailable ? 'Hangboard timing unavailable' : `${total.holds} completed timed holds · ${duration(total.hangMs)} hanging${total.unavailable ? ` · ${total.unavailable} sessions unavailable` : ''}`;
 const coordinates = point => point && Number.isFinite(point.lat) && Number.isFinite(point.lon) ? `${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}` : null;
-const loadExplanation = 'Session load = effort × session minutes, excluding pauses and including rest, approach and descent. Measured in arbitrary units (AU). Unrated sessions are omitted.';
+const loadExplanation = 'Session load = effort × session minutes, excluding pauses and including climbing and rest. Measured in arbitrary units (AU). Unrated sessions are omitted.';
 const loadText = value => value === null ? 'Not rated' : `${Math.round(value * 10) / 10} AU`;
 const bars = (values, keys = Object.keys(values), format = value => value) => {
   const maximum = Math.max(1, ...Object.keys(values).map(key => values[key]));
@@ -1000,7 +1000,7 @@ AppSettingsPage({
             text(`Hardest sent: ${Object.keys(totals.hardest).map(system => `${system} ${totals.hardest[system]}`).join(' / ') || 'No graded sends'}`),
             text(imported ? `Active ${duration(totals.totalDuration)} · climbing ${duration(totals.climb)} · unclassified ${duration(Math.max(0, totals.totalDuration - totals.climb))}` : `Total ${duration(totals.totalDuration)} · climbing ${duration(totals.climb)} · rest ${duration(totals.rest)}`),
             ...(imported ? [text(`Mapped climb ascent ${ascent(totals.ascentM, totals.ascentCount, session.attempts.length)}`)] : [
-              text(`Approach ${duration(totals.approach)} · preparation ${duration(totals.prep)} · descent ${duration(totals.descent)}`),
+              ...(totals.approach || totals.prep || totals.descent ? [text(`Approach ${duration(totals.approach)} · preparation ${duration(totals.prep)} · descent ${duration(totals.descent)}`)] : []),
               text(`Ascent ${ascent(totals.ascentM, totals.ascentCount, session.attempts.length)} · ${totals.falls} falls · longest fall ${measure(totals.maxFallM, 'm')}`),
             ]),
             ]),

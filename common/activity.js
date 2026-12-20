@@ -40,6 +40,7 @@ export const activityFields = [
   { id: 'avgHR', label: 'HR avg', group: 'Heart' },
   { id: 'maxHR', label: 'HR max', group: 'Heart' },
   { id: 'zone', label: 'HR zone', group: 'Heart' },
+  // Retain historical indices; validation removes these from current profiles.
   { id: 'approach', label: 'Approach', group: 'Time' },
   { id: 'descent', label: 'Descent', group: 'Time' },
   { id: 'vertSpeed', label: 'Vertical speed', group: 'Terrain' },
@@ -55,38 +56,43 @@ export const activityFields = [
 ];
 
 export const shortcutActions = ['Default', 'Data', 'Compass', 'Map', 'Music', 'Off'];
-export const backActions = ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route', 'Phase menu', 'Lap'];
+export const backActions = ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route'];
 
 const booleanControls = ['auto', 'autoLock', 'autoPitchFinish', 'leadFalls'];
-const controlKeys = [...booleanControls, 'startPhase', 'backClimb', 'backOther'];
+const backControls = ['backClimb', 'backOther'];
+const controlKeys = [...booleanControls, 'startPhase', ...backControls];
+const retiredControlValues = { startPhase: ['rest', 'approach'], backClimb: ['Lap', 'Phase menu'], backOther: ['Lap', 'Phase menu'] };
 function validControl(key, value) {
   if (booleanControls.includes(key)) return typeof value === 'boolean';
-  if (key === 'startPhase') return value === 'rest' || value === 'approach';
-  return (key === 'backClimb' || key === 'backOther') && backActions.includes(value) && (key !== 'backClimb' || value !== 'Lap');
+  if (key === 'startPhase') return retiredControlValues.startPhase.includes(value);
+  if (backControls.includes(key)) return backActions.includes(value) || retiredControlValues[key].includes(value);
+  return false;
 }
 
 export function controlDefaults(mode, values, workout = false) {
   if (!['Indoor', 'Boulder', 'Outdoor'].includes(mode) || !values || typeof values !== 'object') return {};
   const result = {};
-  for (const key of controlKeys) {
+  for (const key of [...booleanControls, ...backControls]) {
     if (mode === 'Outdoor' && key === 'auto') continue;
     if (mode === 'Indoor' && !['auto', 'autoLock', 'leadFalls'].includes(key)) continue;
     if (mode === 'Boulder' && !['auto', 'autoLock'].includes(key)) continue;
     if (workout && ['autoLock', 'backClimb', 'backOther'].includes(key)) continue;
     if (Object.prototype.hasOwnProperty.call(values, key) && validControl(key, values[key])) result[key] = values[key];
+    if (backControls.includes(key) && Object.prototype.hasOwnProperty.call(values, key) && !backActions.includes(values[key])) delete result[key];
   }
   return result;
 }
 
 
-const fieldIds = activityFields.map(field => field.id);
 const obsoleteFields = new Set([
+  'approach', 'descent',
   'travelSpeed', 'travelPace', 'cadence', 'stride', 'slope', 'travelVertical',
   'meanSpeed', 'meanPace', 'meanCadence', 'meanStride', 'meanVertical', 'maxSpeed',
   'lapCount', 'lapTime', 'lapDistance', 'lapHR', 'lapGain', 'lapLoss', 'lapSpeed',
   'lapPace', 'lapCadence', 'lapStride', 'lapVertical',
   'prevTime', 'prevSpeed', 'prevPace', 'prevHR', 'prevGain', 'prevLoss',
 ]);
+const fieldIds = activityFields.map(field => field.id).filter(id => !obsoleteFields.has(id));
 const obsoleteAlerts = new Set(['autoLapM', 'lowSpeed', 'highSpeed', 'lowCadence', 'highCadence']);
 const alertRanges = { lowHr: [30, 240], highHr: [30, 240], timeMinutes: [1, 1440], distanceM: [1, 100000], ascentM: [1, 100000] };
 
@@ -180,7 +186,7 @@ export function validateActivity(value) {
     const controls = {};
     for (const key of Object.keys(value.controls)) {
       if (!validControl(key, value.controls[key])) throw new Error('Invalid activity control ' + key);
-      controls[key] = value.controls[key];
+      if (booleanControls.includes(key) || backControls.includes(key) && backActions.includes(value.controls[key])) controls[key] = value.controls[key];
     }
     if (Object.keys(controls).length) profile.controls = controls;
   }

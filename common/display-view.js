@@ -15,7 +15,7 @@ const shown = value => value ? String(value) : 'Off';
 const controlRows = [
   ['auto', 'Detector', false], ['autoLock', 'Wrist lock', false],
   ['autoPitchFinish', 'Pitch finish', false], ['leadFalls', 'Lead falls', false],
-  ['startPhase', 'Start', 'rest'], ['backClimb', 'BACK climb', 'Normal'], ['backOther', 'BACK other', 'Normal']
+  ['backClimb', 'BACK climb', 'Normal'], ['backOther', 'BACK other', 'Normal']
 ];
 const controlValues = {};
 for (const [key, , value] of controlRows) controlValues[key] = value;
@@ -34,6 +34,7 @@ function currentControls(page) {
 function clearSetupControls(page) {
   if (page.session || !page.setup || page.activityMode !== page.setup.mode) return;
   for (const key of Object.keys(controlDefaults(page.setup.mode, controlValues, page.isWorkout))) delete page.setup[key];
+  if (page.setup.mode === 'Outdoor') delete page.setup.startPhase;
   page.seedControls();
 }
 function applyNutrition(page, profile) {
@@ -207,7 +208,7 @@ export const displayViews = {
       const value = values[key] === undefined ? (mode === 'Indoor' && key === 'leadFalls' ? 'Follow Auto' : fallback) : values[key];
       let text;
       if (typeof value === 'boolean') text = value ? key === 'autoLock' ? '10s' : 'On' : 'Off';
-      else if (value !== undefined) text = key === 'startPhase' ? value === 'approach' ? 'Approach' : 'Rest' : value;
+      else if (value !== undefined) text = value;
       this.text(`${label}: ${text}`, 116 + index * 31, 17);
     });
     if (!rows.length) this.text('No control defaults for this mode', 147, 17);

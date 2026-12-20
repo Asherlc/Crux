@@ -118,17 +118,16 @@ export function activityView(storage) {
     const controls = controlDefaults(mode, draft.controls);
     const fields = mode === 'Outdoor' ? [
       ['autoLock', 'Auto lock'], ['autoPitchFinish', 'Pitch finish'], ['leadFalls', 'Lead falls'],
-      ['startPhase', 'Starting phase'], ['backClimb', 'Climbing BACK'], ['backOther', 'Other phases BACK'],
+      ['backClimb', 'Climbing BACK'], ['backOther', 'Other phases BACK'],
     ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock'], ...(mode === 'Indoor' ? [['leadFalls', 'Lead falls']] : [])];
-    const values = field => field.startsWith('back') ? ['Watch default', ...backActions.filter(action => field !== 'backClimb' || action !== 'Lap')] : field === 'startPhase' ? ['Watch default', 'Rest', 'Approach'] : ['Watch default', 'On', 'Off'];
-    const label = field => controls[field] === undefined ? 'Watch default' : typeof controls[field] === 'boolean' ? controls[field] ? 'On' : 'Off' : field === 'startPhase' ? controls[field] === 'rest' ? 'Rest' : 'Approach' : controls[field];
+    const values = field => field.startsWith('back') ? ['Watch default', ...backActions] : ['Watch default', 'On', 'Off'];
+    const label = field => controls[field] === undefined ? 'Watch default' : typeof controls[field] === 'boolean' ? controls[field] ? 'On' : 'Off' : controls[field];
     body = [
       title('Climbing defaults'),
       text('Optional starting settings for this mode. Watch default leaves a setting unspecified. Save, then use Display > Load phone on the watch.'),
       text('Auto lock engages after 10 seconds. Auto lock and BACK choices apply to standalone sessions only.'),
       ...(mode === 'Outdoor' ? [
         text('Normal passes BACK to the system. Off disables the shortcut. GPS pin drops a pin directly and Pin tools opens its picker.'),
-        text('Lap marks Approach / Descent. Transition advances on a known guide.'),
         text('Record pitch starts the next pitch. Edit last edits the latest completed pitch without changing the current one.'),
       ] : [text('Auto detection uses motion estimates. Review detected climbs and use Manual when needed.')]),
       ...(mode === 'Indoor' ? [text('Lead climbs only. Watch default follows Auto. On also records fall estimates with manual starts and finishes.')] : []),
@@ -139,7 +138,7 @@ export function activityView(storage) {
           const latest = JSON.parse(storage.getItem(draftKey(mode)) || 'null') || draft;
           const next = controlDefaults(mode, latest.controls);
           if (value === 'Watch default') delete next[field];
-          else next[field] = field.startsWith('back') ? value : field === 'startPhase' ? value.toLowerCase() : value === 'On';
+          else next[field] = field.startsWith('back') ? value : value === 'On';
           update({ controls: Object.keys(next).length ? next : undefined }, { ...latestState, controlField: null });
         }))] : []),
       ]),

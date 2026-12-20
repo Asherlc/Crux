@@ -295,6 +295,23 @@ test('synced 3D Mountain detail uses shared travel totals, honest coverage and h
   assert.ok(!texts(ui).includes('3D travel'));
 });
 
+test('Outdoor phone summary hides empty travel timings and retains actual legacy timings', () => {
+  const store = storage(), climb = session.createSession('Outdoor', 1000, { system: 'YDS' });
+  session.finishSession(climb, 2000);
+  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
+  assert.equal(texts(page(store)).some(value => typeof value === 'string' && value.startsWith('Approach ')), false);
+  const legacy = session.createSession('Outdoor', 10000, { system: 'YDS' });
+  session.setPhase(legacy, 'approach', 15000);
+  session.setPhase(legacy, 'prep', 18000);
+  session.setPhase(legacy, 'descent', 25000);
+  session.setPhase(legacy, 'rest', 32000);
+  session.finishSession(legacy, 35000);
+  companion.saveClimb(store, legacy);
+  store.setItem('crux.view', JSON.stringify({ selected: 10000 }));
+  const labels = texts(page(store));
+  assert.ok(labels.includes('Approach 0m 3s · preparation 0m 7s · descent 0m 7s'));
+});
+
 test('Mountain detail requires the Outdoor variant flag and omits unknown motion values', () => {
   for (const [mode, mountain, heading] of [['Outdoor', true, 'Mountain'], ['Outdoor', false, 'Outdoor climbing'], ['Indoor', true, 'Indoor climbing']]) {
     const store = storage(), climb = smallActivity(1000, mode); climb.mountain = mountain;

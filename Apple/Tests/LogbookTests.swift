@@ -1,3 +1,4 @@
+import CruxCore
 import XCTest
 #if os(watchOS)
 @testable import CruxWatch
@@ -7,7 +8,20 @@ import XCTest
 
 final class LogbookTests: XCTestCase {
     @MainActor
-    func testRecordingAndCompanionImport() throws {
+    func testOutdoorAreaPackValidationAndTrace() async throws {
+        let core = try CruxCore()
+        let area = #"{"name":"Test Crag","source":"test","routes":[{"name":"Line","point":{"lat":37.7,"lon":-119.6},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"}]}],"approach":[],"lines":[]}"#
+        let checked = try core.validateArea(area)
+        XCTAssertTrue(checked.contains("Test Crag"))
+        let session = try core.start(mode: "Outdoor", now: milliseconds())
+        let point = "{\"lat\":37.7,\"lon\":-119.6,\"at\":\(milliseconds() + 1)}"
+        let trace = try core.recordTrace(session, point: point)
+        XCTAssertTrue(trace.accepted)
+        XCTAssertTrue(trace.json.contains("\"trail\""))
+    }
+
+    @MainActor
+    func testRecordingAndCompanionImport() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let sender = root.appending(path: "sender")
@@ -42,5 +56,78 @@ final class LogbookTests: XCTestCase {
         XCTAssertThrowsError(try peer.receive(conflict))
         let reopened = try Logbook(directory: receiver)
         XCTAssertEqual(reopened.history.map(\.json), [finished.json])
+    }
+
+    @MainActor
+    func testLocalOverlayEditsDoNotRewriteRecording() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let now = milliseconds() - 10000
+        book.save { core, _ in try core.start(mode: "Boulder", now: now) }
+        let started = try XCTUnwrap(book.active)
+        book.save { core, _ in try core.startAttempt(started.json, grade: "V3", now: now + 1000) }
+        let climbing = try XCTUnwrap(book.active)
+        book.save { core, _ in try core.finishAttempt(climbing.json, style: "Attempt", now: now + 2000) }
+        let rest = try XCTUnwrap(book.active)
+        book.save { core, _ in try core.finish(rest.json, now: now + 3000) }
+        let originalURL = root.appending(path: "\(now).json")
+        let original = try String(contentsOf: originalURL, encoding: .utf8)
+        let saved = try XCTUnwrap(book.history.first)
+        book.edit(saved, index: 0, grade: "V4", style: "Flash", route: "Orange wall", beta: "", falls: 0,
+                  pitches: 1, effort: 6, climbExcluded: false)
+        book.editNotes(saved, "Good session")
+        XCTAssertEqual(try String(contentsOf: originalURL, encoding: .utf8), original)
+        XCTAssertEqual(book.history.first?.session.attempts.first?.grade, "V4")
+        XCTAssertEqual(book.history.first?.session.attempts.first?.style, "Flash")
+        XCTAssertEqual(book.history.first?.notes, "Good session")
+        let reopened = try Logbook(directory: root)
+        try reopened.receive(original)
+        XCTAssertNil(reopened.error)
+        XCTAssertEqual(reopened.history.count, 1)
+        XCTAssertEqual(reopened.history.first?.notes, "Good session")
+        XCTAssertEqual(reopened.history.first?.session.attempts.first?.grade, "V4")
+        XCTAssertEqual(try reopened.trends(unit: "week", mode: "all").last?.sends, 1)
+    }
+
+    @MainActor
+    func testImportDeduplicatesAndExportsConverterFormat() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let raw = #"{"activities":[{"format":"TCX","mode":"Outdoor","startedAt":1700000000000,"finishedAt":1700000010000,"pausedMs":0,"trace":[],"traceInterval":5,"sourceSamples":0,"attempts":[]}]}"#
+        XCTAssertEqual(try book.importActivities(raw), 1)
+        XCTAssertEqual(try book.importActivities(raw), 0)
+        XCTAssertThrowsError(try book.importActivities("{}"))
+        let saved = try XCTUnwrap(book.history.first)
+        let url = try book.exportURL([saved.id])
+        defer { try? FileManager.default.removeItem(at: url) }
+        let exported = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        XCTAssertEqual((exported?["sessions"] as? [Any])?.count, 1)
+        XCTAssertEqual(try Logbook(directory: root).history.first?.id, saved.id)
+    }
+
+    @MainActor
+    func testOfflineRouteAdvancesThenClearsWithoutStartingGPS() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let pack = #"{"name":"Test Crag","source":"test","routes":[{"name":"Line","point":{"lat":37.7,"lon":-119.6},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"},{"discipline":"rock","system":"YDS","grade":"5.9"}]}],"approach":[],"lines":[]}"#
+        try book.importAreaData(pack)
+        try book.importAreaData(pack)
+        XCTAssertEqual(book.areaPacks.count, 1)
+        let route = try XCTUnwrap(book.core.routes(areas: book.areaPacks).first)
+        book.save { try $0.start(mode: "Outdoor", now: $1) }
+        book.selectRoute(route)
+        XCTAssertEqual(book.grade, "5.8")
+        let rest = try XCTUnwrap(book.active)
+        book.save { try $0.startAttempt(rest.json, grade: book.grade, now: $1) }
+        let climb = try XCTUnwrap(book.active)
+        book.save { try $0.finishAttempt(climb.json, style: "Onsight", now: $1) }
+        XCTAssertEqual(book.grade, "5.9")
+        book.selectRoute(nil)
+        XCTAssertNil(book.active?.session.selectedRoute)
+        XCTAssertFalse(book.gpsEnabled)
+        XCTAssertFalse(book.companion.locationSharing)
     }
 }

@@ -34,6 +34,20 @@ test('saved 3D travel Stats stay compact, preserve overall trip and omit unknown
   assert.ok(!h.historyPages(s).some(page => page.title === '3D travel'));
   assert.ok(h.historyPages(s).find(page => page.title === 'Outdoor trip').rows.includes('GPS distance: —'));
 });
+
+test('Outdoor history shows climb and rest by default while retaining legacy travel times and laps', () => {
+  const h = harness(), s = createSession('Outdoor', 1000);
+  finishSession(s, 61000);
+  let pages = h.historyPages(s);
+  assert.deepEqual(pages.find(page => page.title === 'Outdoor phases').rows.slice(0, 4),
+    ['Routes: 0', 'Pitches: 0', 'Climb: 0:00', 'Rest/belay: 1:00']);
+  assert.equal(pages.find(page => page.title === 'Outdoor phases').rows.some(row => row.startsWith('Approach:')), false);
+  s.durations = { approach: 10000, prep: 5000, descent: 20000 };
+  s.phase = 'finished'; s.finishedAt = 61000;
+  pages = h.historyPages(s);
+  assert.deepEqual(pages.find(page => page.title === 'Travel phases').rows,
+    ['Approach: 0:10', 'Preparation: 0:05', 'Descent: 0:20']);
+});
 function harness() {
   const reads = { index: 0, saved: [] };
   const data = new Map(), memos = new Set(), calls = [], fail = {}, draws = [];

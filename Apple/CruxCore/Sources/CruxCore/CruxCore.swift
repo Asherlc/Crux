@@ -3,7 +3,7 @@ import Foundation
 
 public struct Totals: Decodable {
     public let totalDuration, climb, rest: Int64
-    public let sends, routes: Int
+    public let sends, routes, pitches: Int
     public let hardest: [String: String]
     public let heartRateAvg, heartRateMax: Double?
     public let ascentM: Double
@@ -14,6 +14,16 @@ public struct Detection: Decodable {
     public let state: String
     public let start, finish: Bool?
     public let fallM: Double?
+}
+
+public struct ClimbingChoices: Decodable {
+    public let disciplines, systems, styles: [String]
+    public let grades: [String: [String]]
+}
+
+public struct FallEvent: Decodable {
+    public let at: Int64
+    public let metres: Double
 }
 
 /// One engine per logbook. All timestamps and durations are milliseconds.
@@ -51,18 +61,39 @@ public final class CruxCore {
         try decode(call("grades", system))
     }
 
-    public func start(mode: String, now: Int64, automatic: Bool = false, health: Bool = false) throws -> String {
-        try call("start", mode, String(now), String(automatic), String(health))
+    public func start(mode: String, now: Int64, automatic: Bool = false, health: Bool = false,
+                      settings: String = "{}", plan: String = "") throws -> String {
+        try call("start", mode, String(now), String(automatic), String(health), settings, plan)
+    }
+
+    public func choices(mode: String, discipline: String) throws -> ClimbingChoices {
+        try decode(call("choices", mode, discipline))
+    }
+
+    public func configure(_ json: String, discipline: String, system: String, grade: String, now: Int64) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: ["discipline": discipline, "system": system, "grade": grade])
+        return try call("configure", json, String(now), String(decoding: data, as: UTF8.self))
+    }
+
+    public func settings(_ json: String, leadFalls: Bool, pitchAutoFinish: Bool, lowMoves: Bool, now: Int64) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: ["leadFalls": leadFalls, "pitchAutoFinish": pitchAutoFinish, "lowMoves": lowMoves])
+        return try call("settings", json, String(now), String(decoding: data, as: UTF8.self))
+    }
+
+    public func falls(_ json: String, index: Int) throws -> [FallEvent] {
+        try decode(call("falls", json, String(index)))
     }
 
     /// Motion rows contain milliseconds, acceleration in cm/s² and angular velocity in degrees/s.
     public func sample(_ json: String, now: Int64, grade: String, altitude: Double? = nil,
-                       heartRate: Double? = nil, motion: [[Double]] = []) throws -> String {
+                       heartRate: Double? = nil, hrSource: String? = nil, point: [String: Double]? = nil, motion: [[Double]] = []) throws -> String {
         struct Reading: Encodable {
             let altitude, heartRate: Double?
+            let hrSource: String?
+            let point: [String: Double]?
             let motion: [[Double]]
         }
-        let data = try JSONEncoder().encode(Reading(altitude: altitude, heartRate: heartRate, motion: motion))
+        let data = try JSONEncoder().encode(Reading(altitude: altitude, heartRate: heartRate, hrSource: hrSource, point: point, motion: motion))
         return try call("sample", json, String(now), grade, String(decoding: data, as: UTF8.self))
     }
 
@@ -72,6 +103,10 @@ public final class CruxCore {
 
     public func startAttempt(_ json: String, grade: String, now: Int64) throws -> String {
         try call("startAttempt", json, String(now), grade)
+    }
+
+    public func nextPitch(_ json: String, grade: String, now: Int64) throws -> String {
+        try call("nextPitch", json, String(now), grade)
     }
 
     public func finishAttempt(_ json: String, style: String, now: Int64) throws -> String {
@@ -103,13 +138,13 @@ public final class CruxCore {
         try decode(call("detect", state, String(now), String(altitude), kind))
     }
 
-    private func decode<T: Decodable>(_ json: String) throws -> T {
+    func decode<T: Decodable>(_ json: String) throws -> T {
         try JSONDecoder().decode(T.self, from: Data(json.utf8))
     }
 
     // Only the bundled module is evaluated. User data crosses the boundary as
     // values, never as source code.
-    private func call(_ name: String, _ arguments: String...) throws -> String {
+    func call(_ name: String, _ arguments: String...) throws -> String {
         let global = JS_GetGlobalObject(context)
         defer { JS_FreeValue(context, global) }
         let bridge = JS_GetPropertyStr(context, global, "CruxBridge")
