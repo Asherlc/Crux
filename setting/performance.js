@@ -1,5 +1,5 @@
 import { recoverySummary } from '../common/recovery.js';
-import { historyMode, zoneLoad, loadTrends, loadDays, trainingSources } from '../common/load.js';
+import { historyMode, matchesMode, zoneLoad, loadTrends, loadDays, trainingSources } from '../common/load.js';
 import { compareLoad, loadSeries } from '../common/load-comparison.js';
 import { localDay } from '../common/analytics.js';
 
@@ -139,7 +139,7 @@ function comparisonView(series) {
 
 function recoveryTrend(history, mode, now, days) {
   const dates = new Set(days.map(day => day.date));
-  const records = history.filter(entry => entry && entry.trainingExcluded !== true && entry.session && entry.session.phase === 'finished' && (mode === 'all' || entry.session.mode === mode)
+  const records = history.filter(entry => entry && entry.trainingExcluded !== true && entry.session && entry.session.phase === 'finished' && matchesMode(entry.session.mode, mode)
       && finite(entry.session.startedAt) && entry.session.startedAt <= now && finite(entry.session.finishedAt)
       && entry.session.finishedAt >= entry.session.startedAt && entry.session.finishedAt <= now && dates.has(localDay(entry.session.startedAt)))
     .map(entry => ({ session: entry.session, recovery: savedRecovery(entry.session, now) }))
@@ -184,7 +184,7 @@ function weeklyTarget(trend) {
     heading('Weekly reference target · ' + loadLabel(target)),
     text('Median of the previous five weeks · range ' + loadLabel(totals[0]) + ' – ' + loadLabel(totals[4]), C.muted),
     text(gap ? loadLabel(Math.abs(gap)) + (gap > 0 ? ' above target' : ' below target') : 'At target', C.cyan),
-    ...(count ? [text('Without new training, the seven-day total falls to target or lower in ' + count + (count === 1 ? ' day.' : ' days.'))] : []),
+    ...(count ? [text('Without new activity, the seven-day total falls to target or lower in ' + count + (count === 1 ? ' day.' : ' days.'))] : []),
     text('Recorded load only. This cannot predict physical recovery.', C.muted)
   ]);
 }
@@ -192,7 +192,7 @@ function weeklyTarget(trend) {
 export function trainingView(history, mode = 'all', now = Date.now()) {
   const entries = Array.isArray(history) ? history : [];
   const trend = loadTrends(entries, now, mode);
-  const children = [heading(`Recorded training · ${mode === 'all' ? 'All modes' : mode}`),
+  const children = [heading(`Recorded load · ${mode === 'all' ? 'All modes' : mode}`),
     text('Zone load is an estimate from recorded Crux sessions only. Manual session effort and Zepp Load / Training Effect are separate measures.', C.muted),
     row([periodView('Latest 7 days', trend.current), periodView('Previous 7 days', trend.previous), periodView('All 42 days', trend.base)])];
   const target = weeklyTarget(trend);

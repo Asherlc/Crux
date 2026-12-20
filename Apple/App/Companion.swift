@@ -116,35 +116,6 @@ final class Companion: NSObject, WCSessionDelegate {
         } catch { status = "Memo could not be sent. \(error.localizedDescription)" }
     }
 
-    func sendPlan(_ plan: String, name: String? = nil, date: String? = nil) {
-        guard let connection else { status = "Connect the companion app to send a workout."; return }
-        var info = ["workout": plan]
-        info["name"] = name
-        info["date"] = date
-        connection.transferUserInfo(info)
-        status = "Workout queued for transfer"
-    }
-
-    nonisolated func session(_ session: WCSession, didReceiveUserInfo info: [String: Any]) {
-        guard let plan = info["workout"] as? String, !plan.isEmpty else { return }
-        let date = info["date"] as? String
-        let name = info["name"] as? String
-        Task { @MainActor in
-            guard let book else { return }
-            let defaults = UserDefaults.standard
-            do {
-                if let date {
-                    let calendar = defaults.string(forKey: "crux.calendar") ?? "{}"
-                    defaults.set(try book.core.scheduleTraining(calendar, date: date, plan: plan), forKey: "crux.calendar")
-                } else if let name {
-                    let library = defaults.string(forKey: "training.library") ?? "[]"
-                    defaults.set(try book.core.editLibrary(library, name: name, plan: plan), forKey: "training.library")
-                } else { return }
-                status = "Workout received"
-            } catch { status = "Couldn’t import workout. \(error.localizedDescription)" }
-        }
-    }
-
     func sendArea(_ file: URL) {
         guard let connection else { if book != nil { pendingAreas.insert(file) }; return }
         guard !connection.outstandingFileTransfers.contains(where: { $0.file.fileURL == file }) else { return }

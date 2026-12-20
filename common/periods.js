@@ -1,7 +1,7 @@
 import { aggregate } from './companion.js';
 import { validDate, localDate } from './workouts.js';
 import { modes } from './session.js';
-import { shiftDay, dayIndex } from './program.js';
+import { shiftDay, dayIndex } from './dates.js';
 import { trainingSources, loadDays, matchesMode } from './load.js';
 import { hangProgress } from './hangboard.js';
 import { gradeBreakdown } from './breakdown.js';

@@ -6,7 +6,6 @@ import { hangProgress } from '../common/hangboard.js';
 import { pitchLabels } from '../common/pitch-grades.js';
 
 const names = { all: 'All modes', Climbing: 'Climbing', Indoor: 'Climbing', Outdoor: 'Climbing', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
-const tags = ['All tags', 'Notes', 'Effort', 'GPS or pins', 'Workout plan'];
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
 const button = (label, onClick) => Button({ label, color: 'primary', onClick });
 const row = children => View({ style: { display: 'flex', flexWrap: 'wrap', gap: '6px', margin: '8px 0' } }, children);
@@ -59,6 +58,9 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
     state.revision++; if (redraw) refresh();
   };
   const activeIds = new Set(history.map(entry => entry.session.startedAt));
+  const tags = ['All tags', 'Notes', 'Effort', 'GPS or pins'];
+  if (history.some(entry => entry.session.plan)) tags.push('Workout plan');
+  else if (state.tag === 'Workout plan') state.tag = 'All tags';
   const hasHangboardHistory = history.some(entry => entry.session.mode === 'Hangboard');
   if (state.mode === 'Indoor' || state.mode === 'Outdoor') state.mode = 'Climbing';
   state.selected = new Set([...state.selected].filter(id => activeIds.has(id)));
@@ -166,8 +168,8 @@ export function activityDetails(storage, entry, refresh = () => {}, goHome = () 
     TextInput({ label: 'Activity title (1–80 characters)', value: state.title, onChange: title => act(() => { state.title = String(title).slice(0, 80); state.confirm = false; }) }),
     button('Save title', () => act(() => update({ title: state.title }))),
     button('Reset title', () => act(() => { update({ title: '' }); state.title = ''; })),
-    text(entry.trainingExcluded ? 'Excluded from rolling training and effort totals. Activity counts stay included.' : 'Included in rolling training and effort totals when measurements are available.'),
-    button(entry.trainingExcluded ? 'Include in training' : 'Exclude from training', () => act(() => update({ trainingExcluded: !entry.trainingExcluded }))),
+    text(entry.trainingExcluded ? 'Excluded from rolling load and effort totals. Activity counts stay included.' : 'Included in rolling load and effort totals when measurements are available.'),
+    button(entry.trainingExcluded ? 'Include in load' : 'Exclude from load', () => act(() => update({ trainingExcluded: !entry.trainingExcluded }))),
     ...(state.confirm ? [text('Move this phone activity to Recently deleted for 30 days? The watch keeps its copy. A sync of the same activity requires restoring or erasing the deleted copy first.'),
       button('Confirm delete activity', () => act(() => {
         if (!state.confirm) return;

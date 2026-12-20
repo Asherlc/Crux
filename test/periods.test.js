@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadTrends } from '../common/load.js';
-import { shiftDay } from '../common/program.js';
+import { shiftDay } from '../common/dates.js';
 import { periodStats, periodSeries } from '../common/periods.js';
 import { aggregate, saveClimb, readHistory, attemptKey, editAttempt } from '../common/companion.js';
 import { gradeBreakdown } from '../common/breakdown.js';

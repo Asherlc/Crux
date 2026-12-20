@@ -1,7 +1,7 @@
 import { storage } from './store.js';
 import { activityFields, validateActivity, activityKey, readActivity, shortcutActions, controlDefaults } from './activity.js';
 
-const profileNames = { Indoor: 'TRAINING', Outdoor: 'CLIMBING', Boulder: 'BOULDERING' };
+const profileNames = { Indoor: 'CLIMBING', Outdoor: 'CLIMBING', Boulder: 'BOULDERING' };
 const settings = [
   ['lowHr', 'Low HR', [0, 30, 40, 50, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240]],
   ['highHr', 'High HR', [0, 30, 40, 50, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240]],

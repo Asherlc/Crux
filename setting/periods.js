@@ -1,6 +1,6 @@
 import { periodStats, periodSeries } from '../common/periods.js';
 import { localDate } from '../common/workouts.js';
-import { shiftDay } from '../common/program.js';
+import { shiftDay } from '../common/dates.js';
 import { gradeRank } from '../common/grades.js';
 import { styles } from '../common/session.js';
 
@@ -110,7 +110,7 @@ export function periodsView(storage, history, mode = 'all', refresh = () => {}) 
   };
   const children = [text('Activity periods', C.lime, { fontSize: '19px', fontWeight: 'bold' }), text(mode === 'all' ? 'All modes' : mode, C.cyan),
     text('Saved activities on this phone. These dates are independent of the Trends filter.', C.muted),
-    text('Zone load excludes training-excluded recordings and duplicate same-mode overlaps. Each contributing session counts once per period. Volume uses local start dates.', C.muted),
+    text('Zone load excludes recordings marked for exclusion and duplicate same-mode overlaps. Each contributing session counts once per period. Volume uses local start dates.', C.muted),
     row([['week', 'Weekly'], ['month', 'Monthly'], ['year', 'Yearly']].map(([unit, label]) => button(label, () => act(() => {
       dates('endError', () => {
         periodSeries(history, mode, unit, state.end, Date.now());
@@ -191,7 +191,7 @@ export function periodsView(storage, history, mode = 'all', refresh = () => {}) 
     text((mode === 'Hangboard' ? 'Zone totals include recorded portions only.' : 'Ascent, distance and zone totals include reported portions only.') + ' Missing measurements stay unavailable.', C.muted)]));
   if (a.zoneSessions || b.zoneSessions) children.push(panel([text('Recorded zone times · A / B', C.cyan),
     ...Array.from({ length: 5 }, (_, i) => text(`Zone ${i + 1} · ${a.zoneSessions ? duration(a.zonesMs[i]) : 'Unavailable'} / ${b.zoneSessions ? duration(b.zonesMs[i]) : 'Unavailable'}`)),
-    text('Zone indices can use different watch or manual thresholds. Training-excluded entries are omitted from zone totals.', C.muted)]));
+    text('Zone indices can use different watch or manual thresholds. Excluded entries are omitted from zone totals.', C.muted)]));
   else children.push(text('No recorded zone times in A or B', C.muted));
   const scales = [...new Set([...a.grades, ...b.grades].map(item => item.system || 'Ungraded').concat(Object.keys(a.hardest), Object.keys(b.hardest)))];
   if (!scales.includes(state.scale)) { state.scale = scales[0] || ''; state.gradePage = 0; }

@@ -8,6 +8,25 @@ import XCTest
 
 final class LogbookTests: XCTestCase {
     @MainActor
+    func testTrainingTitleRequiresAPlannedSession() throws {
+        let core = try CruxCore()
+        let plan = #"{"discipline":"lead","system":"YDS","grade":"5.8","reps":2,"restSeconds":5}"#
+        let initial = try core.start(mode: "Indoor", now: 1000)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(initial.utf8)) as? [String: Any])
+        legacy["plan"] = try JSONSerialization.jsonObject(with: Data(plan.utf8))
+        legacy["planStartedAt"] = 1000
+        let training = String(decoding: try JSONSerialization.data(withJSONObject: legacy), as: UTF8.self)
+        XCTAssertEqual(try Entry(training, core: core).title, "Training")
+        legacy["plan"] = NSNull()
+        let cleared = String(decoding: try JSONSerialization.data(withJSONObject: legacy), as: UTF8.self)
+        XCTAssertEqual(try Entry(cleared, core: core).title, "Climbing")
+        for mode in ["Indoor", "Outdoor"] {
+            let free = try core.start(mode: mode, now: 1000)
+            XCTAssertEqual(try Entry(free, core: core).title, "Climbing")
+        }
+    }
+
+    @MainActor
     func testOutdoorAreaPackValidationAndTrace() async throws {
         let core = try CruxCore()
         let area = #"{"name":"Test Crag","source":"test","routes":[{"name":"Line","point":{"lat":37.7,"lon":-119.6},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"}]}],"approach":[],"lines":[]}"#

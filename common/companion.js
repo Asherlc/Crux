@@ -1,15 +1,13 @@
 import { bytes } from './areas.js';
 import { gradeRank, gradeIndex } from './grades.js';
 import { readImports } from './import.js';
-import { validatePlan, validDate, localDate } from './workouts.js';
+import { validDate, localDate } from './workouts.js';
 export { validatePlan } from './workouts.js';
 import { getTotals, styles } from './session.js';
 import { validFix, maxRoutePitches } from './outdoor.js';
 import { validatePinDetails } from './live-map.js';
 import { cropSession } from './crop.js';
 import { pitchResult } from './pitch-grades.js';
-import { readActive, scheduledDay, startProgram } from './programs.js';
-import { shiftDay, dayIndex, validateSchedule } from './program.js';
 import { trainingSources, loadDays, matchesMode } from './load.js';
 
 export function bulkJSON(entries) {
@@ -22,8 +20,6 @@ export function bulkJSON(entries) {
 }
 
 export const historyKey = 'crux.history';
-export const planKey = 'crux.plan';
-export const calendarKey = 'crux.calendar';
 export const historyLimit = 100;
 const trashLifetime = 30 * 24 * 60 * 60 * 1000;
 export const memoKey = 'crux.memo';
@@ -543,112 +539,6 @@ export function routeHardest(session, routeIndex) {
     if (gradeRank(a.system, a.grade, a.discipline) >= 0 && (!hardest[a.system] || gradeRank(a.system, a.grade, a.discipline) > gradeRank(a.system, hardest[a.system], a.discipline))) hardest[a.system] = a.grade;
   });
   return hardest;
-}
-
-export function readDefaultPlan(storage) {
-  const raw = storage.getItem(planKey);
-  const plan = raw ? JSON.parse(raw) : null;
-  return plan === null ? null : validatePlan(plan);
-}
-
-export const isHangPlan = plan => Boolean(plan && (plan.exercises || [plan]).some(step => step.discipline === 'hangboard'));
-
-export function climbingDay(active, calendar, date) {
-  return scheduledDay(active, isHangPlan(calendar[date]) ? null : calendar, date);
-}
-
-export function readCalendar(storage) {
-  const calendar = JSON.parse(storage.getItem(calendarKey) || '{}');
-  if (!calendar || typeof calendar !== 'object' || Array.isArray(calendar) || Object.keys(calendar).length > 16) throw new Error('Invalid workout calendar');
-  const result = {};
-  Object.keys(calendar).forEach(date => {
-    if (!validDate(date)) throw new Error('Use a valid YYYY-MM-DD date');
-    result[date] = validatePlan(calendar[date]);
-  });
-  return result;
-}
-
-function writeCalendar(storage, calendar) {
-  if (Object.keys(calendar).length > 16) throw new Error('Calendar holds up to 16 dates. Clear an old date first.');
-  const raw = JSON.stringify(calendar);
-  storage.setItem(calendarKey, raw);
-  if (storage.getItem(calendarKey) !== raw) throw new Error('Workout calendar save could not be verified');
-}
-
-export function schedulePlan(storage, dates, plan) {
-  if (!Array.isArray(dates) || !dates.length || dates.some(date => !validDate(date))) throw new Error('Use valid YYYY-MM-DD dates');
-  const calendar = readCalendar(storage);
-  const validated = validatePlan(plan);
-  if (isHangPlan(validated)) throw new Error('Hangboard workouts cannot be scheduled in Crux.');
-  dates.forEach(date => { calendar[date] = validated; });
-  writeCalendar(storage, calendar);
-}
-
-export function clearScheduledPlan(storage, date) {
-  if (!validDate(date)) throw new Error('Use a valid YYYY-MM-DD date');
-  const calendar = readCalendar(storage);
-  delete calendar[date];
-  writeCalendar(storage, calendar);
-}
-
-// Caller confirms replacement and checks that the active program and calendar are unchanged.
-export function reschedulePlan(storage, from, to, action) {
-  if (!validDate(from) || !validDate(to) || from === to) throw new Error('Choose distinct valid YYYY-MM-DD dates');
-  if (!['copy', 'move', 'swap'].includes(action)) throw new Error('Choose copy, move or swap');
-  const calendar = readCalendar(storage);
-  const oneOff = date => Object.prototype.hasOwnProperty.call(calendar, date);
-  if (action === 'copy') {
-    const day = scheduledDay(oneOff(from) ? null : readActive(storage), calendar, from);
-    if (!day?.plan) throw new Error('Source workout no longer exists');
-    schedulePlan(storage, [to], day.plan);
-    return;
-  }
-  if (action === 'move') {
-    if (!oneOff(from)) throw new Error('Only a dated one-off workout can be moved');
-    if (isHangPlan(calendar[from])) throw new Error('Hangboard workouts cannot be rescheduled in Crux.');
-    calendar[to] = calendar[from];
-    delete calendar[from];
-    writeCalendar(storage, calendar);
-    return;
-  }
-  if (oneOff(from) || oneOff(to)) throw new Error('Clear dated one-off workouts before swapping program days');
-  const active = readActive(storage);
-  if (!active || !scheduledDay(active, calendar, from)) throw new Error('Source program day no longer exists');
-  const source = dayIndex(active.start, from), destination = dayIndex(active.start, to);
-  if (destination < 0 || destination >= active.program.weeks.length * 7) throw new Error('Destination must be within the active program');
-  const sourceDays = active.program.weeks[Math.floor(source / 7)].days;
-  const destinationDays = active.program.weeks[Math.floor(destination / 7)].days;
-  if (isHangPlan(sourceDays[source % 7]?.plan) || isHangPlan(destinationDays[destination % 7]?.plan)) throw new Error('Hangboard workouts cannot be rescheduled in Crux.');
-  const day = sourceDays[source % 7];
-  sourceDays[source % 7] = destinationDays[destination % 7];
-  destinationDays[destination % 7] = day;
-  startProgram(storage, active.program, active.start, true);
-  if (JSON.stringify(readActive(storage)) !== JSON.stringify(active)) throw new Error('Active program save could not be verified');
-}
-
-function activeForSchedule(storage) {
-  try { return readActive(storage); }
-  catch (_) { return null; } // A damaged active copy must not hide one-offs or the default.
-}
-
-export function readPlan(storage, now = Date.now()) {
-  const calendar = readCalendar(storage);
-  const today = localDate(now);
-  const day = climbingDay(activeForSchedule(storage), calendar, today);
-  const plan = day === null ? readDefaultPlan(storage) : day.plan || null;
-  return isHangPlan(plan) ? null : plan;
-}
-
-export function readSchedule(storage, now = Date.now()) {
-  const start = localDate(now);
-  const calendar = readCalendar(storage);
-  const active = readActive(storage);
-  return validateSchedule({ start, days: Array.from({ length: 14 }, (_, index) => {
-    const day = climbingDay(active, calendar, shiftDay(start, index));
-    if (!day?.plan || !isHangPlan(day.plan)) return day;
-    const { plan, ...details } = day;
-    return details;
-  }) });
 }
 
 export function validateRange(range) {

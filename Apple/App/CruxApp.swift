@@ -115,9 +115,8 @@ struct Recorder: View {
             Task { await book.start("Boulder", automatic: automatic, health: health, settings: sessionSettings) }
         }
         action("Climbing", "mountain.2.fill") {
-            Task { await book.start("Outdoor", automatic: automatic, health: health, settings: sessionSettings) }
+            Task { await book.start("Outdoor", automatic: false, health: health, settings: sessionSettings) }
         }
-        NavigationLink { TrainingView(book: book) } label: { Label("Training plans", systemImage: "timer") }
         NavigationLink { settings } label: { Label("Settings", systemImage: "gearshape") }
         Text("Logbook").font(.headline).padding(.top, 12)
         NavigationLink { Insights(book: book) } label: { Label("Trends and grades", systemImage: "chart.bar") }
@@ -155,7 +154,7 @@ struct Recorder: View {
 
     private var settings: some View {
         Form {
-            Toggle("Auto detect training and bouldering", isOn: $automatic)
+            Toggle("Auto detect bouldering", isOn: $automatic)
             Toggle("Lock while climbing", isOn: $autoLock)
             Toggle("Apple Health", isOn: $health)
             NavigationLink("Heart rate strap") { StrapSettings(book: book) }

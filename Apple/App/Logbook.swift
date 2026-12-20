@@ -29,6 +29,9 @@ struct Session: Decodable {
     let startedAt, pausedMs: Int64
     let current: Current?
     let attempts: [Attempt]
+    // Older sessions can retain planStartedAt after a plan was cleared.
+    struct LegacyPlan: Decodable {}
+    let plan: LegacyPlan?
     let auto, appleHealth: Bool?
     let appleAltitude: Double?
     let grade: String?
@@ -79,7 +82,14 @@ struct Entry: Identifiable {
 
     var id: Int64 { session.startedAt }
     var date: Date { Date(timeIntervalSince1970: Double(id) / 1000) }
-    var title: String { session.mode == "Boulder" ? "Bouldering" : ["Indoor", "Outdoor"].contains(session.mode) ? "Climbing" : session.mode }
+    var title: String {
+        switch session.mode {
+        case "Indoor": session.plan == nil ? "Climbing" : "Training"
+        case "Outdoor": "Climbing"
+        case "Boulder": "Bouldering"
+        default: session.mode
+        }
+    }
 
     @MainActor
     init(_ json: String, core: CruxCore) throws {
@@ -367,17 +377,7 @@ final class Logbook {
         }
     }
 
-    func startTraining(_ raw: String) async {
-        let defaults = UserDefaults.standard
-        let options = ["lowMoves": defaults.bool(forKey: "lowMoves"), "leadFalls": defaults.bool(forKey: "leadFalls")]
-        do {
-            let settings = String(decoding: try JSONEncoder().encode(options), as: UTF8.self)
-            await start("Indoor", automatic: defaults.bool(forKey: "automaticClimbs"),
-                        health: defaults.bool(forKey: "healthWorkouts"), settings: settings, plan: raw)
-        } catch { self.error = error.localizedDescription }
-    }
-
-    func start(_ mode: String, automatic: Bool, health: Bool, settings: String = "{}", plan: String = "") async {
+    func start(_ mode: String, automatic: Bool, health: Bool, settings: String = "{}") async {
         guard !starting, !workout.busy, active == nil else { return }
         starting = true
         if recoverySession != nil { endRecovery(now: milliseconds()) }
@@ -392,7 +392,7 @@ final class Logbook {
         }
         metricAlert = nil
         save { core, now in
-            let json = try core.start(mode: mode, now: now, automatic: automatic, health: allowed, settings: settings, plan: plan)
+            let json = try core.start(mode: mode, now: now, automatic: automatic, health: allowed, settings: settings)
             return try core.configureMetrics(json, profile: MetricsSettings.profile(core))
         }
         if let active, allowed { await workout.start(active.date, recovering: false, paused: false) }

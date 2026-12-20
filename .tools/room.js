@@ -39,7 +39,7 @@ function closeRoom() {
   clearTimeout(expiry);
   stopPosition();
   $('content').hidden = true;
-  $('people').textContent = $('access').value = $('comment').value = $('program').value = '';
+  $('people').textContent = $('access').value = '';
   layer?.clearLayers();
   satellite?.remove();
   disposeMedia?.();
@@ -134,42 +134,25 @@ action('create', async () => {
   $('access').value = location.origin + '/#' + id;
   $('expiry').textContent = type + ' · expires ' + new Date(until).toLocaleString();
   $('share').hidden = false;
-  $('send').hidden = !navigator.share || !['viewer', 'activity', 'member', 'coach'].includes(type);
+  $('send').hidden = !navigator.share || !['viewer', 'activity', 'member'].includes(type);
   report('Link ready. Share only with your intended recipient.');
 });
 action('copy', async () => { await navigator.clipboard.writeText($('access').value); report('Link copied.'); });
 action('send', () => navigator.share({ title: 'Crux', url: $('access').value }));
 action('revoke', async () => {
-  if (!confirm('End every invitation and delete the shared program?')) return;
+  if (!confirm('End every invitation?')) return;
   await api('revoke');
   $('access').value = '';
   $('share').hidden = true;
-  showPlan(null);
   report('All links revoked.');
 });
-function showPlan(plan) {
-  $('program').value = plan ? JSON.stringify(plan.program, null, 2) : '';
-  $('comment').value = plan?.comment || '';
-}
-action('publish', async () => {
-  let program;
-  try { program = JSON.parse($('program').value); } catch { throw Error('Check program JSON.'); }
-  showPlan(await api('plan', { program, comment: $('comment').value }));
-  report('Program published.');
-});
-action('reload', async () => showPlan((await api('state')).plan));
 async function openRoom() {
   current = await api('state');
-  const { role, until, plan, members, summary } = current;
+  const { role, until, members, summary } = current;
   if (until) expiry = setTimeout(closeRoom, Math.max(0, until - Date.now()));
   $('role').textContent = role;
   $('content').hidden = false;
   $('owner').hidden = role !== 'owner';
-  $('training').hidden = plan === undefined;
-  if (plan !== undefined) {
-    showPlan(plan);
-    $('program').readOnly = $('comment').readOnly = $('publish').hidden = role === 'feed';
-  }
   $('member').hidden = role !== 'member';
   if (role === 'member' || role === 'owner') {
     $('media').hidden = false;

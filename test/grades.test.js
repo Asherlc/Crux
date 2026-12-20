@@ -23,7 +23,6 @@ test('grade ladders use the expected ordering and common endpoints', () => {
 
 
 import { validatePlan, targets } from '../common/workouts.js';
-import { setPreference } from '../common/training.js';
 
 test('outdoor YDS preserves broad split and plus-minus labels in display order', () => {
   const expected = [];
@@ -40,7 +39,7 @@ test('outdoor YDS preserves broad split and plus-minus labels in display order',
   for (const system of Object.keys(grades).filter(system => !['YDS', 'Australian'].includes(system))) assert.equal(outdoorGrades[system], grades[system]);
 });
 
-test('canonical YDS workout ladders offsets and preferences remain unchanged', () => {
+test('canonical YDS workout ladders offsets remain unchanged', () => {
   const canonical = Array.from({ length: 10 }, (_, i) => '5.' + i);
   for (let n = 10; n <= 15; n += 1) for (const suffix of ['a', 'b', 'c', 'd']) canonical.push('5.' + n + suffix);
   assert.deepEqual(grades.YDS, canonical);
@@ -51,13 +50,10 @@ test('canonical YDS workout ladders offsets and preferences remain unchanged', (
   for (const grade of ['5.11b/c', '5.12b/c', '5.9+', '5.8-', '5.10+', '5.12']) {
     assert.throws(() => validatePlan({ ...exercise, grade }));
     assert.throws(() => validatePlan({ exercises: [{ ...exercise, grade }] }));
-    assert.throws(() => setPreference({ getItem: () => null }, 'rock', { system: 'YDS', grade }));
   }
 });
 
 
-import { readFileSync } from 'node:fs';
-import { newExercise, readPreferences, saveWorkout, readWorkout } from '../common/training.js';
 import { usableRoute } from '../common/watch-gps.js';
 import { validOutdoorPitch, routeCatalog } from '../common/outdoor.js';
 import { validateArea } from '../common/areas.js';
@@ -109,33 +105,11 @@ test('workout offsets retain every original ladder step and resolve only new ref
     ['Australian', '12/14', 1, '16'], ['Australian', '36', 10, '36']]) {
     const plan = { exercises: [gradeExercise(system, grade, 'boulder', offset)], rounds: 2 };
     assert.equal(targets(plan)[0].grade, expected);
-    const store = gradeStore(); saveWorkout(store, 'Example', plan);
-    assert.deepEqual(readWorkout(store, 'Example'), validatePlan(plan));
     for (const discipline of ['lead', 'top-rope']) assert.throws(() => validatePlan({ exercises: [gradeExercise(system, grade, discipline)] }));
   }
   for (const system of ['YDS', 'French', 'UK Trad']) for (const grade of grades[system]) {
     assert.doesNotThrow(() => validatePlan(gradeExercise(system, grade, 'lead')));
   }
-});
-
-test('boulder preferences presets and watch preference sync preserve extended labels only for boulder', async () => {
-  const store = gradeStore();
-  for (const [system, grade] of [['UIAA', 'IV/V'], ['UIAA', 'XII-'], ['Ewbank', '12/14'], ['Australian', '16']]) {
-    setPreference(store, 'boulder', { system, grade });
-    assert.deepEqual(readPreferences(store).boulder, { system, grade });
-    assert.deepEqual(newExercise(store, 'boulder'), { discipline: 'boulder', system, grade, reps: 5, restSeconds: 120, climbSeconds: 0, offset: 0 });
-    for (const discipline of ['lead', 'top-rope', 'rock']) assert.throws(() => setPreference(store, discipline, { system, grade }));
-  }
-  const source = readFileSync(new URL('../common/library-view.js', import.meta.url), 'utf8');
-  const views = new Function('storage', 'validatePlan', 'validPlan', 'systemsByDiscipline', 'gradeIndex',
-    source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn libraryViews;')(
-      store, validatePlan, () => true, systemsByDiscipline, gradeIndex);
-  const page = { ...views, alive: true, setup: { mode: 'Boulder', discipline: 'boulder' }, render() {},
-    request: async () => ({ preferences: { boulder: { system: 'Australian', grade: '16' }, rock: { system: 'UIAA', grade: 'IV/V' } } }) };
-  await page.loadGrades();
-  assert.equal(page.setup.system, 'Australian'); assert.equal(page.setup.grade, '16');
-  assert.deepEqual(page.preferredGrade('boulder'), { system: 'Australian', grade: '16' });
-  assert.equal(page.preferredGrade('rock'), null);
 });
 
 test('phone boulder edits accept new labels while rope and Outdoor route packs reject them', () => {

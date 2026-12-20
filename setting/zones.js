@@ -65,6 +65,6 @@ export function zoneDistributionView(distribution, group = -1, onGroup = () => {
     if (values.legacy) children.push(text(`Below Z1 time is unknown for ${values.legacy} ${values.legacy === 1 ? 'session' : 'sessions'}.`));
     if (d.fallback) children.push(text(`${d.fallback} overnight ${d.fallback === 1 ? 'session uses' : 'sessions use'} the session start date because daily measurements are unavailable.`));
   }
-  children.push(text('Zone time follows measurement dates. Activity counts follow session start dates. Activities excluded from training, future sessions and duplicate same-mode overlaps are left out.'));
+  children.push(text('Zone time follows measurement dates. Activity counts follow session start dates. Activities excluded from load, future sessions and duplicate same-mode overlaps are left out.'));
   return View({}, children);
 }

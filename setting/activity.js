@@ -1,7 +1,7 @@
 import { profileNames, currentActivityFields, activityKey, readActivity, validateActivity, shortcutActions, backActions, controlDefaults, profileZoneRange } from '../common/activity.js';
 
 const stateKey = 'crux-activity-editor';
-const modes = ['Indoor', 'Boulder', 'Outdoor'];
+const modes = ['Outdoor', 'Boulder'];
 const draftKey = mode => 'crux-activity-draft-' + mode;
 const alertFields = [
   ['lowHr', 'Low HR (bpm, 30–240, 0 off)'], ['highHr', 'High HR (bpm, 30–240, 0 off)'],
@@ -31,7 +31,7 @@ function readState(storage) {
   let value;
   try { value = JSON.parse(storage.getItem(stateKey) || '{}'); } catch (_) {}
   if (!value || typeof value !== 'object' || Array.isArray(value) || (value.mode !== undefined && !modes.includes(value.mode))) value = {};
-  return { ...value, mode: value.mode || 'Indoor' };
+  return { ...value, mode: value.mode || 'Outdoor' };
 }
 
 export function activityView(storage) {
@@ -120,7 +120,7 @@ export function activityView(storage) {
     const fields = mode === 'Outdoor' ? [
       ['autoLock', 'Auto lock'], ['autoPitchStart', 'Pitch start'], ['autoPitchFinish', 'Pitch finish'], ['leadFalls', 'Lead falls'],
       ['backClimb', 'Climbing BACK'], ['backOther', 'Other phases BACK'],
-    ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock'], ...(mode === 'Indoor' ? [['leadFalls', 'Lead falls']] : [])];
+    ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock']];
     const values = field => field.startsWith('back') ? ['Watch default', ...backActions] : ['Watch default', 'On', 'Off'];
     const label = field => controls[field] === undefined ? 'Watch default' : typeof controls[field] === 'boolean' ? controls[field] ? 'On' : 'Off' : controls[field];
     body = [
@@ -131,7 +131,6 @@ export function activityView(storage) {
         text('Normal passes BACK to the system. Off disables the shortcut. GPS pin drops a pin directly and Pin tools opens its picker.'),
         text('Record pitch starts the next pitch. Edit last edits the latest completed pitch without changing the current one.'),
       ] : [text('Auto detection uses motion estimates. Review detected climbs and use Manual when needed.')]),
-      ...(mode === 'Indoor' ? [text('Lead climbs only. Watch default follows Auto. On also records fall estimates with manual starts and finishes.')] : []),
       ...fields.flatMap(([field, name]) => [
         button(`${name} · ${label(field)}`, () => setState({ controlField: state.controlField === field ? null : field })),
         ...(state.controlField === field ? [choices(values(field), label(field), value => act(latestState => {
@@ -176,7 +175,7 @@ export function activityView(storage) {
         button(state.thresholdOpen ? 'Close threshold calculator' : 'Use lactate threshold', () => changeZones((_, latest) =>
           setState({ thresholdOpen: !latest.thresholdOpen, thresholdInput: '', zoneRevision: zoneRevision + 1 }, latest))),
         ...(state.thresholdOpen ? [
-          text('Use your measured threshold and five or six increasing percentages from your training plan. Separate numbers with spaces. Review the rounded bpm values before saving.'),
+          text('Use your measured threshold and five or six increasing percentages for your heart rate zones. Separate numbers with spaces. Review the rounded bpm values before saving.'),
           TextInput({ label: 'Threshold bpm, then zone percentages', value: state.thresholdInput || '',
             onChange: value => changeZones((_, latest) => setState({ thresholdInput: String(value).slice(0, 64) }, latest)) }),
           button('Calculate starts', () => changeZones((_, latest) => {
@@ -205,7 +204,7 @@ export function activityView(storage) {
       text(zonePreview),
       button('Use watch zones', () => switchZones('watch')),
       title('Native watch shortcut'),
-      choices(shortcutActions.filter(action => mode !== 'Indoor' || action !== 'Map'), draft.shortcut || 'Default', action => update({ shortcut: action === 'Default' ? undefined : action })),
+      choices(shortcutActions, draft.shortcut || 'Default', action => update({ shortcut: action === 'Default' ? undefined : action })),
       text('Requires a supported shortcut key on the normal app live page. BACK, SELECT and tracking shortcuts keep their existing actions.'),
       text('Map opens the Maps menu for Climbing or Bouldering without enabling GPS. Music asks for confirmation before opening the watch Music app and may interrupt tracking.'),
     ];
@@ -283,7 +282,6 @@ export function activityView(storage) {
           alerts[id] = raw === '' ? 0 : Number(raw);
         }
       });
-      if (mode === 'Indoor' && pending.shortcut === 'Map') throw new Error('Map shortcut is available only in Climbing or Bouldering.');
       const profile = validateActivity({ ...pending, alerts, ...zoneValues(pending) });
       storage.setItem(activityKey(mode), JSON.stringify(profile));
       storage.setItem(draftKey(mode), JSON.stringify(profile));

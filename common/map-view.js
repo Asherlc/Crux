@@ -370,7 +370,9 @@ export const mapViews = {
     const setup = this.setup, session = this.session, area = this.mapArea;
     this.text('AREA ROUTES', 37, 24, C.cyan);
     this.text(this.mapArea ? short(this.mapArea.name) : 'No saved area', 75, 19, C.white);
-    this.text(this.routeNotice || (!this.session ? 'Tap a route to inspect pitches' : this.session && this.session.mode === 'Outdoor' && this.session.phase === 'rest' ? 'Choose a route · no GPS needed' : 'Browse · choose at rest'), 106, 17, C.muted);
+    this.text(this.routeNotice || (!this.session ? 'Tap a route to inspect pitches' : this.session.mode === 'Outdoor'
+      ? this.session.phase === 'rest' ? 'Choose a route · no GPS needed' : 'Route selection available at rest'
+      : 'Browse only'), 106, 17, C.muted);
     if (!routes.length) this.text('No routes in saved area', 195, 22, C.muted);
     routes.slice(page * 3, page * 3 + 3).forEach((route, i) => {
       this.button(short(route.name, 26), 143 + i * 76, () => {

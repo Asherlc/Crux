@@ -14,7 +14,6 @@ import { courseGuidance } from './guidance.js';
 export { decodeStrap } from './accessories.js';
 export * from './logbook.js';
 export { fitBytes } from './transfer.js';
-import { trainingStart } from './training.js';
 export * from './training.js';
 import { validateArea, regionRequest, parseRegionResponse, areaSearchRequest, parseAreaSearchResponse } from '../common/areas.js';
 import { wallFix, rememberFix, addPin, nextRoutePitch, mergedRouteMatches, usableRoute, routeKey } from '../common/watch-gps.js';
@@ -28,12 +27,12 @@ export function grades(system) {
   return JSON.stringify(ladders[system]);
 }
 
-export function start(mode, now, automatic, health, settings = '{}', plan = '') {
+export function start(mode, now, automatic, health, settings = '{}') {
   if (mode === 'Hangboard') throw new Error('Hangboard workouts are no longer supported');
   const system = mode === 'Boulder' ? 'V' : 'YDS';
-  const record = plan ? JSON.parse(trainingStart(plan, now)) : session.createSession(mode, Number(now), { system });
+  const record = session.createSession(mode, Number(now), { system });
   const options = JSON.parse(settings);
-  record.auto = record.mode !== 'Hangboard' && automatic === 'true';
+  record.auto = ['Indoor', 'Boulder'].includes(record.mode) && automatic === 'true';
   if (options.lowMoves !== undefined) record.lowTraverse = Boolean(options.lowMoves);
   if (options.leadFalls !== undefined) record.leadFalls = Boolean(options.leadFalls);
   if (mode === 'Outdoor') {
@@ -161,7 +160,7 @@ export const finishAttempt = edit((record, now, style) => {
 function suggestPitch(record) {
   if (!record.selectedRoute) return;
   const pitch = nextRoutePitch(record);
-  if (pitch) Object.assign(record, pitch);
+  if (pitch) Object.assign(record, { system: pitch.system, discipline: pitch.discipline, grade: pitch.grade });
   else delete record.selectedRoute;
 }
 export const pause = edit(session.pauseSession);
@@ -229,7 +228,7 @@ export function sample(json, time, grade, reading) {
       motionSample(window, 'accel', at, { x, y, z });
       motionSample(window, 'gyro', at, { x: gx, y: gy, z: gz });
     }
-    if (record.auto || (record.mode === 'Outdoor' && record.autoPitchStart === true)) record.grade = grade;
+    if (record.mode === 'Outdoor' ? record.autoPitchStart === true : record.auto) record.grade = grade;
     record.appleDetector ??= {};
     autoSample(record, record.appleDetector, now, validAltitude, detectClimb, consumeMotion(window, now), record.mode === 'Outdoor' ? startedAt => {
       begin(record, startedAt, grade, false, point, now);

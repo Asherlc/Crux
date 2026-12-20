@@ -8,7 +8,6 @@ import * as realLive from '../setting/live.js';
 import * as companion from '../common/companion.js';
 import * as areaActions from '../setting/areas.js';
 import * as areas from '../common/areas.js';
-import * as training from '../common/training.js';
 import { readActivity, profileNames } from '../common/activity.js';
 import { routeCatalog } from '../common/outdoor.js';
 import { liveViews } from '../common/live.js';
@@ -37,7 +36,7 @@ function storage(tab='Live') {
 const sideSource=readFileSync(new URL('../app-side/index.js',import.meta.url),'utf8').replace(/^import .*;\n/gm,'');
 function side(store, BaseSideService=value => value, liveApi=live) {
   let service;
-  const deps={...companion,...areaActions,...areas,...training,...liveApi,routeCatalog,readActivity,
+  const deps={...companion,...areaActions,...areas,...liveApi,routeCatalog,readActivity,
     fetch:() => {throw Error('No external calls');},BaseSideService,AppSideService:value => {service=value;}};
   new Function(...Object.keys(deps),sideSource)(...Object.values(deps));
   service.settings=store;return service;
@@ -139,17 +138,15 @@ test('real sender and side roundtrip fall scalars with legacy selectable fields 
   send(service, frame({ at: 123000 })); labels = texts(realLive.liveView(store));
   for (const name of ['Now falls', 'Now longest fall', 'Longest fall']) assert.ok(labels.includes(name + ' · Unavailable'));
   click(store, 'Customize fields');
-  for (const mode of ['Boulder', 'Hangboard']) {
-    click(store, (mode === 'Boulder' ? 'Bouldering' : mode) + ' fields');
-    for (let i = 0; i < 4; i++) {
-      const nodes = walk(realLive.liveView(store));
-      assert.equal(nodes.some(n => /^(Add|Remove) (Now falls|Now longest fall|Longest fall)$/.test(n.props.label)), false);
-      const more = nodes.find(n => n.props.label === 'More fields'); if (more) more.props.onClick(); else break;
-    }
+  assert.ok(!walk(realLive.liveView(store)).some(n => n.props.label === 'Hangboard fields'));
+  click(store, 'Bouldering fields');
+  for (let i = 0; i < 4; i++) {
+    const nodes = walk(realLive.liveView(store));
+    assert.equal(nodes.some(n => /^(Add|Remove) (Now falls|Now longest fall|Longest fall)$/.test(n.props.label)), false);
+    const more = nodes.find(n => n.props.label === 'More fields'); if (more) more.props.onClick(); else break;
   }
   click(store, 'Climbing fields');
-  for (let i = 0; i < 3; i++) click(store, 'More fields');
-  assert.ok(walk(realLive.liveView(store)).some(n => n.props.label === 'Add Longest fall'));
+  assert.ok(walk(realLive.liveView(store)).some(n => n.props.label === 'Remove Longest fall'));
   assert.equal(store.reads.includes('crux.history'), false);
   env.clock.now += 6000;
   assert.ok(texts(realLive.liveView(store)).includes('Connection stale'));
@@ -314,26 +311,29 @@ test('free climbing shows labelled large elapsed/phase time, grade and disciplin
 test('field customization is hidden, bounded to ten, reorderable and saved separately for each mode', t => {
   environment(t);const store=storage(),service=side(store);send(service,frame());
   assert.equal(walk(live.liveView(store)).some(n => n.props.label==='Remove Attempts'),false);click(store,'Customize fields');
-  click(store,'Add Altitude');click(store,'Up Altitude');click(store,'Remove Ascent');click(store,'Done');
-  let config=JSON.parse(store.getItem('crux.liveFields'));assert.deepEqual(config.modes.Indoor.metrics,['attempts','sends','altitude']);
+  click(store,'Up Altitude');click(store,'Remove Ascent');click(store,'Done');
+  let config=JSON.parse(store.getItem('crux.liveFields'));assert.deepEqual(config.modes.Outdoor.metrics,['pitches','altitude','falls']);
   send(service,frame({at:121000,mode:'Hangboard',grade:null,discipline:'hangboard',exercise:'Edge',stage:'Hang',remainingMs:10000,done:0,goal:5}));
   click(store,'Customize fields');let nodes=walk(live.liveView(store));assert.equal(nodes.some(n => n.props.label==='Add Attempts'),false);
-  click(store,'Add Elapsed');click(store,'Done');config=JSON.parse(store.getItem('crux.liveFields'));assert.deepEqual(config.modes.Hangboard.metrics,['done','goal','elapsedMs']);assert.deepEqual(config.modes.Indoor.metrics,['attempts','sends','altitude']);
-  click(store,'Customize fields');click(store,'Training fields');
+  click(store,'Add Elapsed');click(store,'Done');config=JSON.parse(store.getItem('crux.liveFields'));assert.deepEqual(config.modes.Hangboard.metrics,['done','goal','elapsedMs']);assert.deepEqual(config.modes.Outdoor.metrics,['pitches','altitude','falls']);
+  click(store,'Customize fields');click(store,'Climbing fields');
   for(let i=0;i<3;i++) {
     for(const n of walk(live.liveView(store)).filter(n => n.type==='Button' && String(n.props.label).startsWith('Add '))) {
-      const current=JSON.parse(store.getItem('crux.liveFields'));if(current.modes.Indoor.metrics.length<10)click(store,n.props.label);
+      const current=JSON.parse(store.getItem('crux.liveFields'));if(current.modes.Outdoor.metrics.length<10)click(store,n.props.label);
     }
     const more=walk(live.liveView(store)).find(n => n.props.label==='More fields');if(more)more.props.onClick();
   }
-  config=JSON.parse(store.getItem('crux.liveFields'));assert.equal(config.modes.Indoor.metrics.length,10);
+  config=JSON.parse(store.getItem('crux.liveFields'));assert.equal(config.modes.Outdoor.metrics.length,10);
   assert.equal(walk(live.liveView(store)).some(n => String(n.props.label).startsWith('Add ')),false);assert.ok(walk(live.liveView(store)).length<170);
 });
 
 test('offline guidance, malformed settings and legacy field preferences remain readable without history', t => {
   environment(t);const store=storage();let labels=texts(live.liveView(store));assert.ok(labels.some(s => s.includes('Live phone')));
   store.setItem('crux.liveFields',JSON.stringify({metrics:['elapsedMs','falls'],page:0}));click(store,'Customize fields');click(store,'Done');
-  const prefs=JSON.parse(store.getItem('crux.liveFields'));assert.deepEqual(prefs.modes.Indoor.metrics,['elapsedMs','falls']);
+  const prefs=JSON.parse(store.getItem('crux.liveFields'));assert.deepEqual(prefs.modes.Outdoor.metrics,['elapsedMs','falls']);
+  store.setItem('crux.liveFields', JSON.stringify({ mode: 'Indoor', modes: { Indoor: { metrics: ['grade'] } } }));
+  click(store, 'Customize fields'); click(store, 'Done');
+  assert.deepEqual(JSON.parse(store.getItem('crux.liveFields')).modes.Outdoor.metrics, ['grade']);
   store.setItem('crux.liveFields','broken');assert.doesNotThrow(() => live.liveView(store));
   assert.equal(store.reads.includes('crux.history'),false);assert.ok(walk(live.liveView(store)).every(n => ['View','Text','Button','TextInput'].includes(n.type)));
 });

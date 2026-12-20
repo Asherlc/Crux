@@ -86,7 +86,8 @@ final class RecordingTests: XCTestCase {
     @MainActor
     func testOutdoorManualStartAndLinkedNextPitch() async throws {
         let core = try CruxCore()
-        var json = try core.start(mode: "Outdoor", now: 0, automatic: true, settings: #"{"autoPitchStart":false}"#)
+        var json = try core.start(mode: "Outdoor", now: 0, automatic: true, settings: #"{"autoPitchStart":false,"pitchAutoFinish":true}"#)
+        json = try core.configure(json, discipline: "lead", system: "YDS", grade: "5.9", now: 1)
         let initial = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         XCTAssertEqual(initial["phase"] as? String, "rest")
         XCTAssertNil(initial["current"] as? [String: Any])
@@ -95,6 +96,8 @@ final class RecordingTests: XCTestCase {
         }
         let stillResting = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         XCTAssertNil(stillResting["current"] as? [String: Any])
+        XCTAssertEqual(stillResting["auto"] as? Bool, false)
+        XCTAssertEqual(stillResting["grade"] as? String, "5.9")
         json = try core.startAttempt(json, grade: "5.8", now: 9000)
         json = try core.finishAttempt(json, style: "Redpoint", now: 12000)
         json = try core.nextPitch(json, grade: "5.9", now: 13000)

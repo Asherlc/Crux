@@ -1,6 +1,6 @@
 # Crux climbing review
 
-Crux supports roped climbing sessions from start through grade and send review. **Climbing** begins at rest/belay and detects pitch starts by default for both Lead and Top rope, with an independent opt-out. Pitch linking, route suggestions and optional single-pitch auto-finish are available for both disciplines. Lead fall estimates apply only to Lead. Bouldering and Training are separate activities. This is a feature comparison, not a claim of full parity with COROS. Real-wall accuracy remains unmeasured.
+Crux supports roped climbing sessions from start through grade and send review. **Climbing** begins at rest/belay and detects pitch starts by default for both Lead and Top rope, with an independent opt-out. Pitch linking, route suggestions and optional single-pitch auto-finish are available for both disciplines. Lead fall estimates apply only to Lead. Bouldering is a separate activity. This is a feature comparison, not a claim of full parity with COROS. Real-wall accuracy remains unmeasured.
 
 This comparison uses the climbing workflows in the COROS guides below. General navigation, terrain editing, media capture and general fitness tools are outside the assessment. **Ready** means the workflow is implemented and has automated coverage in Crux. **Partial** identifies a specific missing step. **Field check** means software tests exercise the behavior but cannot establish sensor accuracy or usability on the wall. The table does not imply complete feature parity.
 
@@ -38,7 +38,6 @@ Compared with [COROS Outdoor Climb](https://support.coros.com/hc/en-us/articles/
 | Review pitches against time and height | Ready | Phone Logbook visualizes pitch progression against time and elevation. Linked pitches share a span; active numbered pitches and grades lead review. Missing readings limit detail. |
 | Correct an entry | Ready | Edit route names, grades, style, falls and pitch count after sync. Compatible phone edits persist on resync. |
 | Track progress by grade | Ready | Review the climb sequence and use Trends Redpoint personal bests for recorded sends by scale. Comparisons cover retained history, so check the available dates before interpreting trends. |
-| Follow a climbing workout | Ready | Training sessions combine target grades, repetitions and rests. Use manual confirmation for problems that Bouldering Auto misses. |
 
 ## What the replay verified
 
@@ -48,6 +47,6 @@ Synthetic readings exercised the single-pitch return, an elevated rest followed 
 
 Use a known gym circuit to check missed starts, false attempts and rest timing. Compare route suggestions with a known dense crag and check guide advancement against a familiar multipitch route. Review existing recordings for fall estimates. No deliberate fall is needed.
 
-[Recording controls](README.md#record-a-climb) · [Route library](README.md#route-library) · [Phone review and workouts](README.md#phone-logbook-and-workouts)
+[Recording controls](README.md#record-a-climb) · [Route library](README.md#route-library) · [Phone logbook](README.md#phone-logbook)
 
-Automated coverage includes [watch interactions](test/watch-page.test.js), [detection](test/detection.test.js), [route selection](test/book-view.test.js), [phone Areas](test/area-phone.test.js), [pitch review](test/pitch-profile.test.js), [Logbook](test/logbook.test.js) and [workouts](test/workouts.test.js).
+Automated coverage includes [watch interactions](test/watch-page.test.js), [detection](test/detection.test.js), [route selection](test/book-view.test.js), [phone Areas](test/area-phone.test.js), [pitch review](test/pitch-profile.test.js) and [Logbook](test/logbook.test.js).

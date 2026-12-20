@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validatePlan, targets, validDate, localDate } from '../common/workouts.js';
-import { validateProgram, validateSchedule } from '../common/program.js';
-import { validatePlan as companionValidate, readPlan, readDefaultPlan, schedulePlan, readCalendar, clearScheduledPlan, planKey, calendarKey } from '../common/companion.js';
 
 const legacy = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 5, restSeconds: 120 };
 const exercise = { ...legacy, offset: 2, climbSeconds: 30 };
@@ -25,18 +23,8 @@ test('expanded categories and any-grade/open flags normalize and survive target 
   for (const changes of [{ category: 'Other' }, { category: null }, { anyGrade: 1 }, { open: 'yes' }]) assert.throws(() => validatePlan({ exercises: [{ ...exercise, ...changes }], rounds: 1 }));
   assert.deepEqual(validatePlan({ ...legacy, open: true, anyGrade: true, category: 'Warm up' }), legacy);
 });
-function storage() {
-  const map = new Map();
-  return { getItem: key => map.get(key), setItem: (key, value) => map.set(key, value) };
-}
-
-test('legacy validation and default reads preserve exact representation', () => {
-  assert.equal(companionValidate, validatePlan);
+test('legacy validation preserves exact representation', () => {
   assert.deepEqual(validatePlan({ ...legacy, extra: true }), legacy);
-  const store = storage();
-  assert.equal(readPlan(store), null);
-  store.setItem(planKey, JSON.stringify(legacy));
-  assert.deepEqual(readPlan(store), legacy);
   assert.deepEqual(targets(legacy), [{ ...legacy, offset: 0, climbSeconds: 0 }]);
 });
 
@@ -68,45 +56,6 @@ test('calendar validates actual ISO local dates including leap years', () => {
   assert.equal(localDate(new Date(2026, 11, 18, 23, 59).getTime()), '2026-12-18');
 });
 
-test('scheduled copies override only their local date, switch at midnight and clear to default', () => {
-  const store = storage();
-  store.setItem(planKey, JSON.stringify(legacy));
-  const scheduled = { exercises: [exercise], rounds: 2 };
-  schedulePlan(store, ['2026-12-18', '2026-12-20'], scheduled);
-  scheduled.exercises[0].grade = '5.15d';
-  const late = new Date(2026, 11, 18, 23, 59).getTime();
-  assert.equal(readPlan(store, late).exercises[0].grade, '5.9');
-  assert.deepEqual(readPlan(store, new Date(2026, 11, 19, 0, 0).getTime()), legacy);
-  store.setItem(planKey, JSON.stringify({ ...legacy, grade: '5.8' }));
-  assert.equal(readPlan(store, late).exercises[0].grade, '5.9');
-  assert.equal(readDefaultPlan(store).grade, '5.8');
-  clearScheduledPlan(store, '2026-12-18');
-  assert.equal(readPlan(store, late).grade, '5.8');
-  clearScheduledPlan(store, '2026-12-18');
-  store.setItem(planKey, 'null');
-  assert.equal(readPlan(store, late), null);
-  assert.equal(readPlan(store, new Date(2026, 11, 20, 12).getTime()).rounds, 2);
-});
-
-test('calendar caps unique dates atomically and rejects malformed saved dates', () => {
-  const store = storage();
-  const dates = Array.from({ length: 16 }, (_, i) => `2026-12-${String(i + 1).padStart(2, '0')}`);
-  schedulePlan(store, dates, legacy);
-  assert.equal(Object.keys(readCalendar(store)).length, 16);
-  schedulePlan(store, [dates[0], dates[0]], legacy);
-  assert.throws(() => schedulePlan(store, ['2026-12-17'], legacy), /16/);
-  assert.throws(() => schedulePlan(store, ['2026-02-30'], legacy));
-  assert.throws(() => clearScheduledPlan(store, 'bad'));
-  assert.equal(Object.keys(readCalendar(store)).length, 16);
-  clearScheduledPlan(store, dates[0]);
-  schedulePlan(store, ['2026-12-17'], legacy);
-  assert.equal(Object.keys(readCalendar(store)).length, 16);
-  store.setItem(calendarKey, JSON.stringify({ '2026-02-30': legacy }));
-  assert.throws(() => readCalendar(store));
-});
-
-
-import { saveWorkout, readWorkout, readLibrary, libraryKey } from '../common/training.js';
 import { planProgress, applyPlan, movePlan, autoSample, validPlan } from '../common/watch.js';
 import { createSession, startAttempt, finishAttempt } from '../common/session.js';
 
@@ -159,25 +108,6 @@ test('sets reject malformed ambiguous overlapping unsorted and out-of-bounds def
   }
   assert.throws(() => validatePlan({ ...legacy, sets: [set] }), /Sets require/);
   assert.throws(() => validatePlan({ exercises: [legacy], sets: [{ start: 1, end: 2, repeats: 2 }] }));
-});
-
-test('sets survive default named-library and dated-copy validation without expanding storage', () => {
-  const store = storage(); const plan = blockPlan(); const checked = validatePlan(plan);
-  store.setItem(planKey, JSON.stringify(plan));
-  assert.deepEqual(readDefaultPlan(store), checked);
-  saveWorkout(store, 'Circuit', plan);
-  schedulePlan(store, ['2026-12-18'], plan);
-  plan.sets[0].repeats = 2; plan.exercises[1].grade = '5.15d';
-  assert.deepEqual(readWorkout(store, 'Circuit'), checked);
-  assert.deepEqual(readLibrary(store)[0].plan, checked);
-  assert.deepEqual(readCalendar(store)['2026-12-18'], checked);
-  assert.deepEqual(readPlan(store, new Date(2026, 11, 18, 12).getTime()), checked);
-  assert.equal(JSON.parse(store.getItem(libraryKey))[0].plan.exercises.length, 4);
-  const library = store.getItem(libraryKey); const calendar = store.getItem(calendarKey);
-  const invalid = { ...checked, sets: [{ start: 2, end: 2, repeats: 2 }] };
-  assert.throws(() => saveWorkout(store, 'Invalid', invalid));
-  assert.throws(() => schedulePlan(store, ['2026-12-19'], invalid));
-  assert.equal(store.getItem(libraryKey), library); assert.equal(store.getItem(calendarKey), calendar);
 });
 
 test('real attempts advance repeated blocks and whole rounds with unchanged grades rest and recovery', () => {
@@ -252,7 +182,7 @@ test('repeated open and any-grade steps retain matching rules and canonical offs
   assert.equal(planProgress(s, 9100).complete, true);
 });
 
-test('descriptions survive climbing and Hangboard plans while Hangboard scheduling is rejected', () => {
+test('descriptions survive climbing and Hangboard plans', () => {
   const hang = { discipline: 'hangboard', name: 'Edge', climbSeconds: 7, restSeconds: 3, reps: 2 };
   for (const base of [blockPlan(), { exercises: [hang, { ...hang, name: 'Jug' }], rounds: 2,
     sets: [{ start: 1, end: 2, repeats: 2 }] }]) {
@@ -261,22 +191,6 @@ test('descriptions survive climbing and Hangboard plans while Hangboard scheduli
     assert.equal(checked.description, 'Warm up slowly\r\nKeep it controlled');
     assert.deepEqual(validatePlan(JSON.parse(JSON.stringify(checked))), checked);
     assert.deepEqual(targets(plan), targets(base));
-    const store = storage(); store.setItem(planKey, JSON.stringify(plan));
-    assert.deepEqual(readDefaultPlan(store), checked);
-    saveWorkout(store, 'Described', plan);
-    assert.deepEqual(readWorkout(store, 'Described'), checked);
-    if (base.exercises?.[0]?.discipline === 'hangboard') {
-      assert.throws(() => schedulePlan(store, ['2026-12-18'], plan), /Hangboard/);
-      assert.deepEqual(readCalendar(store), {});
-    } else {
-      schedulePlan(store, ['2026-12-18'], plan);
-      assert.deepEqual(readCalendar(store)['2026-12-18'], checked);
-    }
-    const days = [{ name: 'Practice', plan }, ...Array(6).fill(null)];
-    const program = validateProgram({ name: 'Week', weeks: [{ days }] });
-    assert.deepEqual(program.weeks[0].days[0].plan, checked);
-    const schedule = validateSchedule({ start: '2026-12-18', days: [...days, ...Array(7).fill(null)] });
-    assert.deepEqual(schedule.days[0].plan, checked);
     checked.exercises[0].reps = 99;
     assert.equal(JSON.stringify(plan), original);
   }

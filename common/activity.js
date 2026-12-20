@@ -1,4 +1,4 @@
-export const profileNames = { Indoor: 'Training', Outdoor: 'Climbing', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
+export const profileNames = { Indoor: 'Climbing', Outdoor: 'Climbing', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
 
 // Stable field order also preserves the legacy custom-field indices 0–26.
 export const activityFields = [

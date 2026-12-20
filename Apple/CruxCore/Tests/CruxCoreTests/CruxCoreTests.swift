@@ -77,7 +77,7 @@ final class CruxCoreTests: XCTestCase {
         XCTAssertNil(manual["current"] as? [String: Any])
 
         var guided = try core.start(mode: "Outdoor", now: 0)
-        guided = try core.selectRoute(guided, route: #"{"name":"Guide","point":{"lat":37,"lon":-122},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"},{"discipline":"rock","system":"YDS","grade":"5.9"}]}"#)
+        guided = try core.selectRoute(guided, route: #"{"name":"Guide","point":{"lat":37,"lon":-122},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"},{"discipline":"rock","system":"YDS","grade":"5.9","routeName":"Unexpected"}]}"#)
         for (index, altitude) in [0.0, 0.1, 1.0, 3.2, 3.5].enumerated() {
             guided = try core.sample(guided, now: Int64(index) * 1000, grade: "5.10a", altitude: altitude)
         }
@@ -86,6 +86,10 @@ final class CruxCoreTests: XCTestCase {
         XCTAssertEqual(guidedCurrent["grade"] as? String, "5.8")
         XCTAssertEqual(guidedCurrent["routeName"] as? String, "Guide")
         XCTAssertNotEqual(guidedCurrent["linkedPitch"] as? Bool, true)
+        guided = try core.finishAttempt(guided, style: "Flash", now: 6000)
+        let next = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(guided.utf8)) as? [String: Any])
+        XCTAssertEqual(next["grade"] as? String, "5.9")
+        XCTAssertNil(next["routeName"])
     }
 
     @MainActor
@@ -175,31 +179,14 @@ final class CruxCoreTests: XCTestCase {
     }
 
     @MainActor
-    func testLegacyHangboardPlanRemainsReadableButCannotStart() async throws {
-        let core = try CruxCore()
-        let plan = #"{"exercises":[{"discipline":"hangboard","name":"20 mm edge","climbSeconds":7,"restSeconds":53,"reps":2}],"rounds":1}"#
-        let valid = try core.trainingPlan(plan)
-        XCTAssertThrowsError(try core.trainingStart(valid, now: 1000))
-        let mixed = #"{"exercises":[{"discipline":"lead","system":"YDS","grade":"5.8","reps":1,"restSeconds":5},{"discipline":"hangboard","name":"20 mm edge","climbSeconds":7,"restSeconds":53,"reps":2}],"rounds":1}"#
-        XCTAssertThrowsError(try core.trainingStart(mixed, now: 1000))
-        XCTAssertThrowsError(try core.trainingPlan(#"{"exercises":[{"discipline":"hangboard","name":"","climbSeconds":7,"restSeconds":10,"reps":2}]}"#))
-    }
-
-    @MainActor
-    func testSavedPlansDoNotReplaceExistingWorkoutsOrDates() async throws {
+    func testLegacyWorkoutCanFinishItsCurrentStep() async throws {
         let core = try CruxCore()
         let raw = #"{"exercises":[{"discipline":"lead","system":"YDS","grade":"5.8","reps":1,"restSeconds":5},{"discipline":"top-rope","system":"YDS","grade":"5.9","reps":1,"restSeconds":5}],"rounds":1}"#
-        let library = try core.editLibrary("[]", name: "Wall", plan: raw)
-        XCTAssertThrowsError(try core.editLibrary(library, name: "Wall", plan: raw))
-        let edited = #"{"exercises":[{"discipline":"boulder","system":"V","grade":"V3","reps":2,"restSeconds":10}],"rounds":2}"#
-        let replaced = try core.editLibrary(library, name: "Wall", plan: edited, replace: true)
-        XCTAssertEqual(replaced, try core.editLibrary("[]", name: "Wall", plan: edited))
-        XCTAssertEqual(try core.editLibrary(library, name: "Wall", plan: nil), "[]")
-        let date = "2027-03-15"
-        let calendar = try core.scheduleTraining("{}", date: date, plan: raw)
-        XCTAssertThrowsError(try core.scheduleTraining(calendar, date: date, plan: raw))
-        XCTAssertEqual(try core.clearTrainingSchedule(calendar, date: date), "{}")
-        var json = try core.start(mode: "Indoor", now: 0, plan: raw)
+        let initial = try core.start(mode: "Indoor", now: 0)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(initial.utf8)) as? [String: Any])
+        legacy["plan"] = try JSONSerialization.jsonObject(with: Data(raw.utf8))
+        legacy["planStartedAt"] = 0
+        var json = String(decoding: try JSONSerialization.data(withJSONObject: legacy), as: UTF8.self)
         json = try core.startAttempt(json, grade: "5.8", now: 1000)
         json = try core.finishAttempt(json, style: "Flash", now: 5000)
         let progress = try core.trainingProgress(json, now: 5100)

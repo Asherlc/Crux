@@ -62,8 +62,8 @@ public final class CruxCore {
     }
 
     public func start(mode: String, now: Int64, automatic: Bool = false, health: Bool = false,
-                      settings: String = "{}", plan: String = "") throws -> String {
-        try call("start", mode, String(now), String(automatic), String(health), settings, plan)
+                      settings: String = "{}") throws -> String {
+        try call("start", mode, String(now), String(automatic), String(health), settings)
     }
 
     public func choices(mode: String, discipline: String) throws -> ClimbingChoices {

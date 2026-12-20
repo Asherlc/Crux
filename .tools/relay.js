@@ -1,8 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import { validateProgram } from '../common/program.js';
 import { validFix } from '../common/outdoor.js';
-import { validatePlan } from '../common/workouts.js';
 import { encodeSession } from '../common/fit.js';
 
 const key = () => randomBytes(32).toString('base64url');
@@ -14,7 +12,7 @@ function requireInput(valid, status = 400) {
 // One private workspace per process. The owner never sends an administrator key to Zepp.
 export function relay({ assets, upload, now = Date.now, owner = key() }) {
   const grants = new Map(), sent = new Map();
-  let plan = null, busy = false;
+  let busy = false;
   function expire() {
     for (const [id, item] of grants) {
       if (item.until <= now()) grants.delete(id);
@@ -32,7 +30,7 @@ export function relay({ assets, upload, now = Date.now, owner = key() }) {
     if (action === 'check') return { role, until: grant?.until };
     if (admin && action === 'create') {
       const { type, hours, name } = data;
-      requireInput(['viewer', 'member', 'activity', 'coach', 'feed', 'strava', 'webhook', 'archive'].includes(type));
+      requireInput(['viewer', 'member', 'activity', 'strava', 'webhook', 'archive'].includes(type));
       requireInput([1, 4, 12, 24].includes(hours) && grants.size < 32);
       const item = { role: type, until: now() + hours * hour };
       if (type === 'member') {
@@ -60,13 +58,7 @@ export function relay({ assets, upload, now = Date.now, owner = key() }) {
     }
     if (admin && action === 'revoke') {
       grants.clear();
-      plan = null;
       return { closed: true };
-    }
-    if (['owner', 'coach'].includes(role) && action === 'plan') {
-      requireInput(typeof data.comment === 'string' && data.comment.length <= 500);
-      plan = { program: validateProgram(data.program), comment: data.comment };
-      return plan;
     }
     if (role === 'member' && action === 'position') {
       if (data.clear === true) delete grant.point;
@@ -85,7 +77,6 @@ export function relay({ assets, upload, now = Date.now, owner = key() }) {
       const id = role + ':' + session.startedAt;
       if (sent.has(id)) return { status: sent.get(id) };
       requireInput(!busy, 409);
-      if (session.mode === 'Hangboard') session.plan = validatePlan(session.plan);
       const bytes = encodeSession(session);
       busy = true;
       try {
@@ -99,7 +90,6 @@ export function relay({ assets, upload, now = Date.now, owner = key() }) {
     requireInput(action === 'state', 403);
     const result = { role, until: grant?.until };
     if (role === 'activity') result.summary = grant.summary;
-    if (['owner', 'coach', 'feed'].includes(role)) result.plan = plan;
     if (['owner', 'member', 'viewer'].includes(role)) {
       result.members = Array.from(grants.values()).filter(item => item.role === 'member')
         .map(item => ({ name: item.name, point: item.point || null }));

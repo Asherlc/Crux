@@ -26,7 +26,7 @@ struct Insights: View {
                 }
                 .chartXAxis(.hidden)
                 .frame(height: 120)
-                Text("Oldest to newest · excludes activities marked out of training").font(.caption)
+                Text("Oldest to newest · excludes activities excluded from load").font(.caption)
             }
             ForEach(periods.reversed()) { period in
                 NavigationLink {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { periodStats, periodSeries } from '../common/periods.js';
 import { localDate } from '../common/workouts.js';
-import { shiftDay } from '../common/program.js';
+import { shiftDay } from '../common/dates.js';
 import { gradeRank } from '../common/grades.js';
 import { styles, createSession, startAttempt, finishAttempt, finishSession } from '../common/session.js';
 

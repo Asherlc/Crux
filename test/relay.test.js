@@ -8,7 +8,6 @@ import { forward } from '../setting/connections.js';
 const time = Date.UTC(2026, 10, 20);
 const session = { mode: 'Outdoor', startedAt: time, finishedAt: time + 60000, phase: 'finished',
   attempts: [{ ascentM: 20, name: 'private' }], notes: 'private', gps: { pins: [{ name: 'private' }] }, trace: [[0, 130, 0, 45, 9], [5, 131, 4, 45.1, 9.1]] };
-const program = { name: 'Easy', weeks: [{ days: Array(7).fill(null) }] };
 async function setup(t) {
   const sent = [], traffic = [];
   let now = time;
@@ -86,17 +85,13 @@ test('watch position requires a member link, fresh GPS, bounded cadence and same
   assert.equal(await call(viewer, 'state'), 403);
 });
 
-test('coach updates are validated, read-only feed previews never activate a program', async t => {
-  const { call, create, connect, storage } = await setup(t);
-  const coach = await create('coach'), feed = await create('feed');
-  assert.equal(await call(feed, 'plan', { program, comment: 'oops' }), 403);
-  assert.equal(await call(coach, 'plan', { program: {}, comment: '' }), 400);
-  await call(coach, 'plan', { program, comment: 'Start slowly' });
-  await connect('feed', feed);
-  assert.equal(JSON.parse(storage.get('crux.connection.preview')).comment, 'Start slowly');
-  assert.equal(storage.has('crux.activeProgram'), false);
-  assert.equal(storage.has('crux.programs'), false);
-  assert.equal((await call(await create('viewer'), 'state')).plan, undefined);
+test('Field Room rejects coach/feed roles and workout plan sharing while preserving room state', async t => {
+  const { call, create, owner } = await setup(t);
+  assert.equal(await call(owner, 'create', { type: 'coach', hours: 1 }), 400);
+  assert.equal(await call(owner, 'create', { type: 'feed', hours: 1 }), 400);
+  assert.equal(await call(owner, 'plan', { program: {}, comment: '' }), 403);
+  const viewer = await create('viewer');
+  assert.equal((await call(viewer, 'state')).plan, undefined);
 });
 
 test('partner opt-in excludes earlier activities and private notes, encodes and deduplicates FIT', async t => {

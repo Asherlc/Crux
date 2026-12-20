@@ -14,7 +14,6 @@ import * as grades from '../common/grades.js';
 import * as session from '../common/session.js';
 import * as areas from '../common/areas.js';
 import * as areaSettings from '../setting/areas.js';
-import * as training from '../common/training.js';
 import * as hangboard from '../common/hangboard.js';
 import * as liveMap from '../common/live-map.js';
 import * as outdoor from '../common/outdoor.js';
@@ -28,12 +27,9 @@ import * as cropData from '../common/crop.js';
 import * as pauseData from '../common/pause-view.js';
 import { formatDistance, locatedPauses } from '../common/navigation.js';
 import { savePaused, clearPaused } from '../setting/in-progress.js';
-import * as programData from '../common/program.js';
-import * as programStorage from '../common/programs.js';
-import * as watchData from '../common/watch.js';
+import * as dates from '../common/dates.js';
 import * as breakdownData from '../common/breakdown.js';
 import * as periodData from '../common/periods.js';
-import * as calendarData from '../common/calendar.js';
 import * as mountainData from '../common/mountain.js';
 
 function storage() {
@@ -64,23 +60,16 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const routeEditor = load('../setting/route-editor.js', { ...native, ...areaSettings, ...areas, ...grades, ...session, ...outdoor }, 'routeEditor');
   const zones = load('../setting/zones.js', { ...native, ...loadData }, '({recordedMetrics, zoneDistributionView})');
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...loadComparison, ...recoveryData }, '({sessionPerformance, trainingView})');
-  const periodsView = load('../setting/periods.js', { ...native, ...periodData, ...workouts, ...programData, ...analytics, ...breakdownData, ...session, ...grades }, 'periodsView');
+  const periodsView = load('../setting/periods.js', { ...native, ...periodData, ...workouts, ...dates, ...analytics, ...breakdownData, ...session, ...grades }, 'periodsView');
   const cropView = load('../setting/crop-view.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...cropData, ...track, formatDistance }, 'cropView');
   const inProgressView = load('../setting/in-progress.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...pauseData, ...outdoor, ...track, attemptView, locatedPauses }, 'inProgressView');
   const logbook = load('../setting/logbook.js', { ...loadData, ...native, ...companion, ...pitchGrades, ...analytics, ...outdoor, ...hangboard, bytes: areas.bytes }, '({logbookView, activityDetails})');
   const { lapsView, motionSummary } = load('../setting/laps.js', { ...native, ...hangboard, ...session, ...mountainData, locatedPauses }, '({lapsView, motionSummary})');
   const inspectorView = load('../setting/inspector.js', { ...native, ...outdoor, locatedPauses }, 'inspectorView');
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
-  const programView = load('../setting/programs.js', { ...native, ...programData, ...programStorage, ...training }, 'programView');
-  const workoutTransferView = load('../setting/workout-transfer.js', { ...native, ...training }, 'workoutTransferView');
-  const scheduleView = load('../setting/schedule.js', { ...native, ...programData, ...programStorage, ...companion, ...watchData, ...hangboard, ...workouts, ...calendarData }, 'scheduleView');
-  const calendarDeps = { ...native, ...programData, ...programStorage, ...companion, ...watchData, ...hangboard, ...workouts, ...training, ...calendarData };
-  const notes = load('../setting/calendar-notes.js', calendarDeps, '({readCalendarNotes, calendarNotes})');
-  const calendarActions = load('../setting/calendar-actions.js', calendarDeps, 'calendarActions');
-  const calendarView = load('../setting/calendar.js', { ...calendarDeps, ...notes, calendarActions }, 'calendarView');
   const importView = load('../setting/import.js', { ...native, readImports, ...companion }, 'importView');
   const pitchGradesView = load('../setting/pitch-grades.js', { ...native, ...companion, ...pitchGrades, ...outdoor }, 'pitchGradesView');
-  const dependencies = { ...zones, effortView, effortProfile: track.effortProfile, pitchGradesView, ...pitchGrades, importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...training, ...hangboard, ...liveMap, ...performance, ...programStorage, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, programView, scheduleView, calendarView, workoutTransferView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
+  const dependencies = { ...zones, effortView, effortProfile: track.effortProfile, pitchGradesView, ...pitchGrades, importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...hangboard, ...liveMap, ...performance, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -102,123 +91,17 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   return { render, click, input };
 }
 
-test('Workout integrates real Programs and Schedule while preserving editor drafts and guarding actions after tab leave', () => {
+test('Workout navigation is absent and a retained Workout tab opens Logbook without changing history', () => {
   const store = storage();
-  const legacy = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
-  const editorDraft = JSON.stringify({ exercises: [legacy], rounds: 2 });
-  store.setItem('crux.planDraft', editorDraft);
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Programs' }));
-  training.saveWorkout(store, 'Routes', legacy);
+  store.setItem('crux.history', '[]');
+  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Calendar', calendarDate: '2026-12-18' }));
   const ui = page(store);
-  const fields = ui.render();
-  const name = fields.find(node => node.props.label === 'Program name (1–40 characters)').props.onChange;
-  const save = fields.find(node => node.props.label === 'Save program').props.onClick;
-  const before = store.getItem('crux.view');
-  name('B'); name('Bl'); name('Block');
-  assert.equal(store.getItem('crux.view'), before);
-  save(); assert.equal(programStorage.readPrograms(store)[0].name, 'Block');
-  ui.click('Assign named workout'); ui.click('Use workout Routes');
-  assert.ok(texts(ui).includes('Routes · 1 exercise · 1 round'));
-  ui.click('Save program');
-  const confirm = ui.render().find(node => node.props.label === 'Confirm program overwrite').props.onClick;
-  ui.click('Live'); ui.render(); confirm();
-  assert.equal(programStorage.readPrograms(store)[0].weeks[0].days[0], null);
-  ui.click('Workout'); ui.render();
-  assert.ok(texts(ui).includes('Routes · 1 exercise · 1 round'));
-  assert.ok(!ui.render().some(node => node.props.label === 'Confirm program overwrite'));
-  ui.click('Save program'); ui.click('Confirm program overwrite');
-  ui.click('Schedule');
-  assert.ok(ui.render().some(node => node.props.label === 'Start date (YYYY-MM-DD)'));
-  ui.input('Start date (YYYY-MM-DD)', workouts.localDate());
-  ui.click('Start program'); ui.click('Confirm start');
-  assert.equal(programStorage.readActive(store).program.name, 'Block');
-  assert.ok(texts(ui).includes('Today follows the program workout Routes.'), texts(ui).join('\n'));
-  ui.click('Leave program');
-  const leave = ui.render().find(node => node.props.label === 'Confirm leave').props.onClick;
-  ui.click('Logbook'); ui.render(); leave();
-  assert.equal(programStorage.readActive(store).program.name, 'Block');
-  assert.equal(store.getItem('crux.planDraft'), editorDraft);
-});
-
-test('Workout explains today precedence for program rest, workout, open day and calendar overrides', () => {
-  const store = storage(), today = workouts.localDate();
-  const legacy = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
-  store.setItem(companion.planKey, JSON.stringify(legacy));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Programs' }));
-  const ui = page(store);
-  assert.ok(texts(ui).includes('The saved default applies because today has no one-off workout or program day.'));
-  const days = Array(7).fill(null);
-  days[0] = { name: 'Rest' };
-  programStorage.startProgram(store, { name: 'Block', description: '', weeks: [{ goal: '', days }] }, today);
-  assert.equal(companion.readPlan(store), null);
-  assert.ok(texts(ui).includes('Today’s program rest or note day has no workout target.'));
-  companion.schedulePlan(store, [today], { ...legacy, reps: 7 });
-  assert.equal(companion.readPlan(store).reps, 7);
-  assert.ok(texts(ui).includes('Today uses a scheduled one-off workout.'));
-  companion.clearScheduledPlan(store, today);
-  days[0] = null;
-  programStorage.startProgram(store, { name: 'Open', description: '', weeks: [{ goal: '', days }] }, today, true);
-  assert.deepEqual(companion.readPlan(store), legacy);
-  assert.ok(texts(ui).includes('The saved default applies because today has no one-off workout or program day.'));
-});
-
-test('Workout summary reads each source once and derives the same target as the companion', () => {
-  const store = storage(), today = workouts.localDate();
-  const plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
-  store.setItem(companion.planKey, JSON.stringify(plan));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Programs' }));
-  const days = Array(7).fill(null);
-  const calls = { saved: 0, calendar: 0, active: 0, day: 0 };
-  const ui = page(store, undefined, undefined, {
-    readPlan: () => { throw Error('Summary must reuse existing sources'); },
-    readDefaultPlan: value => { calls.saved++; return companion.readDefaultPlan(value); },
-    readCalendar: value => { calls.calendar++; return companion.readCalendar(value); },
-    readActive: value => { calls.active++; return programStorage.readActive(value); },
-    climbingDay: (...args) => { calls.day++; return companion.climbingDay(...args); },
-  });
-  const legacyHang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
-  for (const day of [null, { name: 'Rest' }, { name: 'Routes', plan }]) {
-    days[0] = day;
-    programStorage.startProgram(store, { name: 'Block', description: '', weeks: [{ goal: '', days }] }, today, true);
-    for (const oneOff of [false, true, 'legacy']) {
-      if (oneOff === true) companion.schedulePlan(store, [today], { ...plan, reps: 7 });
-      if (oneOff === 'legacy') store.setItem(companion.calendarKey, JSON.stringify({ [today]: legacyHang }));
-      for (const key of Object.keys(calls)) calls[key] = 0;
-      const nodes = ui.render();
-      assert.deepEqual(calls, { saved: 1, calendar: 1, active: 1, day: 1 });
-      const activeText = nodes.find(node => node.type === 'Text' && node.children[0]?.startsWith('Active today')).children[0];
-      const expected = companion.readPlan(store);
-      if (expected) assert.ok(activeText.includes(`${expected.reps} reps`));
-      else assert.ok(activeText.endsWith('None'));
-      if (oneOff) companion.clearScheduledPlan(store, today);
-    }
-  }
-});
-
-test('damaged active program keeps one-off/default fallback and provides Schedule repair without rewriting the copy', () => {
-  const store = storage(), today = workouts.localDate();
-  const plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
-  store.setItem(companion.planKey, JSON.stringify(plan));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Programs' }));
-  const ui = page(store);
-  for (const damaged of ['{', JSON.stringify({ start: today, program: { name: 'Broken' } })]) {
-    store.setItem(programStorage.activeProgramKey, damaged);
-    assert.deepEqual(companion.readPlan(store), plan);
-    assert.ok(texts(ui).join('\n').includes('The saved default applies because today has no one-off workout or program day.'));
-    assert.ok(texts(ui).join('\n').includes('Open Schedule to leave the damaged program or choose a replacement.'));
-    companion.schedulePlan(store, [today], { ...plan, reps: 7 });
-    assert.equal(companion.readPlan(store).reps, 7);
-    assert.ok(texts(ui).join('\n').includes('Today uses a scheduled one-off workout.'));
-    assert.ok(texts(ui).join('\n').includes('7 reps'));
-    assert.equal(store.getItem(programStorage.activeProgramKey), damaged);
-    companion.clearScheduledPlan(store, today);
-  }
-  store.removeItem(companion.planKey);
-  assert.equal(companion.readPlan(store), null);
-  assert.ok(texts(ui).join('\n').includes('No workout target is active today.'));
-  ui.click('Schedule');
-  assert.ok(ui.render().some(node => node.props.label === 'Leave damaged program'));
-  assert.equal(store.getItem(programStorage.activeProgramKey), JSON.stringify({ start: today, program: { name: 'Broken' } }));
+  const labels = ui.render().filter(node => node.type === 'Button').map(node => node.props.label);
+  assert.ok(!labels.includes('Workout'));
+  ui.click('Filters');
+  assert.ok(!ui.render().some(node => node.props.label === 'Workout plan'));
+  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Logbook');
+  assert.equal(store.getItem('crux.history'), '[]');
 });
 
 test('native paginated phone editors change effective data and exported JSON, then reset to watch', () => {
@@ -239,7 +122,7 @@ test('native paginated phone editors change effective data and exported JSON, th
   render().find(value => value.props.label === 'Lead falls').props.onChange('2');
   render().find(value => value.props.label === 'Longest fall (m, blank if unknown)').props.onChange('4.5');
   render().find(value => value.props.label === 'Linked climbing pitches').props.onChange('3');
-  click('Export FIT');
+  click('Export JSON');
   const exported = JSON.parse(render().find(value => value.props.label === 'Session JSON').props.value);
   assert.equal(exported.attempts[0].grade, grades.outdoorGrades.YDS[grades.outdoorGrades.YDS.indexOf('5.9') + 1]);
   assert.equal(exported.attempts[0].style, 'Flash');
@@ -338,79 +221,6 @@ test('Mountain detail uses real measured overall motion in three compact rows wi
   }
 });
 
-test('Calendar context is fresh and navigation preserves a library day with guarded entry return', () => {
-  const store = storage(), date = '2026-12-18';
-  companion.saveClimb(store, smallActivity(1000));
-  const plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
-  training.saveWorkout(store, 'Routes', plan);
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Calendar', calendarDate: date }));
-  let context, refresh;
-  const ui = page(store, null, null, { calendarView: (storage, value, callback) => { if (value) { context = value; refresh = callback; } return null; } });
-  ui.render();
-  assert.deepEqual(context.history, companion.readHistory(store)); assert.equal(context.initialDate, date);
-  const oldChoose = context.chooseLibrary;
-  context.chooseLibrary(date); ui.render();
-  assert.equal(JSON.parse(store.getItem('crux.view')).workoutSection, 'Library');
-  ui.click('Schedule Routes'); ui.render();
-  assert.equal(context.scheduleName, 'Routes'); assert.equal(context.initialDate, date);
-  context.useDefault(); ui.render(); assert.equal(context.scheduleName, null);
-  refresh(); ui.render();
-  context.openEntry(1000, date); ui.render();
-  assert.equal(JSON.parse(store.getItem('crux.view')).savedPins, false);
-  assert.ok(ui.render().some(node => node.props.label === 'Back to calendar'));
-  oldChoose('2026-12-19'); assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Logbook');
-  ui.click('Back to calendar'); ui.render();
-  assert.equal(context.initialDate, date);
-  context.openEntry(1000, date); ui.render();
-  const oldBack = ui.render().find(node => node.props.label === 'Back to calendar').props.onClick;
-  ui.click('Trends'); ui.render(); oldBack();
-  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Trends');
-  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: 1000 }));
-  assert.ok(!ui.render().some(node => node.props.label === 'Back to calendar'));
-});
-
-test('real Calendar actions and notes retain the chosen library and Logbook day while fresh visits start today', () => {
-  const store = storage(), date = '2026-12-18', at = new Date(date + 'T12:00:00').getTime();
-  const plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
-  companion.saveClimb(store, smallActivity(at)); store.setItem(companion.planKey, JSON.stringify(plan));
-  training.saveWorkout(store, 'Routes', plan);
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Calendar' }));
-  const ui = page(store);
-  ui.input('Go to date (YYYY-MM-DD)', date); ui.click('Go to date');
-  ui.click('Add day event'); ui.input('Day event', 'Private calendar reminder'); ui.click('Save day event');
-  ui.input('Dates (YYYY-MM-DD, comma separated)', date); ui.click('Schedule selected plan');
-  assert.deepEqual(companion.readCalendar(store)[date], plan);
-  ui.click('Choose from library'); ui.click('Schedule Routes');
-  assert.ok(texts(ui).includes('Selected · ' + date));
-  assert.equal(JSON.parse(store.getItem('crux.view')).scheduleName, 'Routes');
-  ui.click('Use saved default');
-  assert.ok(texts(ui).includes('Selected · ' + date));
-  const activity = ui.render().find(node => node.type === 'Button' && node.props.label.startsWith('Climbing ·'));
-  assert.ok(activity); activity.props.onClick();
-  assert.equal(JSON.parse(store.getItem('crux.view')).selected, at);
-  ui.click('Back to calendar');
-  assert.ok(texts(ui).includes('Selected · ' + date));
-  assert.ok(!store.getItem('crux.view').includes('Private calendar reminder'));
-  ui.click('Logbook'); ui.click('Workout');
-  assert.ok(texts(ui).includes('Selected · ' + workouts.localDate()));
-  assert.equal(JSON.parse(store.getItem('crux.view')).calendarDate, null);
-});
-
-test('library Schedule rejects stale plan contents and an independent Library visit clears the chosen calendar day', () => {
-  const store = storage(), plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 2, restSeconds: 60 };
-  training.saveWorkout(store, 'Routes', plan);
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Library', calendarDate: '2026-12-18' }));
-  const ui = page(store, null, null, { calendarView: () => null });
-  const stale = ui.render().find(node => node.props.label === 'Schedule Routes').props.onClick;
-  training.saveWorkout(store, 'Routes', { ...plan, reps: 7 }, true); stale();
-  assert.equal(JSON.parse(store.getItem('crux.view')).workoutSection, 'Library');
-  ui.click('Editor'); ui.click('Library');
-  assert.equal(JSON.parse(store.getItem('crux.view')).calendarDate, null);
-  const navigation = ui.render().find(node => node.props.label === 'Schedule Routes').props.onClick;
-  ui.click('Logbook'); ui.render(); navigation();
-  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Logbook');
-});
-
 test('grade/style breakdown is optional, paged, scale-specific and uses effective grouped entries once', () => {
   const store = storage(), climb = session.createSession('Outdoor', 1000, { discipline: 'rock', system: 'YDS' });
   const source = [['YDS', '5.9', 'Attempt'], ['YDS', '5.9', 'Flash'], ['French', '6a', 'Redpoint'],
@@ -449,7 +259,7 @@ test('Outdoor lead and top-rope attempts use the expanded climbing grade ladder'
     session.finishAttempt(climb, 3000); climb.attempts[0].discipline = discipline;
     session.finishSession(climb, 4000); companion.saveClimb(store, climb);
     store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
-    const ui = page(store); ui.click('Edit'); ui.click('Grade +'); ui.click('Export FIT');
+    const ui = page(store); ui.click('Edit'); ui.click('Grade +'); ui.click('Export JSON');
     const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
     assert.equal(exported.attempts[0].discipline, discipline);
     assert.equal(exported.attempts[0].grade, grades.outdoorGrades.YDS[grades.outdoorGrades.YDS.indexOf('5.9') + 1]);
@@ -546,7 +356,7 @@ test('Trends computes only its selected tool and preserves activity filters acro
   });
   ui.render(); assert.deepEqual(calls, { aggregate: 0, analysis: 0, rolling: 0, periods: 1 });
   const staleBack = ui.render().find(node => node.props.label === 'Back to activity trends').props.onClick;
-  ui.click('Show rolling training'); ui.render();
+  ui.click('Show rolling load'); ui.render();
   assert.equal(calls.aggregate, 0); assert.equal(calls.analysis, 0); assert.ok(calls.rolling > 0);
   ui.click('Back to activity trends'); ui.render();
   assert.ok(calls.aggregate > 0); assert.ok(calls.analysis > 0);
@@ -557,7 +367,7 @@ test('Trends computes only its selected tool and preserves activity filters acro
 });
 
 test('real period comparison uses fresh mode-scoped history, independent dates and guards callbacks on leave and re-entry', () => {
-  const store = storage(), today = workouts.localDate(), yesterday = programData.shiftDay(today, -1);
+  const store = storage(), today = workouts.localDate(), yesterday = dates.shiftDay(today, -1);
   const at = new Date(yesterday + 'T12:00:00').getTime();
   companion.saveClimb(store, smallActivity(at)); companion.saveClimb(store, smallActivity(at + 10000, 'Outdoor'));
   const oldRange = { from: '2001-01-01', to: '2001-01-01' };
@@ -703,7 +513,7 @@ test('Outdoor rock editor selects actual split grades while Indoor keeps its reg
   assert.ok(steps > 0);
   for (let i = 0; i < steps; i++) ui.click('Grade +');
   assert.equal(companion.readHistory(store)[0].session.attempts[0].grade, '5.11b/c');
-  ui.click('Export FIT');
+  ui.click('Export JSON');
   assert.equal(JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value).attempts[0].grade, '5.11b/c');
   ui.click('Reset to watch version');
   climb.mode = 'Indoor'; climb.attempts[0].discipline = 'lead';
@@ -724,7 +534,7 @@ test('detail renders supplied track when available and keeps session notes out o
   assert.equal(called.startedAt, 1000);
   ui.render().find(node => node.props.label === 'Session notes (phone only)').props.onChange('Meet at the ledge');
   assert.equal(companion.readHistory(store)[0].notes, 'Meet at the ledge');
-  ui.click('Export FIT');
+  ui.click('Export JSON');
   const json = ui.render().find(node => node.props.label === 'Session JSON').props.value;
   assert.equal(json.includes('Meet at the ledge'), false);
   assert.ok(!page(store).render().some(node => node.children.includes('Native track view')));
@@ -958,7 +768,7 @@ test('Not a climb confirms exclusion, keeps trace/notes and restores prior overr
   assert.deepEqual(entry.session.trace, climb.trace);
   assert.equal(JSON.parse(store.getItem(companion.historyKey))[0].session.attempts.length, 1);
   assert.ok(ui.render().some(node => node.children.includes('No included climbs. Restore an excluded climb below if needed.')));
-  ui.click('Export FIT');
+  ui.click('Export JSON');
   const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
   assert.equal(exported.attempts.length, 0); assert.deepEqual(exported.trace, climb.trace);
   companion.saveClimb(store, climb);
@@ -1001,107 +811,6 @@ test('excluding the last page clamps active and excluded pages, restores by iden
 function setPlan(count = 4) {
   return { exercises: Array.from({ length: count }, (_, index) => ({ discipline: 'lead', system: 'YDS', grade: grades.grades.YDS[index + 6], reps: 1, restSeconds: 30, climbSeconds: 0, offset: 0 })), rounds: 2 };
 }
-
-test('native sets apply deliberately, save compactly, change runs and round-trip through library/calendar', () => {
-  const store = storage();
-  const plan = setPlan();
-  store.setItem('crux.planDraft', JSON.stringify(plan));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', exerciseIndex: 1 }));
-  const ui = page(store);
-  const draft = () => JSON.parse(store.getItem('crux.planDraft'));
-  ui.render(); assert.deepEqual(draft(), plan);
-  ui.click('End at 3'); ui.click('More set runs');
-  assert.deepEqual(draft(), plan);
-  ui.click('Apply set');
-  assert.deepEqual(draft().sets, [{ start: 2, end: 3, repeats: 3 }]);
-  assert.deepEqual(workouts.targets(draft()).map(value => value.grade), [plan.exercises[0].grade, plan.exercises[1].grade, plan.exercises[2].grade, plan.exercises[1].grade, plan.exercises[2].grade, plan.exercises[1].grade, plan.exercises[2].grade, plan.exercises[3].grade]);
-  assert.ok(!ui.render().some(node => node.props.label === 'Apply set'));
-  ui.click('Set 2–3 more runs');
-  assert.equal(draft().sets[0].repeats, 4);
-  ui.click('Set 2–3 fewer runs');
-  assert.equal(draft().sets[0].repeats, 3);
-  ui.click('Save default');
-  assert.deepEqual(companion.readDefaultPlan(store).sets, draft().sets);
-  ui.input('Workout name (1–40 characters)', 'Set circuit'); ui.click('Save named workout');
-  assert.deepEqual(training.readWorkout(store, 'Set circuit').sets, draft().sets);
-  ui.click('Library'); ui.click('Load Set circuit');
-  assert.deepEqual(draft().sets, [{ start: 2, end: 3, repeats: 3 }]);
-  ui.click('Library'); ui.click('Schedule Set circuit');
-  ui.input('Dates (YYYY-MM-DD, comma separated)', '2026-12-18'); ui.click('Schedule selected plan');
-  ui.input('Go to date (YYYY-MM-DD)', '2026-12-18'); ui.click('Go to date');
-  assert.deepEqual(companion.readCalendar(store)['2026-12-18'].sets, draft().sets);
-  const summary = ui.render().filter(node => node.type === 'Text').flatMap(node => node.children).find(value => typeof value === 'string' && value.includes('2026-12-18 ·'));
-  assert.ok(summary.includes('Exercises 2–3 ×3 per round'));
-  assert.equal(summary.split('\n').filter(line => /^\d+\./.test(line)).length, 3); // first source line follows the date prefix
-});
-
-test('sets stay on fixed positions when moving, duplicating and removing source exercises', () => {
-  const store = storage();
-  const plan = { ...setPlan(6), sets: [{ start: 2, end: 4, repeats: 3 }, { start: 5, end: 6, repeats: 2 }] };
-  store.setItem('crux.planDraft', JSON.stringify(plan));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', exerciseIndex: 1 }));
-  const ui = page(store);
-  const draft = () => JSON.parse(store.getItem('crux.planDraft'));
-  ui.click('Move earlier');
-  assert.deepEqual(draft().sets, plan.sets);
-  assert.equal(draft().exercises[0].grade, plan.exercises[1].grade);
-  ui.click('Duplicate exercise');
-  assert.equal(draft().exercises.length, 7);
-  assert.deepEqual(draft().sets, plan.sets);
-  ui.click('Remove exercise'); // appended copy outside both sets
-  assert.deepEqual(draft().sets, plan.sets);
-  ui.click('Remove exercise'); // position 6 shrinks second set to one and drops it
-  assert.deepEqual(draft().sets, [{ start: 2, end: 4, repeats: 3 }]);
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', exerciseIndex: 0 }));
-  ui.click('Remove exercise'); // removing before set shifts both bounds
-  assert.deepEqual(draft().sets, [{ start: 1, end: 3, repeats: 3 }]);
-  ui.click('Remove exercise');
-  assert.deepEqual(draft().sets, [{ start: 1, end: 2, repeats: 3 }]);
-  ui.click('Remove exercise');
-  assert.equal(Object.hasOwn(draft(), 'sets'), false);
-  ui.click('Save default');
-  assert.equal(Object.hasOwn(companion.readDefaultPlan(store), 'sets'), false);
-});
-
-test('set removal, overlap prevention and pending controls stay safe when switching exercise or plan', () => {
-  const store = storage();
-  const plan = setPlan(4);
-  store.setItem('crux.planDraft', JSON.stringify(plan));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout' }));
-  training.saveWorkout(store, 'Other plan', setPlan(2));
-  const ui = page(store);
-  ui.click('End at 4'); ui.click('More set runs');
-  ui.click('Library'); ui.click('Load Other plan');
-  assert.equal(JSON.parse(store.getItem('crux.view')).setEnd, null);
-  assert.equal(JSON.parse(store.getItem('crux.view')).setRuns, null);
-  assert.equal(Object.hasOwn(JSON.parse(store.getItem('crux.planDraft')), 'sets'), false);
-  ui.click('Apply set');
-  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')).sets, [{ start: 1, end: 2, repeats: 2 }]);
-  ui.click('Remove set 1–2');
-  assert.equal(Object.hasOwn(JSON.parse(store.getItem('crux.planDraft')), 'sets'), false);
-  store.setItem('crux.planDraft', JSON.stringify({ ...plan, sets: [{ start: 2, end: 3, repeats: 2 }] }));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', exerciseIndex: 0 }));
-  assert.ok(!ui.render().some(node => node.props.label === 'Apply set'));
-  assert.ok(!ui.render().some(node => node.props.label === 'End at 4'));
-});
-
-test('maximal repeated plan summaries show eight source steps, not eighty expanded targets', () => {
-  const store = storage();
-  const plan = { ...setPlan(8), sets: [{ start: 1, end: 8, repeats: 10 }], rounds: 10 };
-  store.setItem('crux.planDraft', JSON.stringify(plan));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout' }));
-  const ui = page(store);
-  const summary = ui.render().filter(node => node.type === 'Text').flatMap(node => node.children).find(value => typeof value === 'string' && value.startsWith('Resolved targets:'));
-  assert.equal(workouts.targets(plan).length, 80);
-  assert.equal(summary.split('\n').length, 10);
-  assert.ok(summary.includes('Exercises 1–8 ×10 per round'));
-  assert.ok(summary.endsWith('10 rounds'));
-  ui.click('Save default');
-  const before = store.getItem(companion.planKey);
-  store.setItem('crux.planDraft', JSON.stringify({ ...plan, sets: [{ start: 1, end: 8, repeats: 11 }] }));
-  ui.click('Save default');
-  assert.equal(store.getItem(companion.planKey), before);
-});
 
 test('phone ascent summaries distinguish unknown, measured zero and partial data without changing sums', () => {
   const cases = [
@@ -1193,44 +902,6 @@ function hangSession(startedAt = 1000, paused = false) {
   return climb;
 }
 
-test('Workout ignores stale Hangboard drafts and keeps the climbing draft intact', () => {
-  const store = storage();
-  const climbing = setPlan(3);
-  const hang = { exercises: [{ discipline: 'hangboard', name: 'Edge', climbSeconds: 10, restSeconds: 5, reps: 2 }], rounds: 1 };
-  store.setItem('crux.planDraft', JSON.stringify(climbing));
-  store.setItem('crux.hangboardDraft', JSON.stringify(hang));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', planKind: 'Hangboard' }));
-  const ui = page(store);
-  assert.ok(texts(ui).includes('Climbing plan editor'));
-  assert.ok(!texts(ui).some(value => /New Hangboard|Grip \/ exercise|Hold seconds/.test(value)));
-  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')), climbing);
-  ui.input('Workout name (1–40 characters)', 'Kept climbing'); ui.click('Save named workout');
-  assert.deepEqual(JSON.parse(store.getItem('crux.planDraft')), climbing);
-  assert.deepEqual(JSON.parse(store.getItem('crux.hangboardDraft')), hang);
-});
-
-test('Schedule excludes stored programs containing legacy Hangboard targets', () => {
-  const store = storage();
-  programStorage.saveProgram(store, { name: 'Legacy holds', weeks: [{ days: [
-    { name: 'Hangs', plan: hangPlan() }, null, null, null, null, null, null,
-  ] }] });
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Schedule' }));
-  const ui = page(store), labels = texts(ui);
-  assert.ok(labels.includes('No saved programs yet.'));
-  assert.ok(!labels.some(value => typeof value === 'string' && /Start program|Replace or restart program/.test(value)));
-  assert.equal(programStorage.readPrograms(store).length, 1);
-});
-
-test('Workout does not present a saved legacy Hangboard default as an active target', () => {
-  const store = storage();
-  store.setItem(companion.planKey, JSON.stringify(hangPlan()));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Workout' }));
-  const labels = texts(page(store));
-  assert.ok(labels.some(label => typeof label === 'string' && /^Active today \(.*\) · None$/.test(label)));
-  assert.ok(labels.includes('Saved default: None'));
-  assert.ok(labels.includes('No workout target is active today.'));
-});
-
 test('Hangboard list and detail show fixed timed holds and actual HR, notes, effort and FIT without climb editors', () => {
   for (const paused of [false, true]) {
     const store = storage();
@@ -1250,7 +921,7 @@ test('Hangboard list and detail show fixed timed holds and actual HR, notes, eff
     ui.input('Session notes (phone only)', 'Timed edge work'); ui.input('Effort (0–10)', '6');
     assert.equal(companion.readHistory(store)[0].notes, 'Timed edge work');
     assert.equal(companion.readHistory(store)[0].effort, 6);
-    ui.click('Export FIT');
+    ui.click('Export JSON');
     const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
     assert.equal(exported.mode, 'Hangboard'); assert.deepEqual(exported.attempts, []);
     assert.deepEqual(exported.trace, climb.trace);
@@ -1324,26 +995,26 @@ test('actual native Live view renders independently and retains field choices ac
   ui.click('Customize fields');
   ui.click('Add Phase time');
   const choices = () => JSON.parse(store.getItem('crux.liveFields'));
-  assert.ok(choices().modes.Indoor.metrics.includes('phaseMs'));
-  ui.click('Hangboard fields');
-  assert.ok(!choices().modes.Hangboard.metrics.includes('phaseMs'));
+  assert.ok(choices().modes.Outdoor.metrics.includes('phaseMs'));
+  ui.click('Bouldering fields');
+  assert.ok(!choices().modes.Boulder.metrics.includes('phaseMs'));
   ui.click('Add Phase time');
-  ui.click('Remove Holds done');
-  assert.ok(choices().modes.Hangboard.metrics.includes('phaseMs'));
-  assert.ok(!choices().modes.Hangboard.metrics.includes('done'));
-  ui.click('Training fields');
+  ui.click('Remove Attempts');
+  assert.ok(choices().modes.Boulder.metrics.includes('phaseMs'));
+  assert.ok(!choices().modes.Boulder.metrics.includes('attempts'));
+  ui.click('Climbing fields');
   assert.ok(ui.render().some(node => node.props.label === 'Remove Phase time'));
   ui.click('Done');
   assert.equal(choices().editing, false);
   assert.ok(!ui.render().some(node => node.props.label === 'Remove Phase time'));
-  ui.click('Workout'); ui.click('Live');
+  ui.click('Areas'); ui.click('Live');
   assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Live');
   ui.click('Customize fields');
   assert.ok(ui.render().some(node => node.props.label === 'Remove Phase time'));
-  ui.click('Hangboard fields');
+  ui.click('Bouldering fields');
   assert.ok(ui.render().some(node => node.props.label === 'Remove Phase time'));
-  assert.ok(!ui.render().some(node => node.props.label === 'Remove Holds done'));
-  assert.ok(choices().modes.Indoor.metrics.includes('sends'));
+  assert.ok(!ui.render().some(node => node.props.label === 'Remove Attempts'));
+  assert.ok(choices().modes.Outdoor.metrics.includes('pitches'));
   ui.click('Done');
   assert.equal(store.getItem('crux.history'), '[]');
 });
@@ -1432,7 +1103,7 @@ test('Journal copy contains effective beta, pins, session notes and route annota
   const entry = companion.readHistory(store)[0];
   assert.deepEqual(payload, { ...entry.session, journal: { notes: entry.notes, routes: entry.routes } });
   assert.ok(texts(ui).some(value => value.includes('GPS and HR') && value.includes('No upload')));
-  ui.click('Export FIT');
+  ui.click('Export JSON');
   const fit = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
   assert.equal(fit.journal, undefined); assert.equal(fit.attempts[0].beta, 'Toe hook');
 });
@@ -1561,7 +1232,7 @@ test('saved pin favorites preserve filtering, Journal detail reset and phone-onl
   ui.click('Open pin 1'); ui.click('Reset pin to watch');
   entry = companion.readHistory(store).find(value => value.session.startedAt === 10000);
   assert.deepEqual(entry.favoritePins, [1]);
-  ui.click('Export FIT');
+  ui.click('Export JSON');
   const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
   assert.equal(exported.favoritePins, undefined);
   ui.click('Back to saved pins');
@@ -1838,7 +1509,7 @@ test('actual session performance renders recorded zone load and recovery once in
   }
 });
 
-test('actual rolling training uses mode-scoped retained history independently of saved activity date range', () => {
+test('actual rolling load uses mode-scoped retained history independently of saved activity date range', () => {
   const store = storage(); const date = new Date(); date.setDate(date.getDate() - 1); date.setHours(12, 0, 0, 0);
   const startedAt = date.getTime();
   const indoor = journalSession(startedAt); indoor.mode = 'Indoor'; indoor.finishedAt = startedAt + 180000;
@@ -1848,16 +1519,16 @@ test('actual rolling training uses mode-scoped retained history independently of
   companion.saveClimb(store, indoor); companion.saveClimb(store, hang); companion.saveClimb(store, journalSession(startedAt + 400000));
   const old = journalSession(startedAt - 86400000 * 60); old.mode = 'Boulder'; companion.saveClimb(store, old);
   store.setItem('crux.view', JSON.stringify({ tab: 'Trends', period: 'week', dateRange: { from: '1999-01-01', to: '1999-01-02' } }));
-  const ui = page(store); ui.click('Show rolling training');
+  const ui = page(store); ui.click('Show rolling load');
   let labels = texts(ui);
-  assert.equal(labels.filter(label => label === 'Recorded training · All modes').length, 1);
+  assert.equal(labels.filter(label => label === 'Recorded load · All modes').length, 1);
   assert.ok(labels.includes('Latest 7 days')); assert.ok(labels.includes('All 42 days'));
   assert.ok(labels.some(label => typeof label === 'string' && label.includes('7 and 42 days ending today') && label.includes('sRPE')));
   assert.ok(!ui.render().some(node => node.props.label === 'From local date (YYYY-MM-DD, optional)'));
   assert.ok(labels.includes('3 sessions · 2 measured')); assert.ok(labels.includes('5 AU'));
   assert.ok(!labels.some(label => typeof label === 'string' && label.startsWith('Session load:')));
   ui.click('Hangboard'); labels = texts(ui);
-  assert.equal(labels.filter(label => label === 'Recorded training · Hangboard').length, 1);
+  assert.equal(labels.filter(label => label === 'Recorded load · Hangboard').length, 1);
   assert.ok(labels.includes('1 session · 1 measured')); assert.ok(labels.includes('4 AU')); assert.ok(!labels.includes('5 AU'));
   ui.click('Back to activity trends'); assert.ok(texts(ui).includes('0 Hangboard sessions'));
   assert.equal(JSON.parse(store.getItem('crux.view')).period, 'week');
@@ -1890,7 +1561,7 @@ test('real crop controls preview, confirm and restore effective phone summaries 
   ui.click('Cancel trim'); ui.click('Apply trim'); ui.click('Confirm trim');
   const entry = companion.readHistory(store)[0]; assert.equal(entry.session.finishedAt, 12500);
   assert.ok(texts(ui).includes('Descent trimmed on phone'));
-  ui.click('Export FIT'); const copy = () => JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
+  ui.click('Export JSON'); const copy = () => JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
   assert.equal(copy().finishedAt, 12500); assert.equal(copy().gps.pins.length, 2);
   assert.equal(JSON.parse(store.getItem(companion.historyKey))[0].session.finishedAt, 20000);
   assert.equal((store.getItem(companion.historyKey).match(/"trace":/g) || []).length, 1);
@@ -2029,10 +1700,10 @@ test('native activity options save/reset title and training inclusion independen
   assert.equal(companion.readHistory(store)[0].title, undefined); ui.click('Save title');
   assert.equal(companion.readHistory(store)[0].title, 'Footwork day'); assert.ok(texts(ui).includes('Footwork day'));
   assert.ok(!store.getItem('crux.view').includes('Footwork day'));
-  ui.click('Exclude from training'); assert.equal(companion.readHistory(store)[0].trainingExcluded, true);
+  ui.click('Exclude from load'); assert.equal(companion.readHistory(store)[0].trainingExcluded, true);
   assert.equal(companion.aggregate(companion.readHistory(store)).attempts, 1);
   assert.equal(companion.aggregate(companion.readHistory(store)).ratedSessions, 0);
-  ui.click('Include in training'); assert.equal(companion.readHistory(store)[0].trainingExcluded, undefined);
+  ui.click('Include in load'); assert.equal(companion.readHistory(store)[0].trainingExcluded, undefined);
   assert.equal(companion.aggregate(companion.readHistory(store)).ratedSessions, 1);
   ui.click('Delete activity'); ui.click('Cancel delete activity'); assert.equal(companion.readHistory(store).length, 1);
   ui.click('Delete activity'); ui.click('Confirm delete activity');
@@ -2379,7 +2050,7 @@ test('native grouped pitch editor locks summary controls, exports ordered labels
   assert.ok(texts(ui).includes('Edited pitch grades. This grouped effort has one overall recorded result.'));
   assert.ok(!nodes.some(node => ['Grade −', 'Grade +', 'Linked climbing pitches'].includes(node.props.label)));
   assert.ok(nodes.some(node => node.props.label === 'Ascent (m, blank if unknown)'));
-  ui.click('Export FIT');
+  ui.click('Export JSON');
   const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
   assert.equal(exported.attempts[0].grade, '5.11a');
   assert.deepEqual(pitchGrades.pitchLabels(exported.attempts[0]), ['5.9+', '5.11a']);
@@ -2771,7 +2442,7 @@ test('explicit Journal JSON exports only valid effective effort, while FIT and b
     ui.input('Effort (0–10)', '7.25'); assert.equal(copied().journal.effort, 7.25);
     ui.click('Clear effort'); assert.equal(Object.hasOwn(copied().journal, 'effort'), false);
     ui.click('Use watch effort'); assert.equal(copied().journal.effort, 0);
-    ui.click('Export FIT');
+    ui.click('Export JSON');
     const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
     for (const key of ['rpe', 'effort', 'watchEffort', 'effortSource', 'journal']) assert.equal(Object.hasOwn(exported, key), false);
     if (mode === 'Hangboard') {
@@ -2841,7 +2512,7 @@ test('session memo controls reject another selected entry tab and rendered revis
     const show = nodes.find(node => node.props.label === 'Voice memo').props.onClick;
     const clear = nodes.find(node => node.props.label === 'Clear memo').props.onClick;
     if (leave === 'entry') store.setItem('crux.view', JSON.stringify({ selected: 2000 }));
-    if (leave === 'tab') store.setItem('crux.view', JSON.stringify({ selected: 1000, tab: 'Workout' }));
+    if (leave === 'tab') store.setItem('crux.view', JSON.stringify({ selected: 1000, tab: 'Areas' }));
     if (leave === 'render') ui.render();
     const memo = store.getItem(companion.memoKey), view = store.getItem('crux.view');
     show(); clear();
@@ -2984,7 +2655,7 @@ test('changing mode or period and returning resets group selection without reviv
       const current = store.getItem('crux.view');
       assert.equal(JSON.parse(current).zoneSet, -1); stale();
       assert.equal(store.getItem('crux.view'), current, switcher + ' with ' + selectedGroup);
-      assert.ok(texts(ui).some(label => label.includes('zone sets')));
+      assert.ok(texts(ui).some(label => label === 'All 3 zone sets · most measured time first'));
     }
   }
 });
