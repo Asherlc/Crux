@@ -5,6 +5,8 @@ struct TrainingView: View {
     @Bindable var book: Logbook
     @Environment(\.dismiss) private var dismiss
     @AppStorage("crux.calendar") private var calendarJSON = "{}"
+    @AppStorage("crux.programs") private var programsJSON = "[]"
+    @AppStorage("crux.activeProgram") private var activeProgramJSON = "null"
     @State private var preset = "Hangboard"
     @State private var holdName = "20 mm edge"
     @State private var hangSeconds = 7
@@ -22,6 +24,14 @@ struct TrainingView: View {
     @State private var loadedPlan: String?
     @State private var library: [WorkoutItem] = []
     @AppStorage("training.library") private var libraryJSON = "[]"
+    @State private var programName = "Four week base"
+    @State private var programGoal = "Build consistent volume"
+    @State private var programWeeks = 4
+    @State private var programStart = Date()
+    @State private var trainingWeekdays: Set<Int> = [2, 4, 6]
+    @State private var programImport = ""
+    @State private var programChoice: ProgramItem?
+    @State private var replaceProgramJSON: String?
 
     var body: some View {
         Form {
@@ -72,6 +82,65 @@ struct TrainingView: View {
                     }.buttonStyle(.borderless)
                 }
             }
+            Section("Multi-week program") {
+                if let active = activeProgram {
+                    Text("Active: \(active.name) · starts \(active.start)")
+                    Button("Stop program", role: .destructive) { stopProgram() }
+                } else {
+                    Text("No active program").foregroundStyle(.secondary)
+                }
+                TextField("Program name", text: $programName)
+                TextField("Week goal", text: $programGoal)
+                Stepper("Weeks · \(programWeeks)", value: $programWeeks, in: 1...16)
+                DatePicker("Program starts", selection: $programStart, in: Date.now..., displayedComponents: .date)
+                ForEach(0..<7, id: \.self) { index in
+                    let day = index + 1
+                    let label = weekdayLabels[index]
+                    Toggle(label, isOn: Binding(get: { trainingWeekdays.contains(day) }, set: { enabled in
+                        if enabled { trainingWeekdays.insert(day) } else { trainingWeekdays.remove(day) }
+                    }))
+                }
+                Button("Save authored program") { authorProgram() }
+                Button("Start authored program") { authorAndStart(replace: false) }
+                if activeProgram != nil { Button("Replace active program", role: .destructive) { authorAndStart(replace: true) } }
+                if !programs.isEmpty {
+                    ForEach(programs, id: \.name) { item in
+                        HStack {
+                            VStack(alignment: .leading) { Text(item.name); Text("\(item.weeks) weeks").font(.caption).foregroundStyle(.secondary) }
+                            Spacer()
+                            Button("Start") { startProgram(item.json, replace: false) }
+                            if activeProgram != nil { Button("Replace") { requestReplacement(item.json) } }
+                            Button { programChoice = item } label: { Image(systemName: "ellipsis.circle") }
+                                .confirmationDialog(item.name, isPresented: Binding(
+                                    get: { programChoice?.name == item.name },
+                                    set: { if !$0 { programChoice = nil } })) {
+                                    Button("Remove", role: .destructive) { removeProgram(item.name) }
+                                }
+                        }.buttonStyle(.borderless)
+                    }
+                }
+                #if os(iOS)
+                TextField("Paste program JSON to import", text: $programImport, axis: .vertical)
+                Button("Import programs") { importPrograms() }
+                ShareLink(item: programsJSON) { Label("Export programs", systemImage: "square.and.arrow.up") }
+                #endif
+                if let error = book.error { Text(error).font(.caption).foregroundStyle(.red) }
+            }
+            Section("Next 14 days") {
+                ForEach(programDays, id: \.date) { item in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(item.date).bold()
+                            Text(item.summary).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let plan = item.plan {
+                            Button("Run") { start(plan) }
+                            Button("Send") { book.companion.sendPlan(plan, name: item.name, date: item.date) }
+                        }
+                    }.buttonStyle(.borderless)
+                }
+            }
             if let status = book.companion.status { Text(status).font(.caption) }
             Section("Library") {
                 if library.isEmpty { Text("No saved workouts.").foregroundStyle(.secondary) }
@@ -110,6 +179,14 @@ struct TrainingView: View {
         .alert("Crux", isPresented: Binding(get: { book.error != nil }, set: { if !$0 { book.error = nil } })) {
             Button("OK") { book.error = nil }
         } message: { Text(book.error ?? "") }
+        .confirmationDialog("Replace the active program?", isPresented: Binding(
+            get: { replaceProgramJSON != nil }, set: { if !$0 { replaceProgramJSON = nil } })) {
+            Button("Replace program", role: .destructive) {
+                if let raw = replaceProgramJSON { startProgram(raw, replace: true) }
+                replaceProgramJSON = nil
+            }
+            Button("Cancel", role: .cancel) { replaceProgramJSON = nil }
+        }
     }
 
     private func start(_ raw: String) {
@@ -149,6 +226,111 @@ struct TrainingView: View {
             importText = ""
         } catch { book.error = error.localizedDescription }
     }
+
+    private func authorProgram() {
+        guard let raw = authoredProgram() else { return }
+        do { programsJSON = try book.core.saveTrainingProgram(programsJSON, program: raw) }
+        catch { book.error = error.localizedDescription }
+    }
+
+    private func authorAndStart(replace: Bool) {
+        guard let raw = authoredProgram() else { return }
+        if replace { requestReplacement(raw) }
+        else { startProgram(raw, replace: false) }
+    }
+
+    private func authoredProgram() -> String? {
+        guard let plan = currentPlan(),
+              let planValue = try? JSONSerialization.jsonObject(with: Data(plan.utf8)) else { return nil }
+        let weeks = (0..<programWeeks).map { _ in
+            let days: [Any] = (1...7).map { index in
+                trainingWeekdays.contains(index)
+                    ? ["name": weekdayLabels[index - 1], "plan": planValue] as Any
+                    : NSNull()
+            }
+            return ["goal": programGoal, "days": days] as [String: Any]
+        }
+        do {
+            let raw = String(decoding: try JSONSerialization.data(withJSONObject: ["name": programName, "description": "", "weeks": weeks]), as: UTF8.self)
+            return try book.core.validateTrainingProgram(raw)
+        } catch { book.error = error.localizedDescription; return nil }
+    }
+
+    private func startProgram(_ raw: String, replace: Bool) {
+        do {
+            activeProgramJSON = try book.core.startTrainingProgram(activeProgramJSON, program: raw,
+                date: localDay(programStart), replace: replace)
+        } catch { book.error = error.localizedDescription }
+    }
+
+    private func requestReplacement(_ raw: String) { replaceProgramJSON = raw }
+
+    private func stopProgram() {
+        do { activeProgramJSON = try book.core.stopTrainingProgram(activeProgramJSON) }
+        catch { book.error = error.localizedDescription }
+    }
+
+    private func removeProgram(_ name: String) {
+        do { programsJSON = try book.core.removeTrainingProgram(programsJSON, name: name) }
+        catch { book.error = error.localizedDescription }
+    }
+
+    private func importPrograms() {
+        do {
+            let object = try JSONSerialization.jsonObject(with: Data(programImport.utf8))
+            if let value = object as? [String: Any], value["weeks"] != nil {
+                let program = try book.core.validateTrainingProgram(programImport)
+                programsJSON = try book.core.saveTrainingProgram(programsJSON, program: program)
+            } else {
+                let incoming = try book.core.trainingPrograms(programImport)
+                let oldRows = try JSONSerialization.jsonObject(with: Data(programsJSON.utf8)) as? [[String: Any]] ?? []
+                let newRows = try JSONSerialization.jsonObject(with: Data(incoming.utf8)) as? [[String: Any]] ?? []
+                let combined = String(decoding: try JSONSerialization.data(withJSONObject: oldRows + newRows), as: UTF8.self)
+                programsJSON = try book.core.trainingPrograms(combined)
+            }
+            programImport = ""
+        } catch { book.error = error.localizedDescription }
+    }
+
+    private var programs: [ProgramItem] {
+        guard let validated = try? book.core.trainingPrograms(programsJSON),
+              let rows = try? JSONSerialization.jsonObject(with: Data(validated.utf8)) as? [[String: Any]] else { return [] }
+        return rows.compactMap { row in
+            guard let name = row["name"] as? String, let weeks = row["weeks"] as? [[String: Any]],
+                  let data = try? JSONSerialization.data(withJSONObject: row),
+                  let json = String(data: data, encoding: .utf8) else { return nil }
+            return ProgramItem(name: name, weeks: weeks.count, json: json)
+        }
+    }
+
+    private var activeProgram: ActiveProgram? {
+        guard let raw = try? book.core.activeTrainingProgram(activeProgramJSON),
+              let value = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+              let start = value["start"] as? String, let program = value["program"] as? [String: Any],
+              let name = program["name"] as? String else { return nil }
+        return ActiveProgram(name: name, start: start)
+    }
+
+    private var programDays: [ProgramDayItem] {
+        let today = localDay(Date())
+        return (0..<14).compactMap { offset in
+            guard let date = try? book.core.trainingProgramDate(today, offset: offset),
+                  let raw = try? book.core.scheduledProgramDay(activeProgramJSON, calendar: calendarJSON, date: date),
+                  let value = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                  let name = value["name"] as? String else { return nil }
+            let plan: String?
+            if let planValue = value["plan"], let data = try? JSONSerialization.data(withJSONObject: planValue) {
+                plan = String(data: data, encoding: .utf8)
+            } else { plan = nil }
+            let oneOff = name == "Scheduled workout"
+            let week = value["week"] as? Int
+            let goal = value["goal"] as? String
+            let summary = oneOff ? "One-off workout" : [week.map { "Week \($0)" }, goal, plan == nil ? "Rest" : name].compactMap { $0 }.joined(separator: " · ")
+            return ProgramDayItem(date: date, name: name, summary: summary, plan: plan)
+        }
+    }
+
+    private var weekdayLabels: [String] { (1...7).map { "Day \($0)" } }
 
     private func loadLibrary() {
         do {
@@ -209,3 +391,6 @@ struct TrainingView: View {
 
 private struct WorkoutItem { let name, plan: String }
 private struct ScheduledItem { let date, plan: String; var id: String { date } }
+private struct ProgramItem { let name: String; let weeks: Int; let json: String }
+private struct ActiveProgram { let name, start: String }
+private struct ProgramDayItem { let date, name, summary: String; let plan: String? }

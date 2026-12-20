@@ -92,7 +92,8 @@ const obsoleteFields = new Set([
   'lapPace', 'lapCadence', 'lapStride', 'lapVertical',
   'prevTime', 'prevSpeed', 'prevPace', 'prevHR', 'prevGain', 'prevLoss',
 ]);
-const fieldIds = activityFields.map(field => field.id).filter(id => !obsoleteFields.has(id));
+export const currentActivityFields = activityFields.filter(field => !obsoleteFields.has(field.id));
+const fieldIds = currentActivityFields.map(field => field.id);
 const obsoleteAlerts = new Set(['autoLapM', 'lowSpeed', 'highSpeed', 'lowCadence', 'highCadence']);
 const alertRanges = { lowHr: [30, 240], highHr: [30, 240], timeMinutes: [1, 1440], distanceM: [1, 100000], ascentM: [1, 100000] };
 

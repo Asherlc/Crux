@@ -34,4 +34,23 @@ public extension CruxCore {
     func clearTrainingSchedule(_ calendar: String, date: String) throws -> String {
         try call("clearTrainingSchedule", calendar, date)
     }
+    func validateTrainingProgram(_ json: String) throws -> String { try call("validateTrainingProgram", json) }
+    func trainingPrograms(_ json: String) throws -> String { try call("trainingPrograms", json) }
+    func saveTrainingProgram(_ programs: String, program: String, replace: Bool = false) throws -> String {
+        try call("saveTrainingProgram", programs, program, String(replace))
+    }
+    func removeTrainingProgram(_ programs: String, name: String) throws -> String {
+        try call("removeTrainingProgram", programs, name)
+    }
+    func activeTrainingProgram(_ json: String) throws -> String { try call("activeTrainingProgram", json) }
+    func startTrainingProgram(_ active: String, program: String, date: String, replace: Bool = false) throws -> String {
+        try call("startTrainingProgram", active, program, date, String(replace))
+    }
+    func stopTrainingProgram(_ active: String) throws -> String { try call("stopTrainingProgram", active) }
+    func scheduledProgramDay(_ active: String, calendar: String, date: String) throws -> String {
+        try call("scheduledProgramDay", active, calendar, date)
+    }
+    func trainingProgramDate(_ start: String, offset: Int) throws -> String {
+        try call("trainingProgramDate", start, String(offset))
+    }
 }

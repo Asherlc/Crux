@@ -101,12 +101,14 @@ public final class CruxCore {
         try call("review", json, String(index), style)
     }
 
-    public func startAttempt(_ json: String, grade: String, now: Int64) throws -> String {
-        try call("startAttempt", json, String(now), grade)
+    public func startAttempt(_ json: String, grade: String, now: Int64, point: [String: Double]? = nil) throws -> String {
+        let pointJSON = String(decoding: try JSONEncoder().encode(point), as: UTF8.self)
+        return try call("startAttempt", json, String(now), grade, pointJSON)
     }
 
-    public func nextPitch(_ json: String, grade: String, now: Int64) throws -> String {
-        try call("nextPitch", json, String(now), grade)
+    public func nextPitch(_ json: String, grade: String, now: Int64, point: [String: Double]? = nil) throws -> String {
+        let pointJSON = String(decoding: try JSONEncoder().encode(point), as: UTF8.self)
+        return try call("nextPitch", json, String(now), grade, pointJSON)
     }
 
     public func finishAttempt(_ json: String, style: String, now: Int64) throws -> String {

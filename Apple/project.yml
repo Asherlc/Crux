@@ -23,6 +23,7 @@ targets:
       properties:
         ITSAppUsesNonExemptEncryption: false
         NSBluetoothAlwaysUsageDescription: Crux connects to a heart rate strap when you choose one.
+        NSMicrophoneUsageDescription: Crux records a short audio memo only when you tap Record.
     deploymentTarget: "17.0"
     sources: [App]
     dependencies:
@@ -43,6 +44,7 @@ targets:
       properties:
         ITSAppUsesNonExemptEncryption: false
         NSBluetoothAlwaysUsageDescription: Crux connects to a heart rate strap when you choose one.
+        NSMicrophoneUsageDescription: Crux records a short audio memo only when you tap Record.
         WKBackgroundModes: [workout-processing]
     deploymentTarget: "10.0"
     sources: [App]

@@ -164,6 +164,7 @@ struct Recorder: View {
             if let pulse = book.pulse { Label("\(Int(pulse)) bpm · \(book.pulseSource)", systemImage: "heart.fill").foregroundStyle(.pink) }
             NavigationLink("Metrics") { MetricsSettings(fields: (try? book.core.metricFields()) ?? []) }
             #if os(iOS)
+            NavigationLink("Download regional routes") { AreaDownloadView(book: book) }
             Button("Import area pack") { importingArea = true }
                 .fileImporter(isPresented: $importingArea, allowedContentTypes: [.json]) { result in
                     do { try book.importArea(from: result.get()) }
@@ -193,6 +194,7 @@ struct Recorder: View {
     }
 
     @ViewBuilder private func session(_ entry: Entry) -> some View {
+        if entry.session.phase == "paused", let recovery = book.recoveries[entry.id] { RecoveryReadout(recovery: recovery) }
         if entry.session.mode == "Hangboard" { hangboard(entry) }
         else if locked {
             Label("Climbing · locked", systemImage: "lock.fill")
@@ -286,7 +288,7 @@ struct Recorder: View {
                 .font(.title2).foregroundStyle(lime)
                 if record.mode == "Outdoor" {
                     action("Record pitch and continue", "forward.end") {
-                        book.save { try $0.nextPitch(entry.json, grade: book.grade, now: $1) }
+                        book.nextPitch(entry, grade: book.grade)
                     }
                 }
                 ForEach(book.styles, id: \.self) { style in
@@ -316,12 +318,19 @@ struct Recorder: View {
                 }
                 let label = record.selectedRoute?.routeIndex == nil ? "Climb" : "Next pitch"
                 action("\(label) \(book.grade)", "figure.climbing", primary: true) {
-                    book.save { try $0.startAttempt(entry.json, grade: book.grade, now: $1) }
+                    book.startAttempt(entry, grade: book.grade)
                 }
                 if record.mode == "Outdoor", record.selectedRoute == nil, !record.attempts.isEmpty,
                    !record.attempts.contains(where: { $0.unreviewed == true }) {
+                    if let estimate = record.appleBelay, estimate.ready == true, record.autoPitchFinish == true {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            if (0...5000).contains(Int64(context.date.timeIntervalSince1970 * 1000) - estimate.at) {
+                                Text("Belay estimate").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     action("Next pitch · \(book.grade)", "arrow.turn.down.right", primary: true) {
-                        book.save { try $0.nextPitch(entry.json, grade: book.grade, now: $1) }
+                        book.nextPitch(entry, grade: book.grade)
                     }
                 }
             }
@@ -357,6 +366,20 @@ struct Recorder: View {
             }
         }
         if ["Outdoor", "Boulder"].contains(record.mode) {
+            if record.mode == "Outdoor" {
+                Picker("Course", selection: Binding(get: { book.guidanceAreaIndex ?? -1 }, set: { book.selectGuidanceArea($0 < 0 ? nil : $0) })) {
+                    Text("No course").tag(-1)
+                    ForEach(book.guidanceCourseIndices, id: \.self) { index in
+                        Text(book.guidanceCourseName(at: index) ?? "Course \(index + 1)").tag(index)
+                    }
+                }
+                if book.gpsEnabled {
+                    TimelineView(.periodic(from: .now, by: 5)) { _ in
+                        CourseGuidancePanel(guidance: book.courseGuidance,
+                                            waiting: book.gpsEnabled && book.guidanceAreaIndex != nil)
+                    }
+                }
+            }
             Toggle("Record GPS trail", isOn: $book.gpsEnabled)
             if book.gpsEnabled {
                 if let status = book.locationStatus { Text(status).font(.caption) }
@@ -513,6 +536,13 @@ private struct RouteList: View {
 
     var body: some View {
         List {
+            #if os(iOS)
+            Section {
+                NavigationLink { AreaDownloadView(book: book) } label: {
+                    Label("Download regional routes", systemImage: "map")
+                }
+            }
+            #endif
             if !book.nearbyRoutes.isEmpty {
                 Section("Nearby") { choices(book.nearbyRoutes) }
             }

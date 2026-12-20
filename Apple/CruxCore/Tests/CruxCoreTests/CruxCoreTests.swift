@@ -59,6 +59,20 @@ final class CruxCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testOutdoorCourseGuidanceUsesCourseTerrainAndCurrentFix() async throws {
+        let core = try CruxCore()
+        let session = try core.start(mode: "Outdoor", now: 1000)
+        let raw = #"{"name":"Test Crag","source":"test","routes":[],"approach":[[-119.6,37.7,1000],[-119.6,37.702,1030]],"lines":[]}"#
+        let area = try core.validateArea(raw)
+        let guidance = try XCTUnwrap(core.guidance(session, area: area, latitude: 37.701, longitude: -119.6))
+        XCTAssertEqual(guidance.area, "Test Crag")
+        XCTAssertLessThan(guidance.offTrackMetres, 20)
+        XCTAssertGreaterThan(guidance.remaining ?? 0, 0)
+        XCTAssertEqual(try XCTUnwrap(guidance.ascent), 30, accuracy: 0.1)
+        XCTAssertEqual(guidance.hill?.direction, "Uphill")
+    }
+
+    @MainActor
     func testLiveProjectionExpiresOldLocationsAndKeepsPins() async throws {
         let core = try CruxCore()
         let json = #"{"phase":"paused","startedAt":100000,"trace":[[0,0,0,37.7,-122.4],[200,0,0,37.8,-122.5]],"gps":{"pins":[{"lat":37.6,"lon":-122.3},{"lat":99,"lon":0}]}}"#
@@ -85,6 +99,28 @@ final class CruxCoreTests: XCTestCase {
         XCTAssertEqual(summary.times?.reduce(0, +), 3000)
         XCTAssertEqual(summary.times?[4], 3000)
         XCTAssertEqual(try core.zoneSummary(#"{"hrZones":{"range":[1],"ms":[1]}}"#).times, nil)
+    }
+
+    @MainActor
+    func testMeasuredHeartRecoveryUsesFreshSamplesAndCanStopEarly() async throws {
+        let core = try CruxCore()
+        let start: Int64 = 1_800_000_000_000
+        var record = try core.startRecovery(now: start, bpm: 160, hrAt: start)
+        let appended = try core.appendRecovery(record, now: start + 60_000, bpm: 132)
+        XCTAssertTrue(appended.accepted)
+        XCTAssertNotEqual(appended.record, record)
+        record = appended.record
+        let invalid = try core.appendRecovery(record, now: start + 60_001, bpm: 0)
+        XCTAssertFalse(invalid.accepted)
+        XCTAssertEqual(invalid.record, record)
+        record = try core.finishRecovery(record, now: start + 70_000)
+        let summary = try XCTUnwrap(core.recovery(record))
+        XCTAssertEqual(summary.baseline, 160)
+        XCTAssertEqual(summary.drop60, 28)
+        XCTAssertEqual(summary.drop120, nil)
+        XCTAssertFalse(summary.complete)
+        XCTAssertEqual(summary.startedAt, start)
+        XCTAssertEqual(summary.oneMinute, 132)
     }
 
     @MainActor

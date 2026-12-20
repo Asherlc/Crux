@@ -1,3 +1,4 @@
+import { observeStop, stoppedHigh } from '../common/belay.js';
 import { daylight } from '../common/daylight.js';
 import { mapPoint } from '../common/watch-gps.js';
 import test from 'node:test';
@@ -1562,7 +1563,7 @@ function page(audio = {}) {
     'recordTrace', 'motionSample', 'consumeMotion', 'Accelerometer', 'Gyroscope',
     'startBackground', 'resumeBackground', 'stopBackground', 'exit',
     'applyPlan', 'targets', 'validatePlan',
-    'mapViews', 'nextRoutePitch', 'rangeTo', 'autoEnabled', 'routeMatches', 'recordingDisciplines', 'systemsByDiscipline', 'grades', 'createSession', 'setPhase',
+    'mapViews', 'nextRoutePitch', 'rangeTo', 'autoEnabled', 'routeMatches', 'observeStop', 'stoppedHigh', 'recordingDisciplines', 'systemsByDiscipline', 'grades', 'createSession', 'setPhase',
     'injectedWorkout', 'recordPressure', 'setInterval', 'clearInterval',
     'loadCurrent', 'HeartRate', 'Barometer', 'Vibrator', 'onKey', 'display',
     'libraryViews', 'dataViews', 'Battery', 'BodyTemperature', 'Calorie', 'Workout',
@@ -1590,7 +1591,7 @@ function page(audio = {}) {
       startPreparedCourse() { audio.courseStarts = (audio.courseStarts || 0) + 1; this.mapFollowing = 'approach'; },
       tickCourse(now) { if (audio.tickCourse) audio.tickCourse.call(this, now); else if (this.view === 'map') this.updateMap(); }
     },
-    nextRoutePitch, rangeTo, autoEnabled, routeMatches, recordingDisciplines, systemsByDiscipline, grades, createSession, setPhase,
+    nextRoutePitch, rangeTo, autoEnabled, routeMatches, observeStop, stoppedHigh, recordingDisciplines, systemsByDiscipline, grades, createSession, setPhase,
     audio.workout || null, recordPressure, audio.setInterval || (() => 1), audio.clearInterval || (() => {}),
     () => audio.loadCurrent ? audio.loadCurrent(current) : nativeStore ? nativeStore.loadCurrent() : current, audio.HeartRate || class {}, audio.Barometer || class {}, audio.Vibrator || class {},
     audio.onKey || (() => {}), audio.display || {}, libraryViews, dataViews,

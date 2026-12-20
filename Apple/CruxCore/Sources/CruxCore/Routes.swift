@@ -22,6 +22,14 @@ extension CruxCore {
     }
 
     public func validateArea(_ json: String) throws -> String { try call("area", json) }
+    public func regionRequest(latitude: Double, longitude: Double, radius: Int) throws -> String {
+        try call("regionRequestJson", String(latitude), String(longitude), String(radius))
+    }
+    public func areaSearchRequest(_ name: String) throws -> String { try call("areaSearchRequestJson", name) }
+    public func parseRegionResponse(_ body: String, latitude: Double, longitude: Double, radius: Int) throws -> [String] {
+        try decode(call("regionResponse", body, String(latitude), String(longitude), String(radius)))
+    }
+    public func parseAreaSearchResponse(_ body: String) throws -> [String] { try decode(call("areaSearchResponse", body)) }
     public func routes(areas: [String], latitude: Double? = nil, longitude: Double? = nil) throws -> [RouteChoice] {
         try decode(call("routeRows", "[" + areas.joined(separator: ",") + "]",
                         latitude.map { String($0) } ?? "", longitude.map { String($0) } ?? ""))

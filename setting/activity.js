@@ -1,4 +1,4 @@
-import { activityFields, activityKey, readActivity, validateActivity, shortcutActions, backActions, controlDefaults, profileZoneRange } from '../common/activity.js';
+import { currentActivityFields, activityKey, readActivity, validateActivity, shortcutActions, backActions, controlDefaults, profileZoneRange } from '../common/activity.js';
 
 const stateKey = 'crux-activity-editor';
 const modes = ['Indoor', 'Boulder', 'Outdoor'];
@@ -111,7 +111,7 @@ export function activityView(storage) {
   const pageIndex = Math.max(0, Math.min(state.page || 0, draft.pages.length - 1));
   const fields = draft.pages[pageIndex] || [];
   const fieldIndex = Math.max(0, Math.min(state.field || 0, fields.length - 1));
-  const label = id => activityFields.find(field => field.id === id)?.label || id;
+  const label = id => currentActivityFields.find(field => field.id === id)?.label || id;
   const updatePage = next => update({ pages: draft.pages.map((page, index) => index === pageIndex ? next : page) });
   let body;
   if (state.section === 'Climbing defaults') {
@@ -209,7 +209,7 @@ export function activityView(storage) {
       text('Map opens the Maps menu in Outdoor or Bouldering without enabling GPS. Music asks for confirmation before opening the watch Music app and may interrupt tracking.'),
     ];
   } else if (state.section === 'Fields' && fields.length) {
-    const available = activityFields.filter(field => mode === 'Outdoor' || field.group !== 'Daylight' || mode === 'Boulder');
+    const available = currentActivityFields.filter(field => mode === 'Outdoor' || field.group !== 'Daylight' || mode === 'Boulder');
     const groups = [...new Set(available.map(field => field.group))];
     const currentGroup = available.find(field => field.id === fields[fieldIndex])?.group || groups[0];
     const group = groups.includes(state.group) ? state.group : currentGroup;

@@ -100,7 +100,7 @@ test('activity field picker keeps supported groups for each climbing mode', () =
     if (mode !== 'Indoor') ui.click(mode);
     ui.click('Add page'); ui.click('Edit field 1 · HR now');
     const seen = new Set();
-    const expected = [...new Set(activity.activityFields.filter(field => mode !== 'Indoor' || field.group !== 'Daylight').map(field => field.group))];
+    const expected = [...new Set(activity.currentActivityFields.filter(field => mode !== 'Indoor' || field.group !== 'Daylight').map(field => field.group))];
     while (true) {
       const options = ui.render().filter(node => node.type === 'Button').map(node => node.props.label.replace(/^✓ /, ''));
       if (mode === 'Indoor') assert.ok(!options.includes('Daylight'));
@@ -110,6 +110,16 @@ test('activity field picker keeps supported groups for each climbing mode', () =
     }
     assert.deepEqual([...seen], expected);
   }
+});
+
+test('Outdoor field picker omits retired Approach and Descent fields', () => {
+  const ui = nativePage(storage());
+  ui.click('Outdoor'); ui.click('Add page'); ui.click('Edit field 1 · HR now'); ui.click('Time');
+  const options = ui.render().filter(node => node.type === 'Button').map(node => node.props.label.replace(/^✓ /, ''));
+  assert.ok(!options.includes('Use Approach'));
+  assert.ok(!options.includes('Use Descent'));
+  assert.ok(activity.currentActivityFields.some(field => field.id === 'elapsed'));
+  assert.ok(!activity.currentActivityFields.some(field => ['approach', 'descent'].includes(field.id)));
 });
 
 test('raw legacy draft pages and alerts are stripped only on save, preserving active fields and typed values', () => {

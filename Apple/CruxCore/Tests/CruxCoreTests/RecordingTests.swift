@@ -54,9 +54,13 @@ final class RecordingTests: XCTestCase {
         for (i, height) in [0.0, 0.4, 1.0].enumerated() {
             let time = Int64(i + 1) * 1000
             boulder = try core.sample(boulder, now: time, grade: "V2", altitude: height,
+                                      point: ["lat": 37.7, "lon": -122.4],
                                       motion: [[Double(time), 0, 0, 980.665, 0, 20, 0]])
         }
         XCTAssertGreaterThan(try core.totals(boulder, now: 4000).climb, 0)
+        let autoRecord = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(boulder.utf8)) as? [String: Any])
+        let autoAttempt = try XCTUnwrap(autoRecord["current"] as? [String: Any])
+        XCTAssertEqual(autoAttempt["point"] as? [String: Double], ["lat": 37.7, "lon": -122.4])
 
         var lead = try core.start(mode: "Indoor", now: 0, automatic: true)
         for (i, height) in [0, 1, 3.2, 3.5, 6, 3, 4.6, 0, 0].enumerated() {
@@ -196,5 +200,25 @@ final class RecordingTests: XCTestCase {
         json = try core.resume(json, now: 9000)
         json = try core.sample(json, now: 9500, grade: "5.9", heartRate: 175)
         XCTAssertEqual(try core.zoneSummary(json).times?.reduce(0, +), 5000)
+    }
+
+    @MainActor
+    func testManualStartUsesFreshPointAndRecentAltitudeBaseline() async throws {
+        let core = try CruxCore()
+        var json = try core.start(mode: "Outdoor", now: 0)
+        json = try core.sample(json, now: 1000, grade: "5.8", altitude: 123.5)
+        json = try core.startAttempt(json, grade: "5.8", now: 6000,
+                                     point: ["lat": 37.7, "lon": -122.4])
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let current = try XCTUnwrap(record["current"] as? [String: Any])
+        XCTAssertEqual(current["point"] as? [String: Double], ["lat": 37.7, "lon": -122.4])
+        XCTAssertEqual(current["startAltitude"] as? Double, 123.5)
+
+        var stale = try core.start(mode: "Outdoor", now: 0)
+        stale = try core.sample(stale, now: 1000, grade: "5.8", altitude: 123.5)
+        stale = try core.startAttempt(stale, grade: "5.8", now: 6001)
+        let staleRecord = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(stale.utf8)) as? [String: Any])
+        let staleCurrent = try XCTUnwrap(staleRecord["current"] as? [String: Any])
+        XCTAssertNil(staleCurrent["startAltitude"])
     }
 }

@@ -1,6 +1,7 @@
-import { activityFields, validateActivity } from '../common/activity.js';
+import { currentActivityFields, validateActivity } from '../common/activity.js';
 import { dataViews } from '../common/data-view.js';
 import { recordedZoneTimes, validZoneStats, zoneLoad } from '../common/load.js';
+import { startRecovery, appendRecovery, recoverySummary } from '../common/recovery.js';
 
 export function configureMetrics(json, profileJSON) {
   const record = JSON.parse(json);
@@ -16,9 +17,9 @@ export function recordZone(record, now, heartRate) {
 }
 
 export function metricFields() {
-  const unsupported = ['approach', 'descent', 'skin', 'skinRange', 'battery', 'load', 'calories',
+  const unsupported = ['skin', 'skinRange', 'battery', 'load', 'calories',
     'nativeDistance', 'speed', 'avgSpeed', 'vertSpeed', 'altitude'];
-  return JSON.stringify(activityFields.filter(field => !unsupported.includes(field.id)));
+  return JSON.stringify(currentActivityFields.filter(field => !unsupported.includes(field.id)));
 }
 
 export function metrics(json, time, grade, fix) {
@@ -37,4 +38,22 @@ export function zoneSummary(json) {
   const record = JSON.parse(json);
   const valid = validZoneStats(record);
   return JSON.stringify({ times: valid ? recordedZoneTimes(record) : null, load: valid ? zoneLoad(record) : null });
+}
+
+export function recoveryStart(now, bpm, hrAt) { return JSON.stringify(startRecovery(Number(now), bpm === '' ? null : Number(bpm), hrAt === '' ? null : Number(hrAt))); }
+export function recoveryAppend(json, now, bpm) {
+  const record = JSON.parse(json);
+  const accepted = appendRecovery(record, Number(now), Number(bpm));
+  return JSON.stringify({ record: JSON.stringify(record), accepted });
+}
+export function recoveryRead(json, now) {
+  const record = JSON.parse(json);
+  const summary = recoverySummary(record, now === '' ? Infinity : Number(now));
+  return JSON.stringify(summary && { startedAt: record.startedAt, ...summary });
+}
+export function recoveryFinish(json, now) {
+  const record = JSON.parse(json);
+  if (record.elapsedMs !== undefined) return json;
+  record.elapsedMs = Math.max(0, Math.min(120000, Number(now) - record.startedAt));
+  return JSON.stringify(record);
 }

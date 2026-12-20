@@ -6,6 +6,9 @@ struct SessionDetail: View {
     let book: Logbook
     @State private var editingIndex: Int?
     @State private var notes = ""
+    @State private var memo = AudioMemo()
+    @State private var memoPin = 0
+    @State private var confirmMemoDelete = false
 
     var body: some View {
         let shown = book.history.first(where: { $0.id == entry.id }) ?? entry
@@ -52,6 +55,9 @@ struct SessionDetail: View {
                     }
                     if let load = zones.load { LabeledContent("Zone load", value: load.formatted(.number.precision(.fractionLength(1)))) }
                 }
+                if let recovery = book.recoveries[shown.id] {
+                    RecoveryReadout(recovery: recovery)
+                }
                 LabeledContent("Effort", value: shown.effort.map { "RPE \(Int($0))" } ?? "Not set")
                 Toggle("Exclude from training", isOn: Binding(get: { shown.trainingExcluded }, set: { value in
                     book.setExcluded(shown, value)
@@ -59,6 +65,38 @@ struct SessionDetail: View {
                 TextField("Session notes", text: $notes)
                     .lineLimit(2...5)
                 Button("Save notes") { book.editNotes(shown, notes) }
+            }
+            Section("Audio memo") {
+                if (shown.session.gps?.pins?.count ?? 0) > 0 {
+                    Picker("Memo location", selection: $memoPin) {
+                        Text("Session").tag(0)
+                        ForEach(1...(shown.session.gps?.pins?.count ?? 0), id: \.self) { Text("Pin \($0)").tag($0) }
+                    }
+                    .disabled(memo.recording || memo.playing)
+                    .onChange(of: memoPin) { memo.stop(); memo.refresh(session: shown.id, pin: memoPin) }
+                }
+                if memo.recording || memo.playing {
+                    Button("Stop", systemImage: "stop.fill") { memo.stop() }
+                } else if memo.hasMemo {
+                    Button("Play memo", systemImage: "play.fill") { memo.play(session: shown.id, pin: memoPin) }
+                    Button("Delete memo", systemImage: "trash", role: .destructive) { confirmMemoDelete = true }
+                    #if os(iOS)
+                    if let url = try? memo.shareURL(session: shown.id, pin: memoPin) {
+                        ShareLink(item: url) { Label("Export memo", systemImage: "square.and.arrow.up") }
+                    }
+                    #else
+                    if let url = try? memo.shareURL(session: shown.id, pin: memoPin) {
+                        Button("Send memo to iPhone", systemImage: "iphone.and.arrow.right") {
+                            book.companion.sendMemo(url, session: shown.id, pin: memoPin)
+                        }
+                    }
+                    #endif
+                } else {
+                    Button("Record memo (max 20 seconds)", systemImage: "mic.fill") {
+                        memo.record(session: shown.id, pin: memoPin)
+                    }
+                }
+                if let error = memo.error { Text(error).font(.caption).foregroundStyle(.secondary) }
             }
             if shown.session.mode == "Hangboard", let progress = try? book.trainingProgress(shown) {
                 LabeledContent("Holds", value: "\(progress.done ?? 0) / \(progress.goal ?? 0)")
@@ -110,7 +148,12 @@ struct SessionDetail: View {
         .sheet(item: Binding(get: { editingIndex.map(EditIndex.init) }, set: { editingIndex = $0?.value })) { selected in
             ClimbEditor(entry: shown, index: selected.value, book: book)
         }
-        .onAppear { notes = shown.notes }
+        .onAppear { notes = shown.notes; memo.refresh(session: shown.id, pin: memoPin) }
+        .onDisappear { memo.stop() }
+        .confirmationDialog("Delete this audio memo?", isPresented: $confirmMemoDelete, titleVisibility: .visible) {
+            Button("Delete memo", role: .destructive) { memo.delete(session: shown.id, pin: memoPin) }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     private func duration(_ ms: Int64) -> String {

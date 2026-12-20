@@ -107,6 +107,15 @@ final class Companion: NSObject, WCSessionDelegate {
         }
     }
 
+    func sendMemo(_ file: URL, session id: Int64, pin: Int) {
+        guard let connection else { status = "Connect the companion app to send this memo."; return }
+        do {
+            let validated = try MemoStore.validate(file)
+            connection.transferFile(validated, metadata: ["kind": "memo", "session": id, "pin": pin])
+            status = "Memo queued for iPhone"
+        } catch { status = "Memo could not be sent. \(error.localizedDescription)" }
+    }
+
     func sendPlan(_ plan: String, name: String? = nil, date: String? = nil) {
         guard let connection else { status = "Connect the companion app to send a workout."; return }
         var info = ["workout": plan]
@@ -202,11 +211,24 @@ final class Companion: NSObject, WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
         // The incoming URL expires when this callback returns.
-        let data = try? Data(contentsOf: file.fileURL)
-        let isArea = (file.metadata?["kind"] as? String) == "area"
+        let metadata = file.metadata ?? [:]
+        let isMemo = metadata["kind"] as? String == "memo"
+        let memoID = metadata["session"] as? Int64
+        let memoPin = metadata["pin"] as? Int ?? 0
+        let isArea = metadata["kind"] as? String == "area"
+        let data: Data?
+        if isMemo {
+            let bytes = try? file.fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            if let bytes, bytes > 0, bytes <= MemoStore.sharingLimit {
+                data = try? Data(contentsOf: file.fileURL)
+            } else { data = nil }
+        } else { data = try? Data(contentsOf: file.fileURL) }
         Self.imports.enter()
         Task { @MainActor in
-            if isArea, let data, let raw = String(data: data, encoding: .utf8) {
+            if isMemo, let data, let memoID, (0...12).contains(memoPin) {
+                do { try MemoStore.importData(data, session: memoID, pin: memoPin); status = "Memo received" }
+                catch { status = "Memo rejected. \(error.localizedDescription)" }
+            } else if isArea, let data, let raw = String(data: data, encoding: .utf8) {
                 do { try book?.importAreaData(raw); status = "Area imported" }
                 catch { status = "Area rejected. \(error.localizedDescription)" }
             } else { _ = importSession(data) }

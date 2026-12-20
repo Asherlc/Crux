@@ -11,6 +11,7 @@ import { pitchGradesViews } from './pitch-grades-view.js';
 import { nearbyBook } from './route-book.js';
 import { placeKinds } from './areas.js';
 import { guideState } from './guide.js';
+import { observeStop, stoppedHigh } from './belay.js';
 import { createButtonFocus } from './button-focus.js';
 import { backActions } from './activity.js';
 import { HeartRate, Barometer, Vibrator, Geolocation, Accelerometer, Gyroscope, Battery, BodyTemperature, Calorie, Workout } from '@zos/sensor';
@@ -1529,22 +1530,8 @@ return BasePage({
   },
   // A high stop can suggest a belay. Never infer from a saved ascent or a single high reading.
   observeBelay(now, altitude) {
-    const b = this.belay;
-    const s = this.session;
-    if (altitude === null || now < b.at || now - b.at > 5000 ||
-        Math.abs(altitude - b.last) > 2 + (now - b.at) * 0.005) { this.belay = null; return; }
-    b.at = now; b.last = altitude;
-    if (s.phase === 'rest') {
-      if (!b.ready || Math.abs(altitude - b.height) > 3) this.belay = null;
-      return;
-    }
-    if (s.current !== b.attempt) { this.belay = null; return; }
-    if (altitude - b.attempt.startAltitude < 6 || altitude < b.attempt.highestAltitude - 2) {
-      b.since = null;
-    } else if (b.since === null || Math.abs(altitude - b.height) > 1.5) {
-      b.since = now;
-      b.height = altitude;
-    }
+    const b = this.belay, current = this.session.current;
+    if ((current && current !== b.attempt) || !observeStop(b, current, now, altitude)) this.belay = null;
   },
   atBelay(now, transition = false) {
     const s = this.session, b = this.belay;
@@ -1807,8 +1794,7 @@ return BasePage({
       const progress = planProgress(s, now);
       if (progress && !progress.complete && progress.target.open) s.current.manualEnd = true;
       const b = this.belay;
-      if (b && b.attempt === s.current && b.since !== null && b.at - b.since >= 3000 &&
-          now >= b.at && now - b.at <= 5000) b.ready = true;
+      if (b && b.attempt === s.current && stoppedHigh(b.since, b.at, now)) b.ready = true;
       else this.belay = null;
       finishAttempt(s, now);
       this.persist();

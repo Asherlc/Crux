@@ -9,16 +9,19 @@ import { autoSample, autoEnabled, applyPlan } from '../common/watch.js';
 import { motionSample, consumeMotion } from '../common/motion.js';
 import { zoneLoad as load } from '../common/load.js';
 import { liveSnapshot } from './live.js';
+import { validFix } from '../common/outdoor.js';
+import { courseGuidance } from './guidance.js';
 export { decodeStrap } from './accessories.js';
 export * from './logbook.js';
 export { fitBytes } from './transfer.js';
 import { trainingStart } from './training.js';
 export * from './training.js';
-import { validateArea } from '../common/areas.js';
+import { validateArea, regionRequest, parseRegionResponse, areaSearchRequest, parseAreaSearchResponse } from '../common/areas.js';
 import { wallFix, rememberFix, addPin, nextRoutePitch, mergedRouteMatches, usableRoute, routeKey } from '../common/watch-gps.js';
 import { activityAlert } from '../common/alerts.js';
+import { validBelayAltitude, observeStop, stoppedHigh } from '../common/belay.js';
 import { recordZone } from './metrics.js';
-export { configureMetrics, zoneSummary, metricFields, metrics } from './metrics.js';
+export { configureMetrics, zoneSummary, metricFields, metrics, recoveryStart, recoveryAppend, recoveryRead, recoveryFinish } from './metrics.js';
 
 export function grades(system) {
   if (!Array.isArray(ladders[system])) throw new Error('Unknown grading system');
@@ -72,9 +75,9 @@ export const settings = edit((record, now, value) => {
 });
 
 function edit(change) {
-  return (json, now, value) => {
+  return (json, now, ...values) => {
     const record = session.restoreSession(json);
-    change(record, Number(now), value);
+    change(record, Number(now), ...values);
     if (record.plan) applyPlan(record, Number(now));
     // Keep climb history over short pauses. The shared detector handles long
     // sample gaps and restores the baseline from the current attempt.
@@ -82,13 +85,15 @@ function edit(change) {
       delete record.applePulse;
       delete record.appleAlert;
       delete record.appleZoneState;
+      delete record.appleBelay;
+      delete record.appleAltitudeAt;
     }
     if (change !== session.pauseSession && change !== session.resumeSession) delete record.appleDetector;
     return session.serializeSession(record);
   };
 }
 
-function begin(record, now, grade, linked) {
+function begin(record, now, grade, linked, point = null) {
   const selected = record.selectedRoute;
   const pitch = nextRoutePitch(record);
   const system = pitch?.system || record.system;
@@ -97,12 +102,22 @@ function begin(record, now, grade, linked) {
   if (!validGrade(system, grade, discipline)) throw new Error('Invalid grade');
   const nextPitch = linked || Boolean(pitch && selected.routeIndex !== null);
   const current = session.startAttempt(record, now, { grade, system, discipline, nextPitch });
+  delete record.appleBelay;
   if (nextPitch) current.linkedPitch = true;
   if (pitch) {
     selected.routeIndex = current.routeIndex;
     current.routeName = selected.route.name;
-    current.point = selected.route.point;
   } else delete record.selectedRoute;
+  if (['Outdoor', 'Boulder'].includes(record.mode) && validFix(point)) {
+    current.point = { lat: point.lat, lon: point.lon };
+  }
+  if (validBelayAltitude(record.appleAltitude) &&
+      Number.isFinite(record.appleAltitudeAt) && now >= record.appleAltitudeAt && now - record.appleAltitudeAt <= 5000) {
+    session.recordSample(record, { altitude: record.appleAltitude });
+    if (record.mode === 'Outdoor' && (!pitch || selected.route.pitches.length === 1)) {
+      record.appleBelay = { at: record.appleAltitudeAt, last: record.appleAltitude, since: null };
+    }
+  }
 }
 
 export function guideRange(json) {
@@ -118,18 +133,21 @@ export function linkGuide(json, through) {
   return session.serializeSession(record);
 }
 
-export const startAttempt = edit((record, now, grade) => begin(record, now, grade, false));
-export const nextPitch = edit((record, now, grade) => {
+export const startAttempt = edit((record, now, grade, point) => begin(record, now, grade, false, JSON.parse(point || 'null')));
+export const nextPitch = edit((record, now, grade, point) => {
   if (record.mode !== 'Outdoor' || record.discipline !== 'rock') throw new Error('Next pitch requires outdoor rock climbing');
   if (record.phase === 'climb') {
     session.finishAttempt(record, now).unreviewed = true;
     suggestPitch(record);
   }
   if (!record.attempts.length) throw new Error('Next pitch requires a completed outdoor pitch');
-  begin(record, now, grade, true);
+  begin(record, now, grade, true, JSON.parse(point || 'null'));
 });
 export const finishAttempt = edit((record, now, style) => {
+  const belay = record.appleBelay;
   session.finishAttempt(record, now, { style });
+  if (belay && stoppedHigh(belay.since, belay.at, now)) belay.ready = true;
+  else delete record.appleBelay;
   suggestPitch(record);
 });
 
@@ -158,6 +176,13 @@ export function live(json, now) {
   return JSON.stringify(liveSnapshot(session.restoreSession(json), Number(now)));
 }
 
+export function guidance(json, area, latitude, longitude) {
+  if (typeof latitude !== 'string' || typeof longitude !== 'string' || !latitude.trim() || !longitude.trim()) return 'null';
+  const lat = Number(latitude), lon = Number(longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return 'null';
+  return JSON.stringify(courseGuidance(json, area, lat, lon));
+}
+
 export function detect(json, now, altitude, kind) {
   const state = JSON.parse(json);
   const event = detectClimb(state, Number(now), Number(altitude), kind);
@@ -169,8 +194,15 @@ export function sample(json, time, grade, reading) {
   if (!['rest', 'climb'].includes(record.phase)) return json;
   const now = Number(time);
   const { altitude, heartRate, hrSource, motion = [], point } = JSON.parse(reading);
-  if (Number.isFinite(altitude)) record.appleAltitude = altitude;
-  session.recordSample(record, { altitude, heartRate });
+  const validAltitude = Number.isFinite(altitude) && altitude >= -500 && altitude <= 9000 ? altitude : null;
+  if (validAltitude !== null) {
+    record.appleAltitude = validAltitude;
+    record.appleAltitudeAt = now;
+  }
+  session.recordSample(record, { altitude: validAltitude, heartRate });
+  if (record.appleBelay && altitude != null && !observeStop(record.appleBelay, record.current, now, altitude)) {
+    delete record.appleBelay;
+  }
   // Sensor callbacks are independent. Only count a heart sample once, but
   // pair recent values at trace cadence and keep alert continuity between pulses.
   if (Number.isFinite(heartRate)) {
@@ -179,11 +211,12 @@ export function sample(json, time, grade, reading) {
   }
   const pulse = record.applePulse;
   const fresh = pulse && now >= pulse.at && now - pulse.at <= 5000 ? pulse : {};
-  session.recordTrace(record, now, { altitude, point, heartRate: fresh.heartRate, hrSource: fresh.hrSource });
+  session.recordTrace(record, now, { altitude: validAltitude, point, heartRate: fresh.heartRate, hrSource: fresh.hrSource });
   if (record.appleMetrics) {
     record.appleAlert = activityAlert(record, now, record.appleMetrics.alerts, fresh.heartRate, fresh.at);
   }
-  if (autoEnabled(record) && Number.isFinite(altitude)) {
+  if (autoEnabled(record) && validAltitude !== null) {
+    const previousPhase = record.phase;
     const window = {};
     for (const [at, x, y, z, gx, gy, gz] of motion) {
       motionSample(window, 'accel', at, { x, y, z });
@@ -191,8 +224,14 @@ export function sample(json, time, grade, reading) {
     }
     if (record.auto) record.grade = grade;
     record.appleDetector ??= {};
-    autoSample(record, record.appleDetector, now, altitude, detectClimb, consumeMotion(window, now));
-    if (record.phase === 'rest') suggestPitch(record);
+    autoSample(record, record.appleDetector, now, validAltitude, detectClimb, consumeMotion(window, now));
+    if (previousPhase !== 'climb' && record.phase === 'climb' && ['Outdoor', 'Boulder'].includes(record.mode) && validFix(point)) {
+      record.current.point = { lat: point.lat, lon: point.lon };
+    }
+    if (record.phase === 'rest') {
+      if (previousPhase === 'climb') delete record.appleBelay;
+      suggestPitch(record);
+    }
   }
   return session.serializeSession(record);
 }
@@ -206,6 +245,16 @@ export function review(json, index, style) {
 }
 
 export function area(json) { return JSON.stringify(validateArea(json)); }
+export function regionRequestJson(lat, lon, radius) {
+  return JSON.stringify(regionRequest({ lat: Number(lat), lon: Number(lon) }, Number(radius)));
+}
+export function areaSearchRequestJson(name) { return JSON.stringify(areaSearchRequest(name)); }
+export function regionResponse(json, lat, lon, radius) {
+  return JSON.stringify(parseRegionResponse(json, { lat: Number(lat), lon: Number(lon) }, Number(radius)).map(area => JSON.stringify(area)));
+}
+export function areaSearchResponse(json) {
+  return JSON.stringify(parseAreaSearchResponse(json).map(area => JSON.stringify(area)));
+}
 export function nearby(json, lat, lon) {
   const areas = JSON.parse(json);
   const groups = areas.map(area => Array.isArray(area.routes) ? area.routes : []);
@@ -260,5 +309,6 @@ export function selectRoute(json, route) {
     record.selectedRoute = { route: selected, routeIndex: null };
     suggestPitch(record);
   }
+  delete record.appleBelay;
   return session.serializeSession(record);
 }

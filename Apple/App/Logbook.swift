@@ -4,7 +4,7 @@ import Foundation
 import Observation
 
 // Decode just the fields needed for display. Always write the complete core record.
-private struct AreaPack: Decodable { let name: String }
+private struct AreaPack: Decodable { let name: String; let approach: [[Double?]] }
 struct Session: Decodable {
     struct Attempt: Decodable {
         let grade: String?
@@ -39,6 +39,8 @@ struct Session: Decodable {
     let finishedAt: Int64?
     let lowTraverse, leadFalls, autoPitchFinish: Bool?
     let appleAlert: String?
+    struct BelaySuggestion: Decodable { let at: Int64; let ready: Bool? }
+    let appleBelay: BelaySuggestion?
     struct Selection: Decodable {
         struct Route: Decodable {
             struct Pitch: Decodable { let grade: String }
@@ -96,6 +98,13 @@ final class Logbook {
     let core: CruxCore
     private let directory: URL
     private let areaDirectory: URL
+    private let recoveryStore: RecoveryStore
+    private var recoverySession: Int64?
+    private var recoveryRecord: String?
+    private var recoveryTimeout: Task<Void, Never>?
+    private var lastHeartRate: Double?
+    private var lastHeartRateAt: Int64?
+    private(set) var recoveries: [Int64: HeartRecovery] = [:]
     let workout = Workout()
     let strap: HeartStrap
     private let sensors = Sensors()
@@ -129,6 +138,7 @@ final class Logbook {
     private(set) var history: [Entry] = []
     private(set) var areaPacks: [String] = []
     private(set) var nearbyRoutes: [RouteChoice] = []
+    private(set) var guidanceAreaIndex: Int?
     private var locationFilter = "{}"
     private var acceptedFix: CLLocation?
     private var freshFix: CLLocation? {
@@ -136,6 +146,27 @@ final class Logbook {
         return fix
     }
     var areaNames: [String] { areaPacks.compactMap { (try? JSONDecoder().decode(AreaPack.self, from: Data($0.utf8)))?.name } }
+    var guidanceCourseIndices: [Int] {
+        areaPacks.indices.filter { index in
+            guard let pack = try? JSONDecoder().decode(AreaPack.self, from: Data(areaPacks[index].utf8)) else { return false }
+            return pack.approach.count >= 2
+        }
+    }
+    func guidanceCourseName(at index: Int) -> String? {
+        guard areaPacks.indices.contains(index) else { return nil }
+        return try? JSONDecoder().decode(AreaPack.self, from: Data(areaPacks[index].utf8)).name
+    }
+    var courseGuidance: CourseGuidance? {
+        guard let active, active.session.mode == "Outdoor", active.session.phase != "paused",
+              let fix = freshFix, let index = guidanceAreaIndex,
+              guidanceCourseIndices.contains(index), areaPacks.indices.contains(index)
+        else { return nil }
+        return try? core.guidance(active.json, area: areaPacks[index],
+                                  latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude)
+    }
+    func selectGuidanceArea(_ index: Int?) {
+        guidanceAreaIndex = index.flatMap { guidanceCourseIndices.contains($0) ? $0 : nil }
+    }
     private(set) var grades: [String] = []
     private(set) var disciplines: [String] = []
     private(set) var systems: [String] = []
@@ -147,6 +178,7 @@ final class Logbook {
     init(directory: URL = URL.applicationSupportDirectory.appending(path: "Sessions")) throws {
         self.directory = directory
         areaDirectory = directory.appending(path: "Areas", directoryHint: .isDirectory)
+        recoveryStore = try RecoveryStore(sessions: directory)
         core = try CruxCore()
         strap = HeartStrap { [core] in try? core.strapRate($0) }
         #if os(iOS)
@@ -178,6 +210,8 @@ final class Logbook {
             }
         }
         history.sort { $0.id > $1.id }
+        for entry in history { loadRecovery(entry.id) }
+        if let active { loadRecovery(active.id) }
     }
 
     // Keep each set of corrections beside its immutable recording. The phone
@@ -343,6 +377,7 @@ final class Logbook {
     func start(_ mode: String, automatic: Bool, health: Bool, settings: String = "{}", plan: String = "") async {
         guard !starting, !workout.busy, active == nil else { return }
         starting = true
+        if recoverySession != nil { endRecovery(now: milliseconds()) }
         defer { starting = false }
         var allowed = health
         if health {
@@ -376,6 +411,16 @@ final class Logbook {
     func setSystem(_ system: String) {
         guard let active, let choices = try? core.choices(mode: active.session.mode, discipline: active.session.discipline) else { return }
         configure(discipline: active.session.discipline, system: system, grade: choices.grades[system]?.first ?? "")
+    }
+
+    func startAttempt(_ entry: Entry, grade: String) {
+        let point = freshFix.map { ["lat": $0.coordinate.latitude, "lon": $0.coordinate.longitude] }
+        save { try $0.startAttempt(entry.json, grade: grade, now: $1, point: point) }
+    }
+
+    func nextPitch(_ entry: Entry, grade: String) {
+        let point = freshFix.map { ["lat": $0.coordinate.latitude, "lon": $0.coordinate.longitude] }
+        save { try $0.nextPitch(entry.json, grade: grade, now: $1, point: point) }
     }
 
     func settings(leadFalls: Bool, pitchAutoFinish: Bool, lowMoves: Bool) {
@@ -441,6 +486,46 @@ final class Logbook {
         if let latest = freshFix { refreshNearby(latitude: latest.coordinate.latitude, longitude: latest.coordinate.longitude) }
     }
 
+    #if os(iOS)
+    func downloadRegion(latitude: Double, longitude: Double, radius: Int) async throws -> Int {
+        let plan = try core.regionRequest(latitude: latitude, longitude: longitude, radius: radius)
+        return try await fetchAreaRequest(plan) { body in
+            try core.parseRegionResponse(body, latitude: latitude, longitude: longitude, radius: radius)
+        }
+    }
+
+    func downloadAreaName(_ name: String) async throws -> Int {
+        let plan = try core.areaSearchRequest(name)
+        return try await fetchAreaRequest(plan) { body in try core.parseAreaSearchResponse(body) }
+    }
+
+    private func fetchAreaRequest(_ planJSON: String, parse: (String) throws -> [String]) async throws -> Int {
+        struct Request: Decodable { let url: URL; let method: String; let headers: [String: String]; let body: String }
+        let plan = try JSONDecoder().decode(Request.self, from: Data(planJSON.utf8))
+        var request = URLRequest(url: plan.url)
+        request.timeoutInterval = 30
+        request.httpMethod = plan.method
+        request.httpBody = Data(plan.body.utf8)
+        for (key, value) in plan.headers { request.setValue(value, forHTTPHeaderField: key) }
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "CruxAreaDownload", code: 1, userInfo: [NSLocalizedDescriptionKey: "OpenBeta request failed."])
+        }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 1_048_576 else {
+                throw NSError(domain: "CruxAreaDownload", code: 2, userInfo: [NSLocalizedDescriptionKey: "Response exceeds 1 MiB."])
+            }
+            data.append(byte)
+        }
+        guard let body = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
+        let packs = try parse(body)
+        let savedBefore = areaPacks.count
+        for pack in packs { try importAreaData(pack, transfer: true) }
+        return areaPacks.count - savedBefore
+    }
+    #endif
+
     private func refreshNearby(latitude: Double, longitude: Double) {
         guard active?.session.mode == "Outdoor" else { return }
         nearbyRoutes = (try? core.routes(areas: areaPacks, latitude: latitude, longitude: longitude)) ?? []
@@ -473,7 +558,15 @@ final class Logbook {
     }
 
     func sample(altitude: Double? = nil, motion: [[Double]] = [], heartRate: Double? = nil) {
-        guard let active, active.session.phase != "paused" else { return }
+        let now = milliseconds()
+        if let heartRate {
+            guard (1...254).contains(heartRate) else { return }
+            lastHeartRate = heartRate; lastHeartRateAt = now
+        }
+        guard let active, active.session.phase != "paused" else {
+            if let heartRate { appendRecovery(heartRate, now: now) }
+            return
+        }
         if let heartRate { pulse = heartRate }
         if altitude != nil { sensorStatus = "Recording altitude and motion" }
         let point = freshFix.map { ["lat": $0.coordinate.latitude, "lon": $0.coordinate.longitude] }
@@ -506,6 +599,8 @@ final class Logbook {
             let persist = !sample || oldPhase != phase || now - lastWrite >= 15000
             if persist { try write(entry) }
             if phase == "finished" {
+                if oldPhase != "paused" { beginRecovery(session: entry.id, now: now) }
+                guidanceAreaIndex = nil
                 history.insert(entry, at: 0)
                 active = nil
                 gpsEnabled = false
@@ -521,11 +616,13 @@ final class Logbook {
             } else {
                 active = entry
                 if phase == "paused" {
+                    if oldPhase != "paused" { beginRecovery(session: entry.id, now: now) }
                     sensors.stop()
                     stopLocation()
                     pulse = nil
                     workout.setPaused(true)
                 } else if oldPhase == nil || oldPhase == "paused" {
+                    if oldPhase == "paused" { endRecovery(now: now) }
                     startSensors(entry)
                     startLocation(entry)
                     if oldPhase != nil { workout.setPaused(false) }
@@ -535,6 +632,66 @@ final class Logbook {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private func beginRecovery(session: Int64, now: Int64) {
+        recoveryTimeout?.cancel()
+        recoverySession = session
+        do {
+            let raw = try core.startRecovery(now: now, bpm: lastHeartRate, hrAt: lastHeartRateAt)
+            recoveryRecord = raw
+            try recoveryStore.write(raw, session: session)
+            loadRecovery(session)
+            scheduleRecoveryTimeout(session: session, startedAt: now)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func appendRecovery(_ bpm: Double, now: Int64) {
+        guard let id = recoverySession, let raw = recoveryRecord else { return }
+        do {
+            let result = try core.appendRecovery(raw, now: now, bpm: bpm)
+            if result.accepted {
+                recoveryRecord = result.record
+                try recoveryStore.write(result.record, session: id)
+                loadRecovery(id)
+                if (try core.recovery(result.record, now: now))?.complete == true { endRecovery(now: now) }
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func endRecovery(now: Int64) {
+        recoveryTimeout?.cancel()
+        guard let id = recoverySession, let raw = recoveryRecord else { recoverySession = nil; return }
+        do {
+            let closed = try core.finishRecovery(raw, now: now)
+            try recoveryStore.write(closed, session: id)
+            loadRecovery(id)
+        } catch { self.error = error.localizedDescription }
+        recoveryRecord = nil
+        recoverySession = nil
+    }
+
+    private func scheduleRecoveryTimeout(session: Int64, startedAt: Int64) {
+        recoveryTimeout = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000_000)
+            guard !Task.isCancelled, let self, recoverySession == session,
+                  (try? core.recovery(recoveryRecord ?? "", now: milliseconds()))?.startedAt == startedAt else { return }
+            endRecovery(now: min(milliseconds(), startedAt + 120_000))
+        }
+    }
+
+    private func loadRecovery(_ id: Int64) {
+        guard var raw = recoveryStore.read(id) else { recoveries[id] = nil; return }
+        if recoverySession != id {
+            if let closed = try? core.finishRecovery(raw, now: milliseconds()) {
+                raw = closed
+                try? recoveryStore.write(closed, session: id)
+            }
+        }
+        guard let result = try? core.recovery(raw, now: recoverySession == id ? milliseconds() : nil) else {
+            recoveries[id] = nil; return
+        }
+        recoveries[id] = result.baseline == nil && result.latest == nil ? nil : result
     }
 
     func resend(_ entry: Entry) { companion.send(url(entry.id), manual: true) }
