@@ -114,8 +114,8 @@ test('single-grade packs never claim one pitch or replace manual count', () => {
   assert.deepEqual(p.saved, []);
 });
 
-test('mixed disciplines or scales refuse grouping with clear feedback', () => {
-  for (const second of [{ discipline: 'ice', system: 'Ice', grade: 'WI3' }, { discipline: 'rock', system: 'French', grade: '6a' }]) {
+test('mixed rock scales refuse grouping with clear feedback and legacy nonrock routes cannot start a guide', () => {
+  for (const second of [{ discipline: 'rock', system: 'French', grade: '6a' }]) {
     const h = harness(), { p } = h;
     p.session.selectedRoute.route.pitches[1] = second;
     p.openGuide(); h.click('P2');
@@ -123,6 +123,10 @@ test('mixed disciplines or scales refuse grouping with clear feedback', () => {
     assert.equal(p.session.current.pitchCount, 1);
     assert.deepEqual(p.saved, []);
   }
+  const h = harness(), { p } = h;
+  p.session.selectedRoute.route.pitches[1] = { discipline: 'ice', system: 'Ice', grade: 'WI3' };
+  p.openGuide();
+  assert.doesNotMatch(h.text(), /P2/);
 });
 
 test('64-pitch lists wrap directly to last page with clear page position', () => {

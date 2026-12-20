@@ -584,6 +584,19 @@ test('small route lists omit More and center Back, while larger lists stay paged
   }
 });
 
+test('area route browsing hides legacy nonrock and mixed routes without replacing rock route objects', () => {
+  const rock = route(0);
+  const ice = { ...route(1), pitches: [{ discipline: 'ice', system: 'Ice', grade: 'WI3' }] };
+  const mixed = { ...route(2), pitches: [...route(2).pitches, ...ice.pitches] };
+  const h = harness({ ...area, routes: [rock, ice, mixed] }), { p } = h;
+  p.openMaps(); h.click('Routes');
+  assert.deepEqual(p.buttons.filter(b => b.y === 143).map(b => b.label), ['Route 0']);
+  assert.equal(p.rockRoutes(p.mapArea.routes)[0], p.mapArea.routes[0]);
+  assert.ok(p.mapArea.routes.some(item => item.pitches[0].discipline === 'ice'));
+  assert.ok(p.mapArea.routes.some(item => item.pitches.length === 2));
+  assert.ok(p.texts.some(value => value.startsWith('1 / 1 · 1 route')));
+});
+
 test('pins-only map has no empty Text overlay, while profile still explains missing heights', () => {
   const h=harness({...area,approach:[],lines:[],routes:[area.routes[0]]}),{p}=h;
   p.session.trace=[];p.openMaps();h.click('Approach');

@@ -9,14 +9,6 @@ const settings = [
   ['ascentM', 'Ascent (m)', [0, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 100000]]
 ];
 const nutrition = ['nutritionMinutes', 'Nutrition (min)', [0, ...Array.from({ length: 56 }, (_, i) => i + 5), 90]];
-const mountainSettings = [
-  ['autoLapM', 'Auto lap (m)', [0, 100, 250, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]],
-  ['lowSpeed', 'Low speed (km/h)', [0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 40, 50, 60]],
-  ['highSpeed', 'High speed (km/h)', [0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 40, 50, 60]],
-  ['lowCadence', 'Low cadence (steps/min)', [0, 1, 30, 60, 80, 100, 120, 140, 160, 180, 200, 240, 280, 300]],
-  ['highCadence', 'High cadence (steps/min)', [0, 1, 30, 60, 80, 100, 120, 140, 160, 180, 200, 240, 280, 300]],
-];
-const mountainSetting = key => mountainSettings.some(setting => setting[0] === key);
 const scroll = ['autoScroll', 'Scroll (sec)', [0, 3, 5, 10, 15, 30]];
 const shown = value => value ? String(value) : 'Off';
 
@@ -39,15 +31,9 @@ function currentControls(page) {
   }
   return values;
 }
-function mountainStart(page) {
-  return !page.session && page.setup && page.setup.mode === 'Outdoor' && page.setup.mountain === true
-    ? page.setup.startPhase === 'rest' ? 'rest' : 'approach' : null;
-}
 function clearSetupControls(page) {
   if (page.session || !page.setup || page.activityMode !== page.setup.mode) return;
-  const start = mountainStart(page);
   for (const key of Object.keys(controlDefaults(page.setup.mode, controlValues, page.isWorkout))) delete page.setup[key];
-  if (start) page.setup.startPhase = start;
   page.seedControls();
 }
 function applyNutrition(page, profile) {
@@ -72,9 +58,7 @@ function writeProfile(mode, profile) {
 export const displayViews = {
   seedControls() {
     if (this.session || !this.setup || this.activityMode !== this.setup.mode) return;
-    const start = mountainStart(this);
     Object.assign(this.setup, controlDefaults(this.setup.mode, this.activityProfile && this.activityProfile.controls, this.isWorkout));
-    if (start) this.setup.startPhase = start;
   },
   setActivityProfile(profile, mode) {
     const changed = this.activityMode !== mode || JSON.stringify(this.activityProfile) !== JSON.stringify(profile);
@@ -92,7 +76,6 @@ export const displayViews = {
   },
   openDisplay() {
     this.nutritionReturn = null;
-    this.mountainClear = null;
     this.displayRequest = null;
     this.displayMode = this.session ? this.session.mode : this.setup.mode;
     this.displayReturn = this.view;
@@ -118,7 +101,7 @@ export const displayViews = {
   closeDisplayEdit() {
     const target = this.nutritionReturn;
     this.nutritionReturn = null;
-    this.show(target || (this.displaySetting[0] === 'autoScroll' ? 'display' : mountainSetting(this.displaySetting[0]) ? 'mountainAlerts' : 'displayAlerts'));
+    this.show(target || (this.displaySetting[0] === 'autoScroll' ? 'display' : 'displayAlerts'));
   },
   saveActivity(profile, nutritionChanged = false) {
     this.displayRequest = null;
@@ -244,58 +227,20 @@ export const displayViews = {
     this.button('Voice', 303, () => {
       if (this.alive && this.foreground() && this.view === 'displayAlerts' && this.session === session && this.setup === setup
           && (this.session || this.setup).mode === mode) this.show('voice');
-    }, false, this.displayMode === 'Outdoor' ? 245 : 140, this.displayMode === 'Outdoor' ? 155 : 200, 20);
+    }, false, 140, 200, 20);
     if (this.displayMode === 'Outdoor') {
-      this.button('Mountain', 303, () => { this.mountainClear = null; this.show('mountainAlerts'); }, false, 80, 155, 20);
       this.text('Nutrition uses active time · 0 is Off', 355, 14);
     }
     this.button('Back', this.displayMode === 'Outdoor' ? 390 : 379, () => this.show('display'), false, 140, 200);
   },
-  mountainAlertsView() {
-    if (this.displayMode !== 'Outdoor') { this.show('displayAlerts'); return; }
-    this.text('MOUNTAIN ALERTS', 39, 23);
-    const active = () => this.alive && this.view === 'mountainAlerts' && this.displayMode === 'Outdoor' && this.foreground();
-    const pending = this.mountainClear;
-    if (pending) {
-      this.text('Clear Mountain alerts?', 126, 23);
-      this.text('Other display settings are kept', 171, 18);
-      this.text(this.displayNotice || '', 214, 16);
-      this.button('Clear', 267, () => {
-        if (!active() || this.mountainClear !== pending || pending.owner !== (this.session || this.setup) || pending.profile !== this.activityProfile) return;
-        const profile = validateActivity(this.activityProfile || {});
-        mountainSettings.forEach(([key]) => { delete profile.alerts[key]; });
-        if (this.saveActivity(profile)) this.mountainClear = null;
-        this.render();
-      }, false, 80, 155, 20);
-      this.button('Cancel', 267, () => { if (active() && this.mountainClear === pending) { this.mountainClear = null; this.render(); } }, true, 245, 155, 20);
-      return;
-    }
-    this.text('Mountain Approach / Descent only', 73, 16);
-    mountainSettings.forEach((setting, index) => {
-      const y = index === 0 ? 104 : 168 + Math.floor((index - 1) / 2) * 64;
-      const x = index === 0 ? 110 : index % 2 ? 65 : 245;
-      const w = index === 0 ? 260 : 170;
-      const value = this.activityProfile && this.activityProfile.alerts[setting[0]];
-      this.button(`${setting[1].split(' (')[0]}: ${shown(value)}${index === 0 && value ? ' m' : ''}`, y, () => {
-        if (active()) { this.displaySetting = setting; this.show('displayEdit'); }
-      }, false, x, w, 16);
-    });
-    this.text(this.displayNotice || 'Speed km/h · cadence steps/min', 291, 15);
-    this.text('GPS for speed and laps · steps for cadence', 316, 14);
-    this.button('Clear alerts', 348, () => {
-      if (active()) { this.mountainClear = { owner: this.session || this.setup, profile: this.activityProfile }; this.render(); }
-    }, false, 80, 155, 18);
-    this.button('Back', 348, () => { if (active()) this.show('displayAlerts'); }, false, 245, 155, 20);
-  },
   adjustActivity(direction) {
     const profile = validateActivity(this.activityProfile || {});
     const [key, , values] = this.displaySetting;
-    if ((key === 'nutritionMinutes' || mountainSetting(key)) && this.displayMode !== 'Outdoor') return;
-    if (mountainSetting(key) && (!this.alive || this.view !== 'displayEdit' || !this.foreground())) return;
+    if (key === 'nutritionMinutes' && this.displayMode !== 'Outdoor') return;
     const value = key === 'nutritionMinutes' && this.session && this.session.mode === 'Outdoor'
       ? this.session.nutritionMinutes || 0 : key === 'autoScroll' ? profile.autoScroll : profile.alerts[key] || 0;
-    const low = { highHr: 'lowHr', highSpeed: 'lowSpeed', highCadence: 'lowCadence' }[key];
-    const high = { lowHr: 'highHr', lowSpeed: 'highSpeed', lowCadence: 'highCadence' }[key];
+    const low = { highHr: 'lowHr' }[key];
+    const high = { lowHr: 'highHr' }[key];
     const compatible = item => item === 0 || (!low || !profile.alerts[low] || item > profile.alerts[low]) &&
       (!high || !profile.alerts[high] || item < profile.alerts[high]);
     const choices = values.filter(item => compatible(item) && (direction > 0 ? item > value : item < value));
@@ -309,7 +254,7 @@ export const displayViews = {
     const profile = this.activityProfile;
     const value = key === 'nutritionMinutes' && this.session && this.session.mode === 'Outdoor'
       ? this.session.nutritionMinutes || 0 : profile ? key === 'autoScroll' ? profile.autoScroll : profile.alerts[key] : 0;
-    this.text(label.toUpperCase(), 67, key === 'lowCadence' || key === 'highCadence' ? 19 : 26);
+    this.text(label.toUpperCase(), 67, 26);
     this.text(shown(value), 132, 40);
     this.text((this.displayNotice || '').slice(0, 34), 197, 17);
     this.button('−', 245, () => this.adjustActivity(-1), false, 90, 130);

@@ -157,7 +157,7 @@ test('two-second speech pacing has no timers or replay, priority cues bypass and
   now = 2999; assert.equal(h.p.speakAlert('nutrition'), false);
   now = 3000; assert.equal(h.p.speakAlert('nutrition'), true);
   for (const cue of ['off-course', 'hang', 'rest', 'complete', 'lap']) assert.equal(h.p.speakAlert(cue), true);
-  assert.equal(h.p.speakAlert('auto-lap'), false);
+  assert.equal(h.p.speakAlert('hr-low'), false);
   assert.equal(h.p.speakAlert('ready'), false);
   now = 500; assert.equal(h.p.speakAlert('time'), true);
   h.p.stopVoice(); assert.equal(h.p.voiceAt, null);

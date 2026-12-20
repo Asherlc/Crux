@@ -108,7 +108,7 @@ export function validateArea(value) {
   if (!Array.isArray(routes) || routes.length > 30 || !Array.isArray(approach) || approach.length === 1 || approach.length > 160 ||
     !Array.isArray(lines) || lines.length > 12) fail('Area limits exceeded');
   for (const route of routes) {
-    if (!record(route) || !record(route.point) || !usableRoute(route)) fail('Invalid route');
+    if (!record(route) || !record(route.point) || !usableRoute(route, true)) fail('Invalid route');
     area.routes.push({ name: label(route.name, 120), point: { lat: route.point.lat, lon: route.point.lon },
       pitches: route.pitches.map(pitch => ({ discipline: pitch.discipline, system: pitch.system, grade: pitch.grade })) });
   }

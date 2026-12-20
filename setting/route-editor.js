@@ -1,32 +1,29 @@
 import { readArea, selectArea, areaKey } from './areas.js';
 import { validateArea } from '../common/areas.js';
 import { maxRoutePitches } from '../common/outdoor.js';
-import { modes } from '../common/session.js';
 import { outdoorGrades, systemsByDiscipline } from '../common/grades.js';
 
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6', overflowWrap: 'anywhere' } }, [String(value)]);
 const button = (label, onClick) => Button({ label, color: 'primary', onClick });
-const disciplines = modes.Outdoor;
+const scales = systemsByDiscipline.rock;
 let current = null;
 
-function pitches(value, discipline, system) {
+function pitches(value, system) {
   const rows = value.trim().replace(/\r\n?/g, '\n').split(/[\n,]/).map(row => row.trim().replace(/\s+/g, ' '));
   if (rows.length > maxRoutePitches) throw Error(`Enter 1–${maxRoutePitches} pitch grades in order.`);
   const missing = rows.findIndex(row => !row);
   if (missing >= 0) throw Error(`Pitch ${missing + 1} is missing. Enter a grade between each comma or line break.`);
   return rows.map((row, index) => {
-    let d = discipline, s = system, grade = row;
-    for (const candidate of disciplines) {
-      for (const scale of systemsByDiscipline[candidate]) {
-        const prefix = `${candidate} ${scale} `;
-        if (row.toLowerCase().startsWith(prefix.toLowerCase())) {
-          d = candidate; s = scale; grade = row.slice(prefix.length).trim();
-        }
+    let s = system, grade = row;
+    for (const scale of scales) {
+      const prefix = `rock ${scale} `;
+      if (row.toLowerCase().startsWith(prefix.toLowerCase())) {
+        s = scale; grade = row.slice(prefix.length).trim();
       }
     }
     const canonical = (outdoorGrades[s] || []).find(item => item.toLowerCase() === grade.toLowerCase());
-    if (!systemsByDiscipline[d]?.includes(s) || !canonical) throw Error(`Pitch ${index + 1} needs a supported grade for ${d} / ${s}. Check the examples and grade list.`);
-    return { discipline: d, system: s, grade: canonical };
+    if (!canonical) throw Error(`Pitch ${index + 1} needs a supported rock grade for ${s}. Check the examples and grade list.`);
+    return { discipline: 'rock', system: s, grade: canonical };
   });
 }
 function coordinate(value, label) {
@@ -36,10 +33,11 @@ function coordinate(value, label) {
 }
 function draft(route = null, index = null) {
   const first = route?.pitches[0];
-  const discipline = first?.discipline || 'rock', system = first?.system || 'YDS';
-  const mixed = route?.pitches.some(p => p.discipline !== discipline || p.system !== system);
+  const system = first?.discipline === 'rock' ? first.system : 'YDS';
+  const mixed = route?.pitches.some(p => p.discipline !== 'rock' || p.system !== system);
   return { index, name: route?.name || '', lat: route ? String(route.point.lat) : '', lon: route ? String(route.point.lon) : '',
-    discipline, system, grades: route ? route.pitches.map(p => mixed ? `${p.discipline} ${p.system} ${p.grade}` : p.grade).join(', ') : '' };
+    discipline: 'rock', legacyNonrock: Boolean(route?.pitches.some(p => p.discipline !== 'rock')),
+    system, grades: route ? route.pitches.map(p => mixed ? `${p.discipline} ${p.system} ${p.grade}` : p.grade).join(', ') : '' };
 }
 function parsedRoute(route) {
   const first = route.pitches[0];
@@ -86,7 +84,7 @@ export function routeEditor(storage, refresh) {
     const area = fresh ? null : readArea(storage);
     if (!fresh && !area) throw Error('Select a map first or create personal routes.');
     state.open = true; state.fresh = fresh; state.areaName = ''; state.page = 0;
-    state.disciplines = false; state.scales = false; state.showGrades = false;
+    state.scales = false; state.showGrades = false;
     state.draft = draft(area?.routes[0], area?.routes.length ? 0 : null); state.confirm = null;
   });
   const candidate = remove => {
@@ -99,8 +97,9 @@ export function routeEditor(storage, refresh) {
       if (d.index === null) throw Error('Choose an existing route to remove.');
       area.routes.splice(d.index, 1);
     } else {
+      if (d.legacyNonrock) throw Error('This saved route has nonrock pitches. Remove it or keep it unchanged to avoid converting its grades.');
       const route = { name: d.name.trim(), point: { lat: coordinate(d.lat, 'latitude'), lon: coordinate(d.lon, 'longitude') },
-        pitches: pitches(d.grades, d.discipline, d.system) };
+        pitches: pitches(d.grades, d.system) };
       if (!route.name || route.name.length > 120 || /[\x00-\x1f\x7f]/.test(route.name)) throw Error('Route name needs 1–120 printable characters.');
       if (d.index === null) area.routes.push(route); else area.routes[d.index] = route;
     }
@@ -135,16 +134,12 @@ export function routeEditor(storage, refresh) {
       TextInput({ label: 'Route name', value: d.name, onChange: change('name') }),
       TextInput({ label: 'Latitude · −90 to 90', value: d.lat, onChange: change('lat') }),
       TextInput({ label: 'Longitude · −180 to 180', value: d.lon, onChange: change('lon') }),
-      button('Choose discipline', () => act(() => { state.disciplines = !state.disciplines; state.scales = false; })), text(`Shared discipline · ${d.discipline}`));
-    if (state.disciplines) disciplines.forEach(value => children.push(button(value, () => act(() => {
-      d.discipline = value; if (!systemsByDiscipline[value].includes(d.system)) d.system = systemsByDiscipline[value][0];
-      state.disciplines = false; state.confirm = null;
-    }))));
-    children.push(button('Choose grade scale', () => act(() => { state.scales = !state.scales; state.disciplines = false; })), text(`Shared scale · ${d.system}`));
-    if (state.scales) systemsByDiscipline[d.discipline].forEach(value => children.push(button(value, () => act(() => { d.system = value; state.scales = false; state.confirm = null; }))));
+      text('Discipline · rock'));
+    children.push(button('Choose grade scale', () => act(() => { state.scales = !state.scales; })), text(`Shared scale · ${d.system}`));
+    if (state.scales) scales.forEach(value => children.push(button(value, () => act(() => { d.system = value; state.scales = false; state.confirm = null; }))));
     children.push(TextInput({ label: 'Pitch grades · one per line or comma separated', value: d.grades, multiline: true, onChange: change('grades') }),
       text('Enter comma-separated grades in pitch order. For rock / YDS, try 5.9, 5.10a/b, 5.11+. Line breaks also work. Leave no empty pitch.'),
-      text('For mixed entries, include discipline and scale before the grade. Examples are rock UK Trad HVS and rock YDS 5.10a/b.'),
+      text('For mixed rock scales, include rock and the scale before the grade. Examples are rock UK Trad HVS and rock YDS 5.10a/b.'),
       button(state.showGrades ? 'Hide grades' : 'Show grades', () => act(() => { state.showGrades = !state.showGrades; })),
       ...(state.showGrades ? [text(`Supported ${d.system} grades · ${outdoorGrades[d.system].join(', ')}`)] : []),
       button('Review route', () => act(() => { state.confirm = { area: candidate(false), remove: false }; })));

@@ -133,7 +133,7 @@ export const sectorViews = {
     this.button('Back', 402, () => this.backSectors(), false, offline ? 245 : 140, offline ? 100 : 200, 20);
   },
   sectorRoutesView() {
-    const routes = this.sectorArea.routes;
+    const routes = this.rockRoutes(this.sectorArea.routes);
     const pages = Math.max(1, Math.ceil(routes.length / 3));
     const page = Math.max(0, Math.min(this.sectorRoutePage || 0, pages - 1));
     this.sectorRoutePage = page;

@@ -112,8 +112,8 @@ test('watch and workout cue assets are byte-identical, distinct MP3 files', () =
 test('voice language labels and every fixed cue use only allowlisted asset-relative MP3 names', () => {
   const d = device();
   assert.deepEqual(d.voiceLanguages, { en: 'English', es: 'Español', fr: 'Français', de: 'Deutsch', zh: 'Mandarin', ja: 'Japanese' });
-  const cues = ['preview', 'lap', 'auto-lap', 'hr-low', 'hr-high', 'time', 'distance', 'ascent', 'nutrition', 'pressure',
-    'speed-low', 'speed-high', 'cadence-low', 'cadence-high', 'target', 'ready', 'hang', 'rest', 'complete',
+  const cues = ['preview', 'lap', 'hr-low', 'hr-high', 'time', 'distance', 'ascent', 'nutrition', 'pressure',
+    'target', 'ready', 'hang', 'rest', 'complete',
     'off-course', 'waypoint', 'uphill', 'downhill', 'hill-done', 'turn-right', 'turn-left', 'turn-around'];
   for (const language of Object.keys(d.voiceLanguages)) for (const cue of cues) {
     d.playVoice(language, cue);
@@ -125,7 +125,7 @@ test('voice language labels and every fixed cue use only allowlisted asset-relat
     p.emit('complete'); p.emit('complete');
     assert.equal(p.stops, 1);
   }
-  assert.equal(d.players.length, 162);
+  assert.equal(d.players.length, Object.keys(d.voiceLanguages).length * cues.length);
 });
 
 test('voice and legacy cues mutually replace before preparation and stale callbacks never affect the latest player', () => {

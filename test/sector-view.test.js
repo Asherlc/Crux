@@ -99,6 +99,21 @@ test('manual choice requires GPS origin and current Outdoor rest, with no GPS ca
   const setup=harness([area()]);setup.p.session={mode:'Outdoor',phase:'rest'};setup.p.openSectors();setup.click('Crag · 3');setup.click('Browse routes');setup.click('Route 0');assert.equal(setup.p.chosen.length,0);
 });
 
+test('sector route browsing hides legacy nonrock and mixed routes while keeping saved pack data intact', () => {
+  const pack = area('Legacy', 3);
+  const rock = pack.routes[0];
+  pack.routes[1].pitches = [{ discipline: 'ice', system: 'Ice', grade: 'WI3' }];
+  pack.routes[2].pitches.push({ discipline: 'ice', system: 'Ice', grade: 'WI3' });
+  const h = harness([pack]), { p, records } = h;
+  p.openSectors(); h.click('Legacy · 3'); h.click('Browse routes');
+  assert.deepEqual(p.buttons.filter(b => b.y === 137).map(b => b.label), ['Route 0']);
+  assert.equal(p.rockRoutes(p.sectorArea.routes)[0], p.sectorArea.routes[0]);
+  assert.equal(records.get('Legacy').routes.length, 3);
+  assert.equal(records.get('Legacy').routes[1].pitches[0].discipline, 'ice');
+  assert.equal(records.get('Legacy').routes[2].pitches.length, 2);
+  assert.ok(p.texts.some(item => item.value.startsWith('1/1 · 1 route')));
+});
+
 test('single download requires confirmation, checks replacement and preserves unrelated copies', async () => {
   const h=harness([area('Keep'),area('Phone',1)]);await phone(h);
   assert.deepEqual(h.calls,[{method:'climbSectors'}]);h.click('Phone · 3');h.click('Download');

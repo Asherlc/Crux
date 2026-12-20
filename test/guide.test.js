@@ -110,8 +110,8 @@ test('31 route pitches link in two groups of 16 and 15 and survive serialization
   assert.deepEqual(recovered.current.guidePitches, second.guidePitches);
 });
 
-test('mixed discipline or system groups reject atomically while single pitches may change grade', () => {
-  const chosen = route('Mixed', [pitch('5.9'), pitch('WI2', 'ice', 'Ice')]);
+test('mixed rock scales reject grouping atomically while single pitches may change grade', () => {
+  const chosen = route('Mixed', [pitch('5.9'), pitch('6a', 'rock', 'French')]);
   const session = selectedSession(chosen), attempt = startPitch(session, 1000, chosen);
   const before = JSON.stringify(attempt);
   assert.equal(linkPitches(session, attempt, 2), false);

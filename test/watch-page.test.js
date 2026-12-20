@@ -25,8 +25,7 @@ import { formatDistance } from '../common/navigation.js';
 import { navigation, returnPath, returnLimited, drawNavigation, bindMapPan } from '../common/navigation.js';
 import { validateArea, placeKinds } from '../common/areas.js';
 import { recordTrace } from '../common/session.js';
-import { markDistanceLap } from '../common/session.js';
-import { sampleMountain, mountainAlert, motionValues } from '../common/mountain.js';
+import { motionValues } from '../common/mountain.js';
 import { motionSample, consumeMotion } from '../common/motion.js';
 import { wallFix } from '../common/watch-gps.js';
 import { hangProgress } from '../common/hangboard.js';
@@ -232,11 +231,10 @@ test('summary and rating controls stay inside the round screen with readable sta
 });
 
 test('Live course is a separate guarded map-only panel control with round-safe disclosure in both apps', () => {
-  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Mountain', 'Bouldering']) {
+  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Bouldering']) {
     const { p } = inputDevice({ extension, Geolocation: class {
       start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
     } });
-    if (mode === 'Mountain') click(p, 'More');
     click(p, mode); click(p, 'Begin session');
     p.gpsEnabled = true; p.livePhone = true; p.show('phone');
     assert.equal(p.widgets.some(w => /^Live course:/.test(w.spec.text || '')), false);
@@ -279,13 +277,12 @@ test('standalone keys activate Live course through native focus and Back keeps n
 test('real Live course opt-in sends cached navigation only and removes it for stale GPS, pause and end', async t => {
   let now = 1700000000000;
   t.mock.method(Date, 'now', () => now);
-  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Mountain', 'Bouldering']) for (const reverse of [false, true]) {
+  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Bouldering']) for (const reverse of [false, true]) {
     const { p } = inputDevice({ extension, realMaps: true, Geolocation: class {
       start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
     } });
     const area = validateArea(JSON.parse(readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8')));
     p.records.set('climb-area', JSON.stringify(area));
-    if (mode === 'Mountain') click(p, 'More');
     click(p, mode); click(p, 'Controls'); click(p, 'Maps');
     if (reverse) { click(p, 'Settings'); click(p, 'Approach: Forward'); click(p, 'Back'); }
     click(p, 'Follow at start: Off'); click(p, 'Back'); click(p, 'Back'); click(p, 'Begin session');
@@ -328,7 +325,7 @@ test('real Live limited return uses the cached travel window and closes sharing 
     const { p } = inputDevice({ extension, realMaps: true, Geolocation: class {
       start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
     } });
-    click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
+    click(p, 'Outdoor'); click(p, 'Begin session');
     p.session.trace = [[0, null, 100, 37, -122], [5, null, null, null, null],
       [10, null, 104, 37.0002, -122], [15, null, 108, 37.0004, -122], [20, null, 112, 37.0006, -122]];
     now += 20000; setPhase(p.session, 'descent', now);
@@ -557,7 +554,7 @@ test('pitch grade entry is restricted to Outdoor counts 2 through 64', () => {
   }
 });
 
-test('pitch grades preserve a running Mountain attempt and standalone keys use guarded draft actions', () => {
+test('pitch grades preserve a running Outdoor attempt and standalone keys use guarded draft actions', () => {
   for (const extension of [false, true]) {
     const { p, s } = pitchEditor(extension, false, true, 2);
     s.mountain = true;
@@ -661,9 +658,8 @@ test('standalone crown delegates flat-map zoom with throttle while focused and p
 });
 
 test('map shortcut Data round trips preserve viewport and profile without changing consent or session', () => {
-  for (const mode of ['Outdoor', 'Mountain', 'Bouldering']) for (const profile of [false, true]) {
+  for (const mode of ['Outdoor', 'Bouldering']) for (const profile of [false, true]) {
     const h = inputDevice({ realMaps: true }), { p } = h;
-    if (mode === 'Mountain') click(p, 'More');
     click(p, mode); click(p, 'Begin session'); p.openMaps(); click(p, 'Track');
     if (profile) click(p, 'Profile');
     p.mapViewport = { zoom: 4, panX: 12, panY: -15 };
@@ -700,12 +696,11 @@ test('real map crown zoom clamps while touch Zoom wraps and panned Back resets b
 });
 
 test('real Appearance persists and touch Data preserves every active map and profile in both apps', () => {
-  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Mountain', 'Bouldering']) {
+  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Bouldering']) {
     const h = inputDevice({ extension, realMaps: true }), { p } = h;
     const area = validateArea({ name: 'Appearance test', source: 'Synthetic', osm: true, routes: [outdoorRoute('Guide')],
       approach: [[-122.4, 37.7, 100], [-122.399, 37.701, 120]], lines: [] });
     p.records.set('climb-area', JSON.stringify(area));
-    if (mode === 'Mountain') click(p, 'More');
     click(p, mode); click(p, 'Begin session');
     p.openMaps(); click(p, 'Settings'); click(p, 'Appearance');
     const staleStyle = p.widgets.find(w => w.spec.text === 'Style: Hybrid').spec.click_func;
@@ -743,7 +738,6 @@ test('real Appearance persists and touch Data preserves every active map and pro
     p.onDestroy(); oldData(); assert.equal(p.alive, false);
     const next = inputDevice({ extension, realMaps: true }).p;
     next.records.set('climb-map-appearance', saved);
-    if (mode === 'Mountain') click(next, 'More');
     click(next, mode); click(next, 'Begin session'); next.openMaps();
     assert.deepEqual(next.mapAppearance, { style: 'Topo', light: true });
     assert.equal(next.gpsEnabled, false); next.onDestroy();
@@ -820,84 +814,20 @@ test('real map pan listeners detach before canvas deletion and cannot move repla
   }
 });
 
-test('Mountain 3D preference is verified, setup-only and never enables GPS in either app', () => {
-  for (const extension of [false, true]) {
-    const { p } = inputDevice({ extension });
-    click(p, 'More'); click(p, 'Mountain');
-    const button = p.widgets.find(w => w.spec.text === '3D dist: Off').spec;
-    assert.deepEqual([button.x, button.y, button.w], [245, 144, 155]);
-    click(p, '3D dist: Off');
-    assert.ok(p.widgets.some(w => w.spec.text === 'Approach · Uses steps'));
-    assert.equal(p.records.get('climb-mountain-3d'), 'true');
-    assert.equal(p.setup.distance3D, true);
-    assert.equal(Boolean(p.setup.gpsEnabled), false);
-    click(p, 'Technical climbing'); p.back();
-    assert.ok(p.widgets.some(w => w.spec.text === '3D dist: On'));
-    const stale = p.widgets.find(w => w.spec.text === '3D dist: On').spec.click_func;
-    click(p, 'Begin session');
-    assert.equal(p.session.distance3D, true); stale(); assert.equal(p.session.distance3D, true);
-    assert.equal(p.checkpoints[0].distance3D, true);
-    p.updateLive(); assert.match(p.dynamic.stats.value, /GPS off$/); assert.doesNotMatch(p.dynamic.stats.value, /3D/);
-    p.session = null; p.show('home'); click(p, 'Outdoor'); click(p, 'Begin session');
-    assert.equal(Object.hasOwn(p.session, 'distance3D'), false);
-    p.session = null; p.show('home'); click(p, 'More'); click(p, 'Mountain');
-    assert.equal(p.setup.distance3D, true);
-    p.onDestroy();
-  }
-});
-
-test('Mountain 3D setup preserves its value on readback or write failure and ignores stale owners', () => {
-  for (const failure of ['write', 'silent', 'readback', 'read']) {
-    const { p } = inputDevice();
-    const get = p.dataStorage.getItem;
-    let wrote = false;
-    p.dataStorage.getItem = key => {
-      if (key === 'climb-mountain-3d' && (failure === 'read' || failure === 'readback' && wrote)) throw Error('Unavailable');
-      return get(key);
-    };
-    p.dataStorage.setItem = () => { wrote = true; if (failure === 'write') throw Error('Unavailable'); };
-    click(p, 'More'); click(p, 'Mountain');
-    assert.equal(p.setup.distance3D, false);
-    click(p, '3D dist: Off');
-    assert.equal(p.setup.distance3D, false); assert.match(p.distance3DNotice, /not saved/);
-    const stale = p.widgets.find(w => w.spec.text === '3D dist: Off').spec.click_func;
-    p.setup = { ...p.setup }; stale(); assert.equal(p.setup.distance3D, false);
-    p.onDestroy();
-  }
-});
-
-test('Mountain live distance labels reflect measured height coverage instead of the preference alone', () => {
-  for (const extension of [false, true]) {
-    const { p } = inputDevice({ extension });
-    click(p, 'More'); click(p, 'Mountain'); click(p, '3D dist: Off'); click(p, 'Begin session');
-    p.gpsEnabled = true; p.updateLive();
-    assert.match(p.dynamic.stats.value, /GPS —$/);
-    assert.doesNotMatch(p.dynamic.stats.value, /3D/);
-    const stats = p.session.phaseStats.approach = { gpsCount: 3, distanceM: 60, distance3DCount: 0 };
-    for (const [paired, label] of [[0, 'GPS'], [1, 'Mixed'], [3, '3D']]) {
-      stats.distance3DCount = paired; p.updateLive();
-      assert.ok(p.dynamic.stats.value.endsWith(`${label} 60 m`));
-    }
-    p.gpsEnabled = false; p.updateLive();
-    assert.match(p.dynamic.stats.value, /GPS off$/);
-    assert.doesNotMatch(p.dynamic.stats.value, /3D|Mixed/);
-    p.onDestroy();
-  }
-});
-
 test('watch trace forwards physical altitude and GPS timestamps without refreshing stale samples', t => {
   let now = 1700000000000;
   t.mock.method(Date, 'now', () => now);
   for (const extension of [false, true]) {
     const samples = [];
     const { p } = inputDevice({ extension, recordTrace(s, at, sample) { samples.push(sample); return false; } });
-    click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
+    click(p, 'Outdoor'); click(p, 'Begin session');
     p.fixAt = now - 1000; p.altAt = now - 2000; p.lastAltitude = 123;
-    p.liveFix = () => ({ lat: 37, lon: -122 });
+    let point = { lat: 37, lon: -122 };
+    p.liveFix = () => point;
     p.tick();
     assert.equal(samples.at(-1).fixAt, now - 1000);
     assert.equal(samples.at(-1).altAt, now - 2000);
-    now += 6000; p.tick();
+    now += 6000; point = null; p.tick();
     assert.equal(samples.at(-1).point, null); assert.equal(samples.at(-1).altitude, null);
     assert.equal(samples.at(-1).fixAt, now - 7000);
     assert.equal(samples.at(-1).altAt, now - 8000);
@@ -905,51 +835,10 @@ test('watch trace forwards physical altitude and GPS timestamps without refreshi
   }
 });
 
-test('Mountain 3D sensor legs cross the auto-lap threshold before horizontal legs in both apps', t => {
-  let now = 1700000000000;
-  t.mock.method(Date, 'now', () => now);
-  for (const extension of [false, true]) for (const enabled of [false, true]) {
-    let latitude = 37, altitude = 100;
-    const { p } = inputDevice({ extension,
-      Barometer: class { onChange() {} offChange() {} getAltitude() { return altitude; } },
-      Geolocation: class {
-        onChange() {} offChange() {} start() {} stop() {}
-        getStatus() { return 'A'; } getLatitude() { return latitude; } getLongitude() { return -122; }
-      }
-    });
-    click(p, 'More'); click(p, 'Mountain');
-    if (enabled) click(p, '3D dist: Off');
-    click(p, 'GPS: Off'); click(p, 'Begin session');
-    p.activityProfile = validateActivity({ alerts: { autoLapM: 100 } });
-    for (let i = 0; i <= 5; i++) {
-      if (i) { now += 5000; latitude += 0.000171; altitude += 8; }
-      p.altListener(); p.gpsListener(); p.tick();
-    }
-    const stats = p.session.phaseStats.approach;
-    assert.equal(stats.gpsCount, 5);
-    if (enabled) {
-      assert.ok(stats.horizontalM > 94 && stats.horizontalM < 96);
-      assert.ok(stats.distanceM > 102 && stats.distanceM < 104);
-      assert.equal(stats.distance3DCount, 5);
-      assert.equal(p.session.travelLaps.length, 1);
-      assert.equal(p.session.travelLaps[0].trigger, 'distance');
-      assert.match(p.dynamic.stats.value, /3D/);
-    } else {
-      assert.ok(stats.distanceM > 94 && stats.distanceM < 96);
-      assert.equal(stats.horizontalM, undefined);
-      assert.equal(stats.distance3DCount, undefined);
-      assert.equal(p.session.travelLaps || null, null);
-      assert.doesNotMatch(p.dynamic.stats.value, /3D/);
-    }
-    p.onDestroy();
-  }
-});
-
 test('real Hills settings persist and nested Back works before start in both apps', () => {
-  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Mountain']) {
+  for (const extension of [false, true]) for (const mode of ['Outdoor']) {
     const h = inputDevice({ extension, realMaps: true }), { p } = h;
     p.records.set('climb-area', readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8'));
-    if (mode === 'Mountain') click(p, 'More');
     click(p, mode); click(p, 'Controls'); click(p, 'Maps'); click(p, 'Settings'); click(p, 'Hills');
     assert.equal(p.mapHills, true);
     click(p, 'Hill alerts: On');
@@ -967,14 +856,13 @@ test('real Hills settings persist and nested Back works before start in both app
 test('real followed hills update before Data, coexist with waypoints and clear on stale GPS in both apps', t => {
   let now = 1700000000000;
   t.mock.method(Date, 'now', () => now);
-  for (const extension of [false, true]) for (const mode of ['Outdoor', 'Mountain']) for (const reverse of [false, true]) {
+  for (const extension of [false, true]) for (const mode of ['Outdoor']) for (const reverse of [false, true]) {
     const h = inputDevice({ extension, realMaps: true, Geolocation: class {
       start() {} stop() {} onChange() {} offChange() {}
       getStatus() { return 'A'; }
     } }), { p } = h;
     const area = validateArea(JSON.parse(readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8')));
     p.records.set('climb-area', JSON.stringify(area));
-    if (mode === 'Mountain') click(p, 'More');
     click(p, mode); click(p, 'Controls'); click(p, 'Maps');
     if (reverse) { click(p, 'Settings'); click(p, 'Approach: Forward'); click(p, 'Back'); }
     click(p, 'Follow at start: Off');
@@ -1031,7 +919,7 @@ test('real return guidance keeps progress with alerts off and excludes Boulder a
     const area = validateArea(JSON.parse(readFileSync(new URL('../examples/hills.json', import.meta.url), 'utf8')));
     p.records.set('climb-area', JSON.stringify(area));
     p.records.set('climb-hill-alerts', 'false');
-    click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
+    click(p, 'Outdoor'); click(p, 'Begin session');
     const start = p.session.startedAt;
     p.session.trace = area.approach.map((row, i) => [i * 5, null, row[2], row[1], row[0]]);
     now = start + 40000;
@@ -1050,119 +938,6 @@ test('real return guidance keeps progress with alerts off and excludes Boulder a
     p.session.mode = 'Boulder'; p.openMap('approach'); p.tick(); assert.equal(p.mapHill, null);
     p.onDestroy();
   }
-});
-
-test('Mountain setup is distinct, opt-in and isolated from ordinary Outdoor in both apps', () => {
-  for (const extension of [false, true]) {
-    const { p } = inputDevice({ extension });
-    click(p, 'More'); assert.equal(p.view, 'homeTools');
-    const mountain = p.widgets.find(w => w.spec.text === 'Mountain').spec;
-    assert.ok(mountain.x >= 0 && mountain.y >= 0 && mountain.w > 0 && mountain.h > 0);
-    assert.ok(mountain.x + mountain.w <= 480 && mountain.y + mountain.h <= 480);
-    click(p, 'Mountain');
-    assert.equal(p.setup.mode, 'Outdoor');
-    assert.equal(p.setup.mountain, true);
-    assert.equal(p.setup.startPhase, 'approach');
-    assert.ok(p.widgets.some(w => w.spec.text === 'Approach · Uses steps'));
-    assert.equal(p.widgets.some(w => w.spec.text === 'YDS'), false);
-    assert.equal(p.setup.gpsEnabled || false, false);
-    click(p, 'GPS: Off');
-    assert.equal(p.setup.gpsEnabled, true);
-    click(p, 'Technical climbing');
-    assert.ok(p.widgets.some(w => w.spec.text === 'YDS'));
-    click(p, 'Begin session');
-    assert.equal(p.session.mountain, true);
-    assert.equal(p.session.phase, 'approach');
-    p.openData('live');
-    assert.equal(p.dataState.page, p.nativePageCount() + 5);
-    p.onDestroy();
-    const next = inputDevice({ extension }).p;
-    click(next, 'Outdoor');
-    assert.equal(next.setup.mountain, undefined);
-    assert.equal(next.setup.gpsEnabled, undefined);
-    next.onDestroy();
-  }
-});
-
-test('Mountain travel samples only in active travel and clears sensor ownership on interruption', () => {
-  let constructions = 0, reads = 0, samples = 0;
-  const { p } = inputDevice({ Step: class { constructor() { constructions++; } getCurrent() { reads++; return 1234; } },
-    sampleMountain(s, state, now, sample) { samples++; assert.equal(sample.steps, 1234); },
-    mountainAlert: () => null, markDistanceLap: () => null });
-  click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
-  p.tick(); p.tick();
-  assert.equal(constructions, 1); assert.equal(reads, 2); assert.equal(samples, 2);
-  p.onPause();
-  assert.equal(p.mountainOwner, null); assert.equal(p.mountainStep, null);
-  p.tick(); assert.equal(reads, 2);
-  p.onResume(); p.tick(); assert.equal(constructions, 2);
-  setPhase(p.session, 'rest', Date.now()); p.tick();
-  assert.equal(p.mountainOwner, null); assert.equal(reads, 3);
-  p.onDestroy();
-});
-
-test('distance laps persist while locked and Mountain alert notices respect priority', () => {
-  const lap = { duration: 60000 };
-  let previous;
-  const { p } = inputDevice({ sampleMountain() {}, mountainAlert: () => 'Low cadence',
-    markDistanceLap(s, now, limit, before) { previous = before; return lap; } });
-  click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
-  p.session.phaseStats.approach = { distanceM: 90 };
-  p.locked = true;
-  const count = p.checkpoints.length;
-  p.tick();
-  assert.equal(previous, 90);
-  assert.ok(p.checkpoints.length > count);
-  assert.equal(p.activityNotice, 'Low cadence');
-  assert.equal(p.reminderText(), 'Low cadence');
-  p.onDestroy();
-});
-
-test('Mountain cadence continues with GPS off and technical Back restores the travel panel', t => {
-  let now = 1700000000000, steps = 10;
-  t.mock.method(Date, 'now', () => now);
-  const { p } = inputDevice({ Step: class { getCurrent() { return steps; } } });
-  click(p, 'More'); click(p, 'Mountain');
-  click(p, 'Technical climbing');
-  p.back();
-  assert.ok(p.widgets.some(w => w.spec.text === 'Technical climbing'));
-  p.setup.startPhase = 'rest'; p.render();
-  assert.ok(p.widgets.some(w => w.spec.text === 'Rest · Uses steps'));
-  p.setup.startPhase = 'approach'; click(p, 'Begin session');
-  p.tick();
-  for (let i = 0; i < 3; i++) {
-    p.stopGps(); now += 1000; steps += 2; p.tick();
-  }
-  assert.equal(p.session.motion.cadenceSteps, 6);
-  assert.equal(p.session.motion.cadenceMs, 3000);
-  const before = p.session.motion.cadenceSteps;
-  p.onPause(); now += 60000; steps += 100; p.onResume(); p.tick();
-  assert.equal(p.session.motion.cadenceSteps, before);
-  p.onDestroy();
-});
-
-test('real distance lap closes after trace increment and reports Auto lap without another HR vibration', t => {
-  let now = 1700000000000;
-  t.mock.method(Date, 'now', () => now);
-  const { p } = inputDevice({ recordTrace(s, at) {
-    s.phaseStats.approach = { distanceM: 120, gpsCount: 2 };
-    s.phaseGpsAt = at;
-    return true;
-  } });
-  click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
-  p.activityProfile = { pages: [], alerts: { autoLapM: 100 } };
-  let vibrations = 0;
-  p.vibrator = { stop() {}, start() { vibrations++; } };
-  p.activityNotice = 'High HR'; p.activityNoticeUntil = now + 5000;
-  p.locked = true; now += 1000; p.tick();
-  assert.equal(p.session.travelLaps.length, 1);
-  assert.equal(p.session.travelLaps[0].trigger, 'distance');
-  assert.match(p.lapNotice, /^Auto lap /);
-  assert.equal(p.reminderText(), 'High HR');
-  assert.equal(vibrations, 0);
-  assert.equal(p.checkpoints.at(-1).travelLaps.length, 1);
-  p.tick(); assert.equal(p.session.travelLaps.length, 1);
-  p.onDestroy();
 });
 
 test('saved Mountain without technical climbs reuses measured trip totals', () => {
@@ -1200,7 +975,8 @@ test('saved 3D Mountain summary names trip distance while legacy GPS labels rema
 test('saved Mountain Stats appear once after Outdoor trip through keys and touch', () => {
   for (const extension of [false, true]) {
     const h = inputDevice({ extension }), { p } = h;
-    click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
+    click(p, 'Outdoor'); click(p, 'Begin session');
+    p.session.mountain = true;
     p.session.motion = { distanceM: 100, speedMs: 60000, maxSpeed: 7, cadenceSteps: 120, cadenceMs: 60000, strideM: 100, strideSteps: 120 };
     p.show('finish'); click(p, 'Save & finish');
     if (extension) click(p, 'Stats'); else { focusLabel(h, 'Stats'); h.key('HOME'); }
@@ -1219,135 +995,6 @@ test('saved Mountain Stats appear once after Outdoor trip through keys and touch
       if (extension) click(p, 'Next'); else { focusLabel(h, 'Next'); h.key('SELECT'); }
     } while (p.historyStatsPage !== 0);
     assert.equal(count, 1);
-    p.onDestroy();
-  }
-});
-
-test('real Mountain alert controls persist and return through the supplied display mixin', () => {
-  for (const extension of [false, true]) {
-    const { p } = inputDevice({ extension });
-    click(p, 'More'); click(p, 'Mountain'); click(p, 'Display'); click(p, 'Alerts: 0'); click(p, 'Mountain');
-    assert.equal(p.view, 'mountainAlerts');
-    click(p, 'Auto lap: Off'); click(p, '+');
-    assert.equal(p.activityProfile.alerts.autoLapM, 100);
-    click(p, 'Back'); assert.equal(p.view, 'mountainAlerts');
-    p.back(); assert.equal(p.view, 'displayAlerts');
-    p.onDestroy();
-  }
-});
-
-test('fresh GPS drives real trace distance laps and stale fixes never close another lap', t => {
-  let now = 1700000000000;
-  t.mock.method(Date, 'now', () => now);
-  for (const extension of [false, true]) {
-    const { p } = inputDevice({ extension });
-    click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
-    p.activityProfile = validateActivity({ alerts: { autoLapM: 100 } });
-    let point = { lat: 37, lon: -122 };
-    p.liveFix = () => point;
-    p.fixAt = now;
-    p.tick();
-    for (let i = 1; i <= 6; i++) {
-      now += 5000;
-      point = { lat: 37 + i * 0.0002, lon: -122 };
-      p.fixAt = now;
-      p.tick();
-    }
-    assert.equal(p.session.travelLaps.length, 1);
-    assert.equal(p.session.travelLaps[0].trigger, 'distance');
-    assert.ok(p.session.motion.distanceM > 100);
-    point = null;
-    now += 20000; p.tick();
-    assert.equal(p.session.travelLaps.length, 1);
-    p.onDestroy();
-  }
-});
-
-test('Mountain travel live rows show measured phase data and restore technical climb details', () => {
-  for (const extension of [false, true]) {
-    const { p } = inputDevice({ extension });
-    click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
-    p.updateLive();
-    assert.match(p.dynamic.stats.value, /GPS off$/);
-    assert.equal(p.dynamic.detail.value, 'Gain — · Loss —');
-    p.gpsEnabled = true; p.updateLive();
-    assert.match(p.dynamic.stats.value, /GPS —$/);
-    p.session.phaseStats.approach = { distanceM: 320, gpsCount: 2, altCount: 2, gainM: 52, lossM: 4 };
-    p.hr = 123; p.hrAt = Date.now(); p.updateLive();
-    assert.match(p.dynamic.stats.value, /^123 bpm · 320 m$/);
-    assert.equal(p.dynamic.detail.value, 'Gain 52 m · Loss 4 m');
-    p.session.phaseStats.approach.distanceM = 2100; p.updateLive();
-    assert.match(p.dynamic.stats.value, /2.1 km$/);
-    setPhase(p.session, 'descent', Date.now()); p.updateLive();
-    assert.match(p.dynamic.stats.value, /GPS —$/);
-    assert.equal(p.dynamic.detail.value, 'Gain — · Loss —');
-    p.session.phaseStats.descent = { distanceM: 0, gpsCount: 1, altCount: 1, gainM: 0, lossM: 0 };
-    p.updateLive();
-    assert.match(p.dynamic.stats.value, /0 m$/);
-    assert.equal(p.dynamic.detail.value, 'Gain 0 m · Loss 0 m');
-    setPhase(p.session, 'rest', Date.now()); p.updateLive();
-    assert.match(p.dynamic.detail.value, /Rock/);
-    p.toggleClimb(); p.updateLive();
-    assert.equal(p.dynamic.liveGrade.spec.text, '5.9');
-    assert.match(p.dynamic.clock.value, /^\d+:\d\d$/);
-    assert.match(p.dynamic.detail.value, /Rock/);
-    assert.match(p.dynamic.stats.value, /done$/);
-    p.onDestroy();
-  }
-});
-
-test('losing a Mountain GPS point preserves cadence and altitude state and alert continuity', t => {
-  let now = 1700000000000, steps = 10;
-  t.mock.method(Date, 'now', () => now);
-  const { p } = inputDevice({ Step: class { getCurrent() { return steps; } } });
-  click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
-  p.lastAltitude = 100; p.altAt = now; p.fixAt = now;
-  p.sampleMountainTravel(now, 0, { lat: 37, lon: -122 });
-  const state = p.mountainState;
-  state.alerts = { cadence: { since: now, last: now } };
-  now += 1000; steps += 2; p.lastAltitude = 101; p.altAt = now;
-  p.sampleMountainTravel(now, 0, null);
-  assert.equal(p.mountainState, state);
-  assert.ok(state.alerts.cadence);
-  assert.equal(p.session.motion.cadenceSteps, 2);
-  assert.equal(p.session.motion.verticalM, 1);
-  p.onDestroy();
-});
-
-test('Mountain travel excludes navigation-cached fixes older than five seconds without bridging recovery', t => {
-  let now = 1700000000000;
-  t.mock.method(Date, 'now', () => now);
-  for (const extension of [false, true]) for (const phase of ['approach', 'descent']) {
-    const { p } = inputDevice({ extension });
-    click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
-    if (phase === 'descent') setPhase(p.session, phase, now);
-    const initial = { lat: 37, lon: -122 };
-    let cached = initial;
-    p.liveFix = () => cached;
-    p.fixAt = now;
-    p.tick();
-    assert.deepEqual(p.session.phaseGpsPoint, initial);
-    for (const elapsed of [6000, 11000]) {
-      now = p.fixAt + elapsed;
-      p.tick();
-      assert.equal(p.session.phaseGpsPoint, null);
-      assert.equal(p.session.phaseGpsAt, null);
-      assert.equal(p.mountainState.gps, null);
-      assert.equal(p.session.phaseStats[phase].distanceM, 0);
-      assert.equal(p.session.motion && p.session.motion.distanceM || 0, 0);
-      assert.equal(p.session.trace.some(row => row[0] === (now - p.session.startedAt) / 1000 && row[3] !== null), false);
-    }
-    cached = { lat: initial.lat + 0.00045, lon: initial.lon };
-    now += 1000; p.fixAt = now; p.tick();
-    assert.deepEqual(p.session.phaseGpsPoint, cached);
-    assert.equal(p.session.phaseStats[phase].distanceM, 0);
-    assert.equal(p.session.motion && p.session.motion.distanceM || 0, 0);
-    for (let i = 0; i < 2; i++) {
-      cached = { lat: cached.lat + 0.00018, lon: cached.lon };
-      now += 5000; p.fixAt = now; p.tick();
-    }
-    assert.ok(p.session.phaseStats[phase].distanceM > 39 && p.session.phaseStats[phase].distanceM < 41);
-    assert.ok(p.session.motion.distanceM > 39 && p.session.motion.distanceM < 41);
     p.onDestroy();
   }
 });
@@ -1480,11 +1127,10 @@ test('manual book preparation is explicit, GPS-free and survives approach before
 });
 
 test('prepared book route clears on manual setup changes, clear, Home and replacement', () => {
-  for (const change of ['grade', 'system', 'discipline', 'clear', 'home', 'replacement']) {
+  for (const change of ['grade', 'system', 'clear', 'home', 'replacement']) {
     const { p } = inputDevice(); click(p, 'Outdoor'); assert.equal(p.prepareRoute(bookRoute()), true);
     if (change === 'grade') click(p, '+');
     else if (change === 'system') click(p, 'YDS');
-    else if (change === 'discipline') click(p, 'Rock');
     else if (change === 'clear') click(p, 'Book route · Clear');
     else if (change === 'home') p.show('home');
     else { p.setup = { ...p.setup }; p.render(); }
@@ -1924,7 +1570,7 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession',
     'displayViews', 'compassViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT', 'launchApp', 'SYSTEM_APP_MUSIC',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'finishSession', 'historyLimit', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'preferCrag', 'boulderGrades', 'Step', 'sampleMountain', 'mountainAlert', 'markDistanceLap', 'phaseSections',
+    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'finishSession', 'historyLimit', 'loadIndex', 'pinKinds', 'validatePinDetails', 'courseTracking', 'savedCourseViews', 'recoveryWatch', 'recoveryViews', 'pauseViews', 'historyViews', 'ble', 'createStrap', 'createHeart', 'strapViews', 'scheduleViews', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'backActions', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'preferCrag', 'boulderGrades', 'phaseSections',
     'formatDistance', 'pitchGradesViews', 'maxRoutePitches', 'bookGuide', 'voiceViews', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -1961,7 +1607,7 @@ function page(audio = {}) {
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
     audio.wallFix || wallFix, finishSession, 12, loadIndex, pinKinds, validatePinDetails, courseTracking, savedCourseViews, recoveryWatch, recoveryViews, pauseViews, historyViews, {}, createStrap, createHeart, strapViews, scheduleViews, guideViews, audio.guideState || guideState,
     audio.offKey || (() => {}), audio.onDigitalCrown || (() => {}), audio.offDigitalCrown || (() => {}), 'HOME', createButtonFocus, backActions, styles, updateAttempt, placesViews, placeKinds, bookViews, nearbyBook, markTravelLap, preferCrag, boulderGrades,
-    audio.Step || class { constructor() { throw Error('Unavailable'); } }, audio.sampleMountain || sampleMountain, audio.mountainAlert || mountainAlert, audio.markDistanceLap || markDistanceLap, phaseSections, formatDistance, pitchGradesViews, maxRoutePitches, bookGuide, voiceViews);
+    phaseSections, formatDistance, pitchGradesViews, maxRoutePitches, bookGuide, voiceViews);
   const messages = [];
   return Object.assign(definition, {
     alive: true, view: 'summary', writes, messages, records, checkpoints, historyReads, historyStore: nativeStore, widgets: [], dynamic: {},
@@ -3158,7 +2804,6 @@ test('HR straps Home entry and real manager dispatch work in both variants witho
   for (const extension of [false, true]) {
     const h = strapDevice({ extension }); const p = h.p;
     assert.equal(h.connections.length, 0); assert.equal(h.events.length, 0);
-    click(p, 'More');
     const entry = p.widgets.find(w => w.spec.text === 'HR straps').spec;
     for (const x of [entry.x, entry.x + entry.w]) for (const y of [entry.y, entry.y + entry.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
     click(p, 'HR straps'); assert.equal(p.view, 'straps'); assert.equal(p.session, null);
@@ -3174,7 +2819,7 @@ test('HR straps Home entry and real manager dispatch work in both variants witho
     lateDevice({ address: 'abcdef123456', name: 'Late strap' }); staleButton();
     assert.equal(p.strapResults.length, 0); assert.equal(p.strapRequest, null);
     const ticks = h.events.length; p.tick(); assert.equal(h.events.length, ticks);
-    p.onResume(); assert.equal(p.view, 'home'); click(p, 'More'); click(p, 'HR straps');
+    p.onResume(); assert.equal(p.view, 'home'); click(p, 'HR straps');
     p.back(); assert.equal(p.view, 'home'); assert.equal(p.strapManagerActive, false);
     p.session = createSession('Indoor', now); p.openStraps(); assert.equal(p.view, 'home');
     p.onDestroy();
@@ -3294,7 +2939,7 @@ test('strap battery and paused standalone exit release ownership and ignore late
   t.mock.method(Date, 'now', () => now);
   for (const extension of [false, true]) for (const leave of ['blur', 'destroy']) {
     const h = strapDevice({ extension }); const p = h.p;
-    click(p, 'More'); click(p, 'HR straps');
+    click(p, 'HR straps');
     const row = p.widgets.find(w => w.type === 'button' && w.spec.text.endsWith(' · cdef'));
     assert.ok(row); row.spec.click_func(); click(p, 'Battery');
     assert.equal(h.events.at(-1), 'battery'); const late = h.controller.onEnd;
@@ -3785,8 +3430,8 @@ test('crown signs and 90ms debounce move focus, Data cycles, and stale registrat
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   const h = inputDevice({ failOff: true }); const p = h.p;
-  h.crown(1); assert.equal(focusedButton(p).spec.text, 'More');
-  now += 20; h.crown(-1); assert.equal(focusedButton(p).spec.text, 'More');
+  h.crown(1); assert.equal(focusedButton(p).spec.text, 'HR straps');
+  now += 20; h.crown(-1); assert.equal(focusedButton(p).spec.text, 'HR straps');
   now += 71; h.crown(-1); assert.equal(focusedButton(p).spec.text, 'Indoor');
   h.key('SELECT'); assert.equal(p.view, 'setup');
   const oldKey = h.keys[0], oldCrown = h.crowns[0]; p.build();
@@ -4440,14 +4085,15 @@ test('active Indoor stats distinguish completed climbs and review labels the cli
   }
 });
 
-test('0.45.0 release manifests match the package version and declare unique data and compass permissions', () => {
+test('0.46.0 release manifests match the package version and declare unique data and compass permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.45.0');
+  assert.equal(pkg.version, '0.46.0');
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 45, name: pkg.version });
+    assert.deepEqual(manifest.app.version, { code: 46, name: pkg.version });
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
-    for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass', 'data:user.hd.step']) assert.ok(manifest.permissions.includes(permission));
+    for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout', 'device:os.compass']) assert.ok(manifest.permissions.includes(permission));
+    assert.equal(manifest.permissions.includes('data:user.hd.step'), false);
   }
 });
 
@@ -5420,7 +5066,7 @@ test('Signals supports every setup mode and workouts, keeps round bounds and nev
 test('Hangboard Home/setup, offline edits, phone/library preview and template return preserve the chosen plan', async () => {
   const p = hangPage();
   p.show('home');
-  assert.deepEqual(p.widgets.filter(w => w.type === 'button').map(w => w.spec.text), ['Indoor', 'Bouldering', 'Outdoor', 'Hangboard', 'Logbook', 'More']);
+  assert.deepEqual(p.widgets.filter(w => w.type === 'button').map(w => w.spec.text), ['Indoor', 'Bouldering', 'Outdoor', 'Hangboard', 'Logbook', 'HR straps']);
   click(p, 'Hangboard');
   assert.equal(p.session, null);
   assert.equal(p.checkpoints.length, 0);
@@ -5830,40 +5476,6 @@ test('voice pacing and cleanup block stale, paused, hidden and recording playbac
     p.onPause(); assert.ok(stopped > recordingStops);
     assert.equal(p.speakAlert('lap'), false);
     p.onDestroy(); assert.equal(p.speakAlert('lap'), false);
-  }
-});
-
-test('real Mountain cadence and travel laps speak through the existing alert priority without extra samples or replay', t => {
-  let now = 1000, steps = 0;
-  t.mock.method(Date, 'now', () => now);
-  for (const extension of [false, true]) for (const priority of [false, true]) {
-    const cues = [];
-    const { p } = inputDevice({ extension, Step: class { getCurrent() { return steps; } },
-      playVoice: (_, cue) => cues.push(cue) });
-    click(p, 'More'); click(p, 'Mountain'); click(p, 'Begin session');
-    p.voiceLanguage = 'en';
-    p.activityProfile = validateActivity({ alerts: { lowCadence: 100 } });
-    if (priority) { p.activityNotice = 'High HR'; p.activityNoticeUntil = now + 20000; }
-    for (let i = 0; i < 13; i++) { steps++; p.tick(); now += 1000; }
-    assert.deepEqual(cues, priority ? [] : ['cadence-low']);
-    p.activityNoticeUntil = 0;
-    for (let i = 0; i < 3; i++) { steps++; p.tick(); now += 1000; }
-    assert.deepEqual(cues, priority ? [] : ['cadence-low'], 'suppressed alerts do not replay');
-    p.travelLap();
-    assert.equal(cues.at(-1), 'lap');
-    assert.equal(p.session.travelLaps.length, 1);
-    p.onDestroy();
-
-    const automatic = [];
-    const q = inputDevice({ extension, playVoice: (_, cue) => automatic.push(cue),
-      recordTrace(s, at) { s.phaseStats.approach = { distanceM: 120, gpsCount: 2 }; s.phaseGpsAt = at; return true; } }).p;
-    click(q, 'More'); click(q, 'Mountain'); click(q, 'Begin session');
-    q.voiceLanguage = 'en'; q.activityProfile = validateActivity({ alerts: { autoLapM: 100 } });
-    if (priority) { q.activityNotice = 'High HR'; q.activityNoticeUntil = now + 5000; }
-    q.locked = true; now += 1000; q.tick(); q.tick();
-    assert.deepEqual(automatic, priority ? [] : ['auto-lap']);
-    assert.equal(q.session.travelLaps.length, 1);
-    q.onDestroy();
   }
 });
 
@@ -7488,12 +7100,12 @@ test('GPS page reports host mode only when active and supported without changing
   }
 });
 
-test('home picker layout keeps six entries with black background, centered Indoor larger than siblings and no overlap', () => {
+test('home picker exposes HR straps directly and keeps rock-only Outdoor setup', () => {
   for (const extension of [false, true]) {
     const { p } = inputDevice({ extension });
     p.show('home');
     const entries = p.widgets.filter(w => w.type === 'button');
-    assert.deepEqual(entries.map(w => w.spec.text), ['Indoor', 'Bouldering', 'Outdoor', 'Hangboard', 'Logbook', 'More']);
+    assert.deepEqual(entries.map(w => w.spec.text), ['Indoor', 'Bouldering', 'Outdoor', 'Hangboard', 'Logbook', 'HR straps']);
     entries.forEach(entry => assert.equal(entry.spec.normal_color, 0x000000));
     const indoor = entries.find(w => w.spec.text === 'Indoor');
     assert.equal(indoor.spec.y, 214); assert.equal(indoor.spec.h, 52);
@@ -7503,29 +7115,33 @@ test('home picker layout keeps six entries with black background, centered Indoo
       const a = entries[i - 1].spec, b = entries[i].spec;
       assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y, `${a.text} overlaps ${b.text}`);
     }
-    click(p, 'Indoor'); assert.equal(p.setup.mode, 'Indoor'); assert.equal(p.view, 'setup');
+    click(p, 'HR straps'); assert.equal(p.view, 'straps');
+    p.show('home'); click(p, 'Outdoor'); assert.equal(p.setup.mode, 'Outdoor');
+    assert.equal(p.setup.discipline, 'rock');
+    assert.equal(p.widgets.some(w => w.spec.text === 'Rock' && w.type === 'button'), false);
+    click(p, p.setup.system);
+    assert.equal(p.setup.system, 'French');
+    const beforeGrade = p.setup.grade;
+    click(p, '+');
+    assert.notEqual(p.setup.grade, beforeGrade);
+    assert.equal(p.widgets.some(w => /Mountain|3D dist|Technical climbing/.test(w.spec.text || '')), false);
     p.onDestroy();
   }
 });
 
-test('More tools return home on touch, ignore stale actions, and preserve crown selection order', t => {
+test('home HR straps button opens strap setup directly and crown selection remains stable', t => {
   let now = 1000; t.mock.method(Date, 'now', () => now);
   for (const extension of [false, true]) {
     const h = inputDevice({ extension }), { p } = h;
-    p.show('home'); click(p, 'More'); assert.equal(p.view, 'homeTools');
-    assert.deepEqual(p.widgets.filter(w => w.type === 'button').map(w => w.spec.text), ['Mountain', 'HR straps', 'Back']);
-    click(p, 'Back'); assert.equal(p.view, 'home');
-    click(p, 'More');
-    const stale = p.widgets.find(w => w.spec.text === 'Back').spec.click_func;
-    click(p, 'Mountain'); assert.equal(p.view, 'setup'); stale(); assert.equal(p.view, 'setup');
+    p.show('home'); click(p, 'HR straps'); assert.equal(p.view, 'straps');
     if (!extension) {
       const crown = inputDevice();
-      assert.equal(crown.crown(1), true); assert.equal(focusedButton(crown.p).spec.text, 'More');
+      assert.equal(crown.crown(1), true); assert.equal(focusedButton(crown.p).spec.text, 'HR straps');
       now += 100;
       assert.equal(crown.crown(-1), true); assert.equal(focusedButton(crown.p).spec.text, 'Indoor');
       crown.p.onDestroy();
     }
-    p.onDestroy(); stale();
+    p.onDestroy();
   }
 });
 

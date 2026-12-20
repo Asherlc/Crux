@@ -555,6 +555,13 @@ test('legacy packs omit new fields and osm keeps only true', () => {
   for (const osm of [null, 0, 1, 'true', [], {}]) assert.throws(() => validateArea({ ...area(), osm }), /osm/);
 });
 
+test('previously stored mixed rock and nonrock packs remain readable', () => {
+  const legacy = { ...area(), routes: [{ name: 'Mixed legacy', point: { lat: 37.7, lon: -122.4 }, pitches: [
+    { discipline: 'rock', system: 'YDS', grade: '5.9' }, { discipline: 'ice', system: 'Ice', grade: 'WI3' }
+  ] }] };
+  assert.deepEqual(validateArea(legacy).routes[0].pitches, legacy.routes[0].pitches);
+});
+
 test('line label indices must be unique, in range and strictly shaped', () => {
   const input = lineArea(2);
   for (const lineLabels of [

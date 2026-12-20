@@ -94,69 +94,15 @@ test('Watch maximum HR is an explicit per-mode draft, validates decimals and cle
   assert.ok(ui.render().some(node => node.children.some(value => typeof value === 'string' && value.includes('50%, 60%, 70%, 80% and 90%'))));
 });
 
-test('Mountain alert drafts are Outdoor-only, validate units and pairs, and omit disabled values', () => {
-  const store = storage(), ui = nativePage(store);
-  const labels = ['Auto lap (m, 100–100000, 0 off)', 'Low speed (km/h, 1–60, 0 off)', 'High speed (km/h, 1–60, 0 off)',
-    'Low cadence (steps/min, 1–300, 0 off)', 'High cadence (steps/min, 1–300, 0 off)'];
-  const keys = ['autoLapM', 'lowSpeed', 'highSpeed', 'lowCadence', 'highCadence'];
-  for (const mode of ['Indoor', 'Boulder']) {
-    if (mode === 'Boulder') ui.click(mode);
-    ui.click('Options'); assert.ok(labels.every(label => !ui.render().some(node => node.props.label === label)));
-  }
-  ui.click('Outdoor'); ui.click('Options'); ui.click('Save Outdoor');
-  const nodes = ui.render();
-  const nutrition = nodes.findIndex(node => node.type === 'TextInput' && node.props.label?.startsWith('Nutrition'));
-  const mountain = nodes.findIndex(node => node.type === 'Text' && node.children.includes('Mountain alerts'));
-  assert.ok(nutrition >= 0 && mountain > nutrition);
-  assert.ok(nodes.slice(nutrition + 1, mountain).some(node => node.children.some(value => typeof value === 'string' && value.startsWith('Nutrition reminders use active session time.'))));
-  const original = store.getItem(activity.activityKey('Outdoor'));
-  for (const [label, values] of [[labels[0], ['99', '100001', '1e2', '100.5']], [labels[1], ['61', '-1']], [labels[3], ['301', '0xff']]]) {
-    for (const value of values) { ui.input(label, value); ui.click('Save Outdoor'); assert.equal(store.getItem(activity.activityKey('Outdoor')), original); }
-    ui.input(label, '');
-  }
-  for (const [i, value] of ['1000', '2', '12', '60', '180'].entries()) ui.input(labels[i], value);
-  ui.input(alertLabels.distanceM, '500'); ui.click('Save Outdoor');
-  const saved = activity.readActivity(store, 'Outdoor');
-  assert.deepEqual(keys.map(key => saved.alerts[key]), [1000, 2, 12, 60, 180]); assert.equal(saved.alerts.distanceM, 500);
-  const before = store.getItem(activity.activityKey('Outdoor'));
-  ui.input(labels[1], '12'); ui.click('Save Outdoor'); assert.equal(store.getItem(activity.activityKey('Outdoor')), before);
-  ui.input(labels[1], '2'); ui.input(labels[3], '180'); ui.click('Save Outdoor'); assert.equal(store.getItem(activity.activityKey('Outdoor')), before);
-  for (const [i, label] of labels.entries()) ui.input(label, i % 2 ? '' : '0');
-  ui.click('Save Outdoor');
-  assert.ok(keys.every(key => !Object.hasOwn(activity.readActivity(store, 'Outdoor').alerts, key)));
-  assert.equal(activity.readActivity(store, 'Outdoor').alerts.distanceM, 500);
-});
-
-test('native Mountain field group exposes every appended field in bounded pages', () => {
-  const store = storage(), ui = nativePage(store);
-  ui.click('Outdoor');
-  ui.click('Add page'); ui.click('Edit field 1 · HR now');
-  while (!ui.render().some(node => node.props.label === 'Mountain')) ui.click('More groups');
-  ui.click('Mountain');
-  const expected = activity.activityFields.filter(field => field.group === 'Mountain');
-  assert.equal(expected.length, 29);
-  const shown = [];
-  while (true) {
-    const options = ui.render().filter(node => node.props.label?.startsWith('Use '));
-    assert.ok(options.length <= 6); shown.push(...options.map(node => node.props.label.slice(4)));
-    if (!ui.render().some(node => node.props.label === 'More fields')) break;
-    ui.click('More fields');
-  }
-  assert.deepEqual(shown, expected.map(field => field.label));
-  ui.click('Use ' + expected.at(-1).label); ui.click('Save Outdoor');
-  assert.deepEqual(activity.readActivity(store, 'Outdoor').pages, [[expected.at(-1).id]]);
-});
-
-test('Indoor and Boulder retain every existing picker group while hiding Mountain', () => {
-  for (const mode of ['Indoor', 'Boulder']) {
+test('activity field picker keeps supported groups for each climbing mode', () => {
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
     const store = storage(), ui = nativePage(store);
-    if (mode === 'Boulder') ui.click(mode);
+    if (mode !== 'Indoor') ui.click(mode);
     ui.click('Add page'); ui.click('Edit field 1 · HR now');
     const seen = new Set();
-    const expected = [...new Set(activity.activityFields.filter(field => field.group !== 'Mountain' && (mode === 'Boulder' || field.group !== 'Daylight')).map(field => field.group))];
+    const expected = [...new Set(activity.activityFields.filter(field => mode !== 'Indoor' || field.group !== 'Daylight').map(field => field.group))];
     while (true) {
       const options = ui.render().filter(node => node.type === 'Button').map(node => node.props.label.replace(/^✓ /, ''));
-      assert.ok(!options.includes('Mountain'));
       if (mode === 'Indoor') assert.ok(!options.includes('Daylight'));
       for (const group of expected) if (options.includes(group)) seen.add(group);
       if (!options.includes('More groups')) break;
@@ -164,6 +110,30 @@ test('Indoor and Boulder retain every existing picker group while hiding Mountai
     }
     assert.deepEqual([...seen], expected);
   }
+});
+
+test('raw legacy draft pages and alerts are stripped only on save, preserving active fields and typed values', () => {
+  const store = storage(), ui = nativePage(store);
+  const draft = activity.validateActivity({});
+  draft.pages = [['travelSpeed', 'hr', 'grade'], ['lapTime']];
+  draft.alerts = { ...draft.alerts, distanceM: '500', lowSpeed: 'partial', autoLapM: '1000' };
+  draft.maxHr = '190';
+  store.setItem(draftKey('Outdoor'), JSON.stringify(draft));
+  ui.click('Outdoor');
+  assert.deepEqual(JSON.parse(store.getItem(draftKey('Outdoor'))).alerts, draft.alerts);
+  assert.equal(JSON.parse(store.getItem(draftKey('Outdoor'))).maxHr, '190');
+  ui.click('Edit field 1 · HR now');
+  while (ui.render().some(node => node.props.label === 'More groups')) {
+    assert.ok(!ui.render().some(node => node.type === 'Button' && node.props.label.replace(/^✓ /, '') === 'Mountain'));
+    ui.click('More groups');
+  }
+  assert.ok(!ui.render().some(node => node.type === 'Button' && node.props.label.replace(/^✓ /, '') === 'Mountain'));
+  ui.click('Options'); ui.click('Save Outdoor');
+  const saved = activity.readActivity(store, 'Outdoor');
+  assert.deepEqual(saved.pages, [['hr', 'grade']]);
+  assert.equal(saved.alerts.distanceM, 500);
+  assert.ok(!Object.hasOwn(saved.alerts, 'lowSpeed') && !Object.hasOwn(saved.alerts, 'autoLapM'));
+  assert.equal(saved.maxHr, 190);
 });
 
 test('native Heart field picker exposes appended Zone load without changing legacy fields', () => {

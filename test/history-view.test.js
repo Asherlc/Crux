@@ -6,8 +6,7 @@ import { autoSample } from '../common/watch.js';
 import { detect } from '../common/detection.js';
 import { gradeBreakdown } from '../common/breakdown.js';
 import { phaseSections, travelDistanceSummary } from '../common/analytics.js';
-import { motionValues, sampleMountain } from '../common/mountain.js';
-import { markDistanceLap } from '../common/session.js';
+import { motionValues } from '../common/mountain.js';
 import { hangProgress } from '../common/hangboard.js';
 import { validatePlan } from '../common/workouts.js';
 import { recordedZoneTimes, validZoneStats, zoneLoad, zonePercent, loadDays, loadTrends, trainingSources } from '../common/load.js';
@@ -699,21 +698,20 @@ test('missing index remains empty while malformed JSON nonarrays and read failur
   assert.equal(h.calls.length, 0);
 });
 
-test('Mountain saves real automatic and manual travel laps with measured Mountain Stats', () => {
+test('saved Outdoor motion retains measured trip and manual lap history', () => {
   const h = harness();
-  const s = createSession('Outdoor', 1000);
+  const s = createSession('Outdoor', 1000, { discipline: 'rock', system: 'YDS' });
   s.mountain = true;
   setPhase(s, 'approach', 1000);
-  const state = {};
-  for (let i = 0; i <= 6; i++) {
-    const now = 1000 + i * 5000;
-    const point = { lat: 37 + i * 0.0002, lon: -122 };
-    const previous = s.phaseStats.approach?.distanceM || 0;
-    recordTrace(s, now, { point });
-    sampleMountain(s, state, now, { point, fixAt: now, steps: i * 10 });
-    markDistanceLap(s, now, 100, previous);
-  }
-  markTravelLap(s, 32000);
+  recordTrace(s, 1000, { point: { lat: 37, lon: -122 } });
+  recordTrace(s, 6000, { point: { lat: 37.0002, lon: -122 } });
+  s.motion = { distanceM: 22.2, speedMs: 5000, cadenceSteps: 10, cadenceMs: 5000,
+    strideM: 22.2, strideSteps: 10, verticalM: 2, verticalMs: 5000, maxSpeed: 4.44 };
+  s.phaseStats.approach = { ...s.phaseStats.approach, gpsCount: 2, distanceM: 22.2, altCount: 2, gainM: 2, lossM: 0 };
+  s.travelLaps = [{ phase: 'approach', startedAt: 1000, finishedAt: 6000, duration: 5000,
+    manual: false, trigger: 'distance', distanceM: 22.2, gainM: 2, lossM: 0, avgHeartRate: null, maxHeartRate: null }];
+  s.travelLap.startedAt = 6000;
+  markTravelLap(s, 7000);
   finishSession(s, 33000);
   h.store.saveHistory(s);
   const index = h.store.loadIndex();
@@ -728,13 +726,9 @@ test('Mountain saves real automatic and manual travel laps with measured Mountai
   assert.ok(laps[0].rows.some(row => row.startsWith('Approach 1D ·')));
   assert.ok(laps[0].rows.some(row => row.startsWith('Approach 2* ·')));
   const position = pages.findIndex(page => page.title === 'Outdoor trip');
-  assert.equal(pages[position + 1].title, 'Mountain');
-  assert.equal(pages.filter(page => page.title === 'Mountain').length, 1);
-  assert.equal(pages[position + 1].rows.length, 5);
-  assert.ok(pages[position + 1].rows.includes('Cadence: 120 steps/min'));
-  assert.equal(pages[position + 1].rows.find(row => row.startsWith('Avg speed:')).includes('—'), false);
-  delete stored.motion;
-  assert.equal(h.historyPages(stored).some(page => page.title === 'Mountain'), false);
+  assert.equal(pages[position + 2].title, 'Laps · D auto * manual');
+  assert.deepEqual(pages[position].rows.slice(0, 3), ['GPS distance: 22.2 m', 'Total gain: 2 m', 'Total loss: 0 m']);
+  assert.ok(pages.some(page => page.title === 'Mountain'));
   const legacy = createSession('Outdoor', 40000);
   finishSession(legacy, 41000); h.store.saveHistory(legacy);
   assert.equal(Object.hasOwn(h.store.loadIndex().find(entry => entry.id === '40000'), 'mountain'), false);

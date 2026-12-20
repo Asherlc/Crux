@@ -196,7 +196,7 @@ export function mountImport(document) {
           if (activeMs <= 0) return;
           if (!checked) item.attempts.delete(lapIndex);
           else {
-            const discipline = modes[item.mode][0];
+            const discipline = item.mode === 'Outdoor' ? 'rock' : modes[item.mode][0];
             item.attempts.set(lapIndex, { discipline, system: systemsByDiscipline[discipline][0], grade: null, style: 'Attempt', routeName: '' });
           }
           render();
@@ -206,7 +206,7 @@ export function mountImport(document) {
         const mapping = item.attempts.get(lapIndex);
         if (!mapping) return;
         const grid = el('div', undefined, card, 'import-grid');
-        field('Discipline', grid, modes[item.mode].map(value => [value, value]), mapping.discipline, value => {
+        if (item.mode !== 'Outdoor') field('Discipline', grid, modes[item.mode].map(value => [value, value]), mapping.discipline, value => {
           mapping.discipline = value; mapping.system = systemsByDiscipline[value][0]; mapping.grade = null; render();
         });
         field('Grade system', grid, systemsByDiscipline[mapping.discipline].map(value => [value, value]), mapping.system, value => {

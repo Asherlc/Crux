@@ -363,7 +363,7 @@ export const mapViews = {
     this.render();
   },
   areaRoutesView() {
-    const routes = this.mapArea ? this.mapArea.routes : [];
+    const routes = this.rockRoutes(this.mapArea ? this.mapArea.routes : []);
     const page = Math.max(0, Math.min(this.areaRoutePage || 0, Math.ceil(routes.length / 3) - 1));
     this.areaRoutePage = page;
     const revision = this.areaRoutesRevision = (this.areaRoutesRevision || 0) + 1;

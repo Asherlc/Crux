@@ -36,6 +36,9 @@ function rangePitches(model, through) {
 }
 
 export const guideViews = {
+  rockRoutes(routes) {
+    return Array.isArray(routes) ? routes.filter(usableRoute) : [];
+  },
   openGuide(origin = 'pitchControls', attempt = this.session && this.session.current) {
     if (!live(this)) return false;
     const s = this.session;

@@ -63,6 +63,16 @@ test('route prompts include all nearby matches and rank hardest pitch within sca
   assert.deepEqual(routeMatches(routes, null), []);
 });
 
+test('new route prompts exclude every nonrock route while stored route validation can opt into legacy pitches', () => {
+  const ice = { ...route, name: 'Ice', pitches: [{ discipline: 'ice', system: 'Ice', grade: 'WI3' }] };
+  const mixed = { ...route, name: 'Mixed', pitches: [route.pitches[0], ice.pitches[0]] };
+  assert.equal(usableRoute(ice), false);
+  assert.equal(usableRoute(mixed), false);
+  assert.equal(usableRoute(ice, true), true);
+  assert.equal(usableRoute(mixed, true), true);
+  assert.deepEqual(routeMatches([route, ice, mixed], point), [route]);
+});
+
 test('route prompts sort by system, grade, then distance while preserving exact ties and inputs', () => {
   const at = (name, metres, grade) => ({
     name,
@@ -393,12 +403,12 @@ test('merged routes upgrade only exact single rock YDS references and preserve w
   assert.ok(exactOnly.includes(single) && exactOnly.includes(renamed) && exactOnly.includes(moved));
 });
 
-test('merged routes keep first priority for nonrock, mixed and equal single lists', () => {
+test('merged route matching filters nonrock and mixed lists while preserving equal rock priority', () => {
   const rockSingle = { ...route, pitches: [route.pitches[0]] };
   const french = { ...route, pitches: [{ discipline: 'rock', system: 'French', grade: '6a' }] };
   const ice = { ...route, pitches: [{ discipline: 'ice', system: 'Ice', grade: 'WI3' }] };
   const mixed = { ...route, pitches: [route.pitches[0], { discipline: 'ice', system: 'Ice', grade: 'WI3' }] };
-  for (const first of [french, ice, mixed]) assert.equal(mergedRouteMatches([[first], [route]], point)[0], first);
+  for (const first of [french, ice, mixed]) assert.equal(mergedRouteMatches([[first], [route]], point)[0], first === french ? french : route);
   for (const later of [french, ice, mixed, { ...rockSingle }]) {
     assert.equal(mergedRouteMatches([[rockSingle], [later]], point)[0], rockSingle);
   }

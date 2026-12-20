@@ -208,9 +208,13 @@ test('shared Outdoor pitch predicate preserves actual route eligibility across a
     { discipline: 'aid', system: 'Aid', grade: 'A2' }];
   for (const value of valid) {
     assert.equal(validOutdoorPitch(value), true);
-    assert.equal(usableRoute({ name: 'Route', point: { lat: 37, lon: -122 }, pitches: [value] }), true);
+    const route = { name: 'Route', point: { lat: 37, lon: -122 }, pitches: [value] };
+    assert.equal(usableRoute(route), value.discipline === 'rock');
+    assert.equal(usableRoute(route, true), true);
     assert.deepEqual(routeCatalog([entry([attempt(value)])])[0].pitches, [value]);
   }
+  const ice = { name: 'Ice', point: { lat: 37, lon: -122 }, pitches: [valid[1], valid[1]] };
+  assert.deepEqual([ice, ice].filter(usableRoute), []);
   for (const value of [null, undefined, {}, { ...pitch(), discipline: 'lead' },
     { ...pitch(), system: 'V', grade: 'V1' }, pitch('not a grade')]) {
     assert.equal(validOutdoorPitch(value), false);

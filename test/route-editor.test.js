@@ -59,15 +59,29 @@ test('explicit new pack requires area name and valid route and only writes after
     pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.7' }, { discipline: 'rock', system: 'YDS', grade: '5.10a/b' }] }], approach: [], lines: [] });
 });
 
-test('shared picker and explicit mixed grades normalize UK Trad and split YDS with Outdoor disciplines only', () => {
-  const h = harness(); h.click('Edit selected routes'); h.click('Choose discipline');
-  assert.ok(modes.Outdoor.every(d => labels(h.tree).includes(d))); assert.equal(labels(h.tree).includes('lead'), false); assert.equal(labels(h.tree).includes('boulder'), false);
-  h.click('rock'); h.click('Choose grade scale'); h.click('UK Trad');
-  h.input('Pitch grades', ' hvs , Rock   YDS 5.10A/B, ice Ice wi3 '); save(h);
+test('rock-only editor supports mixed rock scales and explicit rock prefixes', () => {
+  const h = harness(); h.click('Edit selected routes');
+  assert.equal(labels(h.tree).includes('Choose discipline'), false);
+  h.click('Choose grade scale');
+  assert.ok(labels(h.tree).includes('Ewbank'));
+  h.click('UK Trad');
+  h.input('Pitch grades', ' hvs , Rock   YDS 5.10A/B '); save(h);
   const result = readArea(h.storage).routes[0].pitches;
-  assert.deepEqual(result, [{ discipline: 'rock', system: 'UK Trad', grade: 'HVS' }, { discipline: 'rock', system: 'YDS', grade: '5.10a/b' }, { discipline: 'ice', system: 'Ice', grade: 'WI3' }]);
-  h.click('Edit selected routes'); assert.equal(h.field('Pitch grades').props.value, 'rock UK Trad HVS, rock YDS 5.10a/b, ice Ice WI3');
-  for (const bad of ['lead YDS 5.9', 'top-rope YDS 5.9', 'boulder V V1']) { h.input('Pitch grades', bad); h.click('Review route'); assert.ok(texts(h.tree).some(t => t.includes('Pitch 1'))); }
+  assert.deepEqual(result, [{ discipline: 'rock', system: 'UK Trad', grade: 'HVS' }, { discipline: 'rock', system: 'YDS', grade: '5.10a/b' }]);
+  h.click('Edit selected routes'); assert.equal(h.field('Pitch grades').props.value, 'rock UK Trad HVS, rock YDS 5.10a/b');
+  for (const bad of ['lead YDS 5.9', 'top-rope YDS 5.9', 'boulder V V1', 'alpine UIAA 5.9']) {
+    h.input('Pitch grades', bad); h.click('Review route'); assert.ok(texts(h.tree).some(t => t.includes('Pitch 1')));
+  }
+});
+
+test('editing a stored nonrock route blocks grade conversion and leaves the pack intact', () => {
+  const area = fixture();
+  area.routes[0].pitches = [{ discipline: 'ice', system: 'Ice', grade: 'WI3' }];
+  const h = harness(area);
+  h.click('Edit selected routes'); h.click('Review route');
+  assert.ok(texts(h.tree).some(t => t.includes('nonrock pitches')));
+  assert.deepEqual(h.writes, []);
+  assert.deepEqual(readArea(h.storage).routes[0].pitches, area.routes[0].pitches);
 });
 
 test('31 and 64 pitches save through actual validator while 65 and empty middle entries preserve drafts', () => {
@@ -173,8 +187,8 @@ test('confirmation shows parsed route coordinates and numbered shared grades fou
 
 test('mixed confirmation includes scales for each pitch and single pitch uses singular copy', () => {
   const h = harness(); h.click('Edit selected routes');
-  h.input('Pitch grades', 'rock UK Trad hvs, rock YDS 5.10A/B, ice Ice wi3'); h.click('Review route');
-  assert.ok(texts(h.tree).includes('1 · rock UK Trad HVS   /   2 · rock YDS 5.10a/b   /   3 · ice Ice WI3'));
+  h.input('Pitch grades', 'rock UK Trad hvs, rock YDS 5.10A/B'); h.click('Review route');
+  assert.ok(texts(h.tree).includes('1 · rock UK Trad HVS   /   2 · rock YDS 5.10a/b'));
   h.input('Pitch grades', '5.7'); h.click('Review route'); assert.ok(texts(h.tree).includes('1 pitch'));
 });
 

@@ -47,35 +47,6 @@ export const activityFields = [
   { id: 'speed', label: 'Speed', group: 'Terrain' },
   { id: 'avgSpeed', label: 'Avg speed', group: 'Terrain' },
   { id: 'zoneLoad', label: 'Zone load', group: 'Heart' },
-  { id: 'travelSpeed', label: 'Trail speed', group: 'Mountain' },
-  { id: 'travelPace', label: 'Pace', group: 'Mountain' },
-  { id: 'cadence', label: 'Cadence', group: 'Mountain' },
-  { id: 'stride', label: 'Step length', group: 'Mountain' },
-  { id: 'slope', label: 'Slope', group: 'Mountain' },
-  { id: 'travelVertical', label: 'Vertical', group: 'Mountain' },
-  { id: 'meanSpeed', label: 'Avg speed', group: 'Mountain' },
-  { id: 'meanPace', label: 'Avg pace', group: 'Mountain' },
-  { id: 'meanCadence', label: 'Avg cadence', group: 'Mountain' },
-  { id: 'meanStride', label: 'Avg step length', group: 'Mountain' },
-  { id: 'meanVertical', label: 'Avg vertical', group: 'Mountain' },
-  { id: 'maxSpeed', label: 'Max speed', group: 'Mountain' },
-  { id: 'lapCount', label: 'Laps', group: 'Mountain' },
-  { id: 'lapTime', label: 'Lap time', group: 'Mountain' },
-  { id: 'lapDistance', label: 'Lap distance', group: 'Mountain' },
-  { id: 'lapHR', label: 'Lap HR', group: 'Mountain' },
-  { id: 'lapGain', label: 'Lap gain', group: 'Mountain' },
-  { id: 'lapLoss', label: 'Lap loss', group: 'Mountain' },
-  { id: 'lapSpeed', label: 'Lap speed', group: 'Mountain' },
-  { id: 'lapPace', label: 'Lap pace', group: 'Mountain' },
-  { id: 'lapCadence', label: 'Lap cadence', group: 'Mountain' },
-  { id: 'lapStride', label: 'Lap step length', group: 'Mountain' },
-  { id: 'lapVertical', label: 'Lap vertical', group: 'Mountain' },
-  { id: 'prevTime', label: 'Last time', group: 'Mountain' },
-  { id: 'prevSpeed', label: 'Last speed', group: 'Mountain' },
-  { id: 'prevPace', label: 'Last pace', group: 'Mountain' },
-  { id: 'prevHR', label: 'Last HR', group: 'Mountain' },
-  { id: 'prevGain', label: 'Last gain', group: 'Mountain' },
-  { id: 'prevLoss', label: 'Last loss', group: 'Mountain' },
   { id: 'sunNext', label: 'Daylight', group: 'Daylight' },
   { id: 'sunrise', label: 'Sunrise', group: 'Daylight' },
   { id: 'sunset', label: 'Sunset', group: 'Daylight' },
@@ -109,9 +80,15 @@ export function controlDefaults(mode, values, workout = false) {
 
 
 const fieldIds = activityFields.map(field => field.id);
-const mountainAlerts = ['autoLapM', 'lowSpeed', 'highSpeed', 'lowCadence', 'highCadence'];
-const alertRanges = { lowHr: [30, 240], highHr: [30, 240], timeMinutes: [1, 1440], distanceM: [1, 100000], ascentM: [1, 100000],
-  autoLapM: [100, 100000], lowSpeed: [1, 60], highSpeed: [1, 60], lowCadence: [1, 300], highCadence: [1, 300] };
+const obsoleteFields = new Set([
+  'travelSpeed', 'travelPace', 'cadence', 'stride', 'slope', 'travelVertical',
+  'meanSpeed', 'meanPace', 'meanCadence', 'meanStride', 'meanVertical', 'maxSpeed',
+  'lapCount', 'lapTime', 'lapDistance', 'lapHR', 'lapGain', 'lapLoss', 'lapSpeed',
+  'lapPace', 'lapCadence', 'lapStride', 'lapVertical',
+  'prevTime', 'prevSpeed', 'prevPace', 'prevHR', 'prevGain', 'prevLoss',
+]);
+const obsoleteAlerts = new Set(['autoLapM', 'lowSpeed', 'highSpeed', 'lowCadence', 'highCadence']);
+const alertRanges = { lowHr: [30, 240], highHr: [30, 240], timeMinutes: [1, 1440], distanceM: [1, 100000], ascentM: [1, 100000] };
 
 function shape(value, keys, label) {
   if (!value || typeof value !== 'object' ||
@@ -165,21 +142,22 @@ export function validateActivity(value) {
     if (!Array.isArray(page) || page.length < 1 || page.length > 6) throw new Error('Each activity page needs 1–6 fields');
     const fields = [];
     for (let row = 0; row < page.length; row += 1) {
+      if (obsoleteFields.has(page[row])) continue;
       if (!fieldIds.includes(page[row])) throw new Error('Unknown activity field on page ' + (index + 1));
       fields.push(page[row]);
     }
-    canonicalPages.push(fields);
+    if (fields.length) canonicalPages.push(fields);
   }
   const autoScroll = value.autoScroll === undefined ? 0 : value.autoScroll;
   if (![0, 3, 5, 10, 15, 30].includes(autoScroll)) throw new Error('Auto scroll must be 0, 3, 5, 10, 15 or 30 seconds');
   const inputAlerts = value.alerts === undefined ? {} : value.alerts;
-  shape(inputAlerts, [...Object.keys(alertRanges), 'nutritionMinutes'], 'Activity alerts');
+  shape(inputAlerts, [...Object.keys(alertRanges), 'nutritionMinutes', ...obsoleteAlerts], 'Activity alerts');
   const alerts = {};
   Object.keys(alertRanges).forEach(key => {
     const number = inputAlerts[key] === undefined ? 0 : inputAlerts[key];
     const [min, max] = alertRanges[key];
     if (!Number.isInteger(number) || (number !== 0 && (number < min || number > max))) throw new Error(key + ' must be 0 to disable or an integer from ' + min + ' to ' + max);
-    if (number || !mountainAlerts.includes(key)) alerts[key] = number;
+    alerts[key] = number;
   });
   const nutrition = inputAlerts.nutritionMinutes === undefined ? 0 : inputAlerts.nutritionMinutes;
   if (!Number.isInteger(nutrition) || (nutrition !== 0 && nutrition !== 90 && (nutrition < 5 || nutrition > 60))) {
@@ -187,9 +165,6 @@ export function validateActivity(value) {
   }
   if (nutrition) alerts.nutritionMinutes = nutrition;
   if (alerts.lowHr && alerts.highHr && alerts.lowHr >= alerts.highHr) throw new Error('Low HR alert must be below high HR alert');
-  for (const [low, high] of [['lowSpeed', 'highSpeed'], ['lowCadence', 'highCadence']]) {
-    if (alerts[low] && alerts[high] && alerts[low] >= alerts[high]) throw new Error(low + ' must be below ' + high);
-  }
   const profile = { pages: canonicalPages, autoScroll, alerts };
   const range = profileZoneRange(value);
   if (value.zoneStarts !== undefined) profile.zoneStarts = range.slice(0, 5);

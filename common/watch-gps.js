@@ -73,12 +73,13 @@ export function addPin(session, point) {
   return true;
 }
 
-export function usableRoute(route) {
+export function usableRoute(route, allowNonrock = false) {
   if (!(route && typeof route.name === 'string' && route.name.trim() &&
     validFix(route.point) && Array.isArray(route.pitches) && route.pitches.length > 0 &&
     route.pitches.length <= maxRoutePitches)) return false;
   for (let index = 0; index < route.pitches.length; index++) {
-    if (!Object.prototype.hasOwnProperty.call(route.pitches, index) || !validOutdoorPitch(route.pitches[index])) return false;
+    if (!Object.prototype.hasOwnProperty.call(route.pitches, index) || !validOutdoorPitch(route.pitches[index]) ||
+      (allowNonrock !== true && route.pitches[index].discipline !== 'rock')) return false;
   }
   return true;
 }

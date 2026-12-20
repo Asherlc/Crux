@@ -145,7 +145,7 @@ test('GPS requires explicit opt-in, focus follows redraw and Indoor always remov
   assert.ok((await prepare(ui)).activities[0].trace.every(row => row[3] === null && row[4] === null));
 });
 
-test('lap mapping is explicit, ungraded Attempt by default, preserves source ascent separately and tracks real shared scales', async () => {
+test('Outdoor lap mapping is rock only, ungraded by default, and preserves source ascent separately', async () => {
   const ui = page();
   await ui.load();
   await ui.choose('Activity mode required', 'Outdoor');
@@ -156,13 +156,13 @@ test('lap mapping is explicit, ungraded Attempt by default, preserves source asc
   assert.equal(payload.activities[0].gainM, 4);
   assert.deepEqual(payload.activities[0].attempts, [{ startedAt: start, finishedAt: start + 10000,
     discipline: 'rock', system: 'YDS', grade: null, style: 'Attempt', ascentM: 2 }]);
-  await ui.choose('Discipline', 'ice');
-  assert.equal(ui.field('Grade system').value, 'Ice');
-  await ui.choose('Grade', 'WI3');
+  assert.equal(ui.nodes().some(node => node.text === 'Discipline'), false);
+  assert.equal(ui.field('Grade system').value, 'YDS');
+  await ui.choose('Grade', '5.9');
   await ui.choose('Style', 'Redpoint');
   await ui.type('Route name optional', 'Personal reference');
   payload = await prepare(ui);
-  assert.equal(payload.activities[0].attempts[0].grade, 'WI3');
+  assert.equal(payload.activities[0].attempts[0].grade, '5.9');
   assert.equal(payload.activities[0].attempts[0].routeName, 'Personal reference');
   assert.equal(readImports(payload)[0].attempts[0].style, 'Redpoint');
   await ui.choose('Activity mode required', 'Boulder');

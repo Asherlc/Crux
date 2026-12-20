@@ -5,7 +5,7 @@ import { hangProgress } from '../common/hangboard.js';
 import { bytes } from '../common/areas.js';
 import { pitchLabels } from '../common/pitch-grades.js';
 
-const names = { all: 'All modes', Indoor: 'Indoor climbing', Outdoor: 'Outdoor climbing', Mountain: 'Mountain', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
+const names = { all: 'All modes', Indoor: 'Indoor climbing', Outdoor: 'Outdoor climbing', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
 const tags = ['All tags', 'Notes', 'Effort', 'GPS or pins', 'Workout plan'];
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
 const button = (label, onClick) => Button({ label, color: 'primary', onClick });
@@ -41,7 +41,7 @@ function label(entry) {
     const pitches = getTotals(s, s.finishedAt).pitches;
     volume = `${pitches} ${pitches === 1 ? 'pitch' : 'pitches'}`;
   } else volume = `${s.attempts.length} ${s.attempts.length === 1 ? 'attempt' : 'attempts'}`;
-  return `${new Date(s.startedAt).toLocaleString()} · ${entry.title ? entry.title + ' · ' : ''}${s.mode === 'Outdoor' && s.mountain === true ? names.Mountain : names[s.mode] || s.mode} · ${volume}`;
+  return `${new Date(s.startedAt).toLocaleString()} · ${entry.title ? entry.title + ' · ' : ''}${names[s.mode] || s.mode} · ${volume}`;
 }
 
 function bulkJSON(entries) {
@@ -71,7 +71,7 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
   state.selected = new Set([...state.selected].filter(id => activeIds.has(id)));
   const filter = entries => entries.filter(entry => {
     const s = entry.session, date = localDay(s.startedAt);
-    return (state.mode === 'all' || s.mode === state.mode || (state.mode === 'Mountain' && s.mode === 'Outdoor' && s.mountain === true)) && (!state.range || ((!state.range.from || date >= state.range.from) && (!state.range.to || date <= state.range.to)))
+    return (state.mode === 'all' || s.mode === state.mode) && (!state.range || ((!state.range.from || date >= state.range.from) && (!state.range.to || date <= state.range.to)))
       && tagged(entry, state.tag) && searchText(entry).includes(state.query.trim().toLowerCase());
   });
   const filtered = filter(history);

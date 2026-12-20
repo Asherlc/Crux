@@ -3048,7 +3048,7 @@ test('climb sequence pages through effective grades and opens the absolute revie
   assert.equal(store.getItem(companion.historyKey), saved);
 });
 
-test('Mountain filter is a subset of Outdoor and preserves stored activity mode', () => {
+test('legacy Outdoor history remains available under the Outdoor filter', () => {
   const store = storage(), climb = smallActivity(1000, 'Outdoor');
   climb.mountain = true;
   companion.saveClimb(store, climb);
@@ -3056,12 +3056,9 @@ test('Mountain filter is a subset of Outdoor and preserves stored activity mode'
   const ui = page(store);
   const labels = () => ui.render().filter(n => n.type === 'Button').map(n => n.props.label);
   ui.click('Filters');
-  ui.click('Mountain');
-  assert.ok(labels().some(t => t.includes(' · Mountain · ')));
-  assert.ok(!labels().some(t => t.includes(' · Outdoor climbing · ')));
+  assert.ok(!labels().includes('Mountain'));
   ui.click('Outdoor climbing');
   assert.ok(labels().some(t => t.includes(' · Outdoor climbing · ')));
-  assert.ok(labels().some(t => t.includes(' · Mountain · ')));
   assert.ok(companion.readHistory(store).every(entry => entry.session.mode === 'Outdoor'));
 });
 

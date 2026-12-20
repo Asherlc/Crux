@@ -23,7 +23,7 @@ Compared with [COROS Outdoor Climb](https://support.coros.com/hc/en-us/articles/
 
 | Task | Assessment | Experience in Crux |
 | --- | --- | --- |
-| Start at the wall and track the day | Ready | Choose the starting phase. Approach, preparation, climbing, rest and descent share one activity, with separate phase totals. Rock, ice, mixed, alpine and aid have discipline-specific scales. |
+| Start at the wall and track the day | Ready | Choose the starting phase. Approach, preparation, climbing, rest and descent share one activity, with separate phase totals. |
 | Find a crag and route offline | Partial | Fresh GPS finds candidates within 150 m. The watch prioritizes the selected crag, sorts ties by distance and can filter by first grade. Full names, estimated range and shared-point warnings aid selection. Identical coordinates still need your judgment. |
 | Get names and grades without a phone | Partial | Downloaded sectors are available offline. Use **Outdoor → Routes → Sync region** for the saved destination; manually downloaded sectors remain available too. Single-grade personal references remain YDS. |
 | Locate a route against a steep wall | Field check | Jump filtering helps with isolated bad fixes. Reflections can still move the apparent position. Crux can display a supported host GPS mode but cannot switch it automatically. |

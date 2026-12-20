@@ -3,11 +3,6 @@ import { activityFields, activityKey, readActivity, validateActivity, shortcutAc
 const stateKey = 'crux-activity-editor';
 const modes = ['Indoor', 'Boulder', 'Outdoor'];
 const draftKey = mode => 'crux-activity-draft-' + mode;
-const mountainFields = [
-  ['autoLapM', 'Auto lap (m, 100–100000, 0 off)'],
-  ['lowSpeed', 'Low speed (km/h, 1–60, 0 off)'], ['highSpeed', 'High speed (km/h, 1–60, 0 off)'],
-  ['lowCadence', 'Low cadence (steps/min, 1–300, 0 off)'], ['highCadence', 'High cadence (steps/min, 1–300, 0 off)'],
-];
 const alertFields = [
   ['lowHr', 'Low HR (bpm, 30–240, 0 off)'], ['highHr', 'High HR (bpm, 30–240, 0 off)'],
   ['timeMinutes', 'Time interval (minutes, 1–1440, 0 off)'], ['distanceM', 'Distance interval (m, 1–100000, 0 off)'], ['ascentM', 'Ascent interval (m, 1–100000, 0 off)'],
@@ -79,7 +74,8 @@ export function activityView(storage) {
     const raw = storage.getItem(draftKey(mode));
     if (!raw && savedError) throw new Error(savedError);
     draft = raw ? JSON.parse(raw) : saved || validateActivity({});
-    if (!draft || !Array.isArray(draft.pages) || draft.pages.length > 6 || draft.pages.some(page => !Array.isArray(page) || page.length < 1 || page.length > 6 || page.some(id => !activityFields.some(field => field.id === id)))) throw new Error('Invalid display draft pages');
+    if (raw && draft && Array.isArray(draft.pages)) draft.pages = validateActivity({ pages: draft.pages }).pages;
+    if (!draft || !Array.isArray(draft.pages)) throw new Error('Invalid display draft pages');
     if (!draft.alerts || typeof draft.alerts !== 'object') throw new Error('Invalid display draft alerts');
   } catch (error) {
     return View({}, [...header, text('Cannot read this mode’s profile or draft. ' + error.message),
@@ -166,11 +162,6 @@ export function activityView(storage) {
       text('All alerts are opt-in. Use 0 to turn one off. When both HR thresholds are enabled, low must be less than high.'),
       ...(mode === 'Outdoor' ? [...alertFields, nutritionField] : alertFields).map(([id, label]) => TextInput({ label, value: String(draft.alerts[id] ?? ''), onChange: value => update({ alerts: { ...draft.alerts, [id]: value } }) })),
       ...(mode === 'Outdoor' ? [text('Nutrition reminders use active session time. 0 turns them off. Choose any minute from 5 to 60, or 90.')] : []),
-      ...(mode === 'Outdoor' ? [
-        title('Mountain alerts'),
-        text('Only Mountain Approach and Descent use these settings. Auto lap records distance laps. Speed and cadence alerts require recorded measurements. These are independent of the distance notification above. Use 0 or blank to disable. Enabled low thresholds must be below high thresholds.'),
-        ...mountainFields.map(([id, label]) => TextInput({ label, value: String(draft.alerts[id] ?? ''), onChange: value => update({ alerts: { ...draft.alerts, [id]: value } }) })),
-      ] : []),
       title('Heart-rate zones'),
       text(`Model · ${model}`),
       ...(custom ? [
@@ -219,8 +210,7 @@ export function activityView(storage) {
       text('Map opens the Maps menu in Outdoor or Bouldering without enabling GPS. Music asks for confirmation before opening the watch Music app and may interrupt tracking.'),
     ];
   } else if (state.section === 'Fields' && fields.length) {
-    const available = activityFields.filter(field => mode === 'Outdoor' ||
-      (field.group !== 'Mountain' && (field.group !== 'Daylight' || mode === 'Boulder')));
+    const available = activityFields.filter(field => mode === 'Outdoor' || field.group !== 'Daylight' || mode === 'Boulder');
     const groups = [...new Set(available.map(field => field.group))];
     const currentGroup = available.find(field => field.id === fields[fieldIndex])?.group || groups[0];
     const group = groups.includes(state.group) ? state.group : currentGroup;
@@ -286,7 +276,7 @@ export function activityView(storage) {
       if ((latestState.zoneRevision || 0) !== zoneRevision) return;
       const pending = JSON.parse(storage.getItem(draftKey(mode)) || 'null') || draft;
       const alerts = { ...pending.alerts };
-      [...alertFields, nutritionField, ...mountainFields].forEach(([id, label]) => {
+      [...alertFields, nutritionField].forEach(([id, label]) => {
         const raw = alerts[id];
         if (typeof raw === 'string') {
           if (raw !== '' && !/^\d+$/.test(raw)) throw new Error(label + ' requires decimal digits only, or blank for off.');
