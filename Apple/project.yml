@@ -25,7 +25,7 @@ targets:
         NSBluetoothAlwaysUsageDescription: Crux connects to a heart rate strap when you choose one.
         NSMicrophoneUsageDescription: Crux records a short audio memo only when you tap Record.
     deploymentTarget: "17.0"
-    sources: [App]
+    sources: [App, {path: catalogue.js, buildPhase: resources}]
     dependencies:
       - package: CruxCore
       - target: CruxWatch

@@ -5,8 +5,13 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
+    "bundle:catalogue": "esbuild .tools/area-download.js --bundle --platform=browser --target=es2020 --minify --format=esm --outfile=app-side/catalogue.js",
+    "prebuild": "npm run bundle:catalogue",
+    "prepreview": "npm run bundle:catalogue",
     "build": "zeus build",
     "preview": "zeus preview --local",
+    "preworkout": "npm run bundle:catalogue",
+    "prepreview:workout": "npm run bundle:catalogue",
     "workout": "cd .workout && zeus build",
     "preview:workout": "cd .workout && zeus preview --local",
     "catalogue": "node .tools/build-routes.js",
@@ -16,6 +21,7 @@
     "@dofek/climbing-catalogue": "file:.tools/vendor/dofek-climbing-catalogue-27a8bcc35.tgz",
     "@garmin/fitsdk": "21.223.0",
     "@zeppos/zeus-cli": "1.10.3",
+    "core-js": "3.52.0",
     "esbuild": "0.25.12",
     "leaflet": "1.9.4"
   },

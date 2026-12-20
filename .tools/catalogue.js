@@ -1,7 +1,5 @@
 import { createServer } from 'node:http';
-import { ClimbingCatalogueSearch } from '@dofek/climbing-catalogue';
-import { MountainProjectCatalogueAdapter } from '@dofek/climbing-catalogue/mountain-project';
-import { OpenBetaCatalogueAdapter } from '@dofek/climbing-catalogue/openbeta';
+import { catalogueSearch } from './catalogue-search.js';
 import { TheCragAccessError, TheCragLogbookClient } from '@dofek/climbing-catalogue/thecrag';
 import { outdoorGrades } from '../common/grades.js';
 import { pitchResult } from '../common/pitch-grades.js';
@@ -52,9 +50,7 @@ export async function lookup(input, fetchFn = fetch, signal = AbortSignal.timeou
       grade: route.grade?.trim().replace(/^YDS(?:\s*:\s*|\s+)/i, '')
     })), `Private logbook · page ${page} of ${Math.max(1, Math.ceil(numberAscents / perPage))}. Enter a point for each selected route.`);
   }
-  const search = new ClimbingCatalogueSearch([
-    new MountainProjectCatalogueAdapter(request), new OpenBetaCatalogueAdapter(request)
-  ]);
+  const search = catalogueSearch(request);
   if (input.action === 'routes') {
     if (!providers.has(input.provider) || typeof input.id !== 'string' || input.id.length > 64) throw Error('Invalid area');
     const result = await search.getAreaRoutes(input.provider, input.id);

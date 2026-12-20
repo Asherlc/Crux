@@ -96,6 +96,20 @@ export const placesViews = {
     state.selected = null;
     this.render();
   },
+  nameKeys(state, button, done, limit = 12) {
+    const values = state.level === 'groups' ? GROUPS : Array.from(state.group);
+    values.forEach((value, index) => {
+      const name = state.level === 'groups' ? value === ' ()-./' ? 'Other' : value : value === ' ' ? 'Space' : value;
+      button(name, 125 + Math.floor(index / 2) * 56, () => {
+        if (state.level === 'groups') { state.group = value; state.level = 'letters'; }
+        else { if (state.filter.length < limit) state.filter += value; state.level = 'groups'; state.page = 0; }
+        this.render();
+      }, false, index % 2 ? 245 : 80, 155);
+    });
+    button('Delete', 353, () => { state.filter = state.filter.slice(0, -1); state.page = 0; this.render(); }, false, 80, 155);
+    button('Reset', 353, () => { state.filter = ''; state.page = 0; this.render(); }, false, 245, 155);
+    button('Done', 411, done, true, 180, 120);
+  },
   placesView() {
     const state = this.placesPicker;
     if (!current(this, state, false)) return;
@@ -140,18 +154,7 @@ export const placesViews = {
     if (state.level === 'groups' || state.level === 'letters') {
       this.text('NAME PREFIX', 40, 24);
       this.text(state.filter || 'Choose letters or browse', 82, 18);
-      const values = state.level === 'groups' ? GROUPS : Array.from(state.group);
-      values.forEach((value, index) => {
-        const name = state.level === 'groups' ? value === ' ()-./' ? 'Other' : value : value === ' ' ? 'Space' : value;
-        button(name, 125 + Math.floor(index / 2) * 56, () => {
-          if (state.level === 'groups') { state.group = value; state.level = 'letters'; }
-          else { if (state.filter.length < 12) state.filter += value; state.level = 'groups'; state.page = 0; }
-          this.render();
-        }, false, index % 2 ? 245 : 80, 155);
-      });
-      button('Delete', 353, () => { state.filter = state.filter.slice(0, -1); state.page = 0; this.render(); }, false, 80, 155);
-      button('Reset', 353, () => { state.filter = ''; state.page = 0; this.render(); }, false, 245, 155);
-      button('Done', 411, () => { state.level = 'list'; this.render(); }, true, 180, 120);
+      this.nameKeys(state, button, () => { state.level = 'list'; this.render(); });
       return;
     }
     if (state.level === 'detail') {

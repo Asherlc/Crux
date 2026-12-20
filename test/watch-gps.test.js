@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freshFix, wallFix, rememberFix, addPin, usableRoute, nextRoutePitch, countLabel, routeMatches, mergedRouteMatches, preferCrag, bookGuide } from '../common/watch-gps.js';
+import { freshFix, wallFix, rememberFix, addPin, usableRoute, usableProblem, nextRoutePitch, countLabel, routeMatches, mergedRouteMatches, preferCrag, bookGuide } from '../common/watch-gps.js';
 import { createSession, startAttempt, finishAttempt } from '../common/session.js';
 
 const point = { lat: 37.7, lon: -122.4 };
@@ -69,6 +69,21 @@ test('route prompts include all nearby matches and rank hardest pitch within sca
   assert.equal(routeMatches(routes, point).length, 9);
   assert.equal(routeMatches(routes, point)[0].name, 'Hard');
   assert.deepEqual(routeMatches(routes, null), []);
+});
+
+test('Boulder prompts include only valid single pitch problems and leave Outdoor matching unchanged', () => {
+  const problem = { name: 'Problem', point, pitches: [{ discipline: 'boulder', system: 'V', grade: 'V6' }] };
+  const font = { ...problem, name: 'Font', pitches: [{ discipline: 'boulder', system: 'Font', grade: '7A' }] };
+  const malformed = { ...problem, name: 'Multiple', pitches: [...problem.pitches, ...problem.pitches] };
+  const mixed = { ...problem, name: 'Mixed', pitches: [problem.pitches[0], route.pitches[0]] };
+  assert.equal(usableProblem(problem), true);
+  for (const candidate of [malformed, mixed, { ...problem, pitches: [{ discipline: 'boulder', system: 'V', grade: 'V99' }] },
+    { ...problem, name: ' ', pitches: problem.pitches }, { ...problem, point: { lat: 0, lon: 0 } }]) assert.equal(usableProblem(candidate), false);
+  assert.equal(usableRoute(problem), false);
+  assert.equal(usableRoute(problem, true), true);
+  assert.deepEqual(routeMatches([route, problem, font], point, 'Boulder'), [font, problem]);
+  assert.deepEqual(mergedRouteMatches([[route, problem], [font]], point, 'Boulder'), [font, problem]);
+  assert.deepEqual(routeMatches([route, problem, font], point), [route]);
 });
 
 test('new route prompts exclude every nonrock route while stored route validation can opt into legacy pitches', () => {

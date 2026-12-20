@@ -20,6 +20,17 @@ struct LiveStatus: Codable {
 
 @MainActor @Observable
 final class Companion: NSObject, WCSessionDelegate {
+    private enum ProblemLookupError: LocalizedError {
+        case unavailable, invalidRequest, failed
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: return "Problem search is unavailable."
+            case .invalidRequest: return "Problem search request is invalid."
+            case .failed: return "Problem search failed."
+            }
+        }
+    }
+
     nonisolated private static let imports = DispatchGroup()
     private weak var book: Logbook?
     private var pending = Set<URL>()
@@ -38,6 +49,32 @@ final class Companion: NSObject, WCSessionDelegate {
         self.book = book
         WCSession.default.delegate = self
         WCSession.default.activate()
+    }
+
+    @MainActor
+    func findProblems(name: String, center: [String: Double]?) async throws -> [String] {
+        guard center == nil ? (3...60).contains(name.count) : name.isEmpty else {
+            throw ProblemLookupError.invalidRequest
+        }
+        #if os(iOS)
+        return try await CatalogueDownload.findProblems(name: name, center: center)
+        #else
+        guard let connection, connection.isReachable else { throw ProblemLookupError.unavailable }
+        return try await withCheckedThrowingContinuation { continuation in
+            var message: [String: Any] = ["query": "findProblems", "name": name]
+            if let center { message["center"] = center }
+            connection.sendMessage(message, replyHandler: { reply in
+                guard let results = reply["results"] as? [String], results.count <= 100,
+                      results.reduce(0, { $0 + $1.utf8.count }) <= 48_000 else {
+                    continuation.resume(throwing: ProblemLookupError.failed)
+                    return
+                }
+                continuation.resume(returning: results)
+            }, errorHandler: { _ in
+                continuation.resume(throwing: ProblemLookupError.unavailable)
+            })
+        }
+        #endif
     }
 
     #if os(watchOS)
@@ -179,6 +216,42 @@ final class Companion: NSObject, WCSessionDelegate {
                              replyHandler: @escaping (Data) -> Void) {
         Task { @MainActor in replyHandler(Data([importSession(data) ? 1 : 0])) }
     }
+
+    #if os(iOS)
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
+                             replyHandler: @escaping ([String: Any]) -> Void) {
+        guard Set(message.keys) == Set(["query", "name"]) || Set(message.keys) == Set(["query", "name", "center"]),
+              message["query"] as? String == "findProblems",
+              let name = message["name"] as? String,
+              message["center"] == nil ? (3...60).contains(name.count) : name.isEmpty else {
+            replyHandler(["error": "Invalid problem search request."])
+            return
+        }
+        let center: [String: Double]?
+        if let raw = message["center"] {
+            guard let point = raw as? [String: Double], Set(point.keys) == Set(["lat", "lon"]),
+                  point.values.allSatisfy({ $0.isFinite }),
+                  let latitude = point["lat"], let longitude = point["lon"],
+                  (-90...90).contains(latitude), (-180...180).contains(longitude) else {
+                replyHandler(["error": "Invalid problem search request."])
+                return
+            }
+            center = point
+        } else { center = nil }
+        Task { @MainActor in
+            do {
+                let results = try await CatalogueDownload.findProblems(name: name, center: center)
+                guard results.count <= 100, results.reduce(0, { $0 + $1.utf8.count }) <= 48_000 else {
+                    replyHandler(["error": "Problem search reply is too large."])
+                    return
+                }
+                replyHandler(["results": results])
+            } catch {
+                replyHandler(["error": String(error.localizedDescription.prefix(120))])
+            }
+        }
+    }
+    #endif
 
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
         // The incoming URL expires when this callback returns.

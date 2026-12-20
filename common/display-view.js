@@ -61,6 +61,7 @@ export const displayViews = {
   seedControls() {
     if (this.session || !this.setup || this.activityMode !== this.setup.mode) return;
     if (this.setup.mode === 'Outdoor') this.setup.autoPitchStart = true;
+    if (this.setup.mode === 'Boulder') this.setup.auto = true;
     Object.assign(this.setup, controlDefaults(this.setup.mode, this.activityProfile && this.activityProfile.controls, this.isWorkout));
   },
   setActivityProfile(profile, mode) {

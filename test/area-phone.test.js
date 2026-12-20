@@ -34,12 +34,36 @@ function storage() {
 function source(path) { return readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^import .*;\n/gm, ''); }
 function side(store, download, timers = {}) {
   let definition;
-  const dependencies = { ...companion, ...areaActions, ...areas, routeCatalog, savePaused, clearPaused, downloadAreas: download,
+  const dependencies = { ...companion, ...areaActions, ...areas, routeCatalog, validFix, savePaused, clearPaused, downloadAreas: download,
     fetch: timers.fetch || (() => { throw Error('Unexpected fetch'); }), setTimeout: timers.setTimeout || setTimeout, clearTimeout: timers.clearTimeout || clearTimeout,
-    BaseSideService: value => value, AppSideService: value => { definition = value; } };
+    findProblems: timers.findProblems || (async () => []), BaseSideService: value => value, AppSideService: value => { definition = value; } };
   new Function(...Object.keys(dependencies), source('../app-side/index.js'))(...Object.values(dependencies));
   return Object.assign(definition, { settings: store });
 }
+
+test('climbProblems forwards only validated name or center and does not persist results', async () => {
+  const store = storage(), calls = [];
+  const service = side(store, undefined, { findProblems: async (...args) => { calls.push(args); return [pack]; } });
+  store.setItem = () => { throw Error('Problem lookup must not write'); };
+  const named = await new Promise(resolve => service.onRequest({ method: 'climbProblems', name: ' Slab ' }, (error, data) => resolve({ error, data })));
+  assert.equal(named.error, null); assert.deepEqual(named.data, { problems: [pack] });
+  assert.equal(calls[0].length, 2); assert.deepEqual(calls[0][0], { name: 'Slab', center: undefined }); assert.equal(typeof calls[0][1], 'function');
+  const center = { lat: 37, lon: -122 };
+  await new Promise(resolve => service.onRequest({ method: 'climbProblems', center }, resolve));
+  assert.deepEqual(calls[1][0], { name: undefined, center });
+  for (const fields of [{}, { name: 'Slab', center }, { name: '' }, { name: 'ab' }, { name: 'x'.repeat(61) },
+    { center: { lat: 91, lon: 0 } }, { center: { lat: 37, lon: -181 } }, { center: { lat: 37, lon: -122, extra: true } }]) {
+    const result = await new Promise(resolve => service.onRequest({ method: 'climbProblems', ...fields }, (error, data) => resolve({ error, data })));
+    assert.ok(result.error); assert.equal(result.data, undefined);
+  }
+  assert.equal(calls.length, 2);
+});
+
+test('climbProblems reports catalogue failures', async () => {
+  const service = side(storage(), undefined, { findProblems: async () => { throw Error('Catalogue unavailable'); } });
+  const result = await new Promise(resolve => service.onRequest({ method: 'climbProblems', name: 'Slab' }, (error, data) => resolve({ error, data })));
+  assert.equal(result.error.message, 'Catalogue unavailable'); assert.equal(result.data, undefined);
+});
 function request(service, method, fields = {}) {
   let response;
   service.onRequest({ method, ...fields }, (error, data) => { response = { error, data }; });
@@ -111,24 +135,19 @@ test('region requests relay their explicit center through the nonce and reject s
   assert.throws(() => areaActions.requestArea(store, 'Bad', { lat: 91, lon: 0 }), /Invalid region center/);
 });
 
-test('settings region requests pass 1 km and 5 km through to the actual OpenBeta bbox', async () => {
+test('settings region requests pass 1 km and 5 km through to the catalogue', async () => {
   const center = { lat: 38, lon: -120 };
-  const boxes = [];
-  const service = side(storage(), areas.downloadAreas, { fetch: async request => {
-    boxes.push(JSON.parse(request.body).variables.bbox);
-    return { body: JSON.stringify({ data: { areas: [] } }) };
-  } });
+  const requests = [];
+  const service = side(storage(), async (input, fetch, point, radius) => {
+    requests.push({ point, radius });
+    return [];
+  });
   for (const radius of [1000, 5000]) {
     areaActions.requestArea(service.settings, 'Chosen crag', center, radius);
     const raw = service.settings.getItem(areaActions.requestKey);
     await service.onSettingsChange({ key: areaActions.requestKey, newValue: raw });
   }
-  const earthRadius = 6371000;
-  assert.equal(boxes.length, 2);
-  for (const [index, radius] of [1000, 5000].entries()) {
-    const expectedHeight = 2 * radius / earthRadius * 180 / Math.PI;
-    assert.ok(Math.abs((boxes[index][3] - boxes[index][1]) - expectedHeight) < 1e-9);
-  }
+  assert.deepEqual(requests, [1000, 5000].map(radius => ({ point: center, radius })));
 });
 
 test('newer requests, edits and clear defeat stale successes and failures', async () => {
@@ -834,7 +853,7 @@ test('24 downloaded results save only through explicit Add all and paginate the 
   assert.equal(store.getItem(areaActions.sectorsKey), original);
 });
 
-test('OpenBeta result offers explicit region download and rejects stale result callbacks', () => {
+test('catalogue result offers explicit region download and rejects stale result callbacks', () => {
   const store = storage();
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   const result = { ...pack, source: 'OpenBeta approximate. Review required.' };
@@ -851,9 +870,11 @@ test('OpenBeta result offers explicit region download and rejects stale result c
   regionAction.props.onClick();
   assert.equal(store.getItem(areaActions.requestKey), before);
   assert.match(store.getItem(areaActions.statusKey), /results changed/i);
+  render().find(node => node.props.label === 'Details').props.onClick();
   const texts = render().filter(node => node.type === 'Text').flatMap(node => node.children);
-  assert.ok(texts.includes('Choose a public crag point and radius. OpenBeta coverage may be incomplete.'));
-  assert.ok(texts.includes('Area search sends your query to OpenBeta or requests your pack URL. No device location or sessions are sent.'));
+  assert.ok(texts.includes('Choose a public crag point and radius to discover nearby areas. Catalogue coverage may be incomplete.'));
+  assert.ok(texts.includes('Area discovery sends your name query to the configured catalogues, Mountain Project and OpenBeta. It does not send device location or session data. HTTPS pack downloads contact the URL you provide.'));
+  assert.ok(texts.includes('Approximate coordinates and grades require review. Catalogue results may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. Bouldering problems support V and Font grades. No complete route database or navigation guarantee.'));
 });
 
 test('pasted and HTTPS results cannot spoof OpenBeta provenance', () => {

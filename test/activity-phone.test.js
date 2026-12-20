@@ -235,7 +235,7 @@ test('native shortcut selector respects modes, absent Default and independent sa
   assert.ok(ui.render().some(node => node.children.some(text => typeof text === 'string' && text.includes('Music asks for confirmation') && text.includes('may interrupt tracking'))));
   ui.click('Climbing'); ui.click('Options'); ui.click('Map'); ui.click('Save Climbing');
   assert.equal(activity.readActivity(store, 'Outdoor').shortcut, 'Map');
-  ui.click('Bouldering'); ui.click('Options'); ui.click('Data'); ui.click('Save Bouldering');
+  ui.click('Bouldering'); ui.click('Options'); ui.click('Live stats'); ui.click('Save Bouldering');
   assert.equal(activity.readActivity(store, 'Boulder').shortcut, 'Data');
   ui.click('Climbing'); ui.click('Options'); ui.click('Default'); ui.click('Save Climbing');
   assert.equal(Object.hasOwn(activity.readActivity(store, 'Outdoor'), 'shortcut'), false);

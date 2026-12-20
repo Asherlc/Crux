@@ -1,39 +1,116 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { regionRequest, parseRegionResponse, areaSearchRequest, parseAreaSearchResponse } from '../common/areas.js';
+import { downloadAreas, findProblems } from '../.tools/area-download.js';
 
 const center = { lat: 38, lon: -120 };
-const openBeta = { data: { areas: [{
-  area_name: 'Fixture Crag', pathTokens: ['USA', 'Test', 'Fixture Crag'],
-  metadata: { lat: 38, lng: -120 },
-  climbs: [{ name: 'Fixture Route', type: { trad: true }, grades: { yds: '5.9' }, metadata: { lat: 38, lng: -120 } }]
-}] } };
+const area = { uuid: '06a4e59a-2992-45a8-9eab-2edaf723ca47', area_name: 'Garden', pathTokens: ['Garden'],
+  ancestors: ['06a4e59a-2992-45a8-9eab-2edaf723ca47'], metadata: { leaf: true, lat: 38, lng: -120 }, totalClimbs: 1 };
+const climb = { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca47', name: 'Ramp',
+  type: { trad: true }, grades: { yds: '5.9' }, metadata: area.metadata };
 
-test('regional request is explicitly bounded and response parser validates offline fixtures', () => {
-  const request = regionRequest(center, 1000);
-  assert.equal(request.url, 'https://api.openbeta.io');
-  assert.equal(request.method, 'POST');
-  const body = JSON.parse(request.body);
-  assert.match(body.query, /cragsWithin/);
-  assert.ok(body.variables.bbox.every(Number.isFinite));
-  const [pack] = parseRegionResponse(JSON.stringify(openBeta), center, 1000);
-  assert.match(pack.name, /Fixture Crag/);
-  assert.equal(pack.routes[0].name, 'Fixture Route');
-  assert.equal(pack.routes[0].pitches[0].grade, '5.9');
+function fixture({ url, body }) {
+  if (url.includes('mountainproject.com/api/v2/search')) {
+    return { body: { total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+      id: 'areas.42', title: 'Garden', type: 'Area', location: [-120, 38], url: 'https://www.mountainproject.com/area/42/garden'
+    } }] } };
+  }
+  if (url.endsWith('/areas/42')) return { body: { id: 42, title: 'Garden', coordinates: [-120, 38], sections: [], access_notes: [],
+    route_type_counts: { total: 1 }, is_leaf: true, children: [{ type: 'Route', id: 2, title: 'Pebble', difficulty: 'V4', route_types: ['Boulder'] }] } };
+  const { query } = JSON.parse(body);
+  const data = query.includes('cragsWithin') ? { cragsWithin: [area] } : query.includes('areas(') ? { areas: [area] } : { area: { ...area, climbs: [climb] } };
+  return { body: JSON.stringify({ data }) };
+}
+
+test('phone download uses both catalogue adapters and retains distinct attributed packs', async () => {
+  const packs = await downloadAreas('Garden', fixture);
+  assert.equal(packs.length, 2);
+  assert.deepEqual(packs.find(p => p.name.includes('[mountain-project]')).routes[0].pitches,
+    [{ discipline: 'boulder', system: 'V', grade: 'V4' }]);
+  assert.deepEqual(packs.find(p => p.name.includes('[openbeta]')).routes[0].pitches,
+    [{ discipline: 'rock', system: 'YDS', grade: '5.9' }]);
+  const [partial] = await downloadAreas('Garden', req => req.url.includes('mountainproject') ? fixture(req) : { status: 503 });
+  assert.equal(partial.routes[0].name, 'Pebble');
 });
 
-test('regional response validation rejects oversized and invalid fixtures before storage', () => {
-  assert.throws(() => parseRegionResponse(' '.repeat(1_048_577), center, 1000), /too large/i);
-  assert.throws(() => regionRequest({ lat: 91, lon: -120 }, 1000), /Invalid region center/);
-  assert.throws(() => regionRequest(center, 2000), /radius must be/);
+test('regional downloads use catalogue radius discovery and check inputs before sending', async () => {
+  const [pack] = await downloadAreas('', fixture, center, 1000);
+  assert.equal(pack.routes[0].name, 'Ramp');
+  const unused = () => assert.fail('Invalid request must not reach the network');
+  await assert.rejects(downloadAreas('', unused, { lat: 91, lon: -120 }), /Invalid region center/);
+  await assert.rejects(downloadAreas('', unused, center, 2000), /radius must be/);
+  await assert.rejects(downloadAreas('x', unused), /3–60/);
+  await assert.rejects(downloadAreas('Garden', () => ({ body: ' '.repeat(1048577) })), /unavailable/);
 });
 
-test('name search reuses the area query and parser with an offline OpenBeta fixture', () => {
-  const request = areaSearchRequest('Fixture Crag');
-  assert.equal(request.url, 'https://api.openbeta.io');
-  assert.deepEqual(JSON.parse(request.body).variables, { name: 'Fixture Crag', limit: 6 });
-  const [pack] = parseAreaSearchResponse(JSON.stringify(openBeta));
-  assert.equal(pack.routes[0].name, 'Fixture Route');
-  assert.throws(() => areaSearchRequest('x'), /3–60/);
-  assert.throws(() => parseAreaSearchResponse('x'.repeat(1_048_577)), /too large/i);
+test('regional lookup rounds coordinates to three decimals and filters against the full precision center', async () => {
+  const calls = [];
+  // The crag is within 250 m of this fix but outside 250 m of the rounded center.
+  const preciseCenter = { lat: 38.00151, lon: -120.00151 };
+  const [pack] = await downloadAreas('', async request => {
+    calls.push(request);
+    return fixture(request);
+  }, preciseCenter, 250);
+  const lookup = calls.find(call => call.url === 'https://api.openbeta.io');
+  assert.ok(lookup);
+  const request = JSON.parse(lookup.body);
+  assert.ok(request.query.includes('cragsWithin'));
+  assert.ok(Math.abs((request.variables.bbox[1] + request.variables.bbox[3]) / 2 - 38.002) < 1e-9);
+  assert.ok(Math.abs((request.variables.bbox[0] + request.variables.bbox[2]) / 2 + 120.002) < 1e-9);
+  assert.equal(pack.routes[0].name, 'Ramp');
+});
+
+function problemFixture({ url, body }) {
+  if (url.includes('mountainproject.com/api/v2/search')) {
+    if (JSON.parse(body).types[0] !== 'Route') return { status: 503, body: '' };
+    return { body: { total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+      id: 'routes.42', type: 'Route', title: 'Pebble', url: 'https://www.mountainproject.com/route/42/pebble',
+      breadcrumbs: 'Garden', difficulty: { string: 'V3' }, location: [-120, 38], tags: ['Boulder']
+    } }] } };
+  }
+  const { query, variables } = JSON.parse(body);
+  if (query.includes('cragsWithin')) {
+    assert.ok(Math.abs((variables.bbox[1] + variables.bbox[3]) / 2 - 38) < 1e-9);
+    assert.ok(Math.abs((variables.bbox[0] + variables.bbox[2]) / 2 - -120) < 1e-9);
+    const near = { ...area, area_name: 'Near Crag', metadata: { leaf: true, lat: 38.00004, lng: -120.00004 } };
+    return { body: JSON.stringify({ data: { cragsWithin: [near] } }) };
+  }
+  if (query.includes('areas(')) return { status: 503, body: '' };
+  const local = { ...area, area_name: 'Near Crag', metadata: { leaf: true, lat: 38.00004, lng: -120.00004 } };
+  const climbs = [
+    { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca41', name: 'Pebble', type: { bouldering: true }, grades: { vscale: 'V3' }, metadata: { lat: 38.00004, lng: -120.00004 } },
+    { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca42', name: 'Edge', type: { bouldering: true }, grades: { font: '6A' }, metadata: { lat: 38.00134, lng: -120.00004 } },
+    { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca43', name: 'Outside', type: { bouldering: true }, grades: { vscale: 'V4' }, metadata: { lat: 38.0015, lng: -120.00004 } },
+    { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca44', name: 'Roped', type: { sport: true }, grades: { yds: '5.9' }, metadata: { lat: 38.00004, lng: -120.00004 } }
+  ];
+  return { body: JSON.stringify({ data: { area: { ...local, climbs } } }) };
+}
+
+test('problem suggestions round nearby discovery, keep boulders inside 150 m, and tolerate provider failure', async () => {
+  const calls = [];
+  const problems = await findProblems({ center: { lat: 38.00004, lon: -120.00004 } }, async request => {
+    calls.push(request);
+    return problemFixture(request);
+  });
+  assert.deepEqual(problems.map(p => p.name), ['Pebble', 'Edge']);
+  assert.deepEqual(problems.map(p => p.pitches), [
+    [{ discipline: 'boulder', system: 'V', grade: 'V3' }],
+    [{ discipline: 'boulder', system: 'Font', grade: '6A' }]
+  ]);
+  assert.ok(problems.every(p => p.area === 'Near Crag' && p.source === 'openbeta'));
+  assert.ok(calls.some(call => {
+    if (call.url !== 'https://api.openbeta.io') return false;
+    const request = JSON.parse(call.body);
+    return request.query.includes('cragsWithin') && Math.abs((request.variables.bbox[1] + request.variables.bbox[3]) / 2 - 38) < 1e-9;
+  }));
+});
+
+test('problem name search works without a location and invalid or conflicting queries never fetch', async () => {
+  const problems = await findProblems({ name: 'Pebble' }, problemFixture);
+  assert.equal(problems[0].name, 'Pebble');
+  const unused = () => assert.fail('Invalid request must not reach the network');
+  for (const name of ['ab', 'x'.repeat(61), 'https://example.org/problem']) {
+    await assert.rejects(findProblems({ name }, unused));
+  }
+  await assert.rejects(findProblems({ name: 'Pebble', center }, unused));
+  await assert.rejects(findProblems({ center: { lat: 91, lon: -120 } }, unused));
 });

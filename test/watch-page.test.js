@@ -8,7 +8,7 @@ import { validPlan, planProgress } from '../common/watch.js';
 import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, recoverOutdoorPhase, getTotals, recordingDisciplines, styles, markTravelLap, recordedLaps, setPhase, recordSample, updateAttempt, removeAttempt, detectedFalls } from '../common/session.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline, gradeIndex, gradeRank } from '../common/grades.js';
 import * as watchBackend from '../common/watch.js';
-import { freshFix, rememberFix, addPin, usableRoute, countLabel, nextRoutePitch } from '../common/watch-gps.js';
+import { freshFix, rememberFix, addPin, usableRoute, usableProblem, countLabel, nextRoutePitch } from '../common/watch-gps.js';
 import { validFix, nearbyRoutes, rangeTo, maxRoutePitches } from '../common/outdoor.js';
 import { autoSample, autoEnabled } from '../common/watch.js';
 import { routeMatches, routeKey, routeSignature, mergedRouteMatches, preferCrag, bookGuide } from '../common/watch-gps.js';
@@ -716,7 +716,7 @@ test('real Appearance persists and touch Data preserves every active map and pro
       assert.ok(p.dynamic.mapTopo.value.includes('© OpenStreetMap · ODbL'));
       p.mapViewport = { zoom: 4, panX: 14, panY: -9 };
       const viewport = { ...p.mapViewport };
-      const data = p.widgets.find(w => w.spec.text === 'Data').spec.click_func;
+      const data = p.widgets.find(w => w.spec.text === 'Stats').spec.click_func;
       data(); assert.equal(p.view, 'data'); assert.equal(p.dataOrigin, 'map');
       data(); assert.equal(p.view, 'data', 'old map tap cannot run from Data');
       click(p, 'Back'); assert.equal(p.view, 'map');
@@ -724,7 +724,7 @@ test('real Appearance persists and touch Data preserves every active map and pro
       assert.deepEqual(p.mapViewport, viewport); bounds();
       assert.equal(p.gpsEnabled, consent); assert.equal(JSON.stringify(p.session), session);
     }
-    const oldData = p.widgets.find(w => w.spec.text === 'Data').spec.click_func;
+    const oldData = p.widgets.find(w => w.spec.text === 'Stats').spec.click_func;
     p.onPause(); oldData(); assert.equal(p.view, 'map');
     p.onDestroy(); oldData(); assert.equal(p.alive, false);
     const next = inputDevice({ extension, realMaps: true }).p;
@@ -782,7 +782,7 @@ test('real map pan listeners detach before canvas deletion and cannot move repla
       p.mapViewport = { zoom: 4, panX: 0, panY: 0 };
       drag(old.listeners); assert.equal(p.mapViewport.panX, p.mapProfile ? 0 : 20);
       if (action === 'data') {
-        if (extension) click(p, 'Data'); else p.handleKey('SHORTCUT', 'CLICK');
+        if (extension) click(p, 'Stats'); else p.handleKey('SHORTCUT', 'CLICK');
         assert.equal(p.view, 'data'); assert.equal(old.listeners.size, 0);
         click(p, 'Back');
       } else click(p, action === 'profile' ? 'Profile' : 'Map');
@@ -1471,9 +1471,9 @@ function page(audio = {}) {
   const bookViews = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature', 'mapPoint',
     bookSource.replace(/^import .*;\n/gm, '').replace('export const bookViews', 'const bookViews') + '\nreturn bookViews;')(
       nearbyBook, validFix, rangeTo, gradeRank, preferCrag, routeSignature, mapPoint);
-  const actualSectors = new Function('listSectors', 'saveSector', 'readSector', 'deleteSector', 'clearSectors',
+  const actualSectors = new Function('listSectors', 'saveSector', 'readSector', 'deleteSector', 'clearSectors', 'usableProblem',
     sectorSource.replace(/^import .*;\n/gm, '').replace('export const sectorViews', 'const sectorViews') + '\nreturn sectorViews;')(
-      audio.listSectors || (() => []), audio.saveSector || (() => {}), audio.readSector || (() => null), audio.deleteSector || (() => {}), audio.clearSectors || (() => {}));
+      audio.listSectors || (() => []), audio.saveSector || (() => {}), audio.readSector || (() => null), audio.deleteSector || (() => {}), audio.clearSectors || (() => {}), usableProblem);
   let current = audio.current || null;
   const nativeStore = audio.historyStorage ? new Function('LocalStorage', 'deleteNote',
     storeSource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {storage,saveHistory,loadSaved,loadIndex,saveCurrent,loadCurrent,deleteSaved};')(
@@ -1530,9 +1530,9 @@ function page(audio = {}) {
   const placesViews = new Function('listSectors', 'readSector', 'placeKinds', 'validFix', 'rangeTo', 'formatDistance',
     placesSource.replace(/^import .*;\n/gm, '').replace('export const placesViews', 'const placesViews') + '\nreturn placesViews;')(
       audio.listSectors || (() => []), audio.readSector || (() => null), placeKinds, validFix, rangeTo, formatDistance);
-  const actualMaps = new Function('ui', 'storage', 'validateArea', 'validFix', 'navigation', 'returnPath', 'returnLimited', 'drawNavigation', 'bindMapPan', 'formatDistance', 'rangeTo', 'courseHills', 'mapPoint', 'daylight',
+  const actualMaps = new Function('ui', 'storage', 'validateArea', 'validFix', 'navigation', 'returnPath', 'returnLimited', 'drawNavigation', 'bindMapPan', 'formatDistance', 'rangeTo', 'courseHills', 'mapPoint', 'usableProblem', 'daylight',
     mapSource.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
-      ui, storage, validateArea, validFix, navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance, rangeTo, courseHills, mapPoint, daylight);
+      ui, storage, validateArea, validFix, navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance, rangeTo, courseHills, mapPoint, usableProblem, daylight);
   const readyViews = new Function('Geolocation', 'freshFix', 'validFix',
     readySource.replace(/^import .*;\n/gm, '').replace('export const readyViews', 'const readyViews') + '\nreturn readyViews;')(
       audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, freshFix, validFix);
@@ -1547,7 +1547,7 @@ function page(audio = {}) {
     savedCoursesSource.replace(/^import .*;\n/gm, '').replace('export const savedCourseViews', 'const savedCourseViews') + '\nreturn savedCourseViews;')(
       () => [], () => null, () => {}, () => {}, () => {});
   new Function('Page', 'BasePage', 'saveHistory', 'saveCurrent', 'validPlan', 'planProgress',
-    'freshFix', 'validFix', 'rememberFix', 'nearbyRoutes', 'usableRoute', 'countLabel',
+    'freshFix', 'validFix', 'rememberFix', 'nearbyRoutes', 'usableRoute', 'usableProblem', 'countLabel',
     'startAttempt', 'finishAttempt', 'recordSample', 'loadSaved', 'getTotals', 'ui',
     'KEY_BACK', 'KEY_SELECT', 'KEY_EVENT_CLICK', 'hasNote', 'deleteNote', 'startNote', 'autoSample', 'detect', 'addPin',
     'recordTrace', 'motionSample', 'consumeMotion', 'Accelerometer', 'Gyroscope',
@@ -1565,7 +1565,7 @@ function page(audio = {}) {
     'formatDistance', 'pitchGradesViews', 'maxRoutePitches', 'bookGuide', 'voiceViews', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
-    freshFix, validFix, rememberFix, nearbyRoutes, usableRoute, countLabel,
+    freshFix, validFix, rememberFix, nearbyRoutes, usableRoute, usableProblem, countLabel,
     startAttempt, finishAttempt, recordSample, loadSaved,
     getTotals, ui,
     'BACK', 'SELECT', 'CLICK', (id, pin) => audio.has ? audio.has(id, pin) : Boolean(audio.exists), (id, pin) => { if (audio.delete) return audio.delete(id, pin); audio.exists = false; return true; },
@@ -2262,7 +2262,7 @@ test('Maps opens without GPS from both GPS screens and Back preserves map naviga
     p.updateGps = () => {};
     p.button = (label, _, action) => actions.set(label, action);
     p.gpsView();
-    assert.equal(actions.has('Nearby'), mode === 'Outdoor');
+    assert.ok(actions.has('Nearby'));
     actions.get('Maps')();
     assert.equal(p.view, 'maps');
     p.show('map'); p.back();
@@ -2628,7 +2628,7 @@ test('normal entry still registers keys and reserves a touch Data path', () => {
   p.text = () => {};
   p.button = (label, _, action) => actions.set(label, action);
   p.menu();
-  actions.get('Data')();
+  actions.get('Live stats')();
   assert.equal(p.view, 'data');
   p.onDestroy();
 });
@@ -4132,7 +4132,7 @@ test('first actual extension click establishes initial focus for recovered and n
     tick();
     assert.equal(polls, 1);
     if (!recovered) click('Options');
-    click('Data');
+    click('Live stats');
     assert.ok(p.displayedDataFields(now).some(line => line.includes('2:00')));
     click('Back');
     click('Back');
@@ -4177,6 +4177,101 @@ test('sector Routes is accessible before a session and from GPS, preserving retu
   assert.ok(audio.sectorCancels > before);
   p.onDestroy();
   assert.ok(audio.sectorCancels > before + 1);
+});
+
+function detectedBoulder(options = {}) {
+  const { p } = inputDevice(options);
+  p.session = createSession('Boulder', 1000, { system: 'V', grade: 'V2' });
+  startAttempt(p.session, 2000, { grade: 'V2' });
+  const attempt = finishAttempt(p.session, 5000);
+  attempt.unreviewed = true;
+  return { p, attempt };
+}
+
+test('detected problem search needs no GPS or pack and applies only the chosen boulder', async () => {
+  const { p, attempt } = detectedBoulder();
+  const queries = [];
+  p.request = async query => {
+    queries.push(query);
+    return { problems: [outdoorRoute('Rope'), { name: 'Slab', area: 'Garden', point: { lat: 40, lon: 10 },
+      pitches: [{ discipline: 'boulder', system: 'Font', grade: '6A' }] }] };
+  };
+  p.openEdit(0, 'routes');
+  click(p, 'Problems'); click(p, 'Search name');
+  for (const key of ['STUVWX', 'S', 'GHIJKL', 'L', 'ABCDEF', 'A', 'ABCDEF', 'B', 'Done']) click(p, key);
+  await flushPromises();
+  assert.deepEqual(queries, [{ method: 'climbProblems', name: 'SLAB' }]);
+  assert.ok(!p.widgets.some(w => w.spec.text === 'Rope'));
+  assert.ok(p.widgets.some(w => w.spec.text === '6A · Garden'));
+  assert.equal(attempt.grade, 'V2');
+  click(p, 'Slab');
+  assert.equal(p.view, 'edit');
+  assert.deepEqual([attempt.routeName, attempt.system, attempt.grade], ['Slab', 'Font', '6A']);
+  assert.equal(p.session.grade, 'V2');
+  assert.equal(attempt.unreviewed, true);
+});
+
+test('nearby review uses recorded point and opt-in, ignores late replies and works offline', async () => {
+  const point = { lat: 40, lon: 10 };
+  const row = { name: 'Edge', point, pitches: [{ discipline: 'boulder', system: 'V', grade: 'V4' }] };
+  const { p, attempt } = detectedBoulder({ nearbySectors: () => [row] });
+  p.gpsEnabled = true;
+  attempt.point = point;
+  p.liveFix = () => ({ lat: 34, lon: -118 });
+  const queries = [];
+  let finish;
+  p.request = query => { queries.push(query); return new Promise(resolve => { finish = resolve; }); };
+  p.openEdit(0, 'routes');
+  assert.equal(p.view, 'problems');
+  assert.ok(p.widgets.some(w => w.spec.text === 'Edge'));
+  assert.deepEqual(queries, []);
+  click(p, 'Online: Off');
+  assert.deepEqual(queries, [{ method: 'climbProblems', center: point }]);
+  click(p, 'Grade / result');
+  finish({ problems: [{ ...row, name: 'Late' }] });
+  await flushPromises();
+  assert.equal(p.view, 'edit');
+  assert.equal(attempt.grade, 'V2');
+  p.request = async query => { queries.push(query); throw Error('Offline'); };
+  p.openEdit(0, 'routes');
+  await flushPromises();
+  assert.equal(queries.length, 2);
+  assert.ok(p.widgets.some(w => w.spec.text?.includes('Catalogue offline')));
+  click(p, 'Edge');
+  assert.equal(attempt.grade, 'V4');
+  assert.equal(p.view, 'edit');
+});
+
+test('Boulder lookup names subsequent attempts and editing a detection leaves the next problem alone', () => {
+  const problems = ['Slab', 'Edge'].map((name, i) => ({ name, point: { lat: 40, lon: 10 },
+    pitches: [{ discipline: 'boulder', system: 'V', grade: 'V' + (3 + i) }] }));
+  const sector = validateArea({ name: 'Garden', source: 'Test', routes: [...problems, outdoorRoute('Rope')] });
+  const { p } = inputDevice({ realSectors: true, listSectors: () => [{ name: sector.name, count: 3 }], readSector: () => sector });
+  p.session = createSession('Boulder', 1000, { system: 'V', grade: 'V2' });
+  p.show('gps');
+  function select(name) {
+    click(p, 'Problems');
+    if (p.view === 'problems') click(p, 'Saved');
+    click(p, 'Garden · 3'); click(p, 'Browse problems');
+    assert.ok(!p.widgets.some(w => w.spec.text === 'Rope'));
+    click(p, name);
+  }
+  select('Slab');
+  assert.equal(p.view, 'live');
+  assert.equal(p.session.selectedProblem.name, 'Slab');
+  startAttempt(p.session, 2000, { grade: p.session.grade });
+  finishAttempt(p.session, 5000).unreviewed = true;
+  assert.equal(p.session.attempts[0].routeName, 'Slab');
+  p.openEdit(0, 'routes');
+  select('Edge');
+  assert.equal(p.view, 'edit');
+  assert.equal(p.session.attempts[0].routeName, 'Edge');
+  assert.equal(p.session.attempts[0].grade, 'V4');
+  assert.equal(p.session.selectedProblem.name, 'Slab');
+  assert.equal(p.session.grade, 'V3');
+  p.show('gps'); click(p, 'Clear problem');
+  assert.equal(p.session.selectedProblem, undefined);
+  p.onDestroy();
 });
 
 test('sector prompt reads only on fresh start and selection, rejects removed/replaced downloads', () => {
@@ -4650,6 +4745,27 @@ test('Display, controls, compass and live Data buttons stay inside the circle wi
   p.initDataSensors({}); p.dataTextProperty = 'text';
   p.live(); p.controls(); p.openDisplay(); p.displayView(); p.displayAlertsView();
   for (const b of specs) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
+});
+
+test('Live stats buttons are visible and open data on watch and extension', () => {
+  for (const extension of [false, true]) for (const auto of [false, true]) {
+    const { p } = inputDevice({ extension });
+    p.session = createSession('Boulder', 0); p.session.auto = auto; p.view = 'live'; p.render();
+    const liveStats = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Live stats');
+    const start = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Start climb');
+    const options = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Options');
+    for (const button of [liveStats, options]) {
+      assert.equal(button.spec.normal_color, 0x545f69);
+      assert.ok(button.spec.radius > 0);
+    }
+    assert.equal(start.spec.normal_color, auto ? 0x545f69 : 0x74f896);
+    liveStats.spec.click_func(); assert.equal(p.view, 'data'); p.back(); assert.equal(p.view, 'live');
+    p.show('menu');
+    const menuStats = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Live stats');
+    assert.ok(menuStats); assert.equal(menuStats.spec.normal_color, 0x545f69);
+    menuStats.spec.click_func(); assert.equal(p.view, 'data'); p.back(); assert.equal(p.view, 'menu');
+    p.onDestroy();
+  }
 });
 
 test('real Data key navigation calls moveData and resets selected page on each entry', () => {
@@ -5763,7 +5879,7 @@ test('Outdoor Breaks is independent from Live and requires fresh consent that ha
     const h = recoveryDevice('Outdoor', extension); const p = h.p;
     assert.equal(p.session.pauseSync, false); p.livePhone = true;
     p.show('menu');
-    for (const label of ['Climb setup', 'Previous climbs', 'Climbing phases', 'Data', 'Back', 'Breaks']) assert.ok(p.widgets.some(w => w.spec.text === label));
+    for (const label of ['Climb setup', 'Previous climbs', 'Climbing phases', 'Live stats', 'Back', 'Breaks']) assert.ok(p.widgets.some(w => w.spec.text === label));
     click(p, 'Breaks'); click(p, 'Share pauses: Off');
     const consent = p.widgets.find(w => w.spec.text === 'Enable sharing');
     const text = p.widgets.map(w => w.spec.text).filter(Boolean).join(' ');

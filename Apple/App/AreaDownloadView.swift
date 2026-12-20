@@ -18,7 +18,7 @@ struct AreaDownloadView: View {
                 Text("Area name").tag("Area name")
             }
             .pickerStyle(.segmented)
-            Section(searchMode == "Coordinates" ? "Public crag center" : "OpenBeta area search") {
+            Section(searchMode == "Coordinates" ? "Public crag center" : "Catalogue area search") {
                 if searchMode == "Coordinates" {
                     TextField("Latitude", text: $latitude).keyboardType(.numbersAndPunctuation)
                     TextField("Longitude", text: $longitude).keyboardType(.numbersAndPunctuation)
@@ -52,13 +52,13 @@ struct AreaDownloadView: View {
                         } catch { message = error.localizedDescription }
                     }
                 } label: {
-                    if loading { ProgressView() } else { Label("Search OpenBeta", systemImage: "arrow.down.circle") }
+                    if loading { ProgressView() } else { Label("Search catalogue", systemImage: "arrow.down.circle") }
                 }
                 .disabled(loading)
                 if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
             }
             Section {
-                Text("Search sends the area name or coordinates you enter to OpenBeta. Downloaded packs sync to your paired watch.")
+                Text("Name searches go to Mountain Project and OpenBeta. For nearby searches, your phone rounds coordinates to three decimal places before sending them to OpenBeta. It filters results locally using your original coordinates and radius. Downloaded packs sync to your paired watch.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

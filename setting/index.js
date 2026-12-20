@@ -216,17 +216,17 @@ AppSettingsPage({
           const selectedSnapshot = storage.getItem(areaKey);
           const destinationSnapshot = storage.getItem('crux.destination');
           const regionRequestSnapshot = storage.getItem('crux.areaRequest');
-          let regionResultsAreOpenBeta = false;
+          let catalogueResults = false;
           let regionNonce = null;
           let regionRequest = null;
           try {
             const request = JSON.parse(regionRequestSnapshot || 'null');
             regionRequest = request;
             if (request && Number.isFinite(request.nonce)) regionNonce = request.nonce;
-            regionResultsAreOpenBeta = regionNonce !== null && !/^https:\/\//i.test(request.input) &&
+            catalogueResults = regionNonce !== null && !/^https:\/\//i.test(request.input) &&
               storage.getItem('crux.areaRegionNonce') === String(regionNonce);
           } catch {}
-          const verifiedRegion = regionResultsAreOpenBeta && regionRequest?.center && [250, 1000, 5000].includes(regionRequest.radiusM) &&
+          const verifiedRegion = catalogueResults && regionRequest?.center && [250, 1000, 5000].includes(regionRequest.radiusM) &&
             Number.isFinite(Number(storage.getItem(regionDownloadedAtKey))) && Number(storage.getItem(regionDownloadedAtKey)) > 0;
           if (destinationConfirmation && (destinationConfirmation.storage !== storage || destinationConfirmation.request !== regionRequestSnapshot ||
               destinationConfirmation.results !== resultsSnapshot || destinationConfirmation.nonce !== regionNonce ||
@@ -289,13 +289,13 @@ AppSettingsPage({
           }
           content = card([
             heading('Areas'),
-            text('Download by OpenBeta area name, such as Aggro Gully, or an HTTPS JSON/GeoJSON pack URL.'),
+            text('Find an area by name or download a JSON/GeoJSON pack from an HTTPS URL.'),
             TextInput({ label: 'Area name or HTTPS pack URL', value: storage.getItem(inputKey) || '', onChange: value => {
               destinationConfirmation = null;
               cancelDownload(storage); storage.setItem(inputKey, value);
             } }),
             button('Download', () => areaAction(() => { destinationConfirmation = null; requestArea(storage, storage.getItem(inputKey) || ''); })),
-            text('Area search sends your query to OpenBeta or requests your pack URL. No device location or sessions are sent.'),
+            text('Area discovery sends your name query to the configured catalogues, Mountain Project and OpenBeta. It does not send device location or session data. HTTPS pack downloads contact the URL you provide.'),
             TextInput({ label: 'Paste area pack JSON (offline)', multiline: true, value: storage.getItem(pasteKey) || '', onChange: value => {
               destinationConfirmation = null;
               cancelDownload(storage); storage.setItem(pasteKey, value);
@@ -306,9 +306,9 @@ AppSettingsPage({
             ...(selected?.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
             ...(selected && view.areaReviewResult ? [button('Review selected map', () => setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null }))] : []),
             heading('Results'),
-            ...(regionResultsAreOpenBeta && !regionRequest?.center ? [
+            ...(catalogueResults && !regionRequest?.center ? [
               button(view.regionDownloadOpen ? 'Hide Download region' : 'Download region', () => setView({ regionDownloadOpen: !view.regionDownloadOpen })),
-              ...(view.regionDownloadOpen ? [text('Choose a public crag point and radius. OpenBeta coverage may be incomplete.')] : []),
+              ...(view.regionDownloadOpen ? [text('Choose a public crag point and radius to discover nearby areas. Catalogue coverage may be incomplete.')] : []),
             ] : []),
             ...(results.length ? [button('Add all results', () => reviewed(() => {
               saveSectors(storage, results);
@@ -325,12 +325,12 @@ AppSettingsPage({
                   storage.setItem(statusKey, 'Selected. Load the area on the watch while connected.');
                 })),
               ]),
-              ...(regionResultsAreOpenBeta && !regionRequest?.center && view.regionDownloadOpen && area.routes.length ? [
+              ...(catalogueResults && !regionRequest?.center && view.regionDownloadOpen && area.routes.length ? [
                 text('Region around ' + area.name),
                 row([[250, '250 m'], [1000, '1 km'], [5000, '5 km']].map(([radius, label]) => button(label, () => reviewed(() => {
                   if (storage.getItem('crux.areaRequest') !== regionRequestSnapshot ||
                     storage.getItem('crux.areaRegionNonce') !== String(regionNonce)) {
-                    throw new Error('OpenBeta result changed. Review the current results before downloading a region.');
+                    throw new Error('Catalogue results changed. Review the current results before downloading a region.');
                   }
                   destinationConfirmation = null;
                   requestArea(storage, area.name, area.routes[0].point, radius);
@@ -362,7 +362,7 @@ AppSettingsPage({
               }))] : []),
             ] : []),
             ...(destination ? [
-              text(`Watch destination ${destination.name} · ${destination.radiusM >= 1000 ? destination.radiusM / 1000 + ' km' : destination.radiusM + ' m'} · ${destination.sectors.length} sectors. On watch, open Sector library → Sync region. Auto refresh runs only during Sync region after 24 hours, sends the public crag point to OpenBeta, and uses the saved cache if refresh fails.`),
+              text(`Watch destination ${destination.name} · ${destination.radiusM >= 1000 ? destination.radiusM / 1000 + ' km' : destination.radiusM + ' m'} · ${destination.sectors.length} sectors. On watch, open Sector library → Sync region. Auto refresh runs only during Sync region after 24 hours, sends the public crag point to the configured catalogues, and uses the saved cache if refresh fails.`),
               button(destination.autoRefresh ? 'Turn off Auto refresh' : 'Opt in to Auto refresh', () => areaAction(() => setDestinationAutoRefresh(storage, !destination.autoRefresh, destination.revision, destinationSnapshot))),
               button('Remove destination', () => areaAction(() => { removeDestination(storage, destination.revision); destinationConfirmation = null; })),
             ] : []),
@@ -382,7 +382,7 @@ AppSettingsPage({
                 ] : []),
               ] : [text('This area has no routes to save as a sector.')]),
               text(`${shown.routes.length} routes · ${shown.approach.length} approach points · ${shown.lines.length} context lines`),
-              text('Approximate coordinates and grades require review. OpenBeta may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. No complete route database or navigation guarantee.'),
+              text('Approximate coordinates and grades require review. Catalogue results may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. Bouldering problems support V and Font grades. No complete route database or navigation guarantee.'),
               text('Pack limits are 22 KiB, 30 routes, 64 pitch entries per route, 160 approach points, 12 context lines and 320 context points.'),
               ...routes.items.map(route => text(`${route.name} · approximately ${route.point.lat.toFixed(5)}, ${route.point.lon.toFixed(5)} · ${route.pitches.length} pitch entries`)),
               routes.controls,

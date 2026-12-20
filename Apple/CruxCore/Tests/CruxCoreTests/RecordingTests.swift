@@ -39,12 +39,18 @@ final class RecordingTests: XCTestCase {
         XCTAssertEqual(attempts.first?["unreviewed"] as? Bool, true)
         XCTAssertEqual(attempts.first?["grade"] as? String, "V3")
         XCTAssertEqual(try core.totals(json, now: 9000).sends, 0)
+        XCTAssertThrowsError(try core.review(json, index: 0, style: "Flash", grade: "5.10a"))
         let discarded = try core.review(json, index: 0, style: "discard")
         XCTAssertEqual(try core.totals(discarded, now: 9000).routes, 0)
-        json = try core.review(json, index: 0, style: "Flash")
+        json = try core.review(json, index: 0, style: "Flash", grade: "V4")
+        let reviewed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let reviewedAttempts = try XCTUnwrap(reviewed["attempts"] as? [[String: Any]])
+        XCTAssertEqual(reviewedAttempts.first?["grade"] as? String, "V4")
+        XCTAssertEqual(reviewedAttempts.first?["style"] as? String, "Flash")
+        XCTAssertEqual(reviewedAttempts.first?["unreviewed"] as? Bool, false)
         let totals = try core.totals(json, now: 9000)
         XCTAssertEqual(totals.sends, 1)
-        XCTAssertEqual(totals.hardest["V"], "V3")
+        XCTAssertEqual(totals.hardest["V"], "V4")
     }
 
     @MainActor

@@ -1,0 +1,216 @@
+import 'core-js/actual/atob.js';
+import 'core-js/web/url.js';
+import { catalogueSearch } from './catalogue-search.js';
+import { validFix, maxRoutePitches, rangeTo } from '../common/outdoor.js';
+import { usableRoute, usableProblem, countLabel } from '../common/watch-gps.js';
+import { MAX_BYTES, bytes, validateArea } from '../common/areas.js';
+
+function fail(message) { throw new Error(message); }
+const position = coords => coords && { lat: coords.latitude, lon: coords.longitude };
+// Rounding both axes can shift the center by up to 79 m. Use a fixed
+// margin for discovery, then apply the requested radius locally.
+function discoverNearby(catalogue, center, radiusM) {
+  return catalogue.searchNearby(+center.lat.toFixed(3), +center.lon.toFixed(3), radiusM + 80);
+}
+
+async function request(fetchFn, options) {
+  const response = await fetchFn(options);
+  const status = response && (response.status !== undefined ? response.status : response.statusCode);
+  if (status !== undefined && (!Number.isFinite(status) || status < 200 || status >= 300)) fail('Area download failed HTTP ' + status);
+  return parseResponseBody(response.body);
+}
+
+function parseResponseBody(body) {
+  if (typeof body === 'string') {
+    if (bytes(body) > 1024 * 1024) fail('Area response too large. Try a smaller region.');
+    return JSON.parse(body);
+  }
+  if (body && typeof body === 'object') {
+    if (bytes(JSON.stringify(body)) > 1024 * 1024) fail('Area response too large. Try a smaller region.');
+  }
+  return body;
+}
+
+function oversizedNotice(count) {
+  return 'Search total ' + countLabel(count, 'climb') + ' over ' + maxRoutePitches + ' pitches omitted.';
+}
+function boulder(climb, name, point) {
+  const grade = climb.grade?.trim().toUpperCase();
+  const system = grade?.startsWith('V') ? 'V' : 'Font';
+  const route = { name, point, pitches: [{ discipline: 'boulder', system, grade }] };
+  if (!(climb.pitches?.length > 1) && usableProblem(route)) return route;
+}
+
+function sectors(result, sectorLimit, oversized, radiusM) {
+  const { searchArea: area, candidates, providerId } = result;
+  const supported = [];
+  let omitted = 0;
+  for (const climb of candidates) {
+    const pitches = climb.pitches || [];
+    if (pitches.length > maxRoutePitches) continue;
+    const locations = climb.locations || [];
+    const exact = position(locations.find(l => l.scope === 'climb')?.coordinates);
+    const point = exact || position(area.coordinates) || position(locations.slice().reverse().find(l => l.scope === 'area' && l.coordinates)?.coordinates);
+    const name = climb.name?.trim().slice(0, 120);
+    let route;
+    if (climb.kind === 'boulder') {
+      route = boulder(climb, name, point);
+    } else if (climb.kind === 'route') {
+      const types = climb.tags?.filter(t => t.kind === 'climb_type' && t.scope === 'direct');
+      if (types?.length && types.every(t => /^(sport|trad|tr|top rope)$/i.test(t.label))) {
+        const ordered = pitches.slice().sort((a, b) => a.pitchNumber - b.pitchNumber);
+        if (ordered.every((p, i) => p.pitchNumber === i + 1)) {
+          const values = ordered.length ? ordered : [{ grades: { yds: climb.grade } }];
+          for (const system of ['YDS', 'French', 'UIAA']) {
+            const candidate = { name, point, pitches: values.map(p => ({
+              discipline: 'rock', system, grade: p.grades[system.toLowerCase()]
+            })) };
+            if (usableRoute(candidate)) { route = candidate; break; }
+          }
+        }
+      }
+    }
+    if (!route) { omitted++; continue; }
+    supported.push({ route, fallback: exact ? 0 : 1, inferred: climb.kind === 'route' && !pitches.length ? 1 : 0 });
+  }
+  if (!supported.length) return [];
+  const regions = (area.ancestors || []).filter(n => n && n !== area.name).slice(-2);
+  const suffix = ' [' + providerId + ']';
+  const name = (area.name.trim() + (regions.length ? ' (' + regions.join(', ') + ')' : '')).slice(0, 120 - suffix.length) + suffix;
+  const sector = (entries, sectorName) => ({
+    name: sectorName,
+    source: providerId + (result.complete ? ' approximate' : ' partial, approximate') + (radiusM ? ' within ' + radiusM + ' m' : '') + '. Area total ' + countLabel(omitted, 'unsupported climb') + ' omitted. ' +
+      oversizedNotice(oversized) + ' This sector has ' +
+      countLabel(entries.reduce((n, entry) => n + entry.fallback, 0), 'climb') + ' using area coordinates. ' +
+      countLabel(entries.reduce((n, entry) => n + entry.inferred, 0), 'climb') +
+      (entries.filter(entry => entry.inferred).length === 1 ? ' uses' : ' use') + ' overall route grades with unknown pitch count.',
+    routes: entries.map(entry => entry.route), approach: [], lines: []
+  });
+  const groups = [];
+  let entries = [];
+  // Reserve the longest possible sector suffix while measuring UTF-8 bytes.
+  // Final names are no larger, including when a single-sector name stays intact.
+  for (const entry of supported) {
+    const next = entries.concat(entry);
+    if (next.length > 30 || bytes(JSON.stringify(sector(next, name + ' [24/24]'))) > MAX_BYTES) {
+      if (!entries.length) fail('A catalogue route exceeds the area size limit');
+      groups.push(entries);
+      entries = [];
+      if (groups.length >= sectorLimit) return null;
+    }
+    entries.push(entry);
+  }
+  groups.push(entries);
+  if (groups.length > sectorLimit) return null;
+  return groups.map((group, index) => {
+    const suffix = groups.length > 1 ? ' [' + (index + 1) + '/' + groups.length + ']' : '';
+    return validateArea(sector(group, name.slice(0, 120 - suffix.length) + suffix));
+  });
+}
+
+export function cataloguePacks(results, center = null, radiusM = 250) {
+  const distance = r => rangeTo(center, position(r.searchArea.coordinates))?.metres ?? Infinity;
+  const matched = results.filter(r => r.status === 'ok' && (!center || distance(r) <= radiusM));
+  if (center) matched.sort((a, b) => distance(a) - distance(b));
+  const oversized = matched.reduce((n, r) => n + r.candidates.filter(c => c.pitches?.length > maxRoutePitches).length, 0);
+  const packs = [];
+  for (const result of matched) {
+    if (center && packs.length === 24) break;
+    const group = sectors(result, 24 - packs.length, oversized, center ? radiusM : 0);
+    if (group) packs.push(...group);
+    else if (!center) fail('Catalogue result exceeds 24 sectors. Use a more specific area name.');
+  }
+  if (!packs.length) fail((center ? 'No supported crags within ' + radiusM + ' m. ' : 'No supported areas found. ') + oversizedNotice(oversized));
+  return packs;
+}
+
+function phoneCatalogue(fetchFn) {
+  const send = async (url, options) => {
+    const body = await request(fetchFn, { url: String(url), method: 'GET', ...options });
+    return { ok: true, json: async () => body };
+  };
+  return catalogueSearch(send);
+}
+
+// Review suggestions are transient. Do not create packs or send a recording.
+export async function findProblems({ name, center }, fetchFn) {
+  const catalogue = phoneCatalogue(fetchFn);
+  const problems = new Map();
+  const distance = point => rangeTo(center, point)?.metres ?? Infinity;
+  function add(climb, source, area) {
+    if (climb.kind !== 'boulder') return;
+    const locations = climb.locations || [];
+    const local = locations.slice().reverse().find(l => l.scope === 'area');
+    const point = position(locations.find(l => l.scope === 'climb')?.coordinates) ||
+      position(area?.coordinates) || position(local?.coordinates);
+    const route = boulder(climb, climb.name?.trim().slice(0, 120), point);
+    if (!route || (center && distance(point) > 150)) return;
+    const key = JSON.stringify([route.name.toLowerCase(), point.lat, point.lon, route.pitches[0].grade]);
+    if (!problems.has(key)) problems.set(key, { ...route, area: (area?.name || local?.name || '').slice(0, 120), source });
+  }
+
+  if (center !== undefined) {
+    if (name !== undefined || !validFix(center)) fail('Supply only a valid center');
+    // Round before discovery. Keep the original fix on the phone for local ranking.
+    const sources = await discoverNearby(catalogue, center, 250);
+    const available = sources.filter(s => s.status === 'ok');
+    if (!available.length) fail('Catalogue unavailable');
+    const areas = available.flatMap(s => s.areas.map(area => ({ area, source: s.providerId,
+      metres: distance(position(area.coordinates)) }))).filter(a => a.metres <= 250);
+    const nearest = areas.sort((a, b) => a.metres - b.metres).slice(0, 5);
+    const results = await Promise.all(nearest.map(a => catalogue.getAreaRoutes(a.source, a.area.externalId)));
+    if (results.length && !results.some(r => r.status === 'ok')) fail('Catalogue unavailable');
+    results.forEach((result, i) => {
+      if (result.status === 'ok') result.candidates.forEach(c => add(c, nearest[i].source, nearest[i].area));
+    });
+  } else {
+    name = typeof name === 'string' ? name.trim() : '';
+    if (name.length < 3 || name.length > 60 || /^[a-z][a-z0-9+.-]*:/i.test(name)) fail('Problem name must be 3–60 characters');
+    const sources = await catalogue.search({ providerId: 'crux', externalId: null, sourceUrl: null,
+      kind: 'boulder', name, setting: null, locations: [] }).catch(error => error.sources || []);
+    if (!sources.length) fail('Catalogue unavailable');
+    for (const source of sources) {
+      for (const { candidate } of source.matches) add(candidate, source.providerId);
+    }
+  }
+  const score = p => center ? distance(p.point) : Number(p.name.toLowerCase() !== name.toLowerCase());
+  return [...problems.values()].sort((a, b) => score(a) - score(b)).slice(0, 10);
+}
+
+export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
+  if (typeof input !== 'string' || typeof fetchFn !== 'function') fail('Supply an area name or HTTPS URL and fetch');
+  input = input.trim();
+  if (center === undefined && /^https:\/\//i.test(input)) {
+    if (!/^https:\/\/[^\s/@?#]+(?:[/?#][^\s]*)?$/i.test(input)) fail('Invalid HTTPS pack URL');
+    const body = await request(fetchFn, { url: input, method: 'GET' });
+    const pack = Array.isArray(body) ? body : [body];
+    if (!pack.length || pack.length > 6) fail('Pack must contain 1–6 areas');
+    return pack.map(validateArea);
+  }
+  if (center !== undefined) {
+    if (!validFix(center)) fail('Invalid region center');
+    if (![250, 1000, 5000].includes(radiusM)) fail('Region radius must be 250, 1000, or 5000 m');
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(input) || input.length < 3 || input.length > 60) fail('Area name must be 3–60 characters');
+  const catalogue = phoneCatalogue(fetchFn);
+  const sources = center ? await discoverNearby(catalogue, center, radiusM) : await catalogue.searchAreas(input);
+  if (!sources.some(s => s.status === 'ok')) fail('Catalogue unavailable. Try again later.');
+  // Fetch one area per source at a time and retain the catalogue's source order.
+  const results = await Promise.all(sources.filter(s => s.status === 'ok').map(async source => {
+    const packs = [];
+    const distance = area => rangeTo(center, position(area.coordinates))?.metres ?? Infinity;
+    const areas = center
+      ? source.areas.filter(a => distance(a) <= radiusM).sort((a, b) => distance(a) - distance(b))
+      : source.areas.slice();
+    if (!center) {
+      const matches = a => a.name.toLowerCase().includes(input.toLowerCase());
+      areas.sort((a, b) => Number(matches(b)) - Number(matches(a)));
+    }
+    const exact = center ? [] : areas.filter(area => area.name.toLowerCase() === input.toLowerCase());
+    for (const area of (exact.length ? exact : areas).slice(0, center ? 24 : 6)) {
+      const result = await catalogue.getAreaRoutes(source.providerId, area.externalId);
+      if (result.status === 'ok') packs.push({ ...result, searchArea: area, complete: result.complete && source.complete });
+    }
+    return packs;
+  }));
+  return cataloguePacks(results.flat(), center, radiusM);
+}
