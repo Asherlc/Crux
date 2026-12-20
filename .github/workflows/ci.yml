@@ -54,6 +54,93 @@ jobs:
           path: release-files/
           if-no-files-found: error
 
+  apple:
+    name: Test and build iPhone and Apple Watch
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: brew install xcodegen
+      - run: make -C Apple test
+      - run: xcodegen generate --spec Apple/project.yml
+      - name: Archive both apps without signing
+        run: |
+          xcodebuild archive -project Apple/Crux.xcodeproj -scheme Crux \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Crux.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO -quiet
+          test -x "$RUNNER_TEMP/Crux.xcarchive/Products/Applications/Crux.app/Watch/CruxWatch.app/CruxWatch"
+
+  app-store:
+    name: Release iPhone and Apple Watch
+    needs: [build, apple]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.ASC_APP_ID != ''
+    runs-on: macos-26
+    timeout-minutes: 90
+    environment: app-store-connect
+    concurrency:
+      group: crux-app-store
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: brew install xcodegen
+      - run: make -C Apple prepare
+      - run: xcodegen generate --spec Apple/project.yml
+      - name: Install verified App Store Connect CLI
+        run: |
+          test "$(uname -m)" = arm64
+          curl -fsSL --retry 3 https://github.com/rorkai/App-Store-Connect-CLI/releases/download/5.16.0/asc_5.16.0_macOS_arm64 -o "$RUNNER_TEMP/asc"
+          echo "99bcbf5a7bba3aac59e8d9e36a06bcb8dc15cd7a92db8ecacb42da464dce44c3  $RUNNER_TEMP/asc" | shasum -a 256 --check
+          chmod +x "$RUNNER_TEMP/asc"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Download iPhone profile
+        id: phone
+        uses: Apple-Actions/download-provisioning-profiles@233aa54e59082c0e8a8cf8b0b02c72dea2422ef9
+        with:
+          bundle-id: com.asherlc.crux
+          profile-type: IOS_APP_STORE
+          issuer-id: ${{ vars.APPSTORE_ISSUER_ID }}
+          api-key-id: ${{ vars.APPSTORE_API_KEY_ID }}
+          api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+      - name: Download Watch profile
+        id: watch
+        uses: Apple-Actions/download-provisioning-profiles@233aa54e59082c0e8a8cf8b0b02c72dea2422ef9
+        with:
+          bundle-id: com.asherlc.crux.watchkitapp
+          profile-type: IOS_APP_STORE
+          issuer-id: ${{ vars.APPSTORE_ISSUER_ID }}
+          api-key-id: ${{ vars.APPSTORE_API_KEY_ID }}
+          api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+      - name: Import Apple Distribution certificate
+        uses: Apple-Actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c
+        with:
+          p12-file-base64: ${{ secrets.APPSTORE_CERTIFICATES_FILE_BASE64 }}
+          p12-password: ${{ secrets.APPSTORE_CERTIFICATES_PASSWORD }}
+      - name: Sign and submit the tested commit for automatic release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          PHONE_PROFILES: ${{ steps.phone.outputs.profiles }}
+          WATCH_PROFILES: ${{ steps.watch.outputs.profiles }}
+          ASC_APP_ID: ${{ vars.ASC_APP_ID }}
+          ASC_KEY_ID: ${{ vars.APPSTORE_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.APPSTORE_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+          ASC_BYPASS_KEYCHAIN: '1'
+        run: bash Apple/release.sh
+
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build

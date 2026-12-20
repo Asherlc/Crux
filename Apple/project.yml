@@ -1,0 +1,80 @@
+name: Crux
+packages:
+  CruxCore:
+    path: CruxCore
+settings:
+  CODE_SIGN_ENTITLEMENTS: Crux.entitlements
+  INFOPLIST_KEY_NSHealthShareUsageDescription: Crux uses heart rate during your climbing workout.
+  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  INFOPLIST_KEY_NSHealthUpdateUsageDescription: Crux saves your climbing workouts to Apple Health.
+  INFOPLIST_KEY_NSMotionUsageDescription: Crux uses changes in altitude and movement to detect climbs and estimate ascent.
+  GENERATE_INFOPLIST_FILE: YES
+  INFOPLIST_KEY_CFBundleDisplayName: Crux
+  SWIFT_VERSION: "5.0"
+  CURRENT_PROJECT_VERSION: 1
+  MARKETING_VERSION: "0.1"
+targets:
+  Crux:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [App]
+    dependencies:
+      - package: CruxCore
+      - target: CruxWatch
+        embed: true
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.asherlc.crux
+      PROVISIONING_PROFILE_SPECIFIER: "$(CRUX_PHONE_PROFILE)"
+      TARGETED_DEVICE_FAMILY: "1"
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+  CruxWatch:
+    type: application
+    platform: watchOS
+    info:
+      path: Watch-Info.plist
+      properties:
+        WKBackgroundModes: [workout-processing]
+    deploymentTarget: "10.0"
+    sources: [App]
+    dependencies:
+      - package: CruxCore
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.asherlc.crux.watchkitapp
+      PROVISIONING_PROFILE_SPECIFIER: "$(CRUX_WATCH_PROFILE)"
+      INFOPLIST_KEY_WKCompanionAppBundleIdentifier: com.asherlc.crux
+      INFOPLIST_KEY_WKApplication: YES
+  CruxWatchTests:
+    type: bundle.unit-test
+    platform: watchOS
+    deploymentTarget: "10.0"
+    sources: [Tests]
+    dependencies:
+      - target: CruxWatch
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.asherlc.crux.watchtests
+      CODE_SIGN_ENTITLEMENTS: ""
+  CruxTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [Tests]
+    dependencies:
+      - target: Crux
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.asherlc.crux.tests
+      CODE_SIGN_ENTITLEMENTS: ""
+schemes:
+  Crux:
+    build:
+      targets:
+        Crux: all
+    test:
+      targets: [CruxTests]
+  CruxWatch:
+    build:
+      targets:
+        CruxWatch: all
+    test:
+      targets: [CruxWatchTests]
