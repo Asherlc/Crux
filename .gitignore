@@ -1,4 +1,6 @@
 node_modules/
 dist/
+/app-side/catalogue.js
+/Apple/catalogue.js
 .coverage/
 .DS_Store

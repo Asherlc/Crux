@@ -15,8 +15,8 @@ export { decodeStrap } from './accessories.js';
 export * from './logbook.js';
 export { fitBytes } from './transfer.js';
 export * from './training.js';
-import { validateArea, regionRequest, parseRegionResponse, areaSearchRequest, parseAreaSearchResponse } from '../common/areas.js';
-import { wallFix, rememberFix, addPin, nextRoutePitch, mergedRouteMatches, usableRoute, routeKey } from '../common/watch-gps.js';
+import { validateArea } from '../common/areas.js';
+import { wallFix, rememberFix, addPin, nextRoutePitch, mergedRouteMatches, usableRoute, usableProblem, routeKey } from '../common/watch-gps.js';
 import { activityAlert } from '../common/alerts.js';
 import { validBelayAltitude, observeStop, stoppedHigh } from '../common/belay.js';
 import { recordZone } from './metrics.js';
@@ -63,6 +63,7 @@ export const configure = edit((record, now, value) => {
   const legacyRock = record.mode === 'Outdoor' && record.discipline === 'rock' && options.discipline === 'rock';
   if ((!recordingDisciplines[record.mode]?.includes(options.discipline) && !legacyRock) || !systemsByDiscipline[options.discipline]?.includes(options.system) || !validGrade(options.system, options.grade, options.discipline, record.mode)) throw new Error('Invalid climbing configuration');
   delete record.selectedRoute;
+  delete record.selectedProblem;
   Object.assign(record, { discipline: options.discipline, system: options.system, grade: options.grade });
 });
 
@@ -244,39 +245,47 @@ export function sample(json, time, grade, reading) {
   return session.serializeSession(record);
 }
 
-export function review(json, index, style) {
+function problemDetails(json) {
+  const route = JSON.parse(json);
+  if (!usableProblem(route)) throw new Error('Invalid problem');
+  const { system, grade } = route.pitches[0];
+  return { name: route.name, system, grade };
+}
+
+export function review(json, index, style, grade = '', problem = '') {
   const record = session.restoreSession(json);
-  if (!record.attempts[Number(index)]?.unreviewed) throw new Error('No detected climb to review');
+  const attempt = record.attempts[Number(index)];
+  if (!attempt?.unreviewed) throw new Error('No detected climb to review');
   if (style === 'discard') session.removeAttempt(record, Number(index));
-  else session.updateAttempt(record, Number(index), { style, unreviewed: false });
+  else {
+    if (problem) {
+      if (record.mode !== 'Boulder') throw new Error('Only bouldering attempts can use problems');
+      const selected = problemDetails(problem);
+      attempt.routeName = selected.name;
+      attempt.system = selected.system;
+      grade = grade || selected.grade;
+    }
+    if (grade !== '' && !validGrade(attempt.system, grade, attempt.discipline, record.mode)) throw new Error('Invalid grade');
+    session.updateAttempt(record, Number(index), { style, ...(grade === '' ? {} : { grade }), unreviewed: false });
+  }
   return session.serializeSession(record);
 }
 
 export function area(json) { return JSON.stringify(validateArea(json)); }
-export function regionRequestJson(lat, lon, radius) {
-  return JSON.stringify(regionRequest({ lat: Number(lat), lon: Number(lon) }, Number(radius)));
-}
-export function areaSearchRequestJson(name) { return JSON.stringify(areaSearchRequest(name)); }
-export function regionResponse(json, lat, lon, radius) {
-  return JSON.stringify(parseRegionResponse(json, { lat: Number(lat), lon: Number(lon) }, Number(radius)).map(area => JSON.stringify(area)));
-}
-export function areaSearchResponse(json) {
-  return JSON.stringify(parseAreaSearchResponse(json).map(area => JSON.stringify(area)));
-}
-export function nearby(json, lat, lon) {
+export function nearby(json, lat, lon, mode = 'Outdoor') {
   const areas = JSON.parse(json);
   const groups = areas.map(area => Array.isArray(area.routes) ? area.routes : []);
-  return JSON.stringify(mergedRouteMatches(groups, { lat: Number(lat), lon: Number(lon) }));
+  return JSON.stringify(mergedRouteMatches(groups, { lat: Number(lat), lon: Number(lon) }, mode));
 }
 // Return the same validated pitch data for offline and GPS-based selection.
-export function routeRows(json, lat, lon) {
+export function routeRows(json, lat, lon, mode = 'Outdoor') {
   if ((lat === '') !== (lon === '')) throw new Error('Route lookup needs both coordinates or neither');
-  const rows = lat === '' ? JSON.parse(json).flatMap(area => area.routes || []) : JSON.parse(nearby(json, lat, lon));
+  const rows = lat === '' ? JSON.parse(json).flatMap(area => area.routes || []) : JSON.parse(nearby(json, lat, lon, mode));
   const unique = new Map();
   for (const route of rows) {
-    if (!usableRoute(route)) continue;
+    if (!(mode === 'Boulder' ? usableProblem(route) : usableRoute(route))) continue;
     const id = routeKey(route);
-    unique.set(id, { id, name: route.name, grades: route.pitches.map(p => p.grade), json: JSON.stringify(route) });
+    unique.set(id, { id, name: route.name, system: route.pitches[0].system, grades: route.pitches.map(p => p.grade), json: JSON.stringify(route) });
   }
   return JSON.stringify([...unique.values()]);
 }
@@ -310,7 +319,15 @@ export function filteredFix(state, json, point, now) {
 export function routeNextGrade(json) { return JSON.stringify(nextRoutePitch(session.restoreSession(json))); }
 export function selectRoute(json, route) {
   const record = session.restoreSession(json);
-  if (record.phase !== 'rest' || record.mode !== 'Outdoor') throw new Error('Select a route while resting');
+  if (record.phase !== 'rest' || !['Outdoor', 'Boulder'].includes(record.mode)) throw new Error('Select a route while resting');
+  if (record.mode === 'Boulder') {
+    if (!route) delete record.selectedProblem;
+    else {
+      const problem = problemDetails(route);
+      Object.assign(record, { selectedProblem: problem, system: problem.system, grade: problem.grade });
+    }
+    return session.serializeSession(record);
+  }
   if (!route) delete record.selectedRoute;
   else {
     const selected = JSON.parse(route);

@@ -50,7 +50,7 @@ struct Recorder: View {
     @State private var confirming = false
     @AppStorage("lockClimbing") private var autoLock = false
     @State private var locked = false
-    @AppStorage("automaticClimbs") private var automatic = false
+    @AppStorage("automaticClimbs") private var automatic = true
     @AppStorage("healthWorkouts") private var health = false
     @AppStorage("lowMoves") private var lowMoves = false
     @AppStorage("leadFalls") private var leadFalls = false
@@ -177,7 +177,7 @@ struct Recorder: View {
             Toggle("Pitch auto-start", isOn: $autoPitchStart)
             Toggle("Boulder low moves", isOn: $lowMoves)
             if automatic {
-                Text("Set the grade before climbing. Review detected climbs before saving.")
+                Text("Climb first. Choose a problem, grade and result when you rest. Review all climbs before saving.")
                     .font(.footnote).foregroundStyle(.secondary)
                 #if os(watchOS)
                 if !health {
@@ -225,6 +225,8 @@ struct Recorder: View {
     @ViewBuilder private func standardSession(_ entry: Entry) -> some View {
         let record = entry.session
         let paused = record.phase == "paused"
+        let autoStart = record.mode == "Outdoor" ? record.autoPitchStart == true : record.auto == true
+        let pending = record.attempts.indices.filter { record.attempts[$0].unreviewed == true }
         HStack {
             Text(paused ? "Paused" : record.current == nil ? (record.mode == "Outdoor" ? "Rest / belay" : "Rest") : "Climbing")
                 .foregroundStyle(lime)
@@ -253,7 +255,31 @@ struct Recorder: View {
                 book.save { try $0.resume(entry.json, now: $1) }
             }
         } else {
-            if let selected = record.selectedRoute {
+            if record.current == nil {
+                if let last = record.attempts.last, last.unreviewed != true {
+                    Text("\(last.routeName ?? "Last climb") · \(last.grade ?? "Ungraded") · \(last.style)")
+                        .font(.footnote.bold()).foregroundStyle(lime)
+                }
+                if autoStart {
+                    Label(book.altitudeUnavailable ? "Auto on · No altitude" : "Auto-detect on", systemImage: "waveform")
+                        .font(.footnote.bold()).foregroundStyle(book.altitudeUnavailable ? Color.orange : lime)
+                }
+                ForEach(pending, id: \.self) { index in
+                    NavigationLink {
+                        DetectedReview(book: book, entry: entry, index: index)
+                    } label: {
+                        Label("Review climb \(index + 1)", systemImage: "checklist")
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(Color.black).background(lime, in: Capsule())
+                    }
+                }
+            }
+            if let problem = record.selectedProblem {
+                Text(problem.name + " · " + problem.grade).bold()
+                if record.current == nil {
+                    Button("Clear problem") { book.selectRoute(nil) }.buttonStyle(.bordered)
+                }
+            } else if let selected = record.selectedRoute {
                 Text(selected.route.name).bold()
                 Text(selected.route.pitches.enumerated().map { "P\($0.offset + 1) \($0.element.grade)" }.joined(separator: " · "))
                     .font(.footnote).foregroundStyle(lime)
@@ -269,15 +295,15 @@ struct Recorder: View {
                 if record.current == nil {
                     Button("Clear route") { book.selectRoute(nil) }.buttonStyle(.bordered)
                 }
-            } else if record.mode == "Outdoor", record.current == nil, !book.areaPacks.isEmpty {
+            } else if ["Boulder", "Outdoor"].contains(record.mode), record.current == nil {
                 NavigationLink { RouteList(book: book) } label: {
-                    Label("Choose route", systemImage: "map")
+                    Label(record.mode == "Boulder" ? "Choose problem" : "Choose route", systemImage: "map").foregroundStyle(lime)
                 }
             }
             if let current = record.current {
                 let start = Date(timeIntervalSince1970: Double(current.startedAt + current.pausedMs) / 1000)
                 HStack {
-                    Text(current.grade).bold()
+                    Text(current.auto == true && record.mode == "Boulder" && record.selectedProblem == nil ? "Detected" : current.grade).bold()
                     Spacer()
                     Text(timerInterval: start...Date.distantFuture, countsDown: false)
                         .monospacedDigit().multilineTextAlignment(.trailing)
@@ -294,7 +320,7 @@ struct Recorder: View {
                     }
                 }
             } else {
-                if record.selectedRoute == nil {
+                if record.selectedRoute == nil && record.selectedProblem == nil && !(record.mode == "Boulder" && autoStart && !pending.isEmpty) {
                     if book.disciplines.count > 1 {
                         Picker("Discipline", selection: Binding(get: { record.discipline }, set: book.setDiscipline)) {
                             ForEach(book.disciplines, id: \.self) { discipline in
@@ -305,18 +331,20 @@ struct Recorder: View {
                     Picker("Grade system", selection: Binding(get: { record.system ?? "" }, set: book.setSystem)) {
                         ForEach(book.systems, id: \.self) { Text($0).tag($0) }
                     }
+                    #if os(watchOS)
+                    .pickerStyle(.navigationLink)
+                    #endif
                     Picker("Grade", selection: $book.grade) {
                         ForEach(book.grades, id: \.self) { Text($0).tag($0) }
                     }
                     #if os(iOS)
-                    .pickerStyle(.wheel)
-                    .frame(height: 150)
+                    .pickerStyle(.menu)
                     #else
                     .pickerStyle(.navigationLink)
                     #endif
                 }
-                let label = record.selectedRoute?.routeIndex == nil ? "Climb" : "Next pitch"
-                action("\(label) \(book.grade)", "figure.climbing", primary: true) {
+                let label = record.selectedRoute?.routeIndex == nil ? (autoStart ? "Start manually" : "Climb") : "Next pitch"
+                action("\(label) \(book.grade)", "figure.climbing", primary: pending.isEmpty && (!autoStart || book.altitudeUnavailable)) {
                     book.startAttempt(entry, grade: book.grade)
                 }
                 if record.mode == "Outdoor", record.selectedRoute == nil, !record.attempts.isEmpty,
@@ -336,24 +364,7 @@ struct Recorder: View {
             action("Pause", "pause.fill") {
                 book.save { try $0.pause(entry.json, now: $1) }
             }
-            if let index = record.attempts.firstIndex(where: { $0.unreviewed == true }) {
-                Text("Detected · \(record.attempts[index].grade ?? "Ungraded")").font(.headline)
-                ForEach(book.styles + ["Discard"], id: \.self) { style in
-                    Button(style) {
-                        guard let latest = book.active else { return }
-                        book.save { core, _ in
-                            try core.review(latest.json, index: index, style: style == "Discard" ? "discard" : style)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-                if let events = try? book.falls(index: index), !events.isEmpty {
-                    ForEach(Array(events.enumerated()), id: \.offset) { _, event in
-                        Text("Recorded fall · \(event.metres.formatted(.number.precision(.fractionLength(1)))) m")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-            } else if record.current == nil {
+            if pending.isEmpty && record.current == nil {
                 action("Finish", "flag.checkered") { confirming = true }
                     .confirmationDialog("Finish session?", isPresented: $confirming) {
                         Button("Save session") {
@@ -421,9 +432,6 @@ struct Recorder: View {
                     }
                 }
             }
-        }
-        if let last = record.attempts.last {
-            Text("Last climb  ·  \(last.grade ?? "Ungraded")  \(last.style)").font(.footnote).foregroundStyle(.secondary)
         }
     }
 
@@ -526,8 +534,73 @@ private struct StrapSettings: View {
     }
 }
 
+private struct DetectedReview: View {
+    let book: Logbook
+    let entry: Entry
+    let index: Int
+    @Environment(\.dismiss) private var dismiss
+    @State private var grade = ""
+    @State private var problem: RouteChoice?
+
+    var body: some View {
+        let attempt = entry.session.attempts[index]
+        let mode = entry.session.mode
+        let system = problem?.system ?? attempt.system ?? entry.session.system ?? ""
+        let choices = try? book.core.choices(mode: mode, discipline: attempt.discipline ?? entry.session.discipline)
+        let grades = choices?.grades[system] ?? []
+        let selected = grade.isEmpty ? attempt.grade ?? "" : grade
+        List {
+            Section("Detected climb \(index + 1)") {
+                if mode == "Boulder" {
+                    NavigationLink {
+                        RouteList(book: book) { row in
+                            problem = row
+                            grade = row.grades[0]
+                        }
+                    } label: {
+                        Label(problem?.name ?? attempt.routeName ?? "Find problem", systemImage: "map")
+                    }
+                } else if let name = attempt.routeName { Text(name) }
+                Picker("Grade", selection: Binding(get: { selected }, set: { grade = $0 })) {
+                    ForEach(grades, id: \.self) { Text($0).tag($0) }
+                }
+                if let suggested = problem?.grades.first {
+                    Text("Saved grade · \(suggested)").font(.caption).foregroundStyle(.secondary)
+                }
+                if let events = try? book.falls(index: index) {
+                    ForEach(Array(events.enumerated()), id: \.offset) { _, event in
+                        Text("Recorded fall · \(event.metres.formatted(.number.precision(.fractionLength(1)))) m")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Section("Save result") {
+                ForEach(book.styles, id: \.self) { style in
+                    Button(style) { save(style, grade: selected) }
+                }
+            }
+            Button("Review later") { dismiss() }
+            Button("Discard", role: .destructive) { save("discard", grade: selected) }
+        }
+        .navigationTitle("Review")
+    }
+
+    private func save(_ style: String, grade: String) {
+        guard let latest = book.active, latest.id == entry.id, latest.session.phase == "rest",
+              latest.session.attempts.indices.contains(index),
+              latest.session.attempts[index].startedAt == entry.session.attempts[index].startedAt,
+              latest.session.attempts[index].unreviewed == true else { dismiss(); return }
+        book.save { core, _ in
+            try core.review(latest.json, index: index, style: style, grade: grade, problem: problem?.json)
+        }
+        if book.active?.json != latest.json { dismiss() }
+    }
+}
+
 private struct RouteList: View {
     let book: Logbook
+    var onSelect: ((RouteChoice) -> Void)? = nil
+    private var bouldering: Bool { book.active?.session.mode == "Boulder" }
     @Environment(\.dismiss) private var dismiss
     @State private var area = 0
     @State private var query = ""
@@ -538,38 +611,57 @@ private struct RouteList: View {
             #if os(iOS)
             Section {
                 NavigationLink { AreaDownloadView(book: book) } label: {
-                    Label("Download regional routes", systemImage: "map")
+                    Label(bouldering ? "Download problems" : "Download regional routes", systemImage: "map")
                 }
             }
             #endif
             if !book.nearbyRoutes.isEmpty {
                 Section("Nearby") { choices(book.nearbyRoutes) }
             }
-            Picker("Area", selection: $area) {
-                ForEach(Array(book.areaNames.enumerated()), id: \.offset) { index, name in
-                    Text(name).tag(index)
+            if book.areaPacks.isEmpty {
+                Text("Download an area on iPhone to look up climbs offline.")
+            } else {
+                if book.areaNames.indices.contains(area) {
+                    Text(book.areaNames[area]).font(.footnote).foregroundStyle(.secondary)
+                }
+                if book.areaPacks.count > 1 {
+                    Picker("Area", selection: $area) {
+                        ForEach(Array(book.areaNames.enumerated()), id: \.offset) { index, name in
+                            Text(name).tag(index)
+                        }
+                    }
+                }
+                Section(bouldering ? "Saved problems" : "Saved routes") {
+                    if routes.isEmpty {
+                        Text(bouldering ? "No problems in this area" : "No routes in this area")
+                    }
+                    choices(routes)
                 }
             }
-            Section("Saved routes") { choices(routes) }
         }
-        .searchable(text: $query, prompt: "Route or grade")
-        .navigationTitle("Routes")
-        .task(id: area) {
+        .searchable(text: $query, prompt: bouldering ? "Problem or grade" : "Route or grade")
+        .navigationTitle(bouldering ? "Problems" : "Routes")
+        .onChange(of: book.areaPacks.count) { _, count in area = max(0, count - 1) }
+        .task(id: book.areaPacks.indices.contains(area) ? book.areaPacks[area] : "") {
             guard book.areaPacks.indices.contains(area) else { return }
-            do { routes = try book.core.routes(areas: [book.areaPacks[area]]) }
+            do { routes = try book.core.routes(areas: [book.areaPacks[area]], mode: bouldering ? "Boulder" : "Outdoor") }
             catch { book.error = error.localizedDescription }
         }
     }
 
     private func choices(_ rows: [RouteChoice]) -> some View {
-        ForEach(rows.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.grades.contains(query) }) { row in
+        ForEach(rows.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.grades.contains { $0.localizedCaseInsensitiveContains(query) } }) { row in
             Button {
-                book.selectRoute(row)
+                if let onSelect {
+                    onSelect(row)
+                } else {
+                    book.selectRoute(row)
+                }
                 dismiss()
             } label: {
                 VStack(alignment: .leading) {
-                    Text(row.name)
-                    Text(row.grades.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                    Text(row.name).foregroundStyle(.primary)
+                    Text(row.grades.joined(separator: " · ")).font(.subheadline.bold()).foregroundStyle(lime)
                 }
             }
         }

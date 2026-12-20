@@ -7,7 +7,8 @@ import Observation
 private struct AreaPack: Decodable { let name: String; let approach: [[Double?]] }
 struct Session: Decodable {
     struct Attempt: Decodable {
-        let grade: String?
+        let grade, system, discipline: String?
+        let startedAt: Int64?
         let style: String
         let routeName, beta: String?
         let duration: Int64
@@ -21,6 +22,7 @@ struct Session: Decodable {
 
     struct Current: Decodable {
         let grade: String
+        let auto: Bool?
         let startedAt, pausedMs: Int64
     }
 
@@ -32,7 +34,7 @@ struct Session: Decodable {
     // Older sessions can retain planStartedAt after a plan was cleared.
     struct LegacyPlan: Decodable {}
     let plan: LegacyPlan?
-    let auto, appleHealth: Bool?
+    let auto, autoPitchStart, appleHealth: Bool?
     let appleAltitude: Double?
     let grade: String?
     let pauses: [[Int64]]?
@@ -54,6 +56,8 @@ struct Session: Decodable {
         let routeIndex: Int?
     }
     let selectedRoute: Selection?
+    struct Problem: Decodable { let name, system, grade: String }
+    let selectedProblem: Problem?
 }
 
 struct Period: Decodable, Identifiable {
@@ -135,6 +139,7 @@ final class Logbook {
         }
     }
     private(set) var sensorStatus: String?
+    private(set) var altitudeUnavailable = false
     private(set) var locationStatus: String?
     var gpsEnabled = false {
         didSet {
@@ -349,7 +354,10 @@ final class Logbook {
             save { try paused ? $0.pause(active.json, now: $1) : $0.resume(active.json, now: $1) }
         }
         sensors.onSample = { [weak self] height, motion in self?.sample(altitude: height, motion: motion) }
-        sensors.onError = { [weak self] message in self?.sensorStatus = message }
+        sensors.onError = { [weak self] message in
+            self?.sensorStatus = message
+            self?.altitudeUnavailable = true
+        }
         location.onFix = { [weak self] fix in self?.recordLocation(fix) }
         location.onStatus = { [weak self] message in self?.locationStatus = message }
         companion.activate(book: self)
@@ -449,6 +457,7 @@ final class Logbook {
 
     private func startSensors(_ entry: Entry) {
         guard entry.session.mode != "Hangboard" else { return }
+        altitudeUnavailable = false
         sensorStatus = "Recording altitude…"
         sensors.start(previousAltitude: entry.session.appleAltitude)
     }
@@ -491,38 +500,14 @@ final class Logbook {
 
     #if os(iOS)
     func downloadRegion(latitude: Double, longitude: Double, radius: Int) async throws -> Int {
-        let plan = try core.regionRequest(latitude: latitude, longitude: longitude, radius: radius)
-        return try await fetchAreaRequest(plan) { body in
-            try core.parseRegionResponse(body, latitude: latitude, longitude: longitude, radius: radius)
-        }
+        try await saveDownloads(CatalogueDownload.search(name: "", center: ["lat": latitude, "lon": longitude], radius: radius))
     }
 
     func downloadAreaName(_ name: String) async throws -> Int {
-        let plan = try core.areaSearchRequest(name)
-        return try await fetchAreaRequest(plan) { body in try core.parseAreaSearchResponse(body) }
+        try await saveDownloads(CatalogueDownload.search(name: name))
     }
 
-    private func fetchAreaRequest(_ planJSON: String, parse: (String) throws -> [String]) async throws -> Int {
-        struct Request: Decodable { let url: URL; let method: String; let headers: [String: String]; let body: String }
-        let plan = try JSONDecoder().decode(Request.self, from: Data(planJSON.utf8))
-        var request = URLRequest(url: plan.url)
-        request.timeoutInterval = 30
-        request.httpMethod = plan.method
-        request.httpBody = Data(plan.body.utf8)
-        for (key, value) in plan.headers { request.setValue(value, forHTTPHeaderField: key) }
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "CruxAreaDownload", code: 1, userInfo: [NSLocalizedDescriptionKey: "OpenBeta request failed."])
-        }
-        var data = Data()
-        for try await byte in bytes {
-            guard data.count < 1_048_576 else {
-                throw NSError(domain: "CruxAreaDownload", code: 2, userInfo: [NSLocalizedDescriptionKey: "Response exceeds 1 MiB."])
-            }
-            data.append(byte)
-        }
-        guard let body = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
-        let packs = try parse(body)
+    private func saveDownloads(_ packs: [String]) throws -> Int {
         let savedBefore = areaPacks.count
         for pack in packs { try importAreaData(pack, transfer: true) }
         return areaPacks.count - savedBefore
@@ -530,8 +515,8 @@ final class Logbook {
     #endif
 
     private func refreshNearby(latitude: Double, longitude: Double) {
-        guard active?.session.mode == "Outdoor" else { return }
-        nearbyRoutes = (try? core.routes(areas: areaPacks, latitude: latitude, longitude: longitude)) ?? []
+        guard let mode = active?.session.mode, ["Outdoor", "Boulder"].contains(mode) else { return }
+        nearbyRoutes = (try? core.routes(areas: areaPacks, latitude: latitude, longitude: longitude, mode: mode)) ?? []
     }
 
     func selectRoute(_ route: RouteChoice?) {

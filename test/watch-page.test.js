@@ -8,7 +8,7 @@ import { validPlan, planProgress } from '../common/watch.js';
 import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, recoverOutdoorPhase, getTotals, recordingDisciplines, styles, markTravelLap, recordedLaps, setPhase, recordSample, updateAttempt, removeAttempt, detectedFalls } from '../common/session.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline, gradeIndex, gradeRank } from '../common/grades.js';
 import * as watchBackend from '../common/watch.js';
-import { freshFix, rememberFix, addPin, usableRoute, countLabel, nextRoutePitch } from '../common/watch-gps.js';
+import { freshFix, rememberFix, addPin, usableRoute, usableProblem, countLabel, nextRoutePitch } from '../common/watch-gps.js';
 import { validFix, nearbyRoutes, rangeTo, maxRoutePitches } from '../common/outdoor.js';
 import { autoSample, autoEnabled } from '../common/watch.js';
 import { routeMatches, routeKey, routeSignature, mergedRouteMatches, preferCrag, bookGuide } from '../common/watch-gps.js';
@@ -1471,9 +1471,9 @@ function page(audio = {}) {
   const bookViews = new Function('nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature', 'mapPoint',
     bookSource.replace(/^import .*;\n/gm, '').replace('export const bookViews', 'const bookViews') + '\nreturn bookViews;')(
       nearbyBook, validFix, rangeTo, gradeRank, preferCrag, routeSignature, mapPoint);
-  const actualSectors = new Function('listSectors', 'saveSector', 'readSector', 'deleteSector', 'clearSectors',
+  const actualSectors = new Function('listSectors', 'saveSector', 'readSector', 'deleteSector', 'clearSectors', 'usableProblem',
     sectorSource.replace(/^import .*;\n/gm, '').replace('export const sectorViews', 'const sectorViews') + '\nreturn sectorViews;')(
-      audio.listSectors || (() => []), audio.saveSector || (() => {}), audio.readSector || (() => null), audio.deleteSector || (() => {}), audio.clearSectors || (() => {}));
+      audio.listSectors || (() => []), audio.saveSector || (() => {}), audio.readSector || (() => null), audio.deleteSector || (() => {}), audio.clearSectors || (() => {}), usableProblem);
   let current = audio.current || null;
   const nativeStore = audio.historyStorage ? new Function('LocalStorage', 'deleteNote',
     storeSource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nreturn {storage,saveHistory,loadSaved,loadIndex,saveCurrent,loadCurrent,deleteSaved};')(
@@ -1530,9 +1530,9 @@ function page(audio = {}) {
   const placesViews = new Function('listSectors', 'readSector', 'placeKinds', 'validFix', 'rangeTo', 'formatDistance',
     placesSource.replace(/^import .*;\n/gm, '').replace('export const placesViews', 'const placesViews') + '\nreturn placesViews;')(
       audio.listSectors || (() => []), audio.readSector || (() => null), placeKinds, validFix, rangeTo, formatDistance);
-  const actualMaps = new Function('ui', 'storage', 'validateArea', 'validFix', 'navigation', 'returnPath', 'returnLimited', 'drawNavigation', 'bindMapPan', 'formatDistance', 'rangeTo', 'courseHills', 'mapPoint', 'daylight',
+  const actualMaps = new Function('ui', 'storage', 'validateArea', 'validFix', 'navigation', 'returnPath', 'returnLimited', 'drawNavigation', 'bindMapPan', 'formatDistance', 'rangeTo', 'courseHills', 'mapPoint', 'usableProblem', 'daylight',
     mapSource.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
-      ui, storage, validateArea, validFix, navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance, rangeTo, courseHills, mapPoint, daylight);
+      ui, storage, validateArea, validFix, navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance, rangeTo, courseHills, mapPoint, usableProblem, daylight);
   const readyViews = new Function('Geolocation', 'freshFix', 'validFix',
     readySource.replace(/^import .*;\n/gm, '').replace('export const readyViews', 'const readyViews') + '\nreturn readyViews;')(
       audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, freshFix, validFix);
@@ -1547,7 +1547,7 @@ function page(audio = {}) {
     savedCoursesSource.replace(/^import .*;\n/gm, '').replace('export const savedCourseViews', 'const savedCourseViews') + '\nreturn savedCourseViews;')(
       () => [], () => null, () => {}, () => {}, () => {});
   new Function('Page', 'BasePage', 'saveHistory', 'saveCurrent', 'validPlan', 'planProgress',
-    'freshFix', 'validFix', 'rememberFix', 'nearbyRoutes', 'usableRoute', 'countLabel',
+    'freshFix', 'validFix', 'rememberFix', 'nearbyRoutes', 'usableRoute', 'usableProblem', 'countLabel',
     'startAttempt', 'finishAttempt', 'recordSample', 'loadSaved', 'getTotals', 'ui',
     'KEY_BACK', 'KEY_SELECT', 'KEY_EVENT_CLICK', 'hasNote', 'deleteNote', 'startNote', 'autoSample', 'detect', 'addPin',
     'recordTrace', 'motionSample', 'consumeMotion', 'Accelerometer', 'Gyroscope',
@@ -1565,7 +1565,7 @@ function page(audio = {}) {
     'formatDistance', 'pitchGradesViews', 'maxRoutePitches', 'bookGuide', 'voiceViews', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage(injectedWorkout));')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
-    freshFix, validFix, rememberFix, nearbyRoutes, usableRoute, countLabel,
+    freshFix, validFix, rememberFix, nearbyRoutes, usableRoute, usableProblem, countLabel,
     startAttempt, finishAttempt, recordSample, loadSaved,
     getTotals, ui,
     'BACK', 'SELECT', 'CLICK', (id, pin) => audio.has ? audio.has(id, pin) : Boolean(audio.exists), (id, pin) => { if (audio.delete) return audio.delete(id, pin); audio.exists = false; return true; },
@@ -2262,7 +2262,7 @@ test('Maps opens without GPS from both GPS screens and Back preserves map naviga
     p.updateGps = () => {};
     p.button = (label, _, action) => actions.set(label, action);
     p.gpsView();
-    assert.equal(actions.has('Nearby'), mode === 'Outdoor');
+    assert.ok(actions.has('Nearby'));
     actions.get('Maps')();
     assert.equal(p.view, 'maps');
     p.show('map'); p.back();
@@ -4177,6 +4177,36 @@ test('sector Routes is accessible before a session and from GPS, preserving retu
   assert.ok(audio.sectorCancels > before);
   p.onDestroy();
   assert.ok(audio.sectorCancels > before + 1);
+});
+
+test('Boulder lookup names subsequent attempts and editing a detection leaves the next problem alone', () => {
+  const problems = ['Slab', 'Edge'].map((name, i) => ({ name, point: { lat: 40, lon: 10 },
+    pitches: [{ discipline: 'boulder', system: 'V', grade: 'V' + (3 + i) }] }));
+  const sector = validateArea({ name: 'Garden', source: 'Test', routes: [...problems, outdoorRoute('Rope')] });
+  const { p } = inputDevice({ realSectors: true, listSectors: () => [{ name: sector.name, count: 3 }], readSector: () => sector });
+  p.session = createSession('Boulder', 1000, { system: 'V', grade: 'V2' });
+  p.show('gps');
+  function select(name) {
+    click(p, 'Problems'); click(p, 'Garden · 3'); click(p, 'Browse problems');
+    assert.ok(!p.widgets.some(w => w.spec.text === 'Rope'));
+    click(p, name);
+  }
+  select('Slab');
+  assert.equal(p.view, 'live');
+  assert.equal(p.session.selectedProblem.name, 'Slab');
+  startAttempt(p.session, 2000, { grade: p.session.grade });
+  finishAttempt(p.session, 5000).unreviewed = true;
+  assert.equal(p.session.attempts[0].routeName, 'Slab');
+  p.openEdit(0, 'routes');
+  select('Edge');
+  assert.equal(p.view, 'edit');
+  assert.equal(p.session.attempts[0].routeName, 'Edge');
+  assert.equal(p.session.attempts[0].grade, 'V4');
+  assert.equal(p.session.selectedProblem.name, 'Slab');
+  assert.equal(p.session.grade, 'V3');
+  p.show('gps'); click(p, 'Clear problem');
+  assert.equal(p.session.selectedProblem, undefined);
+  p.onDestroy();
 });
 
 test('sector prompt reads only on fresh start and selection, rejects removed/replaced downloads', () => {

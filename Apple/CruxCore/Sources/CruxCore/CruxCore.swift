@@ -99,8 +99,8 @@ public final class CruxCore {
         return try call("sample", json, String(now), grade, String(decoding: data, as: UTF8.self))
     }
 
-    public func review(_ json: String, index: Int, style: String) throws -> String {
-        try call("review", json, String(index), style)
+    public func review(_ json: String, index: Int, style: String, grade: String? = nil, problem: String? = nil) throws -> String {
+        try call("review", json, String(index), style, grade ?? "", problem ?? "")
     }
 
     public func startAttempt(_ json: String, grade: String, now: Int64, point: [String: Double]? = nil) throws -> String {

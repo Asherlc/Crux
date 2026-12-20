@@ -1,5 +1,5 @@
 import { daylight } from '../common/daylight.js';
-import { mapPoint } from '../common/watch-gps.js';
+import { mapPoint, usableProblem } from '../common/watch-gps.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -43,8 +43,8 @@ function harness(saved = null, sharedStorage = null) {
   const storage = sharedStorage || { getItem:k => records.get(k), setItem(k,v) { records.set(k,v); }, removeItem:k => records.delete(k) };
   const calls = { navigation: 0, readings: [], resets: 0, interrupts: 0, disposed: 0, pans: [], navArgs: [], draws: [] };
   const views = new Function('ui','storage','validateArea','validFix','navigation','returnPath','returnLimited','drawNavigation','bindMapPan','formatDistance','rangeTo',
-    'courseHills', 'mapPoint', 'daylight', source.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
-      {widget:{CANVAS:'canvas',FILL_RECT:'fill'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance,rangeTo,courseHills, mapPoint, daylight);
+    'courseHills', 'mapPoint', 'usableProblem', 'daylight', source.replace(/^import .*;\n/gm, '').replace('export const mapViews', 'const mapViews') + '\nreturn mapViews;')(
+      {widget:{CANVAS:'canvas',FILL_RECT:'fill'}, event:{}, prop:{TEXT:'text',VISIBLE:'visible'}}, storage,validateArea,validFix,(...args) => { calls.navigation++; calls.navArgs.push(args); return navigation(...args); },returnPath,returnLimited, (...args) => {calls.draws.push(args);return drawNavigation(...args);}, (canvas,event,pan) => {calls.pans.push(pan);return () => {calls.disposed++;};},formatDistance,rangeTo,courseHills, mapPoint, usableProblem, daylight);
   const p = Object.assign({}, views, guideViews, {
     alive:true, gpsEnabled:true, setup:{mode:'Outdoor',gpsEnabled:true}, session:{startedAt:1,mode:'Outdoor',phase:'rest',trace:[[0,null,10,40,10],[1,null,20,40,10.001],[2,null,30,40,10.002]]},
     dynamic:{}, widgets:[], buttons:[], texts:[], textSpecs:[], fix:null, renders:0, chosen:[],
@@ -224,7 +224,7 @@ test('cached areas survive sessions and offline route browsing reaches all thirt
   const old=p.mapArea;
   p.session={startedAt:2,mode:'Boulder',phase:'rest',trace:[]};p.openMaps();
   assert.equal(p.mapArea,old);
-  h.click('Routes');assert.ok(p.texts.includes('Browse only'));
+  h.click('Routes');assert.ok(p.texts.includes('Choose problem · no GPS needed'));
   p.session.mode='Outdoor';p.render();assert.ok(p.texts.includes('Choose a route · no GPS needed'));
   p.session.phase='climb';p.render();assert.ok(p.texts.includes('Route selection available at rest'));
 });
@@ -597,6 +597,18 @@ test('area route browsing hides legacy nonrock and mixed routes without replacin
   assert.ok(p.mapArea.routes.some(item => item.pitches[0].discipline === 'ice'));
   assert.ok(p.mapArea.routes.some(item => item.pitches.length === 2));
   assert.ok(p.texts.some(value => value.startsWith('1 / 1 · 1 route')));
+});
+
+test('Boulder area route browsing filters mixed and malformed problems while keeping browse data intact', () => {
+  const problem = { name: 'Problem', point: { lat: 40, lon: 10 }, pitches: [{ discipline: 'boulder', system: 'V', grade: 'V5' }] };
+  const mixed = { ...problem, name: 'Mixed', pitches: [...problem.pitches, { discipline: 'rock', system: 'YDS', grade: '5.9' }] };
+  const malformed = { ...problem, name: 'Bad grade', pitches: [{ discipline: 'boulder', system: 'V', grade: 'V99' }] };
+  const h = harness({ ...area, routes: [problem, area.routes[0]] }), { p } = h;
+  p.session.mode = 'Boulder'; p.openMaps(); h.click('Routes');
+  assert.deepEqual(p.buttons.filter(b => b.y === 143).map(b => b.label), ['Problem']);
+  assert.equal(p.mapArea.routes.length, 2);
+  assert.equal(usableProblem(mixed), false);
+  assert.equal(usableProblem(malformed), false);
 });
 
 test('pins-only map has no empty Text overlay, while profile still explains missing heights', () => {

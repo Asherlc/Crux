@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { guideViews } from '../common/guide-view.js';
 import { validateArea } from '../common/areas.js';
+import { usableProblem } from '../common/watch-gps.js';
 
 const source = readFileSync(new URL('../common/sector-view.js', import.meta.url), 'utf8');
 const area = (name='Crag', count=3) => ({ name, source:'Offline test', approach:[], lines:[], routes:Array.from({length:count},(_,i) => ({name:'Route '+i,point:{lat:40,lon:10+i/1000},pitches:[{discipline:'rock',system:'YDS',grade:'5.9'}]})) });
@@ -15,9 +16,9 @@ function harness(saved=[], origin='setup') {
     deleteSector(name) {records.delete(name);removed.push(name);},
     clearSectors() {records.clear();removed.push('*');}
   };
-  const views=new Function('listSectors','saveSector','readSector','deleteSector','clearSectors',
+  const views=new Function('listSectors','saveSector','readSector','deleteSector','clearSectors','usableProblem',
     source.replace(/^import .*;\n/gm,'').replace('export const sectorViews','const sectorViews')+'\nreturn sectorViews;')(
-      (...args) => api.listSectors(...args), (...args) => api.saveSector(...args), (...args) => api.readSector(...args), (...args) => api.deleteSector(...args), (...args) => api.clearSectors(...args));
+      (...args) => api.listSectors(...args), (...args) => api.saveSector(...args), (...args) => api.readSector(...args), (...args) => api.deleteSector(...args), (...args) => api.clearSectors(...args), usableProblem);
   const p=Object.assign({},views,guideViews,{alive:true,view:origin,session:null,setup:{mode:'Outdoor'},buttons:[],texts:[],chosen:[],renders:0,
     text(value,y,size=26) {this.texts.push({value,y,size});},
     button(label,y,action,primary=false,x=78,w=324,size=24) {this.buttons.push({label,y,action,x,w,size});},
@@ -92,11 +93,26 @@ test('stale Route book entries reject changed setup, session, phase and current 
 test('manual choice requires GPS origin and current Outdoor rest, with no GPS call', () => {
   const h=harness([area()], 'gps'),{p}=h;p.session={mode:'Outdoor',phase:'rest'};p.openSectors();h.click('Crag · 3');h.click('Browse routes');
   h.click('Route 0');assert.equal(p.chosen.length,1);assert.equal(p.chosen[0][1],true);
-  for(const session of [null,{mode:'Outdoor',phase:'climb'},{mode:'Boulder',phase:'rest'}]) {
+  for(const session of [null,{mode:'Outdoor',phase:'climb'}]) {
     p.session=session;h.click('Route 1');assert.equal(p.chosen.length,1);
   }
   p.backSectors();p.backSectors();p.backSectors();assert.equal(p.view,'gps');
   const setup=harness([area()]);setup.p.session={mode:'Outdoor',phase:'rest'};setup.p.openSectors();setup.click('Crag · 3');setup.click('Browse routes');setup.click('Route 0');assert.equal(setup.p.chosen.length,0);
+});
+
+test('Boulder saved sectors show only valid single pitch problems and select at rest without GPS', () => {
+  const pack = area('Boulders', 4);
+  pack.routes[0].pitches = [{ discipline: 'boulder', system: 'V', grade: 'V4' }];
+  pack.routes[1].pitches = [{ discipline: 'boulder', system: 'Font', grade: '7A' }];
+  pack.routes[2].pitches = [{ discipline: 'boulder', system: 'V', grade: 'V3' }, { discipline: 'boulder', system: 'V', grade: 'V4' }];
+  pack.routes[3].pitches = [{ discipline: 'boulder', system: 'V', grade: 'V99' }];
+  const h = harness([area('Boulders', 4)], 'gps'), { p } = h;
+  h.records.set('Boulders', pack);
+  p.session = { mode: 'Boulder', phase: 'rest' };
+  p.openSectors(); h.click('Boulders · 4'); h.click('Browse problems');
+  assert.deepEqual(p.buttons.filter(b => b.y === 137 || b.y === 217).map(b => b.label), ['Route 0', 'Route 1']);
+  h.click('Route 0');
+  assert.deepEqual(p.chosen[0], [pack.routes[0], true]);
 });
 
 test('sector route browsing hides legacy nonrock and mixed routes while keeping saved pack data intact', () => {

@@ -1,39 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { regionRequest, parseRegionResponse, areaSearchRequest, parseAreaSearchResponse } from '../common/areas.js';
+import { downloadAreas } from '../.tools/area-download.js';
 
 const center = { lat: 38, lon: -120 };
-const openBeta = { data: { areas: [{
-  area_name: 'Fixture Crag', pathTokens: ['USA', 'Test', 'Fixture Crag'],
-  metadata: { lat: 38, lng: -120 },
-  climbs: [{ name: 'Fixture Route', type: { trad: true }, grades: { yds: '5.9' }, metadata: { lat: 38, lng: -120 } }]
-}] } };
+const area = { uuid: '06a4e59a-2992-45a8-9eab-2edaf723ca47', area_name: 'Garden', pathTokens: ['Garden'],
+  ancestors: ['06a4e59a-2992-45a8-9eab-2edaf723ca47'], metadata: { leaf: true, lat: 38, lng: -120 }, totalClimbs: 1 };
+const climb = { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca47', name: 'Ramp',
+  type: { trad: true }, grades: { yds: '5.9' }, metadata: area.metadata };
 
-test('regional request is explicitly bounded and response parser validates offline fixtures', () => {
-  const request = regionRequest(center, 1000);
-  assert.equal(request.url, 'https://api.openbeta.io');
-  assert.equal(request.method, 'POST');
-  const body = JSON.parse(request.body);
-  assert.match(body.query, /cragsWithin/);
-  assert.ok(body.variables.bbox.every(Number.isFinite));
-  const [pack] = parseRegionResponse(JSON.stringify(openBeta), center, 1000);
-  assert.match(pack.name, /Fixture Crag/);
-  assert.equal(pack.routes[0].name, 'Fixture Route');
-  assert.equal(pack.routes[0].pitches[0].grade, '5.9');
+function fixture({ url, body }) {
+  if (url.includes('mountainproject.com/api/v2/search')) {
+    return { body: { total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+      id: 'areas.42', title: 'Garden', type: 'Area', location: [-120, 38], url: 'https://www.mountainproject.com/area/42/garden'
+    } }] } };
+  }
+  if (url.endsWith('/areas/42')) return { body: { id: 42, title: 'Garden', coordinates: [-120, 38], sections: [], access_notes: [],
+    route_type_counts: { total: 1 }, is_leaf: true, children: [{ type: 'Route', id: 2, title: 'Pebble', difficulty: 'V4', route_types: ['Boulder'] }] } };
+  const { query } = JSON.parse(body);
+  const data = query.includes('cragsWithin') ? { cragsWithin: [area] } : query.includes('areas(') ? { areas: [area] } : { area: { ...area, climbs: [climb] } };
+  return { body: JSON.stringify({ data }) };
+}
+
+test('phone download uses both catalogue adapters and retains distinct attributed packs', async () => {
+  const packs = await downloadAreas('Garden', fixture);
+  assert.equal(packs.length, 2);
+  assert.deepEqual(packs.find(p => p.name.includes('[mountain-project]')).routes[0].pitches,
+    [{ discipline: 'boulder', system: 'V', grade: 'V4' }]);
+  assert.deepEqual(packs.find(p => p.name.includes('[openbeta]')).routes[0].pitches,
+    [{ discipline: 'rock', system: 'YDS', grade: '5.9' }]);
+  const [partial] = await downloadAreas('Garden', req => req.url.includes('mountainproject') ? fixture(req) : { status: 503 });
+  assert.equal(partial.routes[0].name, 'Pebble');
 });
 
-test('regional response validation rejects oversized and invalid fixtures before storage', () => {
-  assert.throws(() => parseRegionResponse(' '.repeat(1_048_577), center, 1000), /too large/i);
-  assert.throws(() => regionRequest({ lat: 91, lon: -120 }, 1000), /Invalid region center/);
-  assert.throws(() => regionRequest(center, 2000), /radius must be/);
-});
-
-test('name search reuses the area query and parser with an offline OpenBeta fixture', () => {
-  const request = areaSearchRequest('Fixture Crag');
-  assert.equal(request.url, 'https://api.openbeta.io');
-  assert.deepEqual(JSON.parse(request.body).variables, { name: 'Fixture Crag', limit: 6 });
-  const [pack] = parseAreaSearchResponse(JSON.stringify(openBeta));
-  assert.equal(pack.routes[0].name, 'Fixture Route');
-  assert.throws(() => areaSearchRequest('x'), /3–60/);
-  assert.throws(() => parseAreaSearchResponse('x'.repeat(1_048_577)), /too large/i);
+test('regional downloads use catalogue radius discovery and check inputs before sending', async () => {
+  const [pack] = await downloadAreas('', fixture, center, 1000);
+  assert.equal(pack.routes[0].name, 'Ramp');
+  const unused = () => assert.fail('Invalid request must not reach the network');
+  await assert.rejects(downloadAreas('', unused, { lat: 91, lon: -120 }), /Invalid region center/);
+  await assert.rejects(downloadAreas('', unused, center, 2000), /radius must be/);
+  await assert.rejects(downloadAreas('x', unused), /3–60/);
+  await assert.rejects(downloadAreas('Garden', () => ({ body: ' '.repeat(1048577) })), /unavailable/);
 });

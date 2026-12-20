@@ -203,6 +203,9 @@ export function startAttempt(session, now, options = {}) {
   session.current = { routeIndex, pitchCount: options.pitchCount || 1, discipline, system: options.system || session.system, grade: options.grade || null,
     style: options.style || 'Attempt', startedAt: now, finishedAt: null, pausedMs: 0,
     hrSum: 0, hrCount: 0, hrMax: null, ascentM: null, falls: 0, maxFallM: null };
+  if (session.mode === 'Boulder' && session.selectedProblem && session.selectedProblem.system === session.current.system) {
+    session.current.routeName = session.selectedProblem.name;
+  }
   session.discipline = discipline;
   session.system = session.current.system;
   session.phase = 'climb';

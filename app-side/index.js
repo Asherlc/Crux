@@ -7,7 +7,8 @@ import { BaseSideService } from '@zeppos/zml/base-side';
 import { readActivity } from '../common/activity.js';
 import { saveClimb, readHistory, saveMemo } from '../common/companion.js';
 import { routeCatalog } from '../common/outdoor.js';
-import { downloadAreas, validateArea } from '../common/areas.js';
+import { validateArea } from '../common/areas.js';
+import { downloadAreas } from './catalogue.js';
 import { readArea, readSectors, readSector, readDestination, writeDestination, destinationKey, regionDownloadedAtKey, requestKey, resultsKey, statusKey } from '../setting/areas.js';
 
 // The watch reply is final even if the optional bridge or settings storage fails.
@@ -37,7 +38,7 @@ async function destinationList(service) {
       let timer;
       let areas;
       try {
-        areas = await Promise.race([downloadAreas('OpenBeta region', fetch, saved.point, saved.radiusM), new Promise((_, reject) => {
+        areas = await Promise.race([downloadAreas('Catalogue region', fetch, saved.point, saved.radiusM), new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('Region refresh timed out')), 8000);
         })]);
       } finally { clearTimeout(timer); }
@@ -118,9 +119,9 @@ AppSideService(BaseSideService({
       if (this.settings.getItem(requestKey) !== newValue) return;
       if (!Array.isArray(areas) || areas.length < 1 || areas.length > 24) throw new Error('Download must return 1–24 areas');
       this.settings.setItem(resultsKey, JSON.stringify(areas.map(validateArea)));
-      const openBeta = !/^https:\/\//i.test(request.input);
-      this.settings.setItem('crux.areaRegionNonce', openBeta ? String(request.nonce) : 'null');
-      this.settings.setItem(regionDownloadedAtKey, openBeta && request.center && request.radiusM ? String(Date.now()) : '');
+      const catalogue = !/^https:\/\//i.test(request.input);
+      this.settings.setItem('crux.areaRegionNonce', catalogue ? String(request.nonce) : 'null');
+      this.settings.setItem(regionDownloadedAtKey, catalogue && request.center && request.radiusM ? String(Date.now()) : '');
       this.settings.setItem(statusKey, 'Download complete. Select an area for the watch.' + (request.center ? ' Coverage may be partial; nearest matching crags were included first.' : ''));
     } catch (error) {
       if (this.settings.getItem(requestKey) === newValue) this.settings.setItem(statusKey, 'Download failed: ' + (error.message || String(error)));

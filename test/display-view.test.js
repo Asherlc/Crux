@@ -169,6 +169,18 @@ test('initial seed applies only present valid mode controls, preserves false and
   assert.equal(JSON.stringify(p.setup), before, 'a different mode profile is not applied');
 });
 
+test('new Boulder setup defaults Auto on, profile Off wins, and Clear restores the default', () => {
+  const { p } = harness();
+  p.setup = { mode: 'Boulder' }; p.activityMode = 'Boulder'; p.activityProfile = null;
+  p.seedControls(); assert.equal(p.setup.auto, true);
+  p.activityProfile = { controls: { auto: false } };
+  p.setup = { mode: 'Boulder' }; p.seedControls(); assert.equal(p.setup.auto, false);
+  p.activityProfile = { controls: {} };
+  p.setup = { mode: 'Boulder' }; p.seedControls(); assert.equal(p.setup.auto, true);
+  p.session = { mode: 'Boulder', auto: undefined };
+  p.setup = { mode: 'Boulder' }; p.seedControls(); assert.equal(p.session.auto, undefined);
+});
+
 test('explicit phone load clears old relevant setup controls when absent, without touching sharing or unrelated fields', async () => {
   for (const profile of [null, fullProfile(), fullProfile({ auto: false })]) {
     const { p } = harness();

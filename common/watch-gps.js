@@ -74,6 +74,7 @@ export function addPin(session, point) {
 }
 
 export function usableRoute(route, allowNonrock = false) {
+  if (allowNonrock === true && usableProblem(route)) return true;
   if (!(route && typeof route.name === 'string' && route.name.trim() &&
     validFix(route.point) && Array.isArray(route.pitches) && route.pitches.length > 0 &&
     route.pitches.length <= maxRoutePitches)) return false;
@@ -82,6 +83,14 @@ export function usableRoute(route, allowNonrock = false) {
       (allowNonrock !== true && route.pitches[index].discipline !== 'rock')) return false;
   }
   return true;
+}
+
+export function usableProblem(route) {
+  if (!(route && typeof route.name === 'string' && route.name.trim() && validFix(route.point) &&
+    Array.isArray(route.pitches) && route.pitches.length === 1)) return false;
+  const pitch = route.pitches[0];
+  return pitch && pitch.discipline === 'boulder' && ['V', 'Font'].includes(pitch.system) &&
+    gradeRank(pitch.system, pitch.grade, 'boulder') >= 0;
 }
 
 // Count linked pitches only in the route that was actually started from this selection.
@@ -104,10 +113,10 @@ export function countLabel(count, singular, plural = singular + 's') {
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-export function routeMatches(routes, point) {
+export function routeMatches(routes, point, mode = 'Outdoor') {
   if (!validFix(point) || !Array.isArray(routes)) return [];
   return routes.flatMap((route, index) => {
-    if (!usableRoute(route)) return [];
+    if (mode === 'Boulder' ? !usableProblem(route) : !usableRoute(route)) return [];
     const range = rangeTo(point, route.point).metres;
     if (range > 150) return [];
     const system = route.pitches[0].system;
@@ -147,11 +156,11 @@ export function bookGuide(row, groups) {
   return null;
 }
 
-export function mergedRouteMatches(groups, point) {
+export function mergedRouteMatches(groups, point, mode = 'Outdoor') {
   const unique = new Map();
   groups.forEach(routes => {
     if (Array.isArray(routes)) routes.forEach(route => {
-      if (!usableRoute(route)) return;
+      if (mode === 'Boulder' ? !usableProblem(route) : !usableRoute(route)) return;
       const key = routeKey(route), previous = unique.get(key);
       if (!previous || (previous.pitches.length === 1 && route.pitches.length > 1 &&
           rockBookScale(previous, 'YDS') && rockBookScale(route, 'YDS'))) {
@@ -159,7 +168,7 @@ export function mergedRouteMatches(groups, point) {
       }
     });
   });
-  return routeMatches(Array.from(unique.values()), point);
+  return routeMatches(Array.from(unique.values()), point, mode);
 }
 
 

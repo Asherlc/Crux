@@ -1,4 +1,5 @@
 import { listSectors, saveSector, readSector, deleteSector, clearSectors } from './sector-store.js';
+import { usableProblem } from './watch-gps.js';
 
 function catalog(value) {
   if (!Array.isArray(value) || value.length > 24) throw new Error('Invalid sector list');
@@ -29,7 +30,7 @@ function matches(area, item) {
 export const sectorViews = {
   openSectors() {
     this.cancelSectors();
-    this.sectorsOrigin = this.view === 'gps' ? 'gps' : 'setup';
+    this.sectorsOrigin = this.view === 'gps' ? 'gps' : this.view === 'edit' ? 'edit' : 'setup';
     this.sectorSource = 'offline';
     this.sectorPage = 0;
     this.sectorRoutePage = 0;
@@ -78,7 +79,7 @@ export const sectorViews = {
       this.text(label(item.name), 95, 21);
       this.text(`${count(item.count, 'route')} · ${this.sectorSource === 'offline' ? 'saved on watch' : 'on phone'}`, 139, 19);
       if (this.sectorSource === 'offline') {
-        if (this.sectorArea) this.button('Browse routes', 192, () => { this.sectorRoutePage = 0; this.sectorRoutes = true; this.sectorNotice = ''; this.render(); }, true);
+        if (this.sectorArea) this.button(this.session?.mode === 'Boulder' ? 'Browse problems' : 'Browse routes', 192, () => { this.sectorRoutePage = 0; this.sectorRoutes = true; this.sectorNotice = ''; this.render(); }, true);
         this.button('Delete sector', 255, () => { this.sectorConfirm = { type: 'delete', item }; this.render(); });
       } else this.button('Download', 192, () => this.confirmSectorDownload([item]), true);
       this.text((this.sectorNotice || '').slice(0, 34), 318, 17);
@@ -133,7 +134,8 @@ export const sectorViews = {
     this.button('Back', 402, () => this.backSectors(), false, offline ? 245 : 140, offline ? 100 : 200, 20);
   },
   sectorRoutesView() {
-    const routes = this.rockRoutes(this.sectorArea.routes);
+    const boulder = this.session && this.session.mode === 'Boulder';
+    const routes = boulder ? this.sectorArea.routes.filter(usableProblem) : this.rockRoutes(this.sectorArea.routes);
     const pages = Math.max(1, Math.ceil(routes.length / 3));
     const page = Math.max(0, Math.min(this.sectorRoutePage || 0, pages - 1));
     this.sectorRoutePage = page;
@@ -141,17 +143,24 @@ export const sectorViews = {
     const setup = this.setup, session = this.session, area = this.sectorArea;
     const revision = this.sectorRoutesRevision = (this.sectorRoutesRevision || 0) + 1;
     const canPreview = !session && this.sectorsOrigin === 'setup';
-    const canChoose = this.sectorsOrigin === 'gps' && this.session && this.session.mode === 'Outdoor' && this.session.phase === 'rest';
-    this.text(canChoose ? 'Choose route · no GPS needed' : canPreview ? 'Tap a route to inspect pitches' : 'Browse · choose at rest', 72, 16);
+    const canChoose = this.sectorsOrigin === 'gps' && this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) && this.session.phase === 'rest';
+    const canEdit = this.sectorsOrigin === 'edit' && boulder && session.phase === 'rest';
+    const attempt = canEdit && this.attempt();
+    this.text(canEdit ? 'Choose problem for this climb' : canChoose ? (boulder ? 'Choose problem · no GPS needed' : 'Choose route · no GPS needed') : canPreview ? 'Tap a route to inspect pitches' : 'Browse · choose at rest', 72, 16);
     this.text((this.sectorNotice || `${page + 1}/${pages} · ${count(routes.length, 'route')}`).slice(0, 34), 105, 14);
-    if (!routes.length) this.text('No routes in this sector', 190, 22);
+    if (!routes.length) this.text(boulder ? 'No problems in this sector' : 'No routes in this sector', 190, 22);
     routes.slice(page * 3, page * 3 + 3).forEach((route, i) => {
       this.button(label(route.name), 137 + i * 80, () => {
+        if (!this.alive || this.focusLost || this.view !== 'sectors' || !this.sectorRoutes || this.sectorRoutesRevision !== revision || this.session !== session || this.setup !== setup || this.sectorArea !== area || !area.routes.includes(route)) return;
         if (canPreview) {
-          if (!this.alive || this.focusLost || this.view !== 'sectors' || !this.sectorRoutes || this.sectorRoutesRevision !== revision || this.session || this.setup !== setup || this.sectorArea !== area || !area.routes.includes(route)) return;
           this.previewGuide(route, 'sectors'); return;
         }
-        if (this.view !== 'sectors' || !this.sectorRoutes || !this.sectorArea || !this.sectorArea.routes.includes(route) || this.sectorsOrigin !== 'gps' || !this.session || this.session.mode !== 'Outdoor' || this.session.phase !== 'rest') {
+        if (canEdit) {
+          if (session.phase !== 'rest' || !attempt || this.attempt() !== attempt || !usableProblem(route)) return;
+          attempt.routeName = route.name; attempt.system = route.pitches[0].system; attempt.grade = route.pitches[0].grade;
+          this.persist(true); this.show('edit'); return;
+        }
+        if (!canChoose || session.phase !== 'rest') {
           this.sectorNotice = 'Choose at rest from GPS'; this.render(); return;
         }
         this.chooseRoute(route, true);

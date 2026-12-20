@@ -3,7 +3,7 @@ import { storage } from './store.js';
 import { validateArea } from './areas.js';
 import { validFix, rangeTo } from './outdoor.js';
 import { navigation, returnPath, returnLimited, drawNavigation, bindMapPan, formatDistance } from './navigation.js';
-import { mapPoint } from './watch-gps.js';
+import { mapPoint, usableProblem } from './watch-gps.js';
 import { daylight } from './daylight.js';
 import { courseHills } from './hills.js';
 
@@ -363,22 +363,23 @@ export const mapViews = {
     this.render();
   },
   areaRoutesView() {
-    const routes = this.rockRoutes(this.mapArea ? this.mapArea.routes : []);
+    const boulder = this.session && this.session.mode === 'Boulder';
+    const routes = boulder ? (this.mapArea ? this.mapArea.routes.filter(usableProblem) : []) : this.rockRoutes(this.mapArea ? this.mapArea.routes : []);
     const page = Math.max(0, Math.min(this.areaRoutePage || 0, Math.ceil(routes.length / 3) - 1));
     this.areaRoutePage = page;
     const revision = this.areaRoutesRevision = (this.areaRoutesRevision || 0) + 1;
     const setup = this.setup, session = this.session, area = this.mapArea;
-    this.text('AREA ROUTES', 37, 24, C.cyan);
+    this.text(boulder ? 'AREA PROBLEMS' : 'AREA ROUTES', 37, 24, C.cyan);
     this.text(this.mapArea ? short(this.mapArea.name) : 'No saved area', 75, 19, C.white);
     this.text(this.routeNotice || (!this.session ? 'Tap a route to inspect pitches' : this.session.mode === 'Outdoor'
       ? this.session.phase === 'rest' ? 'Choose a route · no GPS needed' : 'Route selection available at rest'
-      : 'Browse only'), 106, 17, C.muted);
-    if (!routes.length) this.text('No routes in saved area', 195, 22, C.muted);
+      : boulder ? this.session.phase === 'rest' ? 'Choose problem · no GPS needed' : 'Choose problem at rest' : 'Browse only'), 106, 17, C.muted);
+    if (!routes.length) this.text(boulder ? 'No problems in saved area' : 'No routes in saved area', 195, 22, C.muted);
     routes.slice(page * 3, page * 3 + 3).forEach((route, i) => {
       this.button(short(route.name, 26), 143 + i * 76, () => {
         if (!this.alive || this.focusLost || this.view !== 'areaRoutes' || this.areaRoutesRevision !== revision || this.setup !== setup || this.session !== session || this.mapArea !== area || !area.routes.includes(route)) return;
         if (!session) { this.previewGuide(route, 'areaRoutes'); return; }
-        if (this.session && this.session.mode === 'Outdoor' && this.session.phase === 'rest') this.chooseRoute(route, true);
+        if (this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) && this.session.phase === 'rest') this.chooseRoute(route, true);
       });
       const first = route.pitches[0];
       const hint = !session ? (route.pitches.length > 1 ? `${route.pitches.length} pitches · ${first.system} ${first.grade}…` : `Route grade · ${first.system} ${first.grade}`)
