@@ -5,7 +5,7 @@ import { mountImport } from '../.tools/import-view.js';
 import { readImports } from '../common/import.js';
 import { modes, styles } from '../common/session.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline } from '../common/grades.js';
-import { encodeSession } from '../.tools/fit.js';
+import { encodeSession } from '../common/fit.js';
 
 const start = Date.UTC(2026, 11, 18);
 function recording(changes = {}) {

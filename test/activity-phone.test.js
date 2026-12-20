@@ -1,3 +1,4 @@
+import { uploadSavedFit } from '../app-side/fit-upload.js';
 import { validateProgram } from '../common/program.js';
 import { pitchLabels, pitchRanges, pitchResult } from '../common/pitch-grades.js';
 import { readImports } from '../common/import.js';
@@ -47,7 +48,8 @@ function nativePage(store, root = false) {
     const importView = new Function(...Object.keys(importDependencies), source('../setting/import.js') + '\nreturn importView;')(...Object.values(importDependencies));
     const connectionDeps = { ...native, ...programStorage, validateProgram };
     const connectionsView = new Function(...Object.keys(connectionDeps), source('../setting/connections.js') + '\nreturn connectionsView;')(...Object.values(connectionDeps));
-    const imports = { connectionsView, pitchLabels, pitchRanges, pitchGradesView, importView, ...native, ...companion, ...programStorage, activityView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, calendarView, workoutTransferView, AppSettingsPage: value => { definition = value; } };
+    const fitUploadView = new Function(...Object.keys(native), source('../setting/fit-upload.js') + '\nreturn fitUploadView;')(...Object.values(native));
+    const imports = { fitUploadView, connectionsView, pitchLabels, pitchRanges, pitchGradesView, importView, ...native, ...companion, ...programStorage, activityView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, programView, scheduleView, calendarView, workoutTransferView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {
@@ -754,4 +756,48 @@ test('Watch Field room requires explicit opt-in, rejects non-HTTPS, and imports 
   ui.click('Disconnect Coach program');
   assert.equal(store.getItem('crux.connection.preview'), undefined);
   assert.equal(store.getItem('crux.connection.feed'), undefined);
+});
+
+test('Watch FIT sync acknowledges local save before upload and retries after service restart', async () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Watch' }));
+  const ui = nativePage(store, true);
+  ui.click('FIT sync');
+  ui.input('Full HTTPS upload URL', 'https://example.org/fit');
+  ui.input('Bearer token', 'synthetic-token');
+  ui.click('Enable FIT uploads');
+  assert.ok(!JSON.stringify(ui.render()).includes('synthetic-token'));
+  const startedAt = Date.now() + 1;
+  const session = { startedAt, finishedAt: startedAt + 4000, mode: 'Indoor', phase: 'finished', attempts: [] };
+  const calls = [];
+  let service;
+  const deps = { ...companion, clearPaused, uploadSavedFit, AppSideService: s => { service = s; }, BaseSideService: s => s,
+    fetch: async options => {
+      calls.push(options);
+      return { status: calls.length === 2 ? 503 : 202 };
+    } };
+  new Function(...Object.keys(deps), source('../app-side/index.js'))(...Object.values(deps));
+  service.settings = store;
+  const replies = [];
+  service.onRequest({ method: 'saveClimb', session }, (error, data) => {
+    replies.push({ error, data });
+    assert.equal(calls.length, 0);
+  });
+  assert.deepEqual(replies, [{ error: null, data: { ok: true } }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://example.org/fit');
+  assert.equal(Buffer.from(calls[0].body).toString('ascii', 8, 12), '.FIT');
+  const another = { ...session, startedAt: startedAt + 5000, finishedAt: startedAt + 9000 };
+  service.onRequest({ method: 'saveClimb', session: another }, (error, data) => replies.push({ error, data }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  assert.equal(replies.length, 2);
+  assert.equal(companion.readHistory(store).length, 2);
+  service.onInit();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[1].body, calls[2].body);
+  ui.click('Disconnect FIT uploads');
+  assert.equal(store.getItem('crux.fit.config'), undefined);
 });

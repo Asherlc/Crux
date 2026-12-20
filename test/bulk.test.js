@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import JSZip from "jszip";
 import vm from "node:vm";
 import { Decoder, Stream } from "@garmin/fitsdk";
-import { encodeSession, encodeGPX, decodeVoiceMemo } from "../.tools/fit.js";
+import { encodeSession, encodeGPX, decodeVoiceMemo } from "../common/fit.js";
 import { bulkSessions, encodeTCX, exportZip, mountBulk } from "../.tools/bulk.js";
 
 const start = Date.UTC(2026, 11, 18, 12);

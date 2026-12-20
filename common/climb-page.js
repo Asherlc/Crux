@@ -67,6 +67,7 @@ function ascentText(totals, count) {
   const partial = totals.ascentCount < count;
   return `${partial ? '≥' : ''}${partial ? Math.floor(totals.ascentM) : Math.round(totals.ascentM)}`;
 }
+const homeItems = ['Indoor', 'Bouldering', 'Outdoor', 'Hangboard', 'Logbook'];
 const preferenceKeys = ['auto', 'autoPitchFinish', 'leadFalls', 'gpsEnabled', 'startPhase', 'autoLock', 'backClimb', 'backOther', 'pressureAlert'];
 function title(value) { return value.replace(/(^|[- ])\w/g, letter => letter.toUpperCase()); }
 function pinName(pin, limit = 12) {
@@ -93,8 +94,6 @@ function sportIcon(canvas, sport) {
   } else if (sport === 'Mountain') {
     stroke(dark, 5, 4,54, 23,25, 44,54);
     stroke(light, 5, 29,36, 43,13, 68,54, 4,54);
-  } else if (sport === 'HR straps') {
-    stroke(light, 4, 3,35, 19,35, 28,14, 40,56, 50,35, 69,35);
   } else if (sport === 'Logbook') {
     stroke(dark, 5, 14,10, 14,60, 58,60, 58,10, 12,10);
     for (let i = 22; i < 55; i += 12) stroke(light, 4, 23,i, 48,i);
@@ -574,7 +573,8 @@ return BasePage({
   moveFocus(delta) {
     if (!this.buttonFocus) return false;
     if (this.view === 'home' && (this.buttonFocus.active() || delta < 0)) {
-      this.homeIndex = (this.homeIndex + delta + 7) % 7;
+      const count = homeItems.length + 1; // Includes the fixed More button.
+      this.homeIndex = (this.homeIndex + delta + count) % count;
       this.render();
     }
     return this.buttonFocus.move(delta);
@@ -1230,6 +1230,12 @@ return BasePage({
       return;
     }
     if (this.view === 'home') this.home();
+    else if (this.view === 'homeTools') {
+      this.text('MORE', 87, 24, C.muted);
+      this.button('Mountain', 153, () => this.selectMode('Outdoor', true));
+      this.button('HR straps', 220, () => this.openStraps());
+      this.button('Back', 326, () => this.back(), false, 140, 200);
+    }
     else if (this.view === 'book') this.bookView();
     else if (this.view === 'places') this.placesView();
     else if (this.view === 'defaults') this.defaultsView();
@@ -1308,24 +1314,22 @@ return BasePage({
     else if (this.view === 'noteSend') this.noteSendView();
   },
   home() {
-    const choices = [
-      ['Indoor', () => this.selectMode('Indoor')],
-      ['Bouldering', () => this.selectMode('Boulder')],
-      ['Outdoor', () => this.selectMode('Outdoor')],
-      ['Mountain', () => this.selectMode('Outdoor', true)],
-      ['Hangboard', () => this.openHangSetup()],
-      ['Logbook', () => { this.historyPage = 0; this.show('history'); }],
-      ['HR straps', () => this.openStraps()],
-    ];
-    const selected = this.homeIndex || 0;
-    sportIcon(this.add(ui.widget.CANVAS, { x: 53, y: 204, w: 72, h: 72 }), choices[selected][0]);
-    choices.forEach(([label, action], i) => {
-      const offset = (i - selected + 10) % 7 - 3;
+    const count = homeItems.length;
+    const more = this.homeIndex === count;
+    const selected = more ? 0 : this.homeIndex || 0;
+    sportIcon(this.add(ui.widget.CANVAS, { x: 53, y: 204, w: 72, h: 72 }), homeItems[selected]);
+    homeItems.forEach((label, index) => {
+      const offset = (index - selected + count + 2) % count - 2;
       const row = Math.abs(offset);
-      const width = [258, 300, 280, 180][row];
-      this.button(label, 214 + offset * 63, action, false, row ? 240 - width / 2 : 131,
-        width, [41, 32, 27, 22][row], !offset);
+      const width = [258, 300, 280][row];
+      this.button(label, 214 + offset * 63, () => {
+        if (label === 'Logbook') { this.historyPage = 0; this.show('history'); }
+        else if (label === 'Hangboard') this.openHangSetup();
+        else this.selectMode(label === 'Bouldering' ? 'Boulder' : label);
+      }, false, row ? 240 - width / 2 : 131, width, [41, 32, 27][row], !more && !offset);
     });
+    this.add(ui.widget.FILL_RECT, { x: 169, y: 395, w: 142, h: 1, color: 0x373737 });
+    this.button('More', 398, () => this.show('homeTools'), false, 155, 170, 23, more);
   },
   selectMode(mode, mountain = false) {
     this.endCourse(); this.cancelAreaLoad();

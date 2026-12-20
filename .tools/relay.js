@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { validateProgram } from '../common/program.js';
 import { validFix } from '../common/outdoor.js';
 import { validatePlan } from '../common/workouts.js';
-import { encodeSession } from './fit.js';
+import { encodeSession } from '../common/fit.js';
 
 const key = () => randomBytes(32).toString('base64url');
 const hour = 3600000;

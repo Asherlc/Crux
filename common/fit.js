@@ -1,11 +1,11 @@
 import { Encoder, Profile } from "@garmin/fitsdk";
 import { toByteArray } from "base64-js";
-import { memoPayload } from "../common/companion.js";
-import { recordedLaps } from "../common/session.js";
-import { hangIntervals } from "../common/hangboard.js";
-import { validFix } from "../common/outdoor.js";
-import { zoneLoad } from "../common/load.js";
-import { recoverySummary } from "../common/recovery.js";
+import { memoPayload } from "./companion.js";
+import { recordedLaps } from "./session.js";
+import { hangIntervals } from "./hangboard.js";
+import { validFix } from "./outdoor.js";
+import { zoneLoad } from "./load.js";
+import { recoverySummary } from "./recovery.js";
 
 const EPOCH = 631065600000;
 const MAX_DURATION = 4294967;
@@ -44,7 +44,7 @@ export function importedSummary(session, fit = true, avg = null, max = null) {
   return result;
 }
 
-// Browser/Node tool only: the watch never imports the SDK.
+// The Zepp phone service and offline tools share this encoder. The watch never imports it.
 function validateSession(session) {
   check(session && typeof session === "object", "Paste a completed session object");
   const { startedAt, finishedAt } = session;
@@ -165,7 +165,7 @@ function sessionLaps(session, data) {
     const max = travel ? travel.maxHeartRate : attempt && (data.imported ? Object.hasOwn(attempt, "maxHeartRate") : attempt.maxHeartRate != null) ? attempt.maxHeartRate :
       (attempt && attempt.hrMax != null ? attempt.hrMax : (hr.length ? hr.reduce((a,b) => Math.max(a,b), 0) : null));
     const unclassified = data.imported && !attempt && !travel;
-    laps.push({ from, to, timer: (to - from - overlap) / 1000,
+    laps.push({ from, to, attempt: hangboard || data.imported ? null : attempt, timer: (to - from - overlap) / 1000,
       ...(unclassified ? { trigger: to === finishedAt ? "sessionEnd" : null } : { intensity: attempt || travel ? "active" : "recovery" }),
       ...(travel ? { distance: travel.distanceM, trigger: travel.trigger === "distance" ? "distance" : travel.manual ? "manual" : to === finishedAt ? "sessionEnd" : null } : {}),
       ascent: hangboard || travel || unclassified ? null : attempt ? (Number.isFinite(attempt.ascentM) ? attempt.ascentM : null) : 0, heart: heartFields(avg, max) });
@@ -192,7 +192,32 @@ function sessionLaps(session, data) {
   return laps;
 }
 
-// Browser/Node tool only: the watch never imports the SDK.
+const fitScales = { V: "vermin", Font: "font", YDS: "yds", French: "french", UIAA: "uiaa",
+  Ewbank: "ewbank", Australian: "ewbank", "UK Trad": "britishAdjectival" };
+
+function climbFields({ system, grade, send, falls }) {
+  const fields = {};
+  if (typeof send === "boolean") {
+    fields.climbSend = Number(send);
+    fields.status = send ? "climbCompleted" : "climbAttempted";
+  }
+  if (Number.isInteger(falls) && number(falls, 0, 65534)) fields.numFalls = falls;
+
+  // FIT enum numbers are not indexes into the Crux grade ladders.
+  const scale = fitScales[system];
+  const values = Profile.types[scale + "GradingScale"];
+  if (values && typeof grade === "string") {
+    const label = system === "YDS" ? grade.replace(/^5[.]/, "5") : grade;
+    const token = label.toLowerCase().replace(/\+$/, "plus").replace(/-$/, "minus");
+    const code = Object.keys(values).find(key => values[key].toLowerCase() === token);
+    if (code !== undefined) {
+      fields.climbGradingScale = scale;
+      fields.climbGradeValue = Number(code);
+    }
+  }
+  return fields;
+}
+
 export function encodeSession(session) {
   const data = validateSession(session);
   const { startedAt, finishedAt, elapsed, pausedMs, ascent, pauses, trace, avg, max } = data;
@@ -252,6 +277,16 @@ export function encodeSession(session) {
     event: "lap", eventType: "stop",
     ...(lap.trigger === null ? {} : { lapTrigger: lap.trigger || (index === laps.length - 1 ? "sessionEnd" : "manual") })
   } }));
+  let splitIndex = 0;
+  laps.forEach((lap, index) => {
+    if (!lap.attempt) return;
+    timeline.push({ ms: lap.to, type: "SPLIT", data: {
+      messageIndex: splitIndex++, splitType: "climbActive", ...sport,
+      timestamp: date(lap.to), startTime: date(lap.from), endTime: date(lap.to),
+      totalElapsedTime: (lap.to - lap.from) / 1000, totalTimerTime: lap.timer,
+      firstLapIndex: index, numLaps: 1, ...climbFields(lap.attempt)
+    } });
+  });
   timeline.sort((a,b) => a.ms-b.ms).forEach(m => write(m.type, m.data));
   const distance = data.imported?.distanceM ?? (session.mode === "Outdoor" && session.mountain === true ? phaseDistance(session) : null);
   const totals = { timestamp: date(finishedAt), startTime: date(startedAt), ...sport, totalElapsedTime: elapsed, totalTimerTime: elapsed - pausedMs / 1000, ...(ascent === null ? {} : { totalAscent: Math.round(ascent) }),

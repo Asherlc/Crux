@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Verify release tag version
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm run workout
+      - run: |
+          npm run fit
+          npm run terrain
+          npm run journal
+          npm run planner
+          npm run routes
+      - name: Stage release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release-files
+          cp dist/*.zab .workout/dist/*.zab dist/Crux-{FIT,Terrain,Journal,Planner,Routes}.html release-files/
+          files=(release-files/*)
+          test "${#files[@]}" -eq 7
+          for file in "${files[@]}"; do
+            test -s "$file"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: crux-release
+          path: release-files/
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: crux-release
+          path: release-files
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes release-files/*

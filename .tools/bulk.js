@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { encodeSession, encodeGPX, importedSummary, phaseDistance } from "./fit.js";
+import { encodeSession, encodeGPX, importedSummary, phaseDistance } from "../common/fit.js";
 import { validFix } from "../common/outdoor.js";
 
 import { bulkSessions, MAX_JSON } from "./bulk-sessions.js";

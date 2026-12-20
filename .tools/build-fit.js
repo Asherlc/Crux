@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 const result = await build({
-  stdin: { contents: `import { encodeSession, encodeGPX, decodeVoiceMemo } from "./.tools/fit.js"; import { encodeTCX, mountBulk } from "./.tools/bulk.js"; import { mountImport } from "./.tools/import-view.js";
+  stdin: { contents: `import { encodeSession, encodeGPX, decodeVoiceMemo } from "./common/fit.js"; import { encodeTCX, mountBulk } from "./.tools/bulk.js"; import { mountImport } from "./.tools/import-view.js";
 const input = document.querySelector("textarea");
 const status = document.querySelector("#status");
 const links = { fit: document.querySelector("#download"), gpx: document.querySelector("#download-gpx"), opus: document.querySelector("#download-opus") };

@@ -1,6 +1,41 @@
-# Crux 0.41.0
+# Crux 0.42.0
 
 Crux is a Zepp OS climbing logbook with watch recording and phone review in its Zepp settings. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
+
+[Record a climb](#record-a-climb) · [Find a route](#areas-terrain-and-guidance) · [Climbing features compared with COROS](CLIMBING.md) · [iPhone and Apple Watch](#iphone-and-apple-watch)
+
+## Install and preview on Zepp
+
+Use Node **22.22.2+ on 22.x, 24.15+ on 24.x, or 26+**, npm **9+**, and the pinned dependencies. The commands below use RTK. Omit `rtk proxy` if unavailable.
+
+```sh
+rtk proxy npm ci
+rtk proxy npm test
+rtk proxy npm run build
+rtk proxy npm run fit
+rtk proxy npm run terrain
+rtk proxy npm run journal
+rtk proxy npm run planner
+rtk proxy npm run routes
+rtk proxy npm run preview -- --target "Amazfit T-Rex 3"
+```
+
+Normal build/preview clear `dist/`. Generate the standalone `dist/Crux-FIT.html`, `dist/Crux-Terrain.html`, `dist/Crux-Journal.html`, `dist/Crux-Planner.html` and `dist/Crux-Routes.html` **after build**, and copy them elsewhere before preview or regenerate afterward. Tests are noninteractive. Keep preview running and computer/phone on the same Wi-Fi. Enable Zepp developer mode through Profile → Settings → About by tapping the Zepp icon seven times, then scan the preview QR code. See [watch preview instructions](https://docs.zepp.com/docs/guides/quick-start/preview/).
+
+**Normal Crux**, temporary development app ID **1142837**, runs from the watch app list and records its own logbook.
+
+**Crux Workout** is an optional, separate install built from `.workout`, with temporary development app ID **1142838**.
+
+```sh
+rtk proxy npm run workout
+rtk proxy npm run preview:workout -- --target "Amazfit T-Rex 3"
+```
+
+It requires **API 3.6+ and compatible firmware offering Workout Extensions**. Install each app separately. On a real watch, add/open the extension inside a supported native climbing Workout. Start the native workout and the Crux session separately. Save/finish Crux and stop/save the native workout separately too. Their clocks and records are independent.
+
+Update the watch app and its Zepp phone settings/side component together for 0.42.0 (code 42). Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard and optional training fields. Existing climbing sessions, annotations and plans retain their meaning. The bundled route book, period comparisons, grade/style breakdowns, phase views, key navigation, climbing defaults, pitch guides, programs, schedule prompts, HR source labels, descent cropping, pause sharing, Resume later, recovery, zone load, courses, waypoints, Journal edits, pin tools, Hangboard and Live maps require matching components. Keep exports before replacing or clearing app data.
+
+The extension collects Crux samples and reads available native workout fields only while focused. Leaving its page stops Crux collection. Returning starts a new measurement interval. Normal Crux and Crux Workout have independent watch and phone-settings storage, including history, workouts and areas. Configure the app you actually use. Neither can retroactively write a Crux session into native Zepp activity history. See the [official Workout Extension guide](https://docs.zepp.com/docs/guides/workout-extension/quick-start/) for compatibility and focus restrictions.
 
 ## iPhone and Apple Watch
 
@@ -32,42 +67,13 @@ Run the Crux and CruxWatch scheme tests on their respective simulators. They exe
 
 For a device check, use a provisioned, paired iPhone and Watch with HealthKit enabled on both targets. Start on the Watch, check the phone status, pause and resume, review an automatic attempt and finish. Check for one Health workout and matching logbook totals. Repeat with the phone disconnected, reconnect, then retry the transfer and check for duplicates. Verify wrist-down sampling, sensor accuracy and battery life during a real climb before relying on automatic recording.
 
-## Install and preview on Zepp
+## CI and releases
 
-Use Node **22.22.2+ on 22.x, 24.15+ on 24.x, or 26+**, npm **9+**, and the pinned dependencies. The commands below use RTK. Omit `rtk proxy` if unavailable.
-
-```sh
-rtk proxy npm ci
-rtk proxy npm test
-rtk proxy npm run build
-rtk proxy npm run fit
-rtk proxy npm run terrain
-rtk proxy npm run journal
-rtk proxy npm run planner
-rtk proxy npm run routes
-rtk proxy npm run preview -- --target "Amazfit T-Rex 3"
-```
-
-Normal build/preview clear `dist/`. Generate the standalone `dist/Crux-FIT.html`, `dist/Crux-Terrain.html`, `dist/Crux-Journal.html`, `dist/Crux-Planner.html` and `dist/Crux-Routes.html` **after build**, and copy them elsewhere before preview or regenerate afterward. Tests are noninteractive. Keep preview running and computer/phone on the same Wi-Fi. Enable Zepp developer mode through Profile → Settings → About by tapping the Zepp icon seven times, then scan the preview QR code. See [watch preview instructions](https://docs.zepp.com/docs/guides/quick-start/preview/).
-
-**Normal Crux**, temporary development app ID **1142837**, runs from the watch app list and records its own logbook.
-
-**Crux Workout** is an optional, separate install built from `.workout`, with temporary development app ID **1142838**.
-
-```sh
-rtk proxy npm run workout
-rtk proxy npm run preview:workout -- --target "Amazfit T-Rex 3"
-```
-
-It requires **API 3.6+ and compatible firmware offering Workout Extensions**. Install each app separately. On a real watch, add/open the extension inside a supported native climbing Workout. Start the native workout and the Crux session separately. Save/finish Crux and stop/save the native workout separately too. Their clocks and records are independent.
-
-Update the watch app and its Zepp phone settings/side component together for 0.41.0 (code 41). Update Crux Workout too if you use the extension, and use the current FIT tool for Hangboard and optional training fields. Existing climbing sessions, annotations and plans retain their meaning. The bundled route book, period comparisons, grade/style breakdowns, phase views, key navigation, climbing defaults, pitch guides, programs, schedule prompts, HR source labels, descent cropping, pause sharing, Resume later, recovery, zone load, courses, waypoints, Journal edits, pin tools, Hangboard and Live maps require matching components. Keep exports before replacing or clearing app data.
-
-The extension collects Crux samples and reads available native workout fields only while focused. Leaving its page stops Crux collection. Returning starts a new measurement interval. Normal Crux and Crux Workout have independent watch and phone-settings storage, including history, workouts and areas. Configure the app you actually use. Neither can retroactively write a Crux session into native Zepp activity history. See the [official Workout Extension guide](https://docs.zepp.com/docs/guides/workout-extension/quick-start/) for compatibility and focus restrictions.
+GitHub Actions runs tests, builds both watch apps and the five HTML tools on pull requests, pushes to `main`, and `v*` tag pushes. It also runs manually from the Actions tab. Successful runs upload the seven build files as the `crux-release` artifact. A matching `v` plus the `package.json` version publishes those files as a GitHub release with generated notes.
 
 ## Record a climb
 
-Tap an activity directly on the black picker. In standalone Crux, turn the crown or press UP/DOWN to center an activity, then press SELECT. Climbing shows green arrows and the grade. Red bars mark rest or pause. For larger readings, configure a one- or two-field display page in the phone Watch tab. A dash means the measurement is unavailable.
+Tap **Indoor**, **Bouldering** or **Outdoor** to set up a climb. **Hangboard** and **Logbook** are also on Home. **More** opens Mountain and HR straps. In standalone Crux, turn the crown or press UP/DOWN to center an activity, then press SELECT. Climbing shows green arrows and the grade. Red bars mark rest or pause. For larger readings, configure a one- or two-field display page in the phone Watch tab. A dash means the measurement is unavailable.
 
 Choose Indoor, Bouldering or Outdoor, then discipline, grade scale and grade. Outdoor also supports ice, mixed, alpine and aid. Review controls before beginning. Setup → Signals is an optional check of HR and altitude before recording. It checks GPS only when you have enabled GPS in Outdoor or Boulder. Choose Start now without waiting for signals, or use Begin session directly from setup.
 
@@ -96,7 +102,7 @@ Logbook search includes recorded pitch grades, and Journal shows their route pit
 
 ### Mountain
 
-Choose **Mountain** on watch Home for an Outdoor recording starting in **Approach**. It shares the Outdoor profile, logbook, filters and map options. **Technical climbing** opens discipline/grade setup, and **Controls → Maps** opens navigation settings. Turn GPS On explicitly when wanted, then **Begin session**. Mountain remains an Outdoor activity in phone mode filters.
+Choose **More → Mountain** on watch Home for an Outdoor recording starting in **Approach**. It shares the Outdoor profile, logbook, filters and map options. **Technical climbing** opens discipline/grade setup, and **Controls → Maps** opens navigation settings. Turn GPS On explicitly when wanted, then **Begin session**. Mountain remains an Outdoor activity in phone mode filters.
 
 Before starting Mountain, choose **3D dist: Off** or **3D dist: On**. Off is the default. The choice is saved separately in each app and fixed for the session when recording starts. It leaves GPS consent unchanged.
 
@@ -134,7 +140,7 @@ Outdoor pressure alerts are optional and run only during an active, unpaused Out
 
 ## HR straps
 
-From Home, open **HR straps** with no active session. Wake the strap, choose **Scan**, select a result and **Save & use**. Standard BLE straps must advertise Heart Rate Service 180D to appear. Crux keeps up to five on the watch. For an unselected saved entry, choose **Use strap** for foreground HR in every mode, Signals and Recovery. On the selected strap screen, **Done** returns Home. **Battery** checks its optional battery reading. **Rename** changes its watch-only alias, and **Forget** removes it after confirmation. **Watch only** returns to watch HR. A strap that changes its Bluetooth address may require **Scan again** and saving the new result.
+From Home, open **More → HR straps** with no active session. Wake the strap, choose **Scan**, select a result and **Save & use**. Standard BLE straps must advertise Heart Rate Service 180D to appear. Crux keeps up to five on the watch. For an unselected saved entry, choose **Use strap** for foreground HR in every mode, Signals and Recovery. On the selected strap screen, **Done** returns Home. **Battery** checks its optional battery reading. **Rename** changes its watch-only alias, and **Forget** removes it after confirmation. **Watch only** returns to watch HR. A strap that changes its Bluetooth address may require **Scan again** and saving the new result.
 
 **Watch fallback** uses watch HR until a fresh strap reading arrives. It returns when strap data is over five seconds old, contact is lost or the connection drops. Choose **Strap only** for harness use to leave HR gaps when the strap is unavailable. Normal background recording uses watch HR with **Watch fallback**, and suppresses HR under **Strap only**. Strap reception requires the foreground. Crux attempts to reconnect. Recheck source and freshness after reopening the app. A missing battery reading does not prevent HR readings.
 
@@ -194,7 +200,17 @@ With a fresh displayed position, tap **Add pin**, choose a type, enter a name of
 
 [COROS Extender](https://support.coros.com/hc/en-us/articles/25514153681940-Extender) defines the phone-display comparison scope. Crux uses a local diagram, optional watch locations and acknowledged pin requests. Photos, video and watch voice memos can be attached afterward in Journal. Live uses local reference geometry without a provider basemap.
 
-### Optional Field room
+## Direct FIT sync
+
+In the Zepp settings for the installed app, open **Watch → FIT sync**. Enter a trusted receiver’s full HTTPS upload URL and its bearer token without the `Bearer` prefix. Use a dedicated upload credential where possible. The phone stores both values in Zepp settings. Leave GPS sharing off to omit coordinates, then choose **Enable FIT uploads**. Configure each app separately.
+
+After the phone saves a finished watch recording, it sends a single [Garmin FIT activity](https://developer.garmin.com/fit/file-types/activity/) to that URL using HTTP POST with `Content-Type: application/octet-stream` and `Authorization: Bearer <token>`. The body contains raw bytes. The URL should accept uploads directly, without redirects. No Field room host is required. Imported activities and recordings started before enabling sync are excluded. Avoid enabling both direct and Field room uploads for the same receiver.
+
+Files can include heart rate, altitude, ascent and recorded calories. Timed climbs with known pause boundaries include FIT splits with send or attempt results, falls and grades that match the Garmin profile. Unsupported grades are omitted. One linked pitch group stays one attempt. Private names, labels, notes, pins and audio stay out of the upload. Some receivers only read the activity summary and samples.
+
+A successful watch save confirms the phone copy. HTTP 202 means the receiver accepted the file for processing. Crux treats all 2xx responses as accepted. It retries outstanding recordings from the phone Logbook when the side service starts, on the next watch save or on **Retry pending uploads**. The receiver should tolerate duplicate deliveries if its response is lost. Use **Update token** for a replacement credential belonging to the same account. Disconnecting clears the saved credential and pending retries. It cannot recall files already sent.
+
+## Optional Field room
 
 From the source checkout after installation, run `rtk proxy npm run connect`. Open the printed private owner link locally. The server listens on 127.0.0.1, port 8787 by default (override with `PORT`). For another device, use a trusted HTTPS reverse proxy at the root of a dedicated origin and open that HTTPS address with the owner link’s full # fragment. Preserve POST requests and Authorization headers. Keep the terminal, owner link, request bodies and authorization values private. The browser removes the fragment on opening, so keep your link for reopening.
 
@@ -205,10 +221,10 @@ Create separate links for each person or function. Anyone holding a link has its
 - **Coach** edits a program and comment. For a read-only **Athlete** link, enable **Coach program** on the phone, refresh and review it, then choose **Save as new program**. This does not start the program or replace the active schedule.
 - In the owner or member browser, save photos, video, voice memos and GPS pin JSON locally before leaving. **Speak pin locally** needs browser support and an installed language. You can type and edit the suggested icon. Files are separate from watch pins and stay on the device unless you share them.
 
-For optional FIT delivery, configure the trusted host before startup. Under **Watch → Field room**, enable only the destinations you intend to receive future recordings. New watch sessions synced after linking can send GPS, heart rate and climb timing to the server. Disconnect each destination on the phone to stop future sends. Check status and the destination before retrying a sync. A watch save can succeed while delivery fails.
+For optional FIT delivery, configure the trusted host before startup. Under **Watch → Field room**, enable only the destinations you intend to receive future recordings. New watch sessions synced after linking can send GPS, heart rate, grades, results, falls and climb timing to the server. Disconnect each destination on the phone to stop future sends. Check status and the destination before retrying a sync. A watch save can succeed while delivery fails.
 
 - **Strava** needs `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET` and `STRAVA_TOKEN_FILE`. Use an existing [OAuth grant](https://developers.strava.com/docs/authentication/) with activity:write permission. Store just the refresh token in an owner-only 0600 file. The server updates the file when the token rotates. [Upload processing](https://developers.strava.com/docs/uploads/) may continue after submission.
-- **FIT partner** posts FIT bytes over HTTPS to `CRUX_FIT_URL` using `CRUX_FIT_TOKEN` as a bearer token. **FIT archive** writes to an existing private directory supplied as `CRUX_ARCHIVE_DIR` (owner only, 0700). Protect host credentials and archive files separately.
+- **FIT partner** posts raw FIT bytes as `application/octet-stream` over HTTPS to `CRUX_FIT_URL` using `CRUX_FIT_TOKEN` as a bearer token. **FIT archive** writes to an existing private directory supplied as `CRUX_ARCHIVE_DIR` (owner only, 0700). Protect host credentials and archive files separately.
 
 ## Watch display, alerts and shortcuts
 
@@ -292,13 +308,13 @@ Boulder grade choices include **Australian** after **Ewbank**, with its own labe
 
 Open local **Crux-Planner.html** and use **New workout**, or choose a library entry and **Edit workout** / **Duplicate workout**. Create climbing or timed Hangboard steps with **Add exercise**, review grades, relative reference offsets, repetitions, rest and repeated sets, then **Save workout**. A set’s run count includes its first pass. Workout descriptions allow up to 240 characters with line breaks for your own coaching notes. They travel with extended workout snapshots and do not change target matching or timer behavior. Existing workouts without descriptions keep their meaning.
 
-Use **Download library** / **Copy library JSON**, or **Download selected workout JSON** / **Copy selected workout JSON**, to keep a portable array of named workouts. Choose a file with **Open library JSON**, or use **Paste library JSON → Library array → Load library**. Review any clashing name before accepting a replacement, or choose a distinct name. On phone, open **Workout → Library → Import workouts**, paste **Workout JSON to import**, then **Review workouts**. Review one entry at a time, adjust **Save as workout name** if needed, and choose **Save reviewed workout**. An existing name requires **Confirm workout overwrite** after review. Dismissing it or choosing **Cancel overwrite** keeps the original. **Workout → Library → Export workout** provides **Workout JSON to copy** for a named entry. Update both app components to **0.41.0**, including Crux Workout when used, then resync after changes. Files and editing stay local with no cloud account or automatic upload. Keep exported JSON before closing the browser.
+Use **Download library** / **Copy library JSON**, or **Download selected workout JSON** / **Copy selected workout JSON**, to keep a portable array of named workouts. Choose a file with **Open library JSON**, or use **Paste library JSON → Library array → Load library**. Review any clashing name before accepting a replacement, or choose a distinct name. On phone, open **Workout → Library → Import workouts**, paste **Workout JSON to import**, then **Review workouts**. Review one entry at a time, adjust **Save as workout name** if needed, and choose **Save reviewed workout**. An existing name requires **Confirm workout overwrite** after review. Dismissing it or choosing **Cancel overwrite** keeps the original. **Workout → Library → Export workout** provides **Workout JSON to copy** for a named entry. Update both app components to **0.42.0**, including Crux Workout when used, then resync after changes. Files and editing stay local with no cloud account or automatic upload. Keep exported JSON before closing the browser.
 
 On watch, open **Indoor** or **Bouldering → Workout → Library → Phone list**, choose the name, then **Download → Use workout → Notes**. Hangboard uses **Preview → Library** and the same download steps. **Notes** appears only when the loaded workout has a description. Long notes offer **Previous** / **Next**, and **Back** returns to the same preview step. Downloaded workouts and notes remain available offline. Begin recording separately.
 
 Assigned program days, Calendar entries and downloaded watch plans are independent copies. Later library or description edits leave those copies unchanged. Reassign or replace the intended copy and resync to apply changes. Begin recording deliberately and confirm qualifying repetitions when using manual advancement. Confirmation and skipping do not add recorded climbs.
 
-The kit’s **Crux-Workouts-0.41.0.json** copies [examples/workouts.json](examples/workouts.json). **Quiet feet** has two V-scale Boulder steps repeated twice, **Rope circuit** alternates Indoor lead/top-rope YDS steps with a relative reference offset, and **Hold timer** has short Hangboard intervals. These are descriptive demos for import and simulator practice. Review their settings before use. [COROS’s bouldering introduction](https://support.coros.com/hc/en-us/articles/25696723823636-Introducing-Bouldering-Mode) and [Bouldering Mode guide](https://support.coros.com/hc/en-us/articles/50595889332628-Bouldering-Mode) define comparison scope.
+The kit’s **Crux-Workouts-0.42.0.json** copies [examples/workouts.json](examples/workouts.json). **Quiet feet** has two V-scale Boulder steps repeated twice, **Rope circuit** alternates Indoor lead/top-rope YDS steps with a relative reference offset, and **Hold timer** has short Hangboard intervals. These are descriptive demos for import and simulator practice. Review their settings before use. [COROS’s bouldering introduction](https://support.coros.com/hc/en-us/articles/25696723823636-Introducing-Bouldering-Mode) and [Bouldering Mode guide](https://support.coros.com/hc/en-us/articles/50595889332628-Bouldering-Mode) define comparison scope.
 
 ## Programs and schedules
 
@@ -314,7 +330,7 @@ On watch, open **Indoor** or **Bouldering → Workout → Calendar → Sync phon
 
 Completion review chooses the best matching finished session with the same plan on the scheduled local date. Sync finished sessions to the phone for review. Skipping or manually advancing workout steps can move playback ahead without completing the recorded work. Hangboard completion describes timed holds and cannot confirm actual hanging. Partial or missing recordings stay incomplete.
 
-To import, open **Workout → Programs → Import and export**, paste into **Paste program JSON**, then **Validate program JSON → Use imported program → Save program**. The kit’s optional **Crux-Example-0.41.0.json** is a separate example file supplied outside npm builds. **Export current program** or a saved program’s export action provides **Program JSON**. **Export named workouts** provides **Named workouts JSON** for the desktop tool. In offline **Crux-Planner.html**, import or paste the program and library, edit locally, then **Download program** or copy JSON back to the phone. Review snapshots before saving or replacing. There is no cloud account, automatic upload or hosted plan link. [COROS training plans](https://support.coros.com/hc/en-us/articles/360048955151-Creating-and-Using-Training-Plans) and [Training Hub](https://support.coros.com/hc/en-us/articles/4412176269844-COROS-Training-Hub-Manual) define comparison scope.
+To import, open **Workout → Programs → Import and export**, paste into **Paste program JSON**, then **Validate program JSON → Use imported program → Save program**. The kit’s optional **Crux-Example-0.42.0.json** is a separate example file supplied outside npm builds. **Export current program** or a saved program’s export action provides **Program JSON**. **Export named workouts** provides **Named workouts JSON** for the desktop tool. In offline **Crux-Planner.html**, import or paste the program and library, edit locally, then **Download program** or copy JSON back to the phone. Review snapshots before saving or replacing. There is no cloud account, automatic upload or hosted plan link. [COROS training plans](https://support.coros.com/hc/en-us/articles/360048955151-Creating-and-Using-Training-Plans) and [Training Hub](https://support.coros.com/hc/en-us/articles/4412176269844-COROS-Training-Hub-Manual) define comparison scope.
 
 In local **Crux-Planner.html**, set **Start date preview · optional**, open **Training history · optional**, paste **Logbook bulk JSON** and choose **Show history** for a dated overlay on the program preview. **Clear history** removes it. History stays in the open page without storage or network use and is omitted from exports. The preview does not include phone one-offs or event notes. Treat pasted history as private health and location data.
 
@@ -353,6 +369,8 @@ When exporting a share timeline, **Include route drawing** is optional and Off b
 Sharing is explicit through files you choose to save and send. Portable projects can include original media metadata, filenames, voices, precise locations, timestamps, beta and private notes. Review all content before sharing. There is no cloud backup, hosted journal link or automatic upload. Keep your own project copies. [COROS Adventure Journal](https://support.coros.com/hc/en-us/articles/38207953113108-Adventure-Journal) is the comparison scope for media attached to an activity. Crux provides a local file workflow and does not reproduce COROS camera capture or cloud-link sharing.
 
 ## Areas, terrain and guidance
+
+Phone **Areas** shows route results, pitch grades and saved sectors first. Open **Maps and courses** below them for map details, places, terrain export and course tools.
 
 In phone Areas, search OpenBeta online by area name through its GraphQL API, download an area or HTTPS JSON/GeoJSON pack, or validate pasted JSON offline. Use Areas → Add all results or Save reviewed routes and confirm to save sectors independently of the selected navigation map. The library holds 24 sectors total, each with at most 30 routes and 22 KiB of data. Dense OpenBeta areas are split into parts within these limits. OpenBeta may substitute area coordinates or overall grades and omit unsupported climbs. Routes over 64 pitches are omitted whole, with the search-wide count included even when an entire matched area is discarded. Real numbered pitch data is accepted in complete 1–N order. Unreliable or partial lists are omitted, with no guessed missing pitches. An overall-grade fallback is a route reference with unknown pitch count. Review attribution and approximations before saving. Replacing sectors or clearing the library requires an explicit action. [The demo pack](examples/demo-area.json) is fictional.
 
@@ -422,11 +440,11 @@ rtk proxy node .tools/route-book.js /path/to/routes.json
 
 On watch, open **Maps → Search crags**, then **Crags**, **Other places** or **Saved sectors**. Browse offline or use **Filter** to enter a name prefix. Crags include saved map crags and approximate route references, with downloaded sector routes available separately. Open a result and choose **Set target**, or return to Search crags and **Clear target**. With fresh GPS, the temporary target shows direct true bearing and distance only. It guarantees no trail or safe passage. Setting it leaves GPS activation, course following, session recording and saved pins independent.
 
-In phone **Logbook → Saved pins**, use **Star pin** / **Unstar pin** and **Favorites only** to organize retained pins. **Add to map → Confirm add to map** creates a separate copy in the selected map with coordinates, name and kind, omitting notes and timestamps. Review location privacy before sharing that map. Phone **Areas → Remove place** removes the map copy after confirmation while keeping the session pin and favorites. Watch content updates only after explicit **Load area** while connected.
+In phone **Logbook → Saved pins**, use **Star pin** / **Unstar pin** and **Favorites only** to organize retained pins. **Add to map → Confirm add to map** creates a separate copy in the selected map with coordinates, name and kind, omitting notes and timestamps. Review location privacy before sharing that map. Phone **Areas → Maps and courses → Remove place** removes the map copy after confirmation while keeping the session pin and favorites. Watch content updates only after explicit **Load area** while connected.
 
 In local **Crux-Terrain.html**, prepare a GPX or existing area, then optionally choose **Download trails and places**. This explicitly sends up to nine nearby tile locations to [VersaTiles](https://tiles.versatiles.org/) under its [terms](https://versatiles.org/terms/). GPX and session contents stay local. Extracts can be incomplete or reduced within the 22 KiB budget, twelve lines/320 points and 24 places. Named trails and roads are context lines. OSM-derived packs retain `osm:true` and © OpenStreetMap contributors attribution. Preserve attribution and follow the [OpenStreetMap ODbL distribution terms](https://www.openstreetmap.org/copyright) when sharing extracts.
 
-The kit’s **Crux-Crag-Search-0.41.0.json** copies [examples/crag-search.json](examples/crag-search.json). Its Juniper Ridge climbs, approach, named trail/road, places and sample contours are fictional. Load it explicitly to practice offline search and compare appearance styles. [COROS outdoor climbing](https://www.coros.com/stories/coros-coaches/outdoor-climbing-guide), [climbing navigation](https://www.coros.com/stories/coros-coaches/climbing-navigation), its [regional guide](https://coros.com/au/stories/coros-coaches/climbing-navigation) and [pins and waypoints](https://support.coros.com/hc/en-us/articles/360055691511-Using-Pins-and-Waypoints) define comparison scope.
+The kit’s **Crux-Crag-Search-0.42.0.json** copies [examples/crag-search.json](examples/crag-search.json). Its Juniper Ridge climbs, approach, named trail/road, places and sample contours are fictional. Load it explicitly to practice offline search and compare appearance styles. [COROS outdoor climbing](https://www.coros.com/stories/coros-coaches/outdoor-climbing-guide), [climbing navigation](https://www.coros.com/stories/coros-coaches/climbing-navigation), its [regional guide](https://coros.com/au/stories/coros-coaches/climbing-navigation) and [pins and waypoints](https://support.coros.com/hc/en-us/articles/360055691511-Using-Pins-and-Waypoints) define comparison scope.
 
 ### Long routes and pitch guides
 
@@ -434,7 +452,7 @@ Phone **Areas** can edit personal routes in the selected map or **Create persona
 
 Before starting, open **Setup → Controls → Maps → Routes**, or a saved offline sector’s **Browse routes**, and tap a route to preview ordered grades without GPS or route selection. At Outdoor rest, explicitly choose a route to use its guide. **Guide** shows the current or next pitch and the saved order. During a climb, tap the group’s end pitch, inspect **Hardest** and **Confirm**. Grouping requires one discipline and grade scale, choosing the highest recorded label within that scale with no conversion. A single overall route grade stays a reference and supplies no known multi-pitch sequence. After **End climb → Done**, rest automatically prefills the next pitch when the selected guide has more pitches. Review it and press **Start climb** deliberately. Use **Options → Outdoor phases → New route** to stop following that guide.
 
-The kit includes **Crux-Long-Wall-0.41.0.json**, a copy of [examples/long-wall.json](examples/long-wall.json), alongside **Crux-Example-0.41.0.json**. Both are separate files outside npm builds. **Long Wall Practice → Granite Lantern** is fictional, never for navigation and represents no real route. Select it for practice, start P1 at 5.7, group through P16 and confirm **Hardest 5.10b YDS**. Choose **End climb → Done**, check the P17 prefill at 5.8, press **Start climb**, then group through P31 and confirm **Hardest 5.11a YDS**. The two entries record 16 + 15 pitches.
+The kit includes **Crux-Long-Wall-0.42.0.json**, a copy of [examples/long-wall.json](examples/long-wall.json), alongside **Crux-Example-0.42.0.json**. Both are separate files outside npm builds. **Long Wall Practice → Granite Lantern** is fictional, never for navigation and represents no real route. Select it for practice, start P1 at 5.7, group through P16 and confirm **Hardest 5.10b YDS**. Choose **End climb → Done**, check the P17 prefill at 5.8, press **Start climb**, then group through P31 and confirm **Hardest 5.11a YDS**. The two entries record 16 + 15 pitches.
 
 Review raw manual counts through **Height / falls / pitches → Linked pitches**. Manual counts do not invent missing individual grades. The phone’s personal-route catalog retains up to 30 routes or 720 pitch records total, with at most 64 per line. A grouped entry without a complete known guide-grade list excludes that whole route from the catalog. Missing coordinates, invalid grades and budget limits can also omit routes. Check the guide against your own source, review counts and sync after edits.
 
@@ -442,7 +460,7 @@ Review raw manual counts through **Height / falls / pitches → Linked pitches**
 
 During Outdoor, Mountain or Boulder sessions with GPS on, open **Data → Daylight**. The countdown switches between the next sunrise and sunset. A GPS fix must be at most 15 seconds old. Pausing, leaving the foreground or losing the fix hides the estimates. To put them on your own pages, choose the **Daylight** field group in phone **Watch**, select the countdown or an event, save the profile and use **Display → Load phone**. Phone **Live** can show the countdown while you explicitly share a fresh Live map. This adds no location request or transfer.
 
-Before departure, use **Controls → Maps → Settings → Daylight** in either watch app, even with GPS off. The preview uses your map target, otherwise the first route or the final approach point. Check the named origin and tap **Refresh** to update it. Phone **Areas → Courses → Daylight** uses the end of the selected approach in its original direction. Close and reopen it for an updated estimate.
+Before departure, use **Controls → Maps → Settings → Daylight** in either watch app, even with GPS off. The preview uses your map target, otherwise the first route or the final approach point. Check the named origin and tap **Refresh** to update it. Phone **Areas → Maps and courses → Courses → Daylight** uses the end of the selected approach in its original direction. Close and reopen it for an updated estimate.
 
 Each event shows its next occurrence within 48 hours in the displaying device’s time zone, as month-day and 24-hour time. A dash means unavailable. **None in 48h** means no sunrise or sunset in that window. [SunCalc](https://github.com/mourner/suncalc) estimates sunrise, sunset and civil twilight offline for a clear horizon at sea level. Terrain, local conditions and your elevation can change usable light. Allow a margin. See the [COROS countdown field](https://support.coros.com/hc/en-us/articles/8636633090964-Time-to-Sunrise-Sunset) and [definitions of twilight](https://aa.usno.navy.mil/faq/RST_defs).
 
@@ -454,13 +472,13 @@ When the watch exposes its GPS setting, Outdoor GPS shows the current mode. Crux
 
 **Draw course** in Crux-Terrain lets you draw an approach locally. Optional [USGS Topo](https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer) is for US planning. Enabling it requests viewed map tiles from USGS, revealing the viewed area. GPX and session contents stay local. Map tiles are not included in exported course JSON.
 
-In phone **Areas**, select a map with an approach. Under **Courses**, choose **Add waypoint** or **Edit waypoint**, enter its approach point number and name, set **Waypoint alert**, then **Save waypoint**. Names allow 1–40 characters, with up to 24 unique named points in approach order. **Choose nearby saved pin** offers retained pins within 30 m of an approach vertex. Review the selected point before saving. Waypoints stay attached to recorded vertices.
+In phone **Areas**, select a map with an approach. Open **Maps and courses → Courses** and choose **Add waypoint** or **Edit waypoint**, enter its approach point number and name, set **Waypoint alert**, then **Save waypoint**. Names allow 1–40 characters, with up to 24 unique named points in approach order. **Choose nearby saved pin** offers retained pins within 30 m of an approach vertex. Review the selected point before saving. Waypoints stay attached to recorded vertices.
 
 For GPX, open local **Crux-Terrain.html**, choose **Local GPX file** and one segment or route, then prepare offline. Named path points are retained, and nearby named GPX waypoints can attach within 30 m. The tool reports omitted names and simplifies to at most 160 vertices using heights and map shape, preserving endpoints and accepted named stops. Imported alerts start Off. In **Named stops**, choose **Approach point**, set **Stop name** and optional **Alert at this stop**, then **Save stop** before switching points. Copy the resulting JSON back into Areas. The fictional `examples/demo-area.json` has two named waypoints with one alert for trying the workflow.
 
 Under **Course elevations**, new GPX defaults to **Smooth small reversals**. Reversals smaller than 5 m are smoothed before reduction, while reversals of 5 m or more define separate runs. This can remove real short dips and does not reliably repair large spikes. Choose **Original heights** to keep supplied heights at retained vertices, or **Ignore heights** to omit course elevations. Pasted areas default to Original heights and keep every path vertex. Missing heights stay gaps, with partial profiles labeled accordingly. If there are too many height gaps, split the course or choose Ignore heights. No heights are inferred and recorded activity history stays unchanged. Compare **Source** and **Prepared** ascent/descent and the map/profile before exporting, then verify the loaded course on watch. COROS also smooths imported profiles in its [December update](https://support.coros.com/hc/en-us/articles/55942235926292-December-2026-Feature-Update-Overview). Crux uses its own 5 m threshold.
 
-The kit’s **Crux-Ridge-0.41.0.gpx** copies [examples/ridge.gpx](examples/ridge.gpx). Its 241 invented points include an unnamed peak and **Start**, **Mid** and **Camp** stops for checking reduction and elevation choices. For practice, check Source ascent/descent of 117 m each and Smooth results of 100 m each, a 200 m peak and all three stops. Ignore heights makes elevation totals unavailable. It is fictional test data, never for navigation.
+The kit’s **Crux-Ridge-0.42.0.gpx** copies [examples/ridge.gpx](examples/ridge.gpx). Its 241 invented points include an unnamed peak and **Start**, **Mid** and **Camp** stops for checking reduction and elevation choices. For practice, check Source ascent/descent of 117 m each and Smooth results of 100 m each, a 200 m peak and all three stops. Ignore heights makes elevation totals unavailable. It is fictional test data, never for navigation.
 
 From a finished Outdoor/Boulder Logbook session, choose **Save as course**, name it, **Choose section** and **Save recorded course**. Mixed sections remain available alongside clean approach/descent sections. GPS gaps and located pauses stay separate. Partial or unknown pause locations prevent export. Long sections split at 160 points with a shared endpoint. Coverage is limited to the track model’s first 240 retained trace rows. The pack contains recorded geometry and usable heights, with no climb notes, HR or saved pins. Areas’ course library holds twelve named packs. Select a course there before watch **Load area**. Saving a course keeps the selected map and session intact.
 
@@ -478,13 +496,13 @@ While actively following with fresh GPS, optional deviation alerts require more 
 
 ### Hill alerts
 
-Load a course with approach heights, then open watch **Maps → Settings → Hills** before or during an Outdoor session. **Previous** / **Next** previews each planned climb or descent. **Hill alerts: On/Off** is saved per app and defaults On. Turning alerts Off leaves preview and progress available. In phone **Areas → Courses → Hill segments**, use **Inspect hill**, **Reverse preview** or **Forward preview**. Phone preview direction leaves the watch direction unchanged. Local **Crux-Terrain.html → Hill segments** shows selectable segments on the map and elevation profile.
+Load a course with approach heights, then open watch **Maps → Settings → Hills** before or during an Outdoor session. **Previous** / **Next** previews each planned climb or descent. **Hill alerts: On/Off** is saved per app and defaults On. Turning alerts Off leaves preview and progress available. In phone **Areas → Maps and courses → Courses → Hill segments**, use **Inspect hill**, **Reverse preview** or **Forward preview**. Phone preview direction leaves the watch direction unchanged. Local **Crux-Terrain.html → Hill segments** shows selectable segments on the map and elevation profile.
 
 Crux identifies hills with at least **100 m horizontal length**, **10 m net rise/drop** and **3% absolute average grade**. A **5 m reversal** ends a run, with smaller dips merged. Ratings use absolute average grade, **Gentle** from 3 to under 6%, **Moderate** from 6 to under 10%, **Steep** from 10 to under 15%, and **Very steep** from 15%. Missing heights and zero-length legs break runs. All values describe planned course geometry. Contours alone do not supply missing course heights.
 
 Active alerts require an Outdoor session, including Mountain, with GPS enabled and following **Approach** in either direction or the latest continuous **Return**. Nothing enables GPS automatically. Position must come from a fix at most five seconds old within 20 m of the course. Entering a hill shows its planned distance, signed height change and average grade. **Data → Hill Progress** shows progress, distance left, planned gain/loss left, **Course grade** and **Avg grade**. Continuous movement through the end can show completion. Signal loss cannot complete a hill. Waypoint and off-course alerts have priority.
 
-The kit’s **Crux-Hills-0.41.0.json** copies [examples/hills.json](examples/hills.json). **Ridge practice** is fictional simulator practice only, never for navigation. [COROS Hill Alerts](https://support.coros.com/hc/en-us/articles/47116651977364-Hill-Alerts) and [activity settings](https://support.coros.com/hc/en-us/articles/53639613416596-Activity-Tracking-and-Activity-Settings) describe the comparison workflow. Crux uses its own thresholds and requires paired-device validation.
+The kit’s **Crux-Hills-0.42.0.json** copies [examples/hills.json](examples/hills.json). **Ridge practice** is fictional simulator practice only, never for navigation. [COROS Hill Alerts](https://support.coros.com/hc/en-us/articles/47116651977364-Hill-Alerts) and [activity settings](https://support.coros.com/hc/en-us/articles/53639613416596-Activity-Tracking-and-Activity-Settings) describe the comparison workflow. Crux uses its own thresholds and requires paired-device validation.
 
 GPS fixes expire after fifteen seconds and up to twelve pins can be saved. Track shows recorded positions. Profile shows known heights and measured ascent/descent. Contours provide offline relief. Review guidance against actual terrain.
 
@@ -530,7 +548,9 @@ For bouldering with Auto on, open tracking controls at rest and enable **Low mov
 
 In phone **Logbook → Filters**, **Mountain** narrows Outdoor sessions to Mountain outings. **Climb sequence** shows five entries at a time. Tap a grade to review the entry. Bar lengths use each grade scale independently. In Crux Journal, **Compare climbs** shows recorded grades, results, times, ascent, falls and average HR. This table stays out of the shared timeline.
 
-## Paired-watch checks for 0.41.0
+## Paired-watch checks for 0.42.0
+
+For each app, test **Watch → FIT sync** with a disposable receiver and synthetic recordings first. Verify the [Zepp phone service](https://docs.zepp.com/docs/reference/side-service-api/fetch/) preserves raw binary request bodies on your phone by decoding the received FIT and checking its integrity. Record a failed attempt and a send. Confirm coordinates are absent by default and included only after opt-in. Test an offline save, a retry, resync and disconnection. If the phone runtime cannot transmit binary bodies, use the Field room FIT partner instead.
 
 Check touch and crown selection, phase indicators, large Data readings and return to Logbook. Compare a saved six-zone descent before and after trimming. Use a temporary private room and synthetic data to test revocation, location expiry and coach preview before granting any real sharing access. Check each enabled FIT destination independently.
 

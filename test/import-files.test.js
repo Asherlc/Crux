@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import { validFix } from '../common/outdoor.js';
 import { trackModel } from '../setting/track.js';
 import { readImports } from '../common/import.js';
-import { encodeSession } from '../.tools/fit.js';
+import { encodeSession } from '../common/fit.js';
 import { readFiles as realReadFiles, sampleRecord } from '../.tools/import-files.js';
 
 const MiB = 1024 * 1024;

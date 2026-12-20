@@ -1,3 +1,4 @@
+import { Decoder, Stream } from '@garmin/fitsdk';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -114,4 +115,19 @@ test('partner opt-in excludes earlier activities and private notes, encodes and 
   assert.equal(sent[0][2], 'strava');
   assert.doesNotMatch(traffic.at(-1).body, /private/);
   assert.match(storage.get('crux.connection.strava.status'), /uploaded/);
+});
+
+test('FIT partner receives native attempt details without the private climb annotations', async t => {
+  const { connect, create, service, sent, traffic, send } = await setup(t);
+  await connect('webhook', await create('webhook'));
+  const attempt = { startedAt: time, finishedAt: time + 30000, system: 'V', grade: 'V5',
+    send: false, falls: 1, beta: 'private beta', routeName: 'private route' };
+  await forward(service, 'save', { ...session, attempts: [attempt] }, send, time);
+  assert.doesNotMatch(traffic.at(-1).body, /private/);
+  const { messages, errors } = new Decoder(Stream.fromByteArray(sent[0][0])).read();
+  assert.deepEqual(errors, []);
+  const [split] = messages.splitMesgs;
+  assert.equal(split.climbGradeVermin, 'v5');
+  assert.equal(split.climbSend, 0);
+  assert.equal(split.numFalls, 1);
 });

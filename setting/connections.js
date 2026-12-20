@@ -84,11 +84,11 @@ async function post(send, url, action, data) {
 }
 
 // Restrict uploads to FIT inputs. Never forward route names, pins, personal notes or audio.
-function fitInput(s) {
+export function fitInput(s) {
   const { startedAt, finishedAt, mode, phase, discipline, mountain, pausedMs, pauses, hrCount, hrSum,
     hrMax, hrCoverageMs, hrZones, calorieDelta, trace, phaseStats, travelLaps, recovery } = s;
-  const attempts = s.attempts.map(({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax }) =>
-    ({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax }));
+  const attempts = s.attempts.map(({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax, system, grade, falls, send }) =>
+    ({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax, system, grade, falls, send }));
   return { startedAt, finishedAt, mode, phase, discipline, mountain, pausedMs, pauses, hrCount, hrSum,
     hrMax, hrCoverageMs, hrZones, calorieDelta, trace, phaseStats, travelLaps, recovery, attempts,
     plan: mode === 'Hangboard' && s.plan ? { exercises: s.plan.exercises, rounds: s.plan.rounds, sets: s.plan.sets } : undefined };

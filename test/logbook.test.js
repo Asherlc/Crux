@@ -707,7 +707,10 @@ test('Areas exposes read-only selected pack JSON and source for terrain copying'
   const store = storage();
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   areaSettings.selectArea(store, { name: 'Crag', source: 'Example attribution', routes: [], approach: [[-122, 37], [-122.001, 37.001]] });
-  const nodes = page(store).render();
+  const ui = page(store);
+  assert.ok(!ui.render().some(node => node.props.label === 'Copy selected JSON'));
+  ui.click('Maps and courses');
+  const nodes = ui.render();
   const copy = nodes.find(node => node.props.label === 'Copy selected JSON');
   assert.equal(copy.props.multiline, true);
   assert.equal(JSON.parse(copy.props.value).source, 'Example attribution');

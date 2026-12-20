@@ -60,13 +60,15 @@ test('partner receives only authenticated FIT at the configured HTTPS endpoint',
     assert.equal(options.redirect, 'error');
     assert.equal(options.headers.Authorization, 'Bearer access');
     assert.equal(options.body, bytes);
-    return new Response();
+    assert.equal(options.headers['Content-Type'], 'application/octet-stream');
+    return new Response(null, { status: sent === 1 ? 202 : 204 });
   };
+  assert.equal(await uploadFit(bytes, 456, 'webhook', env, send), 'processing');
   assert.equal(await uploadFit(bytes, 456, 'webhook', env, send), 'uploaded');
-  for (const bad of ['http://localhost', 'https://secret@example.org', 'bad']) {
+  for (const bad of ['http://localhost', 'https://secret@example.org', 'https://host/#token', 'bad']) {
     await assert.rejects(uploadFit(bytes, 456, 'webhook', { ...env, CRUX_FIT_URL: bad }, send), /configuration/);
   }
-  assert.equal(sent, 1);
+  assert.equal(sent, 2);
 });
 
 test('FIT archive requires private directory, accepts exact retries and never overwrites a different file', async t => {
