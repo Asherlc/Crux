@@ -17,7 +17,20 @@ rtk proxy open Apple/Crux.xcodeproj
 
 The first build downloads and verifies the pinned QuickJS-NG source. Only the engine is linked. Rerun `make -C Apple test` after changing shared JavaScript and before building in Xcode. Select the Crux scheme for an iPhone simulator or CruxWatch for a paired watch simulator. For physical devices, configure your signing team and matching bundle identifiers.
 
-This first version supports manual bouldering and indoor lead sessions. Each device keeps its own logbook. The detector can process recorded samples in the package tests. Live sensor input, HealthKit workouts and phone–watch sync are still pending. Check sustained memory, responsiveness and battery use on a physical watch before enabling continuous detection.
+### Record on iPhone or Apple Watch
+
+Start a bouldering or indoor lead session on one device. The other device shows the latest companion update when connected. Both options below are off by default.
+
+- **Auto detect** uses relative altitude and movement to start and finish attempts. Set the grade before climbing. Review each detection as a Flash, Redpoint or Attempt, or discard a false detection. Manual controls stay available if motion access or a barometer is unavailable. Treat ascent and lead falls as estimates for the logbook.
+- **Apple Health** requests workout access and reads available heart rate and active energy. Watch and iOS 26+ use live climbing workouts. On earlier iOS versions Crux saves the workout with pause events at the end. For wrist-down recording, enable Apple Health on the Watch. If permission is denied, Crux keeps a local log.
+
+Each transition saves the session locally. While recording, sensor-only changes are checkpointed every 15 seconds and when leaving the foreground. Finished sessions transfer to the paired app through WatchConnectivity. The receiving device keeps the original Crux JSON and does not write another Health workout. Open a logbook entry and tap **Sync session** to retry a transfer or send an older session.
+
+### Verify an Apple build
+
+Run the Crux and CruxWatch scheme tests on their respective simulators. They exercise recovery, import, duplicate delivery and conflicting records. The package tests replay altitude, motion and heart rate through the shared detector.
+
+For a device check, use a provisioned, paired iPhone and Watch with HealthKit enabled on both targets. Start on the Watch, check the phone status, pause and resume, review an automatic attempt and finish. Check for one Health workout and matching logbook totals. Repeat with the phone disconnected, reconnect, then retry the transfer and check for duplicates. Verify wrist-down sampling, sensor accuracy and battery life during a real climb before relying on automatic recording.
 
 ## Install and preview on Zepp
 

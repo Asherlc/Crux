@@ -5,6 +5,9 @@ public struct Totals: Decodable {
     public let totalDuration, climb, rest: Int64
     public let sends, routes: Int
     public let hardest: [String: String]
+    public let heartRateAvg, heartRateMax: Double?
+    public let ascentM: Double
+    public let falls: Int
 }
 
 public struct Detection: Decodable {
@@ -46,8 +49,23 @@ public final class CruxCore {
         try decode(call("grades", system))
     }
 
-    public func start(mode: String, now: Int64) throws -> String {
-        try call("start", mode, String(now))
+    public func start(mode: String, now: Int64, automatic: Bool = false, health: Bool = false) throws -> String {
+        try call("start", mode, String(now), String(automatic), String(health))
+    }
+
+    /// Motion rows contain milliseconds, acceleration in cm/s² and angular velocity in degrees/s.
+    public func sample(_ json: String, now: Int64, grade: String, altitude: Double? = nil,
+                       heartRate: Double? = nil, motion: [[Double]] = []) throws -> String {
+        struct Reading: Encodable {
+            let altitude, heartRate: Double?
+            let motion: [[Double]]
+        }
+        let data = try JSONEncoder().encode(Reading(altitude: altitude, heartRate: heartRate, motion: motion))
+        return try call("sample", json, String(now), grade, String(decoding: data, as: UTF8.self))
+    }
+
+    public func review(_ json: String, index: Int, style: String) throws -> String {
+        try call("review", json, String(index), style)
     }
 
     public func startAttempt(_ json: String, grade: String, now: Int64) throws -> String {

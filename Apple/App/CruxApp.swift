@@ -6,36 +6,49 @@ private let slate = Color(red: 0.14, green: 0.20, blue: 0.25)
 
 @main
 struct CruxApp: App {
-    @State private var book: Logbook?
-    @State private var failure: String?
+    private let logbook: Result<Logbook, Error>
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        logbook = Result { try Logbook() }
+        if case .success(let book) = logbook { book.connect() }
+    }
 
     var body: some Scene {
         WindowGroup {
             NavigationStack {
-                if let book {
+                switch logbook {
+                case .success(let book):
                     Recorder(book: book)
-                } else if let failure {
-                    Text(failure).padding()
-                } else {
-                    ProgressView().task {
-                        do { book = try Logbook() }
-                        catch { failure = error.localizedDescription }
-                    }
+                        .disabled(book.starting || book.workout.busy)
+                        .onChange(of: scenePhase) {
+                            if scenePhase != .active { book.checkpoint() }
+                        }
+                case .failure(let error):
+                    Text(error.localizedDescription).padding()
                 }
             }
             .tint(lime)
             .preferredColorScheme(.dark)
         }
+        #if os(watchOS)
+        .backgroundTask(.watchConnectivity) {
+            await Companion.finishDelivery()
+        }
+        #endif
     }
 }
 
 struct Recorder: View {
     @Bindable var book: Logbook
     @State private var confirming = false
+    @AppStorage("automaticClimbs") private var automatic = false
+    @AppStorage("healthWorkouts") private var health = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
+                if book.starting || book.workout.busy { ProgressView() }
                 if let entry = book.active {
                     session(entry)
                 } else {
@@ -61,6 +74,27 @@ struct Recorder: View {
     }
 
     @ViewBuilder private var home: some View {
+        if let live = book.companion.remote {
+            VStack(alignment: .leading, spacing: 4) {
+                #if os(iOS)
+                Label("Apple Watch", systemImage: "applewatch")
+                #else
+                Label("iPhone", systemImage: "iphone")
+                #endif
+                Text("\(live.title) · \(live.phase.capitalized)").bold().foregroundStyle(lime)
+                Text("\(live.sends)/\(live.routes) sent  \(live.grade ?? "")")
+                if live.phase == "paused" {
+                    Text(Duration.milliseconds(live.elapsed).formatted(.time(pattern: .minuteSecond)))
+                } else {
+                    Text(live.updated.addingTimeInterval(-Double(live.elapsed) / 1000), style: .timer)
+                        .monospacedDigit()
+                }
+                if let pulse = live.pulse { Text("\(Int(pulse)) bpm") }
+                Text("Updated \(live.updated, style: .relative) ago").font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            .background(slate, in: RoundedRectangle(cornerRadius: 16))
+        }
         #if os(iOS)
         Image(systemName: "mountain.2.fill")
             .resizable().scaledToFit().frame(height: 72)
@@ -69,18 +103,31 @@ struct Recorder: View {
         Text("Start a session").font(.title2.bold())
         #endif
         action("Bouldering", "figure.climbing", primary: true) {
-            book.save { try $0.start(mode: "Boulder", now: $1) }
+            Task { await book.start("Boulder", automatic: automatic, health: health) }
         }
         action("Indoor lead", "mountain.2.fill") {
-            book.save { try $0.start(mode: "Indoor", now: $1) }
+            Task { await book.start("Indoor", automatic: automatic, health: health) }
+        }
+        Toggle("Auto detect", isOn: $automatic)
+        Toggle("Apple Health", isOn: $health)
+        if automatic {
+            Text("Set the grade before climbing. Review detected climbs before saving.")
+                .font(.footnote).foregroundStyle(.secondary)
+            #if os(watchOS)
+            if !health {
+                Text("Enable Apple Health to record while your wrist is down.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            #endif
         }
         Text("Logbook").font(.headline).padding(.top, 12)
+        if let status = book.companion.status { Text(status).font(.caption).foregroundStyle(.secondary) }
         if book.history.isEmpty {
             Text("Finished sessions will appear here.").font(.footnote).foregroundStyle(.secondary)
         }
         ForEach(book.history) { entry in
             NavigationLink {
-                SessionDetail(entry: entry)
+                SessionDetail(entry: entry, book: book)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -161,13 +208,33 @@ struct Recorder: View {
             action("Pause", "pause.fill") {
                 book.save { try $0.pause(entry.json, now: $1) }
             }
-            if record.current == nil {
+            if let index = record.attempts.firstIndex(where: { $0.unreviewed == true }) {
+                Text("Detected · \(record.attempts[index].grade)").font(.headline)
+                ForEach(["Flash", "Redpoint", "Attempt", "Discard"], id: \.self) { style in
+                    Button(style) {
+                        guard let latest = book.active else { return }
+                        book.save { core, _ in
+                            try core.review(latest.json, index: index, style: style == "Discard" ? "discard" : style)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            } else if record.current == nil {
                 action("Finish", "flag.checkered") { confirming = true }
                     .confirmationDialog("Finish session?", isPresented: $confirming) {
-                        Button("Save session") { book.save { try $0.finish(entry.json, now: $1) } }
+                        Button("Save session") {
+                            guard let latest = book.active, latest.session.phase == "rest",
+                                  !latest.session.attempts.contains(where: { $0.unreviewed == true }) else { return }
+                            book.save { try $0.finish(latest.json, now: $1) }
+                        }
                     }
             }
         }
+        if book.workout.recording {
+            Label(book.pulse.map { "\(Int($0)) bpm" } ?? "Apple Health", systemImage: "heart.fill")
+                .foregroundStyle(.pink)
+        }
+        if let status = book.sensorStatus, !paused { Text(status).font(.footnote).foregroundStyle(.secondary) }
         if let last = record.attempts.last {
             Text("Last climb  ·  \(last.grade)  \(last.style)").font(.footnote).foregroundStyle(.secondary)
         }

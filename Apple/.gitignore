@@ -1,4 +1,5 @@
 Crux.xcodeproj/
+Watch-Info.plist
 CruxCore/.build/
 CruxCore/.swiftpm/
 CruxCore/Sources/CQuickJS/vendor/
