@@ -45,9 +45,9 @@ function resetDetailTools(storage) {
 const names = { all: 'All', week: 'This week', month: 'This month', year: 'This year', lead: 'Lead', 'top-rope': 'Top rope', boulder: 'Bouldering', Climbing: 'Climbing', Indoor: 'Climbing', Boulder: 'Bouldering', Outdoor: 'Climbing', Hangboard: 'Hangboard' };
 const human = value => names[value] || value;
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
-const heading = value => Text({ style: { color: '#b9f36b', fontSize: '22px', fontWeight: 'bold', marginBottom: '12px' } }, [value]);
-const card = children => View({ style: { backgroundColor: '#172330', borderRadius: '16px', padding: '18px', marginBottom: '14px' } }, children);
-const row = children => View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' } }, children);
+const heading = value => Text({ style: { color: '#f6f8fb', fontSize: '20px', fontWeight: 'bold', marginBottom: '12px' } }, [value]);
+const card = children => View({ style: { backgroundColor: '#19212a', borderRadius: '16px', padding: '14px', marginBottom: '14px' } }, children);
+const row = children => View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' } }, children);
 const duration = ms => {
   const seconds = Math.max(0, Math.round((ms || 0) / 1000));
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
@@ -211,8 +211,11 @@ AppSettingsPage({
         try { action(); storage.setItem(messageKey, 'Saved on this phone.'); }
         catch (error) { storage.setItem(messageKey, error.message); }
       };
-      const button = (label, onClick) => Button({ label, color: 'primary', onClick });
-      const chips = (values, selected, onChange) => row(values.map(value => button(`${value === selected ? '✓ ' : ''}${human(value)}`, () => onChange(value))));
+      const button = (label, onClick) => Button({ label, onClick });
+      const chips = (values, selected, onChange) => row(values.map(value => Button({
+        label: `${value === selected ? '✓ ' : ''}${human(value)}`,
+        ...(value === selected ? { color: 'primary' } : {}), onClick: () => onChange(value),
+      })));
       const paginate = (items, key) => {
         const page = Math.max(0, Math.min(view[key] || 0, Math.ceil(items.length / 5) - 1));
         return { offset: page * 5, items: items.slice(page * 5, page * 5 + 5), controls: row([
@@ -222,9 +225,12 @@ AppSettingsPage({
         ]) };
       };
       const tabs = ['Logbook', 'Trends', 'Areas', 'Watch', 'Live'];
-      if (view.tab === 'Live') return Section({ style: { backgroundColor: '#0b1420', padding: '16px' } }, [
-        heading('CRUX'), chips(tabs, 'Live', tab => setView({ tab, selected: null })), liveView(storage),
+      const screen = content => Section({ style: { backgroundColor: '#0e1319', padding: '12px' } }, [
+        Text({ style: { color: '#b9f36b', fontSize: '16px', fontWeight: 'bold', letterSpacing: '3px', marginBottom: '10px' } }, ['CRUX']),
+        chips(tabs, view.tab || 'Logbook', tab => setView({ tab, selected: null })),
+        ...content,
       ]);
+      if (view.tab === 'Live') return screen([liveView(storage)]);
       const history = readHistory(storage);
       if ((!view.tab || view.tab === 'Logbook') && view.selected != null && !history.some(entry => entry.session.startedAt === view.selected)) {
         view.selected = null; setView({ selected: null });
@@ -882,17 +888,15 @@ AppSettingsPage({
           ]);
         } else {
           const paused = inProgressView(storage, refreshLogbook(null));
-          content = card([
+          content = View({}, [
             heading('Logbook'),
-            importView(storage, refreshLogbook(null)),
             ...(paused ? [paused] : []),
             logbookView(storage, history, refreshLogbook(view.selected ?? null), startedAt => setView({ selected: startedAt, attemptPage: 0, holdPage: 0, excludedPage: 0, routePage: 0, editAttemptKey: null, editRoute: null })),
+            importView(storage, refreshLogbook(null)),
           ]);
         }
       }
-      return Section({ style: { backgroundColor: '#0b1420', padding: '16px' } }, [
-        heading('CRUX'),
-        chips(tabs, view.tab || 'Logbook', tab => setView({ tab, selected: null })),
+      return screen([
         ...(!['Areas', 'Watch'].includes(view.tab) && storage.getItem(messageKey) ? [text(storage.getItem(messageKey))] : []),
         content,
       ]);

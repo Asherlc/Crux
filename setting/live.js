@@ -136,7 +136,7 @@ export function receiveLive(service, input, now = Date.now()) {
 
 const C = { ink: '#dce5ef', muted: '#9aaaba', lime: '#b9f36b', cyan: '#72dce8' };
 const text = (value, color = C.ink, style = {}) => Text({ style: { color, fontSize: '14px', lineHeight: '1.6', ...style } }, [String(value)]);
-const button = (label, onClick) => Button({ label, color: 'primary', onClick });
+const button = (label, onClick) => Button({ label, onClick });
 const row = children => View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' } }, children);
 const clock = ms => { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const amount = (value, unit = '') => value == null ? 'Unavailable' : `${Math.round(value * 10) / 10}${unit}`;
@@ -236,7 +236,7 @@ export function liveView(storage) {
       button('Add ' + label(m), () => saveMode({ metrics: selected.metrics.concat(m[0]) })))));
     children.push(row([...(selected.page ? [button('Previous fields', () => saveMode({ page: selected.page - 1 }))] : []),
       ...(selected.page + 1 < pages ? [button('More fields', () => saveMode({ page: selected.page + 1 }))] : [])]),
-      button('Done', () => save({ ...choices(storage), editing: false })));
+      Button({ label: 'Done', color: 'primary', onClick: () => save({ ...choices(storage), editing: false }) }));
   }
   return View({ style: { backgroundColor: '#172330', borderRadius: '16px', padding: '18px', marginBottom: '14px' } }, children);
 }

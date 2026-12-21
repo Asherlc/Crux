@@ -9,9 +9,9 @@ const alertFields = [
 ];
 const nutritionField = ['nutritionMinutes', 'Nutrition interval (minutes, 5–60 or 90, 0 off)'];
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
-const title = value => Text({ style: { color: '#b9f36b', fontSize: '20px', marginBottom: '12px' } }, [value]);
+const title = value => Text({ style: { color: '#f6f8fb', fontSize: '18px', fontWeight: 'bold', margin: '12px 0' } }, [value]);
 const row = children => View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' } }, children);
-const button = (label, onClick) => Button({ label, color: 'primary', onClick });
+const button = (label, onClick, primary = false) => Button({ label, onClick, ...(primary ? { color: 'primary' } : {}) });
 
 function zoneValues(draft) {
   const integer = (value, label, required = false) => {
@@ -48,7 +48,7 @@ export function activityView(storage) {
     } catch (error) { setState({ message: error.message || String(error) }); }
   };
   const choices = (values, selected, onChange, label = value => value) => row(values.map(value =>
-    button((value === selected ? '✓ ' : '') + label(value), () => onChange(value))));
+    button((value === selected ? '✓ ' : '') + label(value), () => onChange(value), value === selected)));
   const reset = state.confirmReset ? [
     text(`Reset ${profileNames[mode]} only? This removes its saved phone profile and draft. Other modes are kept.`),
     button('Confirm reset ' + profileNames[mode], () => act(latest => {
@@ -85,7 +85,7 @@ export function activityView(storage) {
         if ((latest.zoneRevision || 0) !== zoneRevision) return;
         storage.setItem(draftKey(mode), JSON.stringify(validateActivity({})));
         setState({ message: 'New draft started. Saved profile is unchanged until Save.', page: 0, field: 0, thresholdOpen: false, thresholdInput: '', zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
-      })), ...reset,
+      }), true), ...reset,
     ]);
   }
   const update = (changes, latestState = readState(storage)) => {
@@ -278,6 +278,6 @@ export function activityView(storage) {
       storage.setItem(activityKey(mode), JSON.stringify(profile));
       storage.setItem(draftKey(mode), JSON.stringify(profile));
       setState({ message: `${profileNames[mode]} saved. On the watch use Display > Load phone.`, confirmReset: false });
-    })), ...reset,
+    }), true), ...reset,
   ]);
 }

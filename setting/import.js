@@ -32,9 +32,12 @@ export function importView(storage, refresh) {
     catch (error) { state.confirm = false; state.error = error.message || String(error); }
     state.revision++; refresh();
   };
-  const children = [button(state.open ? 'Close import' : 'Import activities', () => act(() => {
-    clear(state); state.open = !state.open; state.message = '';
-  }))];
+  const children = [Button({
+    label: state.open ? 'Close import' : 'Import activities',
+    onClick: () => act(() => {
+      clear(state); state.open = !state.open; state.message = '';
+    }),
+  })];
   if (state.open) {
     children.push(text('Paste a compatible activity JSON file. Review before saving.'),
       TextInput({ label: 'Activity JSON', multiline: true, value: state.raw, onChange: value => {

@@ -6,8 +6,9 @@ import { pitchLabels } from '../common/pitch-grades.js';
 
 const names = { all: 'All modes', Climbing: 'Climbing', Indoor: 'Climbing', Outdoor: 'Climbing', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
-const button = (label, onClick) => Button({ label, color: 'primary', onClick });
-const row = children => View({ style: { display: 'flex', flexWrap: 'wrap', gap: '6px', margin: '8px 0' } }, children);
+const button = (label, onClick, primary = false) => Button({ label, onClick, ...(primary ? { color: 'primary' } : {}) });
+const caption = value => Text({ style: { color: '#afbecd', fontSize: '13px', lineHeight: '1.5', margin: '6px 0' } }, [value]);
+const row = children => View({ style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', margin: '8px 0' } }, children);
 let book = null;
 let detail = null;
 
@@ -25,7 +26,7 @@ function tagged(entry, tag) {
   if (tag === 'Workout plan') return Boolean(entry.session.plan);
   return true;
 }
-function label(entry) {
+function summary(entry) {
   const s = entry.session;
   let volume;
   if (s.mode === 'Hangboard') {
@@ -36,7 +37,7 @@ function label(entry) {
     const pitches = getTotals(s, s.finishedAt).pitches;
     volume = `${pitches} ${pitches === 1 ? 'pitch' : 'pitches'}`;
   } else volume = `${s.attempts.length} ${s.attempts.length === 1 ? 'attempt' : 'attempts'}`;
-  return `${new Date(s.startedAt).toLocaleString()} · ${entry.title ? entry.title + ' · ' : ''}${names[s.mode] || s.mode} · ${volume}`;
+  return `${names[s.mode] || s.mode} · ${volume}`;
 }
 
 // Search and selection stay in memory. Requested JSON is derived from each current render.
@@ -67,19 +68,21 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
   });
   const filtered = filter(history);
   const change = changes => act(() => { Object.assign(state, changes); state.page = 0; state.generated = false; });
-  const children = [button(state.filters ? 'Hide filters' : 'Filters', () => act(() => { state.filters = !state.filters; })),
-    text(`${filtered.length} of ${history.length} activities`)];
+  const children = [row([
+    caption(`${filtered.length} of ${history.length} activities`),
+    button(state.filters ? 'Hide filters' : 'Filters', () => act(() => { state.filters = !state.filters; })),
+  ])];
   if (state.filters) children.push(
-    row(['all', 'Climbing', 'Boulder', ...(hasHangboardHistory ? ['Hangboard'] : [])].map(mode => button(`${state.mode === mode ? '✓ ' : ''}${names[mode]}`, () => change({ mode })))),
+    row(['all', 'Climbing', 'Boulder', ...(hasHangboardHistory ? ['Hangboard'] : [])].map(mode => button(`${state.mode === mode ? '✓ ' : ''}${names[mode]}`, () => change({ mode }), state.mode === mode))),
     TextInput({ label: 'Search activities', value: state.query, onChange: query => change({ query: String(query).slice(0, 200) }) }),
     TextInput({ label: 'From date (YYYY-MM-DD)', value: state.from, onChange: from => act(() => { state.from = String(from).slice(0, 10); }) }),
     TextInput({ label: 'To date (YYYY-MM-DD)', value: state.to, onChange: to => act(() => { state.to = String(to).slice(0, 10); }) }),
     button('Apply date range', () => act(() => { state.range = validateRange({ from: state.from.trim(), to: state.to.trim() }); state.page = 0; state.generated = false; })),
-    row(tags.map(tag => button(`${state.tag === tag ? '✓ ' : ''}${tag}`, () => change({ tag })))),
+    row(tags.map(tag => button(`${state.tag === tag ? '✓ ' : ''}${tag}`, () => change({ tag }), state.tag === tag))),
     button('Reset filters', () => change({ mode: 'all', tag: 'All tags', query: '', from: '', to: '', range: null })),
     text('Dates use local time. Search includes activity titles, routes, notes, grades and beta.'));
-  children.push(button(state.bulk ? 'Close bulk export' : 'Bulk export', () => act(() => { state.bulk = !state.bulk; state.generated = false; })));
-  if (state.bulk) children.push(
+  const toggleExport = button(state.bulk ? 'Close bulk export' : 'Bulk export', () => act(() => { state.bulk = !state.bulk; state.generated = false; }));
+  if (state.bulk) children.push(toggleExport,
     text('Export selected activities as JSON for backup or compatible Crux imports. Includes recorded location, pins, notes, beta and HR when present. Keep the copied JSON private.'),
     text('Converter limits are 16 MiB total and 2 MiB per session.'),
     row([button('Select all activities', () => act(() => { state.selected = new Set(history.map(entry => entry.session.startedAt)); state.generated = false; })),
@@ -97,8 +100,14 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
     } catch (error) { state.error = error.message; state.generated = false; }
   }
   state.page = Math.max(0, Math.min(state.page, Math.ceil(filtered.length / 5) - 1));
-  children.push(...filtered.slice(state.page * 5, state.page * 5 + 5).map(entry => View({ style: { margin: '10px 0' } }, [
-    button(label(entry), () => act(() => {
+  const card = content => View({ style: {
+    backgroundColor: '#19212a', borderRadius: '14px', padding: '12px 14px', marginBottom: '10px',
+  } }, content);
+  const title = value => Text({ style: { color: '#f6f8fb', fontSize: '18px', fontWeight: 'bold', overflowWrap: 'anywhere' } }, [value]);
+  children.push(...filtered.slice(state.page * 5, state.page * 5 + 5).map(entry => card([
+    ...(entry.title ? [title(entry.title)] : []),
+    caption(new Date(entry.session.startedAt).toLocaleString()),
+    button(summary(entry), () => act(() => {
       const latest = readHistory(storage).find(value => value.session.startedAt === entry.session.startedAt);
       if (!latest || latest.session.finishedAt !== entry.session.finishedAt) throw Error('Activity changed. Choose it from the current list.');
       openSession(entry.session.startedAt);
@@ -108,12 +117,18 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
       state.generated = false;
     }))] : []),
   ])));
-  if (filtered.length) children.push(text(`Page ${state.page + 1} of ${Math.ceil(filtered.length / 5)}`), row([
+  if (filtered.length > 5) children.push(text(`Page ${state.page + 1} of ${Math.ceil(filtered.length / 5)}`), row([
     ...(state.page ? [button('Previous', () => act(() => { state.page--; }))] : []),
     ...((state.page + 1) * 5 < filtered.length ? [button('Next', () => act(() => { state.page++; }))] : []),
   ]));
-  else children.push(text(history.length ? 'No activities match these filters.' : 'Connect your watch to Zepp, finish a Crux session and sync it. Keep Zepp connected until the watch confirms the save.'));
-  children.push(button(state.trash ? 'Close recently deleted' : 'Recently deleted', () => act(() => { state.trash = !state.trash; state.confirm = null; })));
+  if (!filtered.length) children.push(history.length ? text('No activities match these filters.') : card([
+    title('No sessions yet'),
+    caption('Finish a Crux session on your watch and sync it with Zepp. Stay connected until the watch confirms the save.'),
+  ]));
+  children.push(row([
+    ...(!state.bulk ? [toggleExport] : []),
+    button(state.trash ? 'Close recently deleted' : 'Recently deleted', () => act(() => { state.trash = !state.trash; state.confirm = null; })),
+  ]));
   if (state.trash) {
     try {
       const deleted = readDeleted(storage);
@@ -121,7 +136,7 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
       children.push(text('Deleted phone activities remain for 30 days. Watch copies remain on the watch.'));
       deleted.slice(state.trashPage * 5, state.trashPage * 5 + 5).forEach(entry => {
         const id = entry.session.startedAt, at = entry.deletedAt;
-        children.push(text(label(entry)), text(`${Math.max(0, Math.ceil((at + 30 * 86400000 - Date.now()) / 86400000))} days remaining`),
+        children.push(text([new Date(entry.session.startedAt).toLocaleString(), entry.title, summary(entry)].filter(Boolean).join(' · ')), text(`${Math.max(0, Math.ceil((at + 30 * 86400000 - Date.now()) / 86400000))} days remaining`),
           button('Restore activity', () => act(() => { restoreActivity(storage, id, at); state.generated = false; })),
           button('Erase permanently', () => act(() => { state.confirm = { id, at }; })));
         const confirm = state.confirm;
@@ -135,8 +150,8 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
         ...((state.trashPage + 1) * 5 < deleted.length ? [button('Next deleted', () => act(() => { state.trashPage++; state.confirm = null; }))] : []),
       ]));
     } catch (error) { children.push(text(error.message)); }
+    children.push(caption('This phone keeps the newest 100 active activities. Recently deleted holds up to 100 activities for 30 days.'));
   }
-  children.push(text('This phone keeps the newest 100 active activities. Recently deleted holds up to 100 activities for 30 days.'));
   if (state.error) children.push(text(state.error));
   return View({}, children);
 }

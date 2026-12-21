@@ -1256,7 +1256,7 @@ test('paused callbacks cannot redirect another tab or clear a replacement snapsh
 });
 
 function activityButtons(ui) {
-  return ui.render().filter(node => node.type === 'Button' && / · (?:Training|Climbing|Bouldering|Hangboard) · /.test(node.props.label));
+  return ui.render().filter(node => node.type === 'Button' && /^(?:Training|Climbing|Bouldering|Hangboard) · /.test(node.props.label));
 }
 
 function smallActivity(startedAt, mode = 'Indoor') {
@@ -1294,11 +1294,32 @@ test('browse labels use singular only for one attempt, pitch or completed timed 
   }
 });
 
+test('matching session summaries open the dated card selected before management actions', () => {
+  const store = storage();
+  for (const id of [1000, 90000]) {
+    companion.saveClimb(store, smallActivity(id));
+    companion.setActivity(store, id, { title: 'Project day' });
+  }
+  const ui = page(store);
+  for (const id of [1000, 90000]) {
+    const nodes = ui.render();
+    const card = nodes.find(node => node.children.some(child => child.type === 'Text' && child.children.includes(new Date(id).toLocaleString())));
+    assert.ok(card.children.some(child => child.type === 'Text' && child.children.includes('Project day')));
+    for (const action of ['Import activities', 'Bulk export']) {
+      assert.ok(nodes.indexOf(card) < nodes.findIndex(node => node.props.label === action));
+    }
+    card.children.find(child => child.props.label === 'Climbing · 1 attempt').props.onClick();
+    assert.equal(JSON.parse(store.getItem('crux.view')).selected, id);
+    ui.click('Back to logbook');
+  }
+});
+
 test('native activity options save/reset title and training inclusion independently and confirm soft delete/restore', () => {
   const store = storage(); const climb = smallActivity(1000); companion.saveClimb(store, climb);
   companion.setEffort(store, 1000, 4);
   const ui = page(store); const originalLabel = activityButtons(ui)[0].props.label;
-  assert.ok(originalLabel.startsWith(new Date(1000).toLocaleString() + ' · Climbing · 1 attempt'));
+  assert.equal(originalLabel, 'Climbing · 1 attempt');
+  assert.ok(texts(ui).includes(new Date(1000).toLocaleString()));
   activityButtons(ui)[0].props.onClick(); ui.click('Activity options');
   ui.input('Activity title (1–80 characters)', '  Footwork day  ');
   assert.equal(companion.readHistory(store)[0].title, undefined); ui.click('Save title');
@@ -1353,10 +1374,11 @@ test('all 100 retained activities paginate and export all, filtered and explicit
   for (let i = 0; i < 100; i++) companion.saveClimb(store, smallActivity(start + i * 86400000, modes[i % 4]));
   const original = store.getItem(companion.historyKey); const ui = page(store); const seen = new Set();
   for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
-    const rows = activityButtons(ui); assert.equal(rows.length, 5); rows.forEach(node => seen.add(node.props.label));
+    const rows = activityButtons(ui); assert.equal(rows.length, 5); texts(ui).forEach(value => seen.add(value));
     if (pageIndex < 19) ui.click('Next');
   }
-  assert.equal(seen.size, 100); ui.click('Bulk export'); ui.click('Select all activities');
+  for (let i = 0; i < 100; i++) assert.ok(seen.has(new Date(start + i * 86400000).toLocaleString()));
+  ui.click('Bulk export'); ui.click('Select all activities');
   assert.ok(!ui.render().some(node => node.props.label === 'Bulk session JSON'));
   ui.click('Generate bulk JSON');
   const payload = () => JSON.parse(ui.render().find(node => node.props.label === 'Bulk session JSON').props.value);
@@ -1501,7 +1523,8 @@ test('real comparison, laps and inspector stay collapsed until selected and rese
   assert.ok(ui.render().some(node => node.props.label === 'Elapsed seconds from session start'));
   const stale = callback(ui, 'Last sample'); ui.click('Back to logbook');
   const navigation = store.getItem('crux.view'); stale(); assert.equal(store.getItem('crux.view'), navigation);
-  const row = activityButtons(ui).find(node => node.props.label.includes('Alpha')); assert.ok(row); row.props.onClick();
+  const card = ui.render().find(node => node.children.some(child => child.type === 'Text' && child.children.includes('Alpha')));
+  const row = card.children.find(node => node.type === 'Button'); assert.ok(row); row.props.onClick();
   assert.ok(!ui.render().some(node => ['Swap reference', 'Hide lap details', 'Close inspector'].includes(node.props.label)));
   ui.click('Lap details'); companion.cropEntry(store, first.startedAt, first.finishedAt, 12500); ui.render();
   assert.ok(!ui.render().some(node => node.props.label === 'Hide lap details'));
@@ -2216,7 +2239,7 @@ test('legacy Outdoor history remains available under the Outdoor filter', () => 
   assert.ok(!labels().includes('Mountain'));
   ui.click('Climbing');
   assert.equal(ui.render().find(node => node.type === 'Text' && node.children[0]?.includes('activities'))?.children[0], '2 of 2 activities');
-  assert.ok(labels().some(t => t.includes(' · Climbing · ')));
+  assert.ok(labels().some(t => t.startsWith('Climbing · ')));
   assert.ok(companion.readHistory(store).every(entry => entry.session.mode === 'Outdoor'));
 });
 
