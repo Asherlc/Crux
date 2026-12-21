@@ -38,18 +38,25 @@ struct Session: Decodable {
         let grade: String
         let auto: Bool?
         let startedAt, pausedMs: Int64
+        let routeIndex: Int?
+        let linkedPitch: Bool?
     }
 
     let mode, phase, discipline: String
     let system: String?
     let startedAt, pausedMs: Int64
+    let phaseStartedAt: Int64?
+    let pausedAt: Int64?
     let current: Current?
     let attempts: [Attempt]
     // Older sessions can retain planStartedAt after a plan was cleared.
     struct LegacyPlan: Decodable {}
     let plan: LegacyPlan?
     let auto, autoPitchStart, appleHealth: Bool?
+    let nextPitch: Bool?
     let appleAltitude: Double?
+    let applePossibleBelayAt: Int64?
+    let applePossibleBelaySampleAt: Int64?
     let grade: String?
     let pauses: [[Int64]]?
     struct Point: Decodable, Identifiable { let lat, lon: Double; var id: String { "\(lat),\(lon)" } }
@@ -124,14 +131,7 @@ final class Logbook {
     private(set) var altitudeUnavailable = false
     private(set) var locationStatus: String?
     var suggestOnline = false
-    var gpsEnabled = false {
-        didSet {
-            if !gpsEnabled { suggestOnline = false }
-            guard let active, ["Outdoor", "Boulder"].contains(active.session.mode) else { return }
-            if gpsEnabled && foreground && active.session.phase != "paused" { startLocation(active) }
-            else { stopLocation() }
-        }
-    }
+    var nearbyLocationReady: Bool { freshFix != nil }
     private(set) var active: Entry?
     // Controls only need a new snapshot when the available actions or labels change.
     // Sensors, checkpoints and live readouts always use active.
@@ -142,7 +142,8 @@ final class Logbook {
     private var locationFilter = "{}"
     private(set) var acceptedFix: CLLocation?
     private var freshFix: CLLocation? {
-        guard foreground, gpsEnabled, let fix = acceptedFix, (0...15).contains(-fix.timestamp.timeIntervalSinceNow) else { return nil }
+        guard foreground, let active, ["Outdoor", "Boulder"].contains(active.session.mode), active.session.phase != "paused",
+              let fix = acceptedFix, (0...15).contains(-fix.timestamp.timeIntervalSinceNow) else { return nil }
         return fix
     }
     var areaNames: [String] { areas.map(\.name) }
@@ -304,7 +305,7 @@ final class Logbook {
         fitTransfer.retryPending()
         #endif
         guard let active else { return }
-        if active.session.phase != "paused" { startSensors(active); startLocation(active) }
+        if active.session.phase != "paused" { startSensors(active) }
         if active.session.appleHealth == true {
             starting = true
             Task {
@@ -316,12 +317,7 @@ final class Logbook {
 
     func setForeground(_ isForeground: Bool) {
         foreground = isForeground
-        guard let active else { return }
-        if isForeground {
-            startLocation(active)
-        } else {
-            stopLocation()
-        }
+        if !isForeground { stopLocation() }
     }
 
     func start(_ mode: String, automatic: Bool, health: Bool, settings: String = "{}") async {
@@ -369,6 +365,29 @@ final class Logbook {
         save { _, now in try action(active.json, now) }
     }
 
+    func discard(_ displayed: Entry) {
+        guard let active, active.id == displayed.id, active.session.phase == "paused",
+              active.session.phase == displayed.session.phase else { return }
+        do {
+            try FileManager.default.removeItem(at: url(active.id))
+            clearActiveRecording()
+            workout.discard()
+            companion.publish(nil, pulse: nil)
+        } catch {
+            self.error = "Couldn’t discard the paused session: \(error.localizedDescription)"
+        }
+    }
+
+    private func clearActiveRecording() {
+        active = nil
+        recorderEntry = nil
+        suggestOnline = false
+        sensors.stop()
+        stopLocation()
+        sensorStatus = nil
+        pulse = nil
+    }
+
     func startAttempt(_ entry: Entry, grade: String) {
         let point = freshFix.map { ["lat": $0.coordinate.latitude, "lon": $0.coordinate.longitude] }
         save(entry) { try core.startAttempt($0, grade: grade, now: $1, point: point) }
@@ -377,6 +396,10 @@ final class Logbook {
     func nextPitch(_ entry: Entry, grade: String) {
         let point = freshFix.map { ["lat": $0.coordinate.latitude, "lon": $0.coordinate.longitude] }
         save(entry) { try core.nextPitch($0, grade: grade, now: $1, point: point) }
+    }
+
+    func endPitch(_ entry: Entry) {
+        save(entry) { json, now in try core.endPitch(json, now: now) }
     }
 
     func settings(leadFalls: Bool, pitchAutoFinish: Bool, autoPitchStart: Bool?, lowMoves: Bool) {
@@ -408,13 +431,15 @@ final class Logbook {
         sensors.start(previousAltitude: entry.session.appleAltitude)
     }
 
-    private func startLocation(_ entry: Entry) {
-        guard foreground, gpsEnabled, ["Outdoor", "Boulder"].contains(entry.session.mode), entry.session.phase != "paused" else { return }
-        location.start()
+    func requestNearbyLocation() {
+        guard foreground, let active, ["Outdoor", "Boulder"].contains(active.session.mode), active.session.phase != "paused" else { return }
+        guard !nearbyLocationReady else { return }
+        locationStatus = "Waiting for location…"
+        location.requestAccess()
     }
 
     private func recordLocation(_ fix: CLLocation) {
-        guard let active, gpsEnabled, foreground, ["Outdoor", "Boulder"].contains(active.session.mode), active.session.phase != "paused",
+        guard let active, foreground, ["Outdoor", "Boulder"].contains(active.session.mode), active.session.phase != "paused",
               fix.timestamp >= active.date, fix.timestamp > (acceptedFix?.timestamp ?? .distantPast) else { return }
         do {
             let result = try core.filteredLocation(state: locationFilter, session: active.json,
@@ -453,7 +478,7 @@ final class Logbook {
     #endif
 
     func nearbyRoutes() -> [RouteChoice] {
-        guard let fix = acceptedFix, let mode = active?.session.mode, !areas.isEmpty else { return [] }
+        guard let fix = freshFix, let mode = active?.session.mode, !areas.isEmpty else { return [] }
         return (try? core.routes(areas: areaPacks, latitude: fix.coordinate.latitude,
                                  longitude: fix.coordinate.longitude, mode: mode)) ?? []
     }
@@ -517,13 +542,7 @@ final class Logbook {
             if persist { try write(entry) }
             if phase == "finished" {
                 history.insert(entry, at: 0)
-                active = nil
-                recorderEntry = nil
-                gpsEnabled = false
-                sensors.stop()
-                stopLocation()
-                sensorStatus = nil
-                pulse = nil
+                clearActiveRecording()
                 workout.stop(at: Date(timeIntervalSince1970: Double(now) / 1000), pauses: entry.session.pauses ?? [])
                 companion.send(url(entry.id))
                 #if os(iOS)
@@ -531,6 +550,8 @@ final class Logbook {
                 #endif
             } else {
                 if !sample || oldPhase != phase || entry.session.plan != nil ||
+                    entry.session.applePossibleBelayAt != active?.session.applePossibleBelayAt ||
+                    entry.session.applePossibleBelaySampleAt != active?.session.applePossibleBelaySampleAt ||
                     entry.session.appleBelay != active?.session.appleBelay ||
                     entry.session.attempts.count != active?.session.attempts.count || choicesChanged {
                     recorderEntry = entry
@@ -543,7 +564,6 @@ final class Logbook {
                     workout.setPaused(true)
                 } else if oldPhase == nil || oldPhase == "paused" {
                     startSensors(entry)
-                    startLocation(entry)
                     if oldPhase != nil { workout.setPaused(false) }
                 }
             }

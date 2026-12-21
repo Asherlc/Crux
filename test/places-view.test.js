@@ -45,7 +45,14 @@ test('subareas restrict the catalogue and Back returns to the parent', () => {
 
 test('empty areas offer Back and stale controls cannot choose a route for a new session', () => {
   const p = harness([]);
-  assert.ok(p.texts.includes('No saved sectors')); p.click('Back'); assert.equal(p.view, 'sectors');
+  assert.ok(p.texts.includes('No areas on watch'));
+  assert.ok(p.texts.includes('Settings → Offline areas'));
+  assert.deepEqual([...p.buttons.keys()], ['Back']);
+  p.click('Back'); assert.equal(p.view, 'sectors');
+  const boulder = harness([], 'Boulder');
+  assert.ok(boulder.texts.includes('No areas on watch'));
+  assert.ok(boulder.texts.includes('Settings → Offline areas'));
+  assert.deepEqual([...boulder.buttons.keys()], ['Back']);
   const q = harness([{ name: 'Arch' }]);
   q.session = { mode: 'Outdoor' }; q.click('Arch'); assert.equal(q.chosen, undefined);
 });

@@ -137,11 +137,19 @@ function reviewGuide(state, guide) {
     gradeRank(b.system, b.grade, 'rock') > gradeRank(a.system, a.grade, 'rock') ? b : a) : null;
 }
 function lookup(page, state, point, origin) {
-  state.rows = []; state.page = 0; state.filter = ''; state.grade = ''; state.selected = null;
+  state.rows = []; state.page = 0; state.filter = ''; state.selected = null;
   reviewGuide(state, null);
   state.level = 'list'; state.point = { ...point }; state.origin = origin; state.notice = '';
   try { state.rows = copyRows(nearbyBook(point), point); }
   catch (_) { state.notice = 'Routes unavailable · go Back'; }
+  page.render();
+}
+function searchAllAreas(page, state) {
+  stopLookup(state); state.point = null; state.origin = 'All downloaded areas';
+  state.manualSearch = true; state.level = 'groups'; state.filter = ''; state.page = 0;
+  state.notice = ''; state.rows = [];
+  try { state.rows = areaRows(page, page.sectorOffline || [], false); }
+  catch (_) { state.notice = 'Areas unavailable · go Back'; }
   page.render();
 }
 function choose(page, state, row) {
@@ -224,8 +232,10 @@ export const bookViews = {
     const state = this.bookPicker = { session: s, setup: this.setup, mode: (s || this.setup).mode,
       phase: s && s.phase, current: s && s.current, startedAt: s && s.startedAt, auto, prompt,
       ownerPrompt: this.routePrompt || null, switching: options.switching === true,
+      directNearby: options.nearby === true,
+      returnTo: options.returnTo || null,
       rows, point, origin: auto ? 'Live GPS · opening fix' : '', level: auto ? 'list' : 'origin',
-      page: 0, gradePage: 0, filter: '', grade: '', selected: null, guide: null, guideSignature: null, guidePitch: 0, guideGrade: null, notice: '', revision: 0 };
+      page: 0, filter: '', selected: null, guide: null, guideSignature: null, guidePitch: 0, guideGrade: null, notice: '', revision: 0 };
     if (!auto) {
       state.empty = this.refreshSectors?.() && !this.sectorOffline.length;
       if (options.areas) {
@@ -237,6 +247,7 @@ export const bookViews = {
     }
     this.show('book');
     if (options.location && !state.empty) lookup(this, state, options.location.point, options.location.name);
+    else if (options.nearby && !state.empty) locate(this, state);
     return true;
   },
   closeBook() {
@@ -248,11 +259,16 @@ export const bookViews = {
     if (!current(this, state)) { this.closeBook(); return; }
     state.notice = '';
     if (state.level === 'letters') state.level = 'groups';
-    else if (['groups', 'grades', 'detail'].includes(state.level)) {
+    else if (['groups', 'detail'].includes(state.level)) {
       state.level = 'list'; state.selected = null; reviewGuide(state, null);
     }
     else if (!state.auto && state.level === 'list') {
-      if (!state.point) { this.openPlaces('sectors', state.path); return; }
+      if (state.directNearby && state.point) {
+        this.closeBook(); this.show('setup'); return;
+      } else if (!state.point && state.manualSearch) {
+        state.level = 'origin'; state.manualSearch = false; state.rows = [];
+        state.origin = ''; state.filter = ''; state.page = 0;
+      } else if (!state.point) { this.openPlaces('sectors', state.path); return; }
       state.level = 'origin';
     }
     else {
@@ -282,18 +298,16 @@ export const bookViews = {
       this.text('FIND A ROUTE', 34, 25);
       if (state.empty) {
         this.text('No areas on watch', 94, 23);
-        this.text('Download an area to find routes', 135, 17);
-        button('Get areas from phone', 188, () => this.openSectors(true), true);
-        button('Manage offline areas', 252, () => this.openSectors());
+        this.text('Settings → Offline areas', 137, 20);
+        this.text('Download an area to browse routes', 174, 16);
         button('Back', 325, () => this.backBook(), false, 140, 200);
         return;
       }
-      this.text(state.notice || (state.locating ? 'Finding GPS signal…' : 'Search within 150 m'), 73, 18);
-      button('Use GPS', 110, () => { if (!state.locating) locate(this, state); }, true);
-      button('Browse areas', 167, () => this.openPlaces('sectors'));
-      const manageY = 235;
-      button('Manage offline areas', manageY, () => this.openSectors(), false, 78, 324, 22);
-      button('Back', manageY + 57, () => this.backBook(), false, 140, 200);
+      this.text(state.notice || (state.locating ? 'Finding GPS signal…' : 'Search within 150 m'), 80, 16);
+      button('Browse areas', 121, () => { stopLookup(state); this.openPlaces('sectors'); });
+      button('Search by name', 180, () => searchAllAreas(this, state), true);
+      if (!state.locating) button('Nearby climbs', 239, () => locate(this, state), true, 78, 324, 20);
+      button('Back', 356, () => this.backBook(), false, 140, 200);
       return;
     }
     if (state.level === 'groups' || state.level === 'letters') {
@@ -348,38 +362,28 @@ export const bookViews = {
       else button('Back', 360, () => this.backBook(), false, canUse ? 245 : 140, canUse ? 155 : 200);
       return;
     }
-    const grades = [...new Set(state.rows.map(rowGrade))];
-    if (state.level === 'grades') {
-      const pages = Math.max(1, Math.ceil(grades.length / 3));
-      state.gradePage = Math.max(0, Math.min(state.gradePage, pages - 1));
-      this.text('FILTER GRADE', 35, 23);
-      this.text(state.grade || 'All grades', 73, 16);
-      button('All grades', 105, () => { state.grade = ''; state.page = 0; state.level = 'list'; this.render(); });
-      grades.slice(state.gradePage * 3, state.gradePage * 3 + 3).forEach((grade, i) => button(grade, 160 + i * 58, () => {
-        state.grade = grade; state.page = 0; state.level = 'list'; this.render();
-      }));
-      this.text(`${grades.length} ${grades.length === 1 ? 'grade' : 'grades'} · ${state.gradePage + 1}/${pages}`, 330, 12);
-      footer(pages > 1 ? () => { state.gradePage = (state.gradePage + 1) % pages; this.render(); } : null);
-      return;
-    }
-    const rows = state.rows.filter(row => row.name.toUpperCase().startsWith(state.filter.toUpperCase()) &&
-      (!state.grade || rowGrade(row) === state.grade));
+    const rows = state.rows.filter(row => row.name.toUpperCase().startsWith(state.filter.toUpperCase()));
     const pages = Math.max(1, Math.ceil(rows.length / 3));
     state.page = Math.max(0, Math.min(state.page, pages - 1));
     const boulder = state.mode === 'Boulder';
+    const roomy = state.directNearby && !!state.point;
     this.text(state.point ? 'NEARBY ROUTES' : boulder ? 'AREA PROBLEMS' : 'AREA ROUTES', 30, 22);
-    this.text(short(state.origin, 34), 68, 13);
-    button('Name' + (state.filter ? ' · ' + short(state.filter, 4) : ''), 99, () => { state.level = 'groups'; this.render(); }, false, 80, 155);
-    button(state.grade || 'Grade', 99, () => { state.level = 'grades'; this.render(); }, false, 245, 155);
+    if (!roomy) this.text(short(state.origin, 34), 68, 13);
+    if (roomy) {
+      button('Search by name' + (state.filter ? ' · ' + short(state.filter, 4) : ''), 84, () => searchAllAreas(this, state), false, 80, 155, 18);
+      button('Browse areas', 84, () => this.openPlaces('sectors'), false, 245, 155, 18);
+    } else {
+      button('Name' + (state.filter ? ' · ' + short(state.filter, 4) : ''), 99, () => { state.level = 'groups'; this.render(); });
+    }
     rows.slice(state.page * 3, state.page * 3 + 3).forEach((row, index) => button(short(row.name, Math.max(8, 24 - rowGrade(row).length - 3)) + ' · ' + rowGrade(row),
-      157 + index * 58, () => {
+      (roomy ? 147 : 157) + index * 58, () => {
         if (boulder) { state.selected = row; state.level = 'detail'; this.render(); return; }
         const guide = this.localBookGuide?.(row) || null;
         if (!current(this, state)) return;
         state.sharedPoint = state.rows.some(other => other !== row && other.point.lat === row.point.lat && other.point.lon === row.point.lon);
         state.selected = row; reviewGuide(state, guide); state.level = 'detail'; state.notice = ''; this.render();
       }, false, 78, 324, 21, true));
-    if (!rows.length) this.text(state.filter || state.grade ? 'No filter matches' : state.point ? 'No routes within 150 m' : boulder ? 'No problems in this area' : 'No roped routes in this area', 220, 21);
+    if (!rows.length) this.text(state.filter ? 'No prefix matches' : state.point ? 'No routes within 150 m' : boulder ? 'No problems in this area' : 'No roped routes in this area', 220, 21);
     this.text(state.notice || `${rows.length} ${boulder ? 'problem' : 'route'}${rows.length === 1 ? '' : 's'}${pages > 1 ? ' · ' + (state.page + 1) + '/' + pages : ''}`, 329, 12);
     footer(pages > 1 ? () => { state.page = (state.page + 1) % pages; this.render(); } : null);
   }

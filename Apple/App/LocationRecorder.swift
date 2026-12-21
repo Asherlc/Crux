@@ -19,8 +19,20 @@ final class LocationRecorder: NSObject, @preconcurrency CLLocationManagerDelegat
         requested = true
         switch manager.authorizationStatus {
         case .authorizedAlways, .authorizedWhenInUse: manager.startUpdatingLocation()
-        case .notDetermined: manager.requestWhenInUseAuthorization()
+        case .notDetermined: break
         case .denied, .restricted: onStatus?("Location access is off. Enable it in Settings to find nearby climbs.")
+        @unknown default: onStatus?("Location access is unavailable.")
+        }
+    }
+
+    func requestAccess() {
+        requested = true
+        switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            manager.stopUpdatingLocation()
+            manager.startUpdatingLocation()
+        case .notDetermined: manager.requestWhenInUseAuthorization()
+        case .denied, .restricted: start()
         @unknown default: onStatus?("Location access is unavailable.")
         }
     }

@@ -29,7 +29,7 @@ export const readyViews = {
     try { this.heart.onCurrentChange(token.hrListener); } catch (_) {}
     token.altListener = () => { if (this.readyCurrent(token)) { this.readReadyAltitude(token); this.updateReady(); } };
     try { this.barometer.onChange(token.altListener); } catch (_) {}
-    if (this.setup.gpsEnabled && ['Outdoor', 'Boulder'].includes(this.setup.mode)) {
+    if (['Outdoor', 'Boulder'].includes(this.setup.mode)) {
       try {
         token.geo = new Geolocation();
         token.geoListener = () => {
@@ -106,7 +106,7 @@ export const readyViews = {
     if (!token || !this.readyCurrent(token)) return;
     const now = Date.now();
     const gps = !['Outdoor', 'Boulder'].includes(this.setup.mode) ? 'GPS not used' :
-      !this.setup.gpsEnabled ? 'GPS off' : !token.geo ? 'GPS unavailable' : freshFix(token.point, token.fixAt, now) ? 'GPS ready' : 'GPS finding';
+      !token.geo ? 'GPS unavailable' : freshFix(token.point, token.fixAt, now) ? 'GPS ready' : 'GPS finding';
     const labels = { readyHR: recent(token.hrAt, now) ? `HR · ${token.heartRate} bpm` : 'HR · Waiting',
       readyAltitude: recent(token.altAt, now) ? `Altitude · ${Math.round(token.altitude)} m` : 'Altitude · Waiting', readyGPS: gps };
     Object.keys(labels).forEach(key => { if (this.dynamic[key]) this.dynamic[key].setProperty(this.dataTextProperty, labels[key]); });

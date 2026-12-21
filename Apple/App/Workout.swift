@@ -92,6 +92,11 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
         }
     }
 
+    func discard() {
+        builder?.discardWorkout()
+        reset()
+    }
+
     private func finish(at date: Date, pauses: [[Int64]] = []) async {
         guard let builder else { return }
         busy = true

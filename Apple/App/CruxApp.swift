@@ -5,6 +5,18 @@ import CruxCore
 let lime = Color(red: 0.77, green: 0.98, blue: 0.27)
 private let slate = Color(red: 0.14, green: 0.20, blue: 0.25)
 
+@MainActor
+private func action(_ title: String, _ icon: String, primary: Bool = false,
+                    destructive: Bool = false, perform: @escaping () -> Void) -> some View {
+    Button(action: perform) {
+        Label(title, systemImage: icon)
+            .font(.headline)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .foregroundStyle(primary ? Color.black : Color.white)
+            .background(destructive ? Color.red : primary ? lime : slate, in: Capsule())
+    }
+}
+
 @main
 struct CruxApp: App {
     private let logbook: Result<Logbook, Error>
@@ -44,7 +56,6 @@ struct CruxApp: App {
 
 struct Recorder: View {
     @Bindable var book: Logbook
-    @State private var confirming = false
     @State private var requestingHealth = false
     @State private var healthError: String?
     @State private var showingLowMovesHelp = false
@@ -78,6 +89,7 @@ struct Recorder: View {
         .background(Color(red: 0.035, green: 0.05, blue: 0.063).ignoresSafeArea())
         .navigationTitle(book.recorderEntry?.title ?? "Crux")
         .sensoryFeedback(.warning, trigger: book.metricAlert) { _, new in new != nil }
+        .sensoryFeedback(.selection, trigger: book.recorderEntry?.session.applePossibleBelayAt) { _, new in new != nil }
         .onChange(of: lowMoves) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
         .onChange(of: leadFalls) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
         .onChange(of: pitchAutoFinish) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
@@ -230,13 +242,11 @@ struct Recorder: View {
         }
     }
 
-    @ViewBuilder private func standardSession(_ entry: Entry) -> some View {
+    @ViewBuilder private func sessionHeader(_ entry: Entry) -> some View {
         let record = entry.session
         let paused = record.phase == "paused"
-        let autoStart = record.mode == "Outdoor" ? record.autoPitchStart == true : record.auto == true
-        let pending = record.attempts.indices.filter { record.attempts[$0].unreviewed == true }
         HStack {
-            Text(paused ? "Paused" : record.current == nil ? (record.mode == "Outdoor" ? "Rest / belay" : "Rest") : "Climbing")
+            Text(paused ? "Paused" : record.current == nil ? (record.mode == "Outdoor" ? (record.nextPitch == true ? "Belaying" : "Rest / belay") : "Rest") : "Climbing")
                 .foregroundStyle(lime)
             Spacer()
             Text("\(entry.totals.sends)/\(record.attempts.count) sent")
@@ -245,6 +255,10 @@ struct Recorder: View {
         Group {
             if paused {
                 Text(Duration.milliseconds(entry.totals.totalDuration).formatted(.time(pattern: .minuteSecond)))
+            } else if record.mode == "Outdoor", record.current == nil, record.nextPitch == true,
+                      let phaseStartedAt = record.phaseStartedAt {
+                let phaseStart = Date(timeIntervalSince1970: Double(phaseStartedAt) / 1000)
+                Text(timerInterval: phaseStart...Date.distantFuture, countsDown: false)
             } else {
                 Text(timerInterval: entry.date.addingTimeInterval(Double(record.pausedMs) / 1000)...Date.distantFuture,
                      countsDown: false)
@@ -256,13 +270,29 @@ struct Recorder: View {
         .font(.largeTitle.bold())
         #endif
         .monospacedDigit()
-        .accessibilityLabel("Session time")
+        .accessibilityLabel(record.mode == "Outdoor" && record.current == nil && record.nextPitch == true ? "Belaying" : "Session time")
+    }
+
+    @ViewBuilder private func standardSession(_ entry: Entry) -> some View {
+        let record = entry.session
+        let paused = record.phase == "paused"
+        let autoStart = record.mode == "Outdoor" ? record.autoPitchStart == true : record.auto == true
+        let pending = record.attempts.indices.filter { record.attempts[$0].unreviewed == true }
+        #if os(watchOS)
+        if !paused { sessionHeader(entry) }
+        #else
+        sessionHeader(entry)
+        #endif
 
         if paused {
-            action("Resume", "play.fill", primary: true) {
-                book.save(entry) { try book.core.resume($0, now: $1) }
-            }
+            PausedSessionControls(book: book, entry: entry, pending: !pending.isEmpty)
         } else {
+            if record.mode == "Outdoor", record.current != nil {
+                PossibleBelayPrompt(record: record)
+            }
+            action("Pause", "pause.fill", primary: true) {
+                book.save(entry) { try book.core.pause($0, now: $1) }
+            }
             if record.current == nil {
                 if let last = record.attempts.last, last.unreviewed != true {
                     Text("\(last.routeName ?? "Last climb") · \(last.grade ?? "Ungraded") · \(last.style)")
@@ -328,7 +358,7 @@ struct Recorder: View {
                     }
                 }
             } else {
-                if record.selectedRoute == nil && record.selectedProblem == nil && !(record.mode == "Boulder" && autoStart && !pending.isEmpty) {
+                if record.selectedRoute == nil && record.selectedProblem == nil && record.nextPitch != true && !(record.mode == "Boulder" && autoStart && !pending.isEmpty) {
                     if book.disciplines.count > 1 {
                         Picker("Discipline", selection: Binding(get: { record.discipline }, set: book.setDiscipline)) {
                             ForEach(book.disciplines, id: \.self) { discipline in
@@ -351,11 +381,11 @@ struct Recorder: View {
                     .pickerStyle(.navigationLink)
                     #endif
                 }
-                let label = record.selectedRoute?.routeIndex == nil ? (autoStart ? "Start manually" : "Climb") : "Next pitch"
+                let label = record.nextPitch == true || record.selectedRoute?.routeIndex != nil ? "Next pitch" : (autoStart ? "Start manually" : "Climb")
                 action("\(label) \(book.grade)", "figure.climbing", primary: pending.isEmpty && (!autoStart || book.altitudeUnavailable)) {
                     book.startAttempt(entry, grade: book.grade)
                 }
-                if record.mode == "Outdoor", record.selectedRoute == nil, !record.attempts.isEmpty,
+                if record.mode == "Outdoor", record.selectedRoute == nil, record.nextPitch != true, !record.attempts.isEmpty,
                    !record.attempts.contains(where: { $0.unreviewed == true }) {
                     if let estimate = record.appleBelay, estimate.ready == true, record.autoPitchFinish == true {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -368,25 +398,6 @@ struct Recorder: View {
                         book.nextPitch(entry, grade: book.grade)
                     }
                 }
-            }
-            action("Pause", "pause.fill") {
-                book.save(entry) { try book.core.pause($0, now: $1) }
-            }
-            if pending.isEmpty && record.current == nil {
-                action("Finish", "flag.checkered") { confirming = true }
-                    .confirmationDialog("Finish session?", isPresented: $confirming) {
-                        Button("Save session") {
-                            guard let latest = book.active, latest.id == entry.id, latest.session.phase == "rest",
-                                  !latest.session.attempts.contains(where: { $0.unreviewed == true }) else { return }
-                            book.save { try $0.finish(latest.json, now: $1) }
-                        }
-                    }
-            }
-        }
-        if ["Outdoor", "Boulder"].contains(record.mode) {
-            Toggle("Use location for nearby climbs", isOn: $book.gpsEnabled)
-            if book.gpsEnabled {
-                if let status = book.locationStatus { Text(status).font(.caption) }
             }
         }
         if let alert = book.metricAlert {
@@ -419,16 +430,6 @@ struct Recorder: View {
         }
     }
 
-    private func action(_ title: String, _ icon: String, primary: Bool = false,
-                        perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
-            Label(title, systemImage: icon)
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 46)
-                .foregroundStyle(primary ? Color.black : Color.white)
-                .background(primary ? lime : slate, in: Capsule())
-        }
-    }
 }
 
 private struct RemoteLivePanel: View {
@@ -460,6 +461,115 @@ private struct RemoteLivePanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(12)
         .background(slate, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+}
+
+private struct PossibleBelayPrompt: View {
+    let record: Session
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let now = Int64(context.date.timeIntervalSince1970 * 1000)
+            let displayNow = record.phase == "paused" ? record.pausedAt ?? now : now
+            if let at = record.applePossibleBelayAt,
+               let sampleAt = record.applePossibleBelaySampleAt,
+               (record.phase == "paused" || (now >= sampleAt && now - sampleAt <= 5000)), displayNow >= at {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Possible belay · \(Duration.milliseconds(displayNow - at).formatted(.time(pattern: .minuteSecond)))")
+                        .font(.footnote.bold()).foregroundStyle(lime)
+                    if record.phase != "paused" {
+                        Text("Pause to end this pitch").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct PausedSessionControls: View {
+    let book: Logbook
+    let entry: Entry
+    let pending: Bool
+    @State private var showingChoices = false
+    @State private var confirmingDiscard = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: showingChoices ? 4 : 8) {
+            if showingChoices {
+                #if os(iOS)
+                if let current = entry.session.current {
+                    Text("Active climb will be saved as Attempt · \(current.grade)")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if pending {
+                    Text("Resume and review the pending climb before saving.")
+                        .font(.footnote).foregroundStyle(.orange)
+                }
+                #endif
+                Group {
+                action("Save & finish", "flag.checkered", primary: true) { save() }
+                    .disabled(pending)
+                action("Keep tracking", "arrow.uturn.backward") { showingChoices = false }
+                action("Discard session", "trash", destructive: true) { confirmingDiscard = true }
+                }
+                #if os(watchOS)
+                .labelStyle(.titleOnly)
+                #endif
+                .alert("Discard this paused session?", isPresented: $confirmingDiscard) {
+                    Button("Discard session", role: .destructive) { book.discard(entry) }
+                    Button("Keep tracking", role: .cancel) {}
+                }
+                #if os(watchOS)
+                if entry.session.current != nil {
+                    Text("Active climb saves as Attempt.").font(.caption).foregroundStyle(.secondary)
+                }
+                if pending {
+                    Text("Resume and review pending climb before saving.").font(.caption).foregroundStyle(.orange)
+                }
+                #endif
+            } else {
+                #if os(watchOS)
+                HStack {
+                    Text("Paused").font(.headline).foregroundStyle(lime)
+                    Spacer()
+                    Text(Duration.milliseconds(entry.totals.totalDuration).formatted(.time(pattern: .minuteSecond)))
+                        .font(.headline.monospacedDigit())
+                }
+                .accessibilityElement(children: .combine)
+                if entry.session.mode == "Outdoor", entry.session.current != nil {
+                    PossibleBelayPrompt(record: entry.session)
+                }
+                action("Resume", "play.fill", primary: true) { resume() }
+                if entry.session.mode == "Outdoor", entry.session.current != nil {
+                    action("End pitch", "flag") { book.endPitch(entry) }
+                }
+                action("Finish", "flag.checkered") { showingChoices = true }
+                #else
+                if entry.session.mode == "Outdoor", entry.session.current != nil {
+                    PossibleBelayPrompt(record: entry.session)
+                }
+                HStack {
+                    action("Resume", "play.fill", primary: true) { resume() }
+                    if entry.session.mode == "Outdoor", entry.session.current != nil {
+                        action("End pitch", "flag") { book.endPitch(entry) }
+                    }
+                    action("Finish", "flag.checkered") { showingChoices = true }
+                }
+                #endif
+            }
+        }
+    }
+
+    private func resume() {
+        book.save(entry) { try book.core.resume($0, now: $1) }
+    }
+
+    private func save() {
+        guard let latest = book.active, latest.id == entry.id, latest.session.phase == "paused",
+              latest.session.current?.startedAt == entry.session.current?.startedAt,
+              !latest.session.attempts.contains(where: { $0.unreviewed == true }) else { return }
+        book.save(entry) { try book.core.finish($0, now: $1) }
     }
 }
 
@@ -615,8 +725,15 @@ private struct RouteList: View {
                     choices(matches, filter: false)
                 }
             }
-            if !nearby.isEmpty && onSelect == nil {
-                Section("Nearby") { choices(nearby) }
+            if onSelect == nil, ["Outdoor", "Boulder"].contains(book.recorderEntry?.session.mode ?? "") {
+                Section("Nearby") {
+                    if !book.nearbyLocationReady {
+                        Button("Find nearby climbs") { book.requestNearbyLocation() }
+                    }
+                    if let status = book.locationStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
+                    if !nearby.isEmpty { choices(nearby) }
+                    else if book.nearbyLocationReady { Text("No saved \(bouldering ? "problems" : "routes") found nearby.").font(.caption).foregroundStyle(.secondary) }
+                }
             }
             if !book.areaPacks.isEmpty {
                 Section("Areas") {
@@ -652,8 +769,8 @@ private struct RouteList: View {
                 }
             }
             #else
-            if !bouldering && book.areaPacks.isEmpty {
-                Text("Download an area on iPhone to look up routes offline.")
+            if book.areaPacks.isEmpty {
+                Text(bouldering ? "No saved problems. Download an area on iPhone to browse offline." : "No saved routes. Download an area on iPhone to browse offline.")
             }
             #endif
         }
@@ -696,7 +813,13 @@ private struct RouteList: View {
     }
 
     private func choices(_ rows: [RouteChoice], filter: Bool = true) -> some View {
-        ForEach(rows.filter { !filter || query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.grades.contains { $0.localizedCaseInsensitiveContains(query) } }) { row in
+        ForEach(rows.filter {
+            #if os(watchOS)
+            !filter || query.isEmpty || rowNameMatches($0, query)
+            #else
+            !filter || query.isEmpty || rowNameMatches($0, query) || $0.grades.contains { $0.localizedCaseInsensitiveContains(query) }
+            #endif
+        }) { row in
             Button {
                 if let onSelect {
                     onSelect(row)
@@ -711,12 +834,22 @@ private struct RouteList: View {
     }
 }
 
+private func rowNameMatches(_ row: RouteChoice, _ query: String) -> Bool {
+    row.name.localizedCaseInsensitiveContains(query)
+}
+
 private struct RouteSearch: ViewModifier {
     let bouldering: Bool
     @Binding var query: String
 
     func body(content: Content) -> some View {
         if bouldering { content }
-        else { content.searchable(text: $query, prompt: "Route or grade") }
+        else {
+            #if os(watchOS)
+            content.searchable(text: $query, prompt: "Route name")
+            #else
+            content.searchable(text: $query, prompt: "Route or grade")
+            #endif
+        }
     }
 }

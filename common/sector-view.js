@@ -7,7 +7,7 @@ function catalog(value) {
   value.forEach(item => {
     if (!item || typeof item.name !== 'string' || !item.name.trim() || item.name !== item.name.trim() || item.name.length > 120
         || !Number.isInteger(item.count) || item.count < 1 || item.count > 30 || items.some(p => p.name === item.name)) throw new Error('Invalid sector list');
-    items.push({ name: item.name, count: item.count });
+    items.push({ name: item.name, count: item.count, ...(item.path ? { path: [...item.path] } : {}) });
   });
   return items;
 }
@@ -37,7 +37,7 @@ export const sectorViews = {
   },
   openSectors(fromPhone = false) {
     this.cancelSectors();
-    this.sectorsOrigin = ['book', 'gps'].includes(this.view) ? this.view : ['edit', 'problems'].includes(this.view) ? 'edit' : 'setup';
+    this.sectorsOrigin = this.view === 'settings' ? 'settings' : ['book', 'gps'].includes(this.view) ? this.view : ['edit', 'problems'].includes(this.view) ? 'edit' : 'setup';
     this.sectorSource = fromPhone ? 'phone' : 'offline';
     this.sectorPage = 0;
     this.sectorRoutePage = 0;
@@ -161,7 +161,7 @@ export const sectorViews = {
     this.text(label(this.sectorArea.name), 36, 20);
     const setup = this.setup, session = this.session, area = this.sectorArea;
     const revision = this.sectorRoutesRevision = (this.sectorRoutesRevision || 0) + 1;
-    const canPreview = !session && ['setup', 'book'].includes(this.sectorsOrigin);
+    const canPreview = !session && (['setup', 'book'].includes(this.sectorsOrigin) || this.sectorsOrigin === 'settings');
     const canChoose = ['gps', 'book'].includes(this.sectorsOrigin) && this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) && this.session.phase === 'rest';
     const canEdit = this.sectorsOrigin === 'edit' && boulder && session.phase === 'rest';
     const attempt = canEdit && this.attempt();

@@ -281,6 +281,18 @@ test('setup sector route preview uses 64-pitch counts and returns to original ro
   assert.deepEqual(h.writes, []);
 });
 
+test('Settings can preview a downloaded route without creating setup or a session', () => {
+  const h = harness([area('Garden', 1)]), { p } = h;
+  p.setup = null; p.show('settings'); p.openSectors();
+  h.click('Garden · 1'); h.click('Browse routes'); h.click('Route 0');
+  assert.equal(p.view, 'guide');
+  assert.equal(p.setup, null); assert.equal(p.session, null);
+  assert.ok(h.values().some(value => /Grade · YDS 5\.9/.test(value)));
+  h.click('Back');
+  assert.equal(p.view, 'sectors');
+  assert.equal(p.sectorsOrigin, 'settings');
+});
+
 test('setup sector stale route taps cannot inspect or select after context changes', () => {
   for (const change of ['setup', 'sector', 'session', 'leave', 'page', 'removed', 'focus']) {
     const h = harness([area('Crag', 6)]), { p } = h;

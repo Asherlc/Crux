@@ -1,5 +1,6 @@
 import { gradeRank } from './grades.js';
 import { rangeTo, outdoorDisciplines } from './outdoor.js';
+import { possibleBelayAt } from './belay.js';
 
 const SECTION_PHASES = ['approach', 'prep', 'rest', 'climb', 'descent'];
 function phaseStat(session, phase = session.phase) {
@@ -236,6 +237,7 @@ export function resumeSession(session, now) {
   resetPhaseSamples(session, session.phase);
   session.pausedAt = null;
   delete session.pausedPhase;
+  delete session.belayStop;
 }
 
 export function recoverOutdoorPhase(session, now) {
@@ -273,6 +275,57 @@ export function finishAttempt(session, now, options = {}) {
   session.phase = 'rest';
   session.phaseStartedAt = now;
   resetPhaseSamples(session, 'rest');
+  delete session.belayStop;
+  return attempt;
+}
+
+export function endPitch(session, now) {
+  if (!session || session.mode !== 'Outdoor' || session.phase !== 'paused' || session.pausedPhase !== 'climb' ||
+      !session.current || !['lead', 'rock', 'top-rope'].includes(session.current.discipline) ||
+      !Number.isSafeInteger(now) || !Number.isSafeInteger(session.pausedAt) || now < session.pausedAt ||
+      session.current.finishedAt != null || !Number.isSafeInteger(session.current.startedAt) || session.current.startedAt > session.pausedAt) {
+    throw new Error('Cannot end pitch in this session state');
+  }
+  const stop = possibleBelayAt(session, session.pausedAt);
+  const pauseAt = session.pausedAt;
+  const stopState = stop === null ? null : session.belayStop;
+  const split = stop ?? pauseAt;
+  if (split <= session.current.startedAt) throw new Error('Invalid pitch stop time');
+  if (stopState && stopState.stats && typeof stopState.stats === 'object' && !Array.isArray(stopState.stats)) {
+    const rest = phaseStat(session, 'rest');
+    const climb = phaseStat(session, 'climb');
+    climb.hrMax = stopState.stats.hrMax ?? null;
+    for (const key of ['gainM', 'lossM', 'altCount', 'distanceM', 'gpsCount', 'hrCount', 'hrSum']) {
+      const baseline = stopState.stats[key] ?? 0;
+      const current = climb[key] ?? 0;
+      if (Number.isFinite(baseline) && Number.isFinite(current) && current >= baseline) {
+        const delta = current - baseline;
+        climb[key] = baseline;
+        rest[key] = (rest[key] || 0) + delta;
+      }
+    }
+    if (stopState.postHrMax > 0) rest.hrMax = Math.max(rest.hrMax || 0, stopState.postHrMax);
+  }
+  if (stopState) {
+    session.current.hrSum = stopState.hrSum;
+    session.current.hrCount = stopState.hrCount;
+    session.current.hrMax = stopState.hrMax || null;
+    if (Number.isFinite(stopState.highestAltitude)) session.current.highestAltitude = stopState.highestAltitude;
+    if (Number.isFinite(stopState.lossM) && stopState.lossM >= 0) session.current.lossM = stopState.lossM;
+  }
+  resumeSession(session, pauseAt);
+  const attempt = finishAttempt(session, split);
+  // Trace rows are sparse, but their phase labels can still reflect the backdated split.
+  if (Array.isArray(session.trace) && Array.isArray(session.tracePhases)) {
+    for (let i = 0; i < session.trace.length && i < session.tracePhases.length; i++) {
+      const row = session.trace[i];
+      const at = Number.isFinite(row?.[0]) ? session.startedAt + row[0] * 1000 : NaN;
+      if (session.tracePhases[i] === 'climb' && at >= split && at <= pauseAt) session.tracePhases[i] = 'rest';
+    }
+  }
+  pauseSession(session, pauseAt);
+  resumeSession(session, now);
+  session.nextPitch = true;
   return attempt;
 }
 export function finishSession(session, now) {
@@ -338,6 +391,7 @@ export function recordSample(session, sample) {
     }
   }
   if (session.current && Number.isFinite(sample.fallM) && sample.fallM > 0) {
+    delete session.belayStop;
     session.current.falls = (session.current.falls || 0) + 1;
     session.current.maxFallM = Math.max(session.current.maxFallM || 0, sample.fallM);
     const attempt = session.current;
@@ -353,6 +407,9 @@ export function recordSample(session, sample) {
   }
   const hr = sample.heartRate;
   if (!Number.isFinite(hr) || hr <= 0) return false;
+  if (session.phase === 'climb' && Number.isSafeInteger(session.belayStop?.since)) {
+    session.belayStop.postHrMax = Math.max(session.belayStop.postHrMax || 0, hr);
+  }
   session.hrSum += hr;
   session.hrCount += 1;
   session.hrMax = session.hrMax === null ? hr : Math.max(session.hrMax, hr);
