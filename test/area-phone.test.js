@@ -676,6 +676,23 @@ test('phone sector deletion clamps pagination after the last row is removed', ()
   assert.ok(!nodes.some(node => node.children?.some(child => String(child).includes('Page 1 of 1'))));
 });
 
+test('changing the phone sector page clears a pending deletion without stale view writes', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  areaActions.saveSectors(store, Array.from({ length: 6 }, (_, index) => ({ ...pack, name: `Sector ${index}` })));
+  const render = nativePage(store);
+  render().find(node => node.props.label === 'Delete from phone').props.onClick();
+  const staleConfirm = render().find(node => node.props.label === 'Confirm delete').props.onClick;
+  render().find(node => node.props.label === 'Next').props.onClick();
+  const currentView = store.getItem('crux.view');
+  const currentStatus = store.getItem(areaActions.statusKey);
+  staleConfirm();
+  assert.equal(areaActions.readSectors(store).length, 6);
+  assert.equal(store.getItem('crux.view'), currentView);
+  assert.equal(store.getItem(areaActions.statusKey), currentStatus);
+  assert.ok(render().some(node => node.props.label === 'Delete from phone'));
+});
+
 test('deleting a phone sector releases a library slot without a stale confirmation reaching its replacement', () => {
   const store = storage();
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
