@@ -2921,12 +2921,21 @@ test('active Indoor stats distinguish completed climbs and review labels the cli
   }
 });
 
-test('0.46.0 manifests match the package version and declare only current sensor permissions', () => {
+test('Zepp manifests match package versions and declare unique permissions', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.46.0');
+  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
+  const workout = JSON.parse(readFileSync(new URL('../.workout/package.json', import.meta.url), 'utf8'));
+  assert.match(pkg.version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
+  assert.equal(workout.version, pkg.version);
+  let code;
   for (const path of ['../app.json', '../.workout/app.json']) {
     const manifest = JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-    assert.deepEqual(manifest.app.version, { code: 46, name: pkg.version });
+    assert.equal(manifest.app.version.name, pkg.version);
+    assert.ok(Number.isInteger(manifest.app.version.code) && manifest.app.version.code > 0);
+    if (code === undefined) code = manifest.app.version.code;
+    else assert.equal(manifest.app.version.code, code);
     assert.equal(new Set(manifest.permissions).size, manifest.permissions.length);
     for (const permission of ['data:user.hd.calorie', 'data:user.hd.body_temp', 'data:user.hd.workout']) assert.ok(manifest.permissions.includes(permission));
     assert.equal(manifest.permissions.includes('data:user.hd.step'), false);

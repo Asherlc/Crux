@@ -5,8 +5,9 @@ set -euo pipefail
 current_main() {
   local sha
   sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-  if [[ "$sha" != "$GITHUB_SHA" ]]; then
-    echo "App Store submission skipped for superseded commit $GITHUB_SHA. TestFlight upload succeeded." | tee -a "$GITHUB_STEP_SUMMARY"
+  expected=${EXPECTED_MAIN_SHA:-$GITHUB_SHA}
+  if [[ "$sha" != "$expected" ]]; then
+    echo "App Store submission skipped for superseded commit $expected. TestFlight upload succeeded." | tee -a "$GITHUB_STEP_SUMMARY"
     exit 0
   fi
 }

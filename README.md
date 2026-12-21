@@ -1,4 +1,4 @@
-# Crux 0.46.0
+# Crux
 
 Crux is a climbing logbook with watch recording and phone review in Zepp OS, plus native iPhone and Apple Watch apps. New Climbing recordings track climbing and rest/belay. Older Outdoor records retain approach, preparation and descent data. Source is [Asherlc/Crux](https://github.com/Asherlc/Crux). Declared Zepp targets are Amazfit T-Rex 3, Balance 2 and T-Rex 3 Pro 48 mm. Device features and firmware still require paired-watch validation.
 
@@ -88,7 +88,7 @@ For a device check, use a provisioned, paired iPhone and Watch with HealthKit en
 
 ## CI and releases
 
-GitHub Actions runs tests and builds both watch apps on pull requests, pushes to `main`, and `v*` tag pushes. It also runs manually from the Actions tab. Successful runs upload the watch app build files as the `crux-release` artifact. A matching `v` plus the `package.json` version publishes those files as a GitHub release with generated notes.
+GitHub Actions runs tests and builds the Zepp apps on pull requests, pushes to `main`, and `v*` tag pushes. Main pushes receive a serialized patch version commit and matching tag before the exact resulting commit is built. Successful Zepp builds publish their app files as a GitHub release with generated notes. A matching tag push can also publish a release. PRs and manual runs remain read-only; tag pushes must match `package.json`.
 
 ## Record a climb
 

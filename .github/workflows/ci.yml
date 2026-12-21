@@ -13,11 +13,53 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: crux-zepp-version
+      queue: max
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.bump.outputs.sha }}
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Create and publish version commit
+        id: bump
+        env:
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          node .github/version-bump.mjs
+          sha=$(git rev-parse HEAD)
+          tag="v$(node -p "require('./package.json').version")"
+          git push --atomic origin "$sha:refs/heads/main" "refs/tags/$tag" || {
+            git fetch origin refs/heads/main:refs/remotes/origin/main
+            if [[ "$EVENT_SHA" != "$(git rev-parse origin/main)" ]] && git merge-base --is-ancestor "$EVENT_SHA" origin/main; then
+              git push origin "refs/tags/$tag"
+            else
+              echo 'Atomic push failed and main did not advance to include this version commit.' >&2
+              exit 1
+            fi
+          }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
+    if: ${{ !cancelled() && (needs.version.result == 'success' || needs.version.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.version.outputs.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -50,11 +92,14 @@ jobs:
 
   apple:
     name: Test and build iPhone and Apple Watch
+    needs: version
+    if: ${{ !cancelled() && (needs.version.result == 'success' || needs.version.result == 'skipped') }}
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.version.outputs.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -78,8 +123,8 @@ jobs:
 
   testflight:
     name: Upload iPhone and Apple Watch to TestFlight
-    needs: [build, apple]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.ASC_APP_ID != ''
+    needs: [version, build, apple]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.apple.result == 'success' && (needs.version.result == 'success' || needs.version.result == 'skipped') && github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.ASC_APP_ID != '' }}
     runs-on: xcode-27
     timeout-minutes: 90
     environment: app-store-connect
@@ -89,6 +134,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.version.outputs.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -130,6 +176,7 @@ jobs:
       - name: Sign and upload the tested commit to TestFlight
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN_SHA: ${{ needs.version.outputs.sha || github.sha }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           PHONE_PROFILES: ${{ steps.phone.outputs.profiles }}
           WATCH_PROFILES: ${{ steps.watch.outputs.profiles }}
@@ -141,8 +188,8 @@ jobs:
         run: bash Apple/release.sh
 
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -154,5 +201,9 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag || github.ref_name }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes release-files/*
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Crux ${TAG#v}" --generate-notes release-files/*
