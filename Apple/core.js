@@ -8,10 +8,8 @@ import { detect as detectClimb } from '../common/detection.js';
 import { autoSample, autoEnabled, applyPlan } from '../common/watch.js';
 import { motionSample, consumeMotion } from '../common/motion.js';
 import { zoneLoad as load } from '../common/load.js';
-import { liveSnapshot } from './live.js';
 import { validFix } from '../common/outdoor.js';
 import { courseGuidance } from './guidance.js';
-export { decodeStrap } from './accessories.js';
 export * from './logbook.js';
 export { fitBytes } from './transfer.js';
 export * from './training.js';
@@ -20,7 +18,7 @@ import { wallFix, rememberFix, addPin, nextRoutePitch, mergedRouteMatches, usabl
 import { activityAlert } from '../common/alerts.js';
 import { validBelayAltitude, observeStop, stoppedHigh } from '../common/belay.js';
 import { recordZone } from './metrics.js';
-export { configureMetrics, zoneSummary, metricFields, metrics, recoveryStart, recoveryAppend, recoveryRead, recoveryFinish } from './metrics.js';
+export { configureMetrics, zoneSummary, metrics, recoveryStart, recoveryAppend, recoveryRead, recoveryFinish } from './metrics.js';
 
 export function grades(system) {
   if (!Array.isArray(ladders[system])) throw new Error('Unknown grading system');
@@ -177,10 +175,6 @@ export function totals(json, now) {
 
 export function zoneLoad(json) {
   return JSON.stringify(load(session.restoreSession(json)));
-}
-
-export function live(json, now) {
-  return JSON.stringify(liveSnapshot(session.restoreSession(json), Number(now)));
 }
 
 export function guidance(json, area, latitude, longitude) {

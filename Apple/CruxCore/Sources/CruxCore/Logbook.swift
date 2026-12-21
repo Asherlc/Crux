@@ -21,9 +21,4 @@ public extension CruxCore {
     func keyFor(_ raw: String, startedAt: Int64, index: Int) throws -> String {
         try call("keyFor", raw, String(startedAt), String(index))
     }
-    func trends(_ raw: String, unit: String, mode: String, now: Int64) throws -> String {
-        try call("trends", raw, unit, mode, String(now))
-    }
-    func exportSessions(_ raw: String) throws -> String { try call("exportSessions", raw) }
-    func importSessions(_ raw: String) throws -> [String] { try decode(call("importSessions", raw)) }
 }

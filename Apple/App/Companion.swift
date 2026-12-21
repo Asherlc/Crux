@@ -13,9 +13,6 @@ struct LiveStatus: Codable {
     let elapsed: Int64
     let pulse: Double?
     let updated: Date
-    var paused: Bool? = nil
-    var trace: [[Double]]? = nil
-    var pins: [[Double]]? = nil
 }
 
 @MainActor @Observable
@@ -37,12 +34,6 @@ final class Companion: NSObject, WCSessionDelegate {
     private var pendingAreas = Set<URL>()
     private(set) var remote: LiveStatus?
     private(set) var status: String?
-    private(set) var locationSharing = false
-
-    func setSharing(_ enabled: Bool) {
-        locationSharing = enabled
-        publish(book?.active, pulse: book?.pulse)
-    }
 
     func activate(book: Logbook) {
         guard WCSession.isSupported() else { return }
@@ -102,18 +93,14 @@ final class Companion: NSObject, WCSessionDelegate {
     }
 
     func publish(_ entry: Entry?, pulse: Double?) {
-        if entry == nil { locationSharing = false }
         guard let connection else { return }
         do {
             var context: [String: Any] = ["recording": entry != nil]
             if let entry {
-                let projection = locationSharing && entry.session.phase != "paused"
-                    ? try book?.core.live(entry.json, now: Int64(Date().timeIntervalSince1970 * 1000)) : nil
                 let snapshot = LiveStatus(id: entry.id, title: entry.title, phase: entry.session.phase,
                                           grade: entry.session.current?.grade, sends: entry.totals.sends,
                                           routes: entry.session.attempts.count, elapsed: entry.totals.totalDuration,
-                                          pulse: pulse, updated: Date(), paused: projection?.paused,
-                                          trace: projection?.trace, pins: projection?.pins)
+                                          pulse: pulse, updated: Date())
                 context["live"] = try JSONEncoder().encode(snapshot)
             }
             try connection.updateApplicationContext(context)

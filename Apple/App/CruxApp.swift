@@ -1,9 +1,6 @@
 import SwiftUI
 import CruxCore
-import MapKit
-import CoreBluetooth
 
-import UniformTypeIdentifiers
 
 let lime = Color(red: 0.77, green: 0.98, blue: 0.27)
 private let slate = Color(red: 0.14, green: 0.20, blue: 0.25)
@@ -48,8 +45,9 @@ struct CruxApp: App {
 struct Recorder: View {
     @Bindable var book: Logbook
     @State private var confirming = false
-    @AppStorage("lockClimbing") private var autoLock = false
-    @State private var locked = false
+    @State private var requestingHealth = false
+    @State private var healthError: String?
+    @State private var showingLowMovesHelp = false
     @AppStorage("automaticClimbs") private var automatic = true
     @AppStorage("healthWorkouts") private var health = false
     @AppStorage("lowMoves") private var lowMoves = false
@@ -60,7 +58,6 @@ struct Recorder: View {
     private var sessionSettings: String {
         "{\"lowMoves\":\(lowMoves),\"leadFalls\":\(leadFalls),\"pitchAutoFinish\":\(pitchAutoFinish),\"autoPitchStart\":\(autoPitchStart)}"
     }
-    @State private var importingArea = false
 
     var body: some View {
         ScrollView {
@@ -80,9 +77,6 @@ struct Recorder: View {
         .id(book.active?.session.phase)
         .background(Color(red: 0.035, green: 0.05, blue: 0.063).ignoresSafeArea())
         .navigationTitle(book.active?.title ?? "Crux")
-        .onChange(of: book.active?.session.phase, initial: true) {
-            locked = autoLock && book.active?.session.phase == "climb"
-        }
         .sensoryFeedback(.warning, trigger: book.metricAlert) { _, new in new != nil }
         .onChange(of: lowMoves) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
         .onChange(of: leadFalls) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
@@ -119,10 +113,6 @@ struct Recorder: View {
         }
         NavigationLink { settings } label: { Label("Settings", systemImage: "gearshape") }
         Text("Logbook").font(.headline).padding(.top, 12)
-        NavigationLink { Insights(book: book) } label: { Label("Trends and grades", systemImage: "chart.bar") }
-        #if os(iOS)
-        NavigationLink { DataExchange(book: book) } label: { Label("Import, export and FIT sync", systemImage: "arrow.up.arrow.down") }
-        #endif
         if let status = book.companion.status { Text(status).font(.caption).foregroundStyle(.secondary) }
         if book.history.isEmpty {
             Text("Finished sessions will appear here.").font(.footnote).foregroundStyle(.secondary)
@@ -152,22 +142,33 @@ struct Recorder: View {
         }
     }
 
+    private func setHealth(_ enabled: Bool) {
+        healthError = nil
+        guard enabled else { health = false; return }
+        requestingHealth = true
+        Task {
+            defer { requestingHealth = false }
+            do {
+                try await book.workout.authorize()
+                health = true
+            } catch {
+                healthError = "Crux couldn’t get workout access. Check permissions for Crux in the Health app on your iPhone."
+            }
+        }
+    }
+
     private var settings: some View {
         Form {
             Toggle("Auto detect bouldering", isOn: $automatic)
-            Toggle("Lock while climbing", isOn: $autoLock)
-            Toggle("Apple Health", isOn: $health)
-            NavigationLink("Heart rate strap") { StrapSettings(book: book) }
-            Toggle("Strap only", isOn: $book.strapOnly)
-            if let pulse = book.pulse { Label("\(Int(pulse)) bpm · \(book.pulseSource)", systemImage: "heart.fill").foregroundStyle(.pink) }
-            NavigationLink("Metrics") { MetricsSettings(fields: (try? book.core.metricFields()) ?? []) }
+            Toggle("Apple Health", isOn: Binding(get: { health || requestingHealth }, set: setHealth))
+                .disabled(requestingHealth)
+            if let healthError {
+                Text(healthError).font(.footnote).foregroundStyle(.secondary)
+            }
+            NavigationLink("Alerts and zones") { MetricsSettings() }
             #if os(iOS)
+            NavigationLink("FIT sync") { FITSettings(transfer: book.fitTransfer) }
             NavigationLink("Download regional routes") { AreaDownloadView(book: book) }
-            Button("Import area pack") { importingArea = true }
-                .fileImporter(isPresented: $importingArea, allowedContentTypes: [.json]) { result in
-                    do { try book.importArea(from: result.get()) }
-                    catch { book.error = error.localizedDescription }
-                }
             if !book.areaNames.isEmpty { Text("Saved areas: " + book.areaNames.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary) }
             #endif
             Text("Roped climbing detects pitch starts by default. Turn pitch auto-start off to start manually.")
@@ -175,7 +176,19 @@ struct Recorder: View {
             Toggle("Lead fall estimates", isOn: $leadFalls)
             Toggle("Pitch auto-finish", isOn: $pitchAutoFinish)
             Toggle("Pitch auto-start", isOn: $autoPitchStart)
-            Toggle("Boulder low moves", isOn: $lowMoves)
+            HStack {
+                Toggle("Boulder low moves", isOn: $lowMoves)
+                Button { showingLowMovesHelp = true } label: {
+                    Image(systemName: "info.circle").frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("About Boulder low moves")
+                .alert("Boulder low moves", isPresented: $showingLowMovesHelp) {
+                    Button("OK") {}
+                } message: {
+                    Text("With automatic detection on, moving for at least 2 seconds and rising 45 cm can start an attempt. The usual rise is 80 cm. Walking can trigger a false start.")
+                }
+            }
             if automatic {
                 Text("Climb first. Choose a problem, grade and result when you rest. Review all climbs before saving.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -193,11 +206,7 @@ struct Recorder: View {
     @ViewBuilder private func session(_ entry: Entry) -> some View {
         if entry.session.phase == "paused", let recovery = book.recoveries[entry.id] { RecoveryReadout(recovery: recovery) }
         if entry.session.mode == "Hangboard" { hangboard(entry) }
-        else if locked {
-            Label("Climbing · locked", systemImage: "lock.fill")
-            Text(entry.session.current?.grade ?? "").font(.title.bold()).foregroundStyle(lime)
-            Button("Unlock controls") { locked = false }.buttonStyle(.bordered)
-        } else { standardSession(entry) }
+        else { standardSession(entry) }
     }
 
     @ViewBuilder private func hangboard(_ entry: Entry) -> some View {
@@ -397,13 +406,7 @@ struct Recorder: View {
                     Button { book.pinCurrentLocation() } label: { Label("Drop location pin", systemImage: "mappin.and.ellipse") }
                         .buttonStyle(.bordered)
                 }
-                Toggle("Share live location with companion", isOn: Binding(
-                    get: { book.companion.locationSharing }, set: book.companion.setSharing))
             }
-        }
-        if book.workout.recording {
-            Label(book.pulse.map { "\(Int($0)) bpm" } ?? "Apple Health", systemImage: "heart.fill")
-                .foregroundStyle(.pink)
         }
         if let alert = book.metricAlert {
             Button { book.metricAlert = nil } label: { Label(alert, systemImage: "bell.badge.fill").foregroundStyle(.orange) }
@@ -451,24 +454,6 @@ private struct RemoteLivePanel: View {
     let live: LiveStatus
     let now: Date
 
-    private var locationIsFresh: Bool {
-        live.trace != nil && now.timeIntervalSince(live.updated) < 120
-    }
-    private var trail: [CLLocationCoordinate2D] {
-        guard locationIsFresh else { return [] }
-        return (live.trace ?? []).compactMap { row in
-            guard row.count == 2, (-180...180).contains(row[0]), (-90...90).contains(row[1]) else { return nil }
-            return CLLocationCoordinate2D(latitude: row[1], longitude: row[0])
-        }
-    }
-    private var pins: [CLLocationCoordinate2D] {
-        guard locationIsFresh else { return [] }
-        return (live.pins ?? []).compactMap { row in
-            guard row.count == 2, (-180...180).contains(row[0]), (-90...90).contains(row[1]) else { return nil }
-            return CLLocationCoordinate2D(latitude: row[1], longitude: row[0])
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -490,47 +475,10 @@ private struct RemoteLivePanel: View {
             } else {
                 Text(live.updated.addingTimeInterval(-Double(live.elapsed) / 1000), style: .timer).monospacedDigit()
             }
-            if live.trace != nil {
-                if locationIsFresh && (!trail.isEmpty || !pins.isEmpty) {
-                    Map {
-                        if trail.count > 1 { MapPolyline(coordinates: trail).stroke(lime, lineWidth: 4) }
-                        ForEach(Array(pins.enumerated()), id: \.offset) { index, point in
-                            Annotation("Pin \(index + 1)", coordinate: point) {
-                                Image(systemName: "mappin.circle.fill").foregroundStyle(.orange).font(.title3)
-                            }
-                        }
-                    }
-                    .frame(height: 190)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                } else {
-                    Text("Live map location expired").font(.caption).foregroundStyle(.secondary)
-                }
-            }
             Text("Updated \(live.updated, style: .relative) ago").font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(12)
         .background(slate, in: RoundedRectangle(cornerRadius: 16))
-    }
-}
-
-private struct StrapSettings: View {
-    @Bindable var book: Logbook
-    var body: some View {
-        List {
-            if let name = book.strap.name {
-                Label(name, systemImage: "heart.fill")
-                Button("Disconnect strap") { book.strap.disconnect() }
-                Button("Forget strap", role: .destructive) { book.strap.forget() }
-            } else {
-                if book.strap.savedID != nil { Button("Connect saved strap") { book.strap.connectSaved() } }
-                Button("Scan for straps") { book.strap.scan() }
-                ForEach(book.strap.devices, id: \.identifier) { device in
-                    Button(device.name ?? "Heart rate strap") { book.strap.connect(device) }
-                }
-            }
-        }
-        .navigationTitle("Heart rate strap")
-        .onDisappear { book.strap.stopScan() }
     }
 }
 

@@ -5,10 +5,6 @@ public struct ZoneSummary: Decodable {
     public let load: Double?
 }
 
-public struct MetricField: Identifiable, Decodable {
-    public let id, label: String
-}
-
 public struct HeartRecovery: Decodable, Identifiable {
     public let startedAt: Int64
     public let elapsedMs: Int
@@ -23,7 +19,6 @@ public struct RecoveryAppend: Decodable {
 }
 
 public extension CruxCore {
-    func metricFields() throws -> [MetricField] { try decode(call("metricFields")) }
     func metrics(_ json: String, now: Int64, grade: String, fix: String = "") throws -> [String] {
         try decode(call("metrics", json, String(now), grade, fix))
     }

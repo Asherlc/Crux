@@ -1,7 +1,4 @@
-import { localDate } from '../common/workouts.js';
-import { readImports } from '../common/import.js';
-import { bulkJSON, readHistory, saveClimb, editAttempt, nameRoute, setActivity, setEffort, setSessionNotes, attemptKey } from '../common/companion.js';
-import { periodSeries } from '../common/periods.js';
+import { readHistory, saveClimb, editAttempt, nameRoute, setActivity, setEffort, setSessionNotes, attemptKey } from '../common/companion.js';
 
 import { memory } from './storage.js';
 
@@ -35,14 +32,4 @@ export function keyFor(raw, startedAt, index) {
   const entry = readHistory(memory(raw)).find(row => row.session.startedAt === Number(startedAt));
   if (!entry) throw new Error('Session not found');
   return attemptKey(entry.session, Number(index)) || '';
-}
-export function trends(raw, unit, mode, now) {
-  const entries = JSON.parse(raw).map(session => ({ session }));
-  return JSON.stringify(periodSeries(entries, mode, unit, localDate(Number(now)), Number(now)));
-}
-export function exportSessions(raw) {
-  return bulkJSON(JSON.parse(raw).map(session => ({ session })));
-}
-export function importSessions(raw) {
-  return JSON.stringify(readImports(raw).map(session => JSON.stringify(session)));
 }

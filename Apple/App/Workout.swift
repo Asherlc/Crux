@@ -14,7 +14,6 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
     var onPause: ((Bool) -> Void)?
     var onError: ((String) -> Void)?
     private(set) var busy = false
-    private(set) var recording = false
 
     private func configuration() -> HKWorkoutConfiguration {
         let config = HKWorkoutConfiguration()
@@ -70,7 +69,6 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
                 builder = collector
                 try await collector.beginCollection(at: date)
             }
-            recording = true
         } catch {
             fail(error)
         }
@@ -118,7 +116,6 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
         session?.end()
         session = nil
         builder = nil
-        recording = false
         busy = false
         lastPulse = nil
     }
