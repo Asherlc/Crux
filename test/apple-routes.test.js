@@ -46,7 +46,7 @@ test('Apple wall filtering keeps its pitch identity across QuickJS calls', () =>
   assert.equal(JSON.parse(filteredFix(second.state, session, here, 5000)).accepted, true);
 });
 
-test('Apple sensor samples use the latest position and strap source without duplicating pulse counts', () => {
+test('Apple sensor samples retain HR without recording coordinates without duplicating pulse counts', () => {
   let json = start('Outdoor', 1000, 'false', 'false');
   const point = { lat: 37, lon: -120 };
   json = sample(json, 2000, '5.9', JSON.stringify({ point, heartRate: 148, hrSource: 'strap' }));
@@ -55,6 +55,6 @@ test('Apple sensor samples use the latest position and strap source without dupl
   const session = JSON.parse(json);
   assert.equal(session.hrCount, 1);
   assert.deepEqual(session.traceHrSources, ['strap', 'strap', null]);
-  assert.deepEqual(session.trace[1], [6, 148, 2, point.lat, point.lon]);
+  assert.deepEqual(session.trace[1], [6, 148, 2, null, null]);
   assert.deepEqual(session.trace[2], [11, null, 3, null, null]);
 });

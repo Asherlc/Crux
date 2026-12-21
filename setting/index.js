@@ -4,20 +4,18 @@ import { recordedMetrics, zoneDistributionView } from './zones.js';
 import { pitchLabels, pitchRanges } from '../common/pitch-grades.js';
 import { pitchGradesView } from './pitch-grades.js';
 import { importView } from './import.js';
-import { grades, boulderGrades, outdoorGrades, systemsByDiscipline } from '../common/grades.js';
+import { grades, boulderGrades, outdoorGrades } from '../common/grades.js';
 import { heartBuckets, analyze, localDay, phaseSections, difficultyRows, travelDistanceSummary } from '../common/analytics.js';
 import { attemptKeys, editAttempt, resetAttempt } from '../common/companion.js';
 import { styles } from '../common/session.js';
-import { trackView, trackPhases, effortProfile } from './track.js';
+import { trackPhases, effortProfile } from './track.js';
 import { effortView } from './effort.js';
 import { gradeBreakdown } from '../common/breakdown.js';
 import { periodsView } from './periods.js';
 import { attemptView } from './attempt.js';
 import { activityView } from './activity.js';
 import { liveView } from './live.js';
-import { validatePinDetails } from '../common/live-map.js';
-import { journalView, savedPinsView } from './journal.js';
-import { courseView } from './course-view.js';
+import { journalView } from './journal.js';
 import { routeEditor } from './route-editor.js';
 import { sessionPerformance, trainingView } from './performance.js';
 import { cropView } from './crop-view.js';
@@ -28,8 +26,7 @@ import { lapsView, motionSummary } from './laps.js';
 import { inspectorView } from './inspector.js';
 import { pitchProfile } from './pitch-profile.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
-import { setSessionNotes, validateRange } from '../common/companion.js';
-import { readMemo, clearMemo } from '../common/companion.js';
+import { validateRange } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
 import { nearbyQueryKey, nearbyResultKey, readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors, readDestination, saveDestination, removeDestination, setDestinationAutoRefresh, regionDownloadedAtKey } from './areas.js';
 import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, getTotals } from '../common/companion.js';
@@ -37,8 +34,6 @@ import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHa
 const viewKey = 'crux.view';
 const messageKey = 'crux.message';
 let detailTools = null;
-let shownMemo = null;
-let placeRemoval = null;
 let destinationConfirmation = null;
 function resetDetailTools(storage) {
   compareView(storage, null, []);
@@ -193,17 +188,13 @@ AppSettingsPage({
         storage.setItem(nearbyQueryKey, '');
         storage.setItem(nearbyResultKey, '');
       }
-      if (shownMemo && (shownMemo.storage !== storage || shownMemo.selectedAt !== (view.selected ?? null) || (view.tab && view.tab !== 'Logbook'))) shownMemo = null;
-      if (view.tab !== 'Areas' || !view.mapsOpen) placeRemoval = null;
-      if ((view.tab && view.tab !== 'Logbook') || view.selected != null || view.savedPins) importView(storage, null);
+      if ((view.tab && view.tab !== 'Logbook') || view.selected != null) importView(storage, null);
       if (view.tab !== 'Trends' || !view.periods) periodsView(storage, null);
       if (view.tab !== 'Areas') routeEditor(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) resetDetailTools(storage);
-      if (view.savedPins || (view.tab && view.tab !== 'Logbook')) logbookView(storage, null);
+      if ((view.tab && view.tab !== 'Logbook')) logbookView(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) cropView(storage, null);
-      if (view.selected == null || view.editAttemptKey == null || view.savedPins || (view.tab && view.tab !== 'Logbook')) pitchGradesView(storage, null);
-      if (view.tab !== 'Areas' && (view.selected == null || (view.tab && view.tab !== 'Logbook'))) courseView(storage, null);
-      if (!view.savedPins || view.selected != null || (view.tab && view.tab !== 'Logbook')) savedPinsView(storage, null);
+      if (view.selected == null || view.editAttemptKey == null || (view.tab && view.tab !== 'Logbook')) pitchGradesView(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) journalView(storage, null);
       const setView = changes => {
         storage.setItem(viewKey, JSON.stringify({ ...view, reviewAttemptKey: null, confirmExcludeKey: null, setEnd: null, setRuns: null, ...changes }));
@@ -212,7 +203,7 @@ AppSettingsPage({
       const refreshLogbook = selectedAt => () => {
         try {
           const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-          if ((latest.tab && latest.tab !== 'Logbook') || (latest.selected ?? null) !== selectedAt || (selectedAt === null && latest.savedPins)) return;
+          if ((latest.tab && latest.tab !== 'Logbook') || (latest.selected ?? null) !== selectedAt) return;
           storage.setItem(viewKey, JSON.stringify({ ...latest, logbookRedraw: !latest.logbookRedraw }));
         } catch (_) {}
       };
@@ -229,40 +220,6 @@ AppSettingsPage({
           text(`Page ${page + 1} of ${Math.max(1, Math.ceil(items.length / 5))}`),
           ...((page + 1) * 5 < items.length ? [button('Next', () => setView({ [key]: page + 1 }))] : []),
         ]) };
-      };
-      const memoSection = (selectedAt = null, detail = null) => {
-        let memo, memoError = '';
-        try { memo = readMemo(storage); } catch (error) { memoError = error.message; }
-        const sameMemo = (a, b) => !!a && !!b && a.startedAt === b.startedAt && a.pin === b.pin && a.opus === b.opus;
-        if (shownMemo && shownMemo.storage === storage && !sameMemo(shownMemo.memo, memo)) shownMemo = null;
-        if (selectedAt !== null && (!memo || memo.startedAt !== selectedAt || memo.pin !== 0)) return null;
-        const revision = detail && detail.revision;
-        const guarded = action => () => {
-          try {
-            const latestView = JSON.parse(storage.getItem(viewKey) || '{}');
-            if ((latestView.tab && latestView.tab !== 'Logbook') || (latestView.selected ?? null) !== selectedAt
-                || (detail && (detailTools !== detail || detail.revision !== revision))) return;
-            let latest;
-            try { latest = readMemo(storage); } catch (_) { if (!memoError) return; }
-            if (memo ? !sameMemo(latest, memo) : latest) return;
-            action();
-          } catch (_) { /* Ignore stale memo controls. */ }
-        };
-        const open = shownMemo && shownMemo.storage === storage && shownMemo.selectedAt === selectedAt && sameMemo(shownMemo.memo, memo);
-        const change = value => {
-          shownMemo = value ? { storage, selectedAt, memo } : null;
-          if (detail) detail.revision++;
-          refreshLogbook(selectedAt)();
-        };
-        return View({}, [heading('Voice memo'),
-          text('One explicit audio transfer slot, independent of history. It stays here until you clear or replace it.'),
-          ...(memo ? [text(`${new Date(memo.startedAt).toLocaleString()} · ${memo.pin === 0 ? 'Session' : 'Pin ' + memo.pin}`),
-            button('Voice memo', guarded(() => change(!open))),
-            ...(open ? [TextInput({ label: 'Voice memo JSON', multiline: true, value: JSON.stringify(memo), onChange: () => {} }),
-              text('Export this separate audio JSON for backup or compatible Crux imports. Playback depends on codec support. Audio stays local. Keep this copy private.') ] : []),
-          ] : [text(memoError ? 'Stored memo could not be read: ' + memoError : 'No voice memo transferred yet.')]),
-          ...(memo || memoError ? [button('Clear memo', guarded(() => act(() => { clearMemo(storage); change(false); })))] : []),
-        ]);
       };
       const tabs = ['Logbook', 'Trends', 'Areas', 'Watch', 'Live'];
       if (view.tab === 'Live') return Section({ style: { backgroundColor: '#0b1420', padding: '16px' } }, [
@@ -282,7 +239,6 @@ AppSettingsPage({
         }
       } else if (view.selected != null) resetDetailTools(storage);
       if (view.selected != null && !history.some(({ session }) => session.startedAt === view.selected)) cropView(storage, null);
-      if (view.tab !== 'Areas' && view.selected != null && !history.some(({ session }) => session.startedAt === view.selected && ['Outdoor', 'Boulder'].includes(session.mode))) courseView(storage, null);
       let content;
       if (view.tab === 'Watch') {
         content = card([activityView(storage),
@@ -291,8 +247,6 @@ AppSettingsPage({
           button(view.connections ? 'Hide Field room' : 'Field room', () => setView({ connections: !view.connections })),
           ...(view.connections ? [connectionsView(storage)] : [])]);
       } else if (view.tab === 'Areas') {
-        let mapDetails = [];
-        if (!view.mapsOpen) courseView(storage, null);
         try {
           const selected = readArea(storage);
           const destination = readDestination(storage);
@@ -316,7 +270,6 @@ AppSettingsPage({
               destinationConfirmation.results !== resultsSnapshot || destinationConfirmation.nonce !== regionNonce ||
               destinationConfirmation.revision !== (destination?.revision || null))) destinationConfirmation = null;
           const destinationConfirming = Boolean(destinationConfirmation);
-          if (placeRemoval && (placeRemoval.storage !== storage || placeRemoval.raw !== selectedSnapshot)) placeRemoval = null;
           const results = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
           const resultPage = paginate(results, 'areaResultsPage');
           const shown = selected && !view.areaReviewResult ? selected : results.find(area => area.name === view.areaName && area.source === view.areaSource) || selected;
@@ -335,42 +288,8 @@ AppSettingsPage({
           const saveReviewed = replace => {
             saveSectors(storage, [shown], replace);
             setView({ sectorConfirm: null, sectorPage: 0 });
-            storage.setItem(statusKey, 'Route sector saved. Selected map kept.');
+            storage.setItem(statusKey, 'Route sector saved. Selected area kept.');
           };
-          if (view.mapsOpen && selected) {
-            const places = paginate(selected.places || [], 'areaPlacePage');
-            const lines = paginate(selected.lineLabels || [], 'areaLinePage');
-            const removePlace = placeRemoval;
-            const placeAction = action => areaAction(() => {
-              const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-              if (!latest.mapsOpen || latest.tab !== 'Areas' || storage.getItem(areaKey) !== selectedSnapshot) throw Error('Selected map changed. Review its places again.');
-              action();
-            });
-            mapDetails = [
-              text(`${(selected.contours || []).length} selected contour lines · ${selected.attribution || selected.source}`),
-              text(`Selected map · ${(selected.places || []).length} ${(selected.places || []).length === 1 ? 'place' : 'places'} · ${(selected.lineLabels || []).length} named ${(selected.lineLabels || []).length === 1 ? 'line' : 'lines'}`),
-              ...places.items.map((place, index) => View({}, [
-                text(`${place.name} · ${place.kind} · ${place.point.lat.toFixed(5)}, ${place.point.lon.toFixed(5)}`),
-                button('Remove place ' + (places.offset + index + 1), () => placeAction(() => {
-                  placeRemoval = { storage, raw: selectedSnapshot, index: places.offset + index };
-                  refreshAreas();
-                })),
-              ])),
-              ...((selected.places || []).length ? [places.controls] : []),
-              ...(removePlace ? [
-                text(`Remove ${selected.places[removePlace.index].name} from selected map ${selected.name}? Its saved session pin and other map copies are kept.`),
-                button('Confirm remove place', () => placeAction(() => {
-                  if (placeRemoval !== removePlace) return;
-                  selectArea(storage, { ...selected, places: selected.places.filter((_, index) => index !== removePlace.index) });
-                  placeRemoval = null; refreshAreas();
-                })), button('Cancel remove place', () => placeAction(() => { if (placeRemoval === removePlace) { placeRemoval = null; refreshAreas(); } })),
-              ] : []),
-              ...lines.items.map(line => text(`Line ${line.index + 1} · ${line.name} · ${line.kind}`)),
-              ...((selected.lineLabels || []).length ? [lines.controls] : []),
-              TextInput({ label: 'Copy selected JSON', multiline: true, value: JSON.stringify(selected), onChange: () => {} }),
-              text('Export this area pack as JSON for backup or use in compatible Crux apps. Source attribution is included when supplied.'),
-            ];
-          }
           content = card([
             heading('Areas'),
             ...nearbyView(storage, view, setView, button, areaAction),
@@ -391,7 +310,7 @@ AppSettingsPage({
             ...(!regionRequest?.nearby ? [text(storage.getItem(statusKey) || '')] : []),
             text(selected ? `Selected for watch offline copy: ${selected.name} · ${selected.source}` : 'No area selected for the watch.'),
             ...(selected?.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
-            ...(selected && view.areaReviewResult ? [button('Review selected map', () => setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null }))] : []),
+            ...(selected && view.areaReviewResult ? [button('Review selected area', () => setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null }))] : []),
             heading('Results'),
             ...(catalogueResults && !regionRequest?.center ? [
               button(view.regionDownloadOpen ? 'Hide Download region' : 'Download region', () => setView({ regionDownloadOpen: !view.regionDownloadOpen })),
@@ -400,7 +319,7 @@ AppSettingsPage({
             ...(results.length ? [button('Add all results', () => reviewed(() => {
               saveSectors(storage, results);
               setView({ sectorConfirm: null, sectorPage: 0 });
-              storage.setItem(statusKey, 'All route sectors saved. Selected map kept.');
+              storage.setItem(statusKey, 'All route sectors saved. Selected area kept.');
             }))] : []),
             ...resultPage.items.map(area => View({ style: { marginBottom: '12px' } }, [
               text(area.name), text(`Source: ${area.source}`),
@@ -463,27 +382,27 @@ AppSettingsPage({
                   else saveReviewed(false);
                 })),
                 ...(view.sectorConfirm === JSON.stringify([shown.name, shown.source]) ? [
-                  text(`Replace saved routes for ${shown.name}? The selected map stays unchanged.`),
+                  text(`Replace saved routes for ${shown.name}? The selected area stays unchanged.`),
                   button('Confirm sector replacement', () => reviewed(() => saveReviewed(true))),
                   button('Keep saved sector', () => setView({ sectorConfirm: null })),
                 ] : []),
               ] : [text('This area has no routes to save as a sector.')]),
-              text(`${shown.routes.length} routes · ${shown.approach.length} approach points · ${shown.lines.length} context lines`),
-              text('Approximate coordinates and grades require review. Catalogue results may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. Bouldering problems support V and Font grades. No complete route database or navigation guarantee.'),
-              text('Pack limits are 22 KiB, 30 routes, 64 pitch entries per route, 160 approach points, 12 context lines and 320 context points.'),
+              text(`${shown.routes.length} routes`),
+              text('Approximate coordinates and grades require review. Catalogue results may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. Bouldering problems support V and Font grades.'),
+              text('Each pack supports up to 30 routes and 64 pitch entries per route within 22 KiB.'),
               ...routes.items.map(route => text(`${route.name} · approximately ${route.point.lat.toFixed(5)}, ${route.point.lon.toFixed(5)} · ${route.pitches.length} pitch entries`)),
               routes.controls,
               ...pitches.items.map(({ route, pitch, index }) => text(`${route.name} · pitch ${index + 1} · ${human(pitch.discipline)} · ${pitch.system} ${pitch.grade}`)),
               pitches.controls,
             ] : []),
             button('Clear stored areas', () => areaAction(() => { destinationConfirmation = null; clearAreas(storage); })),
-            text('Clear stored areas removes the selected map, results, destination and private inputs. Saved route sectors and courses are kept.'),
+            text('Clear stored areas removes the selected area, results, destination and private inputs. Saved route sectors are kept.'),
           ]);
         } catch (error) {
           content = card([
             heading('Areas'),
             text(`Stored area data could not be read: ${error.message || String(error)}`),
-            text('Clear the selected map, results and private inputs to recover. Saved sectors and session history are kept.'),
+            text('Clear the selected area, results and private inputs to recover. Saved sectors and session history are kept.'),
             button('Clear stored areas', () => clearAreas(storage)),
           ]);
         }
@@ -492,10 +411,10 @@ AppSettingsPage({
           try { action(); } catch (error) { storage.setItem(statusKey, error.message || String(error)); }
         };
         const clearSectorControls = () => view.clearSectorsConfirm ? [
-          text('Clear all saved route sectors? The selected map stays unchanged.'),
+          text('Clear all saved route sectors? The selected area stays unchanged.'),
           button('Confirm clear saved sectors', () => sectorAction(() => {
             clearSectors(storage); setView({ clearSectorsConfirm: false, sectorConfirm: null, sectorPage: 0 });
-            storage.setItem(statusKey, 'Saved sectors cleared. Selected map kept.');
+            storage.setItem(statusKey, 'Saved sectors cleared. Selected area kept.');
           })),
           button('Cancel clear saved sectors', () => setView({ clearSectorsConfirm: false })),
         ] : [button('Clear saved sectors', () => setView({ clearSectorsConfirm: true }))];
@@ -504,14 +423,14 @@ AppSettingsPage({
           const sectors = paginate(library, 'sectorPage');
           sectorPanel = card([
             heading('Saved route sectors'),
-            text(`${library.length}/24 sectors · unique case-sensitive names · independent of the selected map`),
-            text('Only route names, pitches, coordinates and source are saved here. Approach, context lines and contours stay in the navigation pack.'),
+            text(`${library.length}/24 sectors · unique case-sensitive names · independent of the selected area`),
+            text('Only route names, pitches, coordinates and source are saved here.'),
             text(storage.getItem(statusKey) || ''),
             ...sectors.items.map(area => View({ style: { marginBottom: '12px' } }, [
               text(`${area.name} · ${area.routes.length} ${area.routes.length === 1 ? 'route' : 'routes'}`), text(`Source: ${area.source}`),
               button('Remove sector ' + (area.name.length > 24 ? area.name.slice(0, 23) + '…' : area.name), () => sectorAction(() => {
                 removeSector(storage, area.name); setView({ sectorConfirm: null });
-                storage.setItem(statusKey, 'Sector removed. Selected map kept.');
+                storage.setItem(statusKey, 'Sector removed. Selected area kept.');
               })),
             ])),
             ...(!library.length ? [text('No saved sectors. Review a result above and save its routes, or add all route results.')] : []),
@@ -533,19 +452,9 @@ AppSettingsPage({
         };
         const routesEditor = routeEditor(storage, refreshAreas);
         content = View({}, [content, ...(routesEditor ? [card([
-          text('Route edits update the selected map only. Saved sectors and courses keep their existing copies. After editing, use Load area on the connected watch to transfer the selected map.'),
+          text('Route edits update the selected area only. Saved sectors keep their existing copies. After editing, save the reviewed routes and download the sector again on the watch.'),
           routesEditor,
-        ])] : []), sectorPanel, card([
-          button(view.mapsOpen ? 'Hide maps and courses' : 'Maps and courses', () => {
-            const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-            if (latest.tab !== 'Areas' || latest.mapsOpen !== view.mapsOpen) return;
-            placeRemoval = null;
-            courseView(storage, null);
-            storage.setItem(viewKey, JSON.stringify({ ...latest, mapsOpen: !latest.mapsOpen }));
-          }),
-          ...mapDetails,
-          ...(view.mapsOpen ? [courseView(storage, { history }, refreshAreas)] : []),
-        ])]);
+        ])] : []), sectorPanel]);
       } else if (view.tab === 'Trends') {
         const mode = trendMode(view.mode);
         const changeTrend = changes => {
@@ -740,7 +649,6 @@ AppSettingsPage({
             detail.effortPosition = Math.max(0, Math.min(effort.samples.length - 1, Number.isInteger(detail.effortPosition) ? detail.effortPosition : initial));
           }
           const inspected = detail.effortOpen && effort ? effort.samples[detail.effortPosition] : null;
-          const terrain = inspected ? trackView(session, detail.phase, inspected.index) : trackView(session, detail.phase);
           const reviewClimb = index => {
             if (!currentDetail() || !Number.isInteger(index) || index < 0 || !session.attempts[index]) return;
             detail.revision++;
@@ -755,10 +663,8 @@ AppSettingsPage({
           const breakdownPage = Math.max(0, Math.min(detail.breakdownPage || 0, Math.ceil(breakdown.length / 5) - 1));
           const longest = Math.max(1, ...session.attempts.map(a => a.duration || 0));
           const routePage = paginate(Object.keys(selected.routes).concat(session.attempts.map(a => String(a.routeIndex))).filter((key, index, keys) => keys.indexOf(key) === index), 'routePage');
-          const waypointVisits = paginate((Array.isArray(session.waypointVisits) ? session.waypointVisits : []).filter(visit => visit && typeof visit.course === 'string' && typeof visit.name === 'string' && Number.isSafeInteger(visit.at) && visit.at >= 0 && Number.isFinite(visit.durationMs) && visit.durationMs >= 0), 'waypointVisitPage');
-          const sessionMemo = memoSection(session.startedAt, detail);
           content = card([
-            button(view.savedPins ? 'Back to saved pins' : 'Back to logbook', () => setView({ selected: null, editAttemptKey: null, editRoute: null })),
+            button('Back to logbook', () => setView({ selected: null, editAttemptKey: null, editRoute: null })),
             ...(selected.title ? [heading(selected.title)] : []),
             heading(session.mode === 'Outdoor' && session.mountain === true ? 'Mountain' : human(session.mode)), text(new Date(session.startedAt).toLocaleString()),
             ...(session.mode === 'Outdoor' && session.mountain === true ? motionSummary(session.motion) : []),
@@ -810,6 +716,8 @@ AppSettingsPage({
               text(`HR average ${measure(section.avgHR, 'bpm')} · max ${measure(section.maxHR, 'bpm')}`),
             ]))] : []),
             heartGraph(session, retained),
+            ...(phases.length ? [row([button(`${detail.phase === null ? '✓ ' : ''}Effort · Overall`, () => changeDetail({ phase: null, effortPosition: null })),
+              ...phases.map(phase => button(`${detail.phase === phase ? '✓ ' : ''}Effort · ${phase === 'prep' ? 'Preparation' : phase[0].toUpperCase() + phase.slice(1)}`, () => changeDetail({ phase, effortPosition: null })))])] : []),
             ...(effort ? [button(detail.effortOpen ? 'Close effort' : 'Inspect effort', () => changeDetail({ effortOpen: !detail.effortOpen, effortPosition: null }))] : []),
             ...(effortPanel ? [effortPanel] : []),
             ...(travelDistance ? [
@@ -818,16 +726,7 @@ AppSettingsPage({
               text(`Height-paired legs ${travelDistance.paired === null || !travelDistance.legs ? 'Unavailable' : travelDistance.paired + ' of ' + travelDistance.legs + ' accepted legs'}`),
               text('Approach and Descent only. Legs without reliable paired heights keep horizontal distance. Rest, preparation and climbing remain horizontal.'),
             ] : []),
-            ...(phases.length ? [
-              heading('Recorded track phase'),
-              text('Choose recorded phase samples or the overall track. Missing phase labels are excluded from phase views.'),
-              row([button(`${detail.phase === null ? '✓ ' : ''}Track · Overall`, () => changeDetail({ phase: null })),
-                ...phases.map(phase => button(`${detail.phase === phase ? '✓ ' : ''}Track · ${phase === 'prep' ? 'Preparation' : phase[0].toUpperCase() + phase.slice(1)}`, () => changeDetail({ phase })))]),
-            ] : []),
-            ...(terrain ? [terrain] : []),
             ...(cropControls ? [cropControls] : []),
-            ...(['Outdoor', 'Boulder'].includes(session.mode) ? [courseView(storage, { history, session }, () => refreshJournal({}))] : []),
-            ...(waypointVisits.items.length ? [heading('Waypoint visits'), ...waypointVisits.items.map(visit => text(`${visit.course} · ${visit.name} · ${new Date(visit.at).toLocaleString()} · ${duration(visit.durationMs)} active time`)), waypointVisits.controls] : []),
             button('Export JSON', () => setView({ exportSession: view.exportSession === session.startedAt ? null : session.startedAt })),
             ...(view.exportSession === session.startedAt ? [
               text('Export this session as JSON for backup or compatible data transfer. It includes heart-rate and location data when recorded.'),
@@ -839,9 +738,7 @@ AppSettingsPage({
               text(Number.isInteger(selected.watchEffort) ? `Watch effort · ${selected.watchEffort}/10` : 'Watch effort unavailable'),
               button('Use watch effort', () => changeEffort(null, true)),
             ] : []),
-            TextInput({ label: 'Session notes (phone only)', multiline: true, value: selected.notes || '', onChange: value => act(() => { setSessionNotes(storage, session.startedAt, value); setView({}); }) }),
             journalView(storage, selected, () => refreshJournal({ editAttemptKey: null, editRoute: null }), view.editAttemptKey != null || view.editRoute != null),
-            ...(sessionMemo ? [sessionMemo] : []),
             text('Your perceived exertion for the whole session: 0 = no effort, 10 = maximal. Optional; leave blank to clear.'),
             button('Clear effort', () => changeEffort(null)),
             text(`Session load: ${loadText(sessionLoad(selected))}`), text(loadExplanation),
@@ -875,13 +772,6 @@ AppSettingsPage({
             text('Pitch edits here are phone-only. They update this logbook, trends, route suggestions and exported JSON. Watch originals are preserved. Reset to watch version removes an entry’s phone edits.'),
             text('Not a climb hides an entry from phone totals and exported attempts. The raw trace, watch data and route notes are kept. Restore it below to retain its prior phone edits.'),
             ...(['Outdoor', 'Boulder'].includes(session.mode) ? [
-              ...(coordinates(session.gps?.start) ? [text(`Trailhead: ${coordinates(session.gps.start)}`)] : []),
-              ...(Array.isArray(session.gps?.pins) ? session.gps.pins : []).slice(0, 12).flatMap((point, index) => {
-                if (!coordinates(point)) return [];
-                let details;
-                try { details = validatePinDetails({ kind: point.kind, name: point.name, note: point.note ?? '' }); } catch (_) {}
-                return [text(`Pin ${index + 1}: ${coordinates(point)}${details ? ` · ${details.name} · ${details.kind}` : ''}`), ...(details?.note ? [text(details.note)] : [])];
-              }),
               ...(session.mode === 'Outdoor' ? [text('Naming a route with GPS makes it available for nearby matching on the watch.')] : []),
             ] : []),
             ...(profile ? [text('Difficulty and measured altitude share elapsed time. Highlight follows the reviewed climb, edited pitch or first pitch on this page.'), profile] : []),
@@ -990,19 +880,12 @@ AppSettingsPage({
             routePage.controls,
             ]),
           ]);
-        } else if (view.savedPins) {
-          content = card([
-            button('Back to logbook', () => setView({ selected: null, savedPins: false })),
-            savedPinsView(storage, history, startedAt => setView({ selected: startedAt, editAttemptKey: null, editRoute: null, attemptPage: 0, excludedPage: 0, routePage: 0 }), () => refreshJournal({})),
-          ]);
         } else {
           const paused = inProgressView(storage, refreshLogbook(null));
           content = card([
             heading('Logbook'),
             importView(storage, refreshLogbook(null)),
             ...(paused ? [paused] : []),
-            button('Saved pins', () => setView({ savedPins: true, selected: null })),
-            memoSection(),
             logbookView(storage, history, refreshLogbook(view.selected ?? null), startedAt => setView({ selected: startedAt, attemptPage: 0, holdPage: 0, excludedPage: 0, routePage: 0, editAttemptKey: null, editRoute: null })),
           ]);
         }

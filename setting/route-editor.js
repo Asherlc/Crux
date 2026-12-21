@@ -62,7 +62,7 @@ export function routeEditor(storage, refresh) {
     if (!view || typeof view !== 'object' || Array.isArray(view)) throw Error('Invalid Areas view');
     raw = storage.getItem(areaKey);
   }
-  catch (_) { current = null; return View({}, [text('Selected map unavailable. Reopen Areas to try again.')]); }
+  catch (_) { current = null; return View({}, [text('Selected area unavailable. Reopen Areas to try again.')]); }
   if (!current || current.storage !== storage || current.raw !== raw || current.selection !== selection(view)) {
     current = { storage, raw, selection: selection(view), open: false, page: 0, revision: 0 };
   }
@@ -82,7 +82,7 @@ export function routeEditor(storage, refresh) {
   };
   const open = fresh => act(() => {
     const area = fresh ? null : readArea(storage);
-    if (!fresh && !area) throw Error('Select a map first or create personal routes.');
+    if (!fresh && !area) throw Error('Select an area first or create personal routes.');
     state.open = true; state.fresh = fresh; state.areaName = ''; state.page = 0;
     state.scales = false; state.showGrades = false;
     state.draft = draft(area?.routes[0], area?.routes.length ? 0 : null); state.confirm = null;
@@ -91,7 +91,7 @@ export function routeEditor(storage, refresh) {
     const name = state.areaName.trim();
     if (state.fresh && (!name || name.length > 120 || /[\x00-\x1f\x7f]/.test(state.areaName))) throw Error('Area name needs 1–120 printable characters.');
     const area = state.fresh ? { name, source: 'Personal routes', routes: [], approach: [], lines: [] } : readArea(storage);
-    if (!area) throw Error('Selected map is unavailable. Reopen the editor.');
+    if (!area) throw Error('Selected area is unavailable. Reopen the editor.');
     const d = state.draft;
     if (remove) {
       if (d.index === null) throw Error('Choose an existing route to remove.');
@@ -109,11 +109,11 @@ export function routeEditor(storage, refresh) {
     if (state.open) act(() => { state.open = false; state.draft = null; state.confirm = null; }); else open(false);
   })];
   if (!state.open) {
-    children.push(button('Create personal routes', () => open(true)), text('Edit the selected watch map or create a new route-only pack. Saved libraries stay as they are.'));
+    children.push(button('Create personal routes', () => open(true)), text('Edit the selected area or create a new route-only pack. Saved libraries stay as they are.'));
   } else {
     const area = state.fresh ? null : (() => { try { return readArea(storage); } catch (_) { return null; } })();
-    children.push(text(state.fresh ? 'New personal route pack' : area?.name || 'Selected map'),
-      text(`Up to 30 routes and ${maxRoutePitches} pitches per route within 22 KiB. Review changes before selecting the updated map.`));
+    children.push(text(state.fresh ? 'New personal route pack' : area?.name || 'Selected area'),
+      text(`Up to 30 routes and ${maxRoutePitches} pitches per route within 22 KiB. Review changes before selecting the updated area.`));
     if (state.fresh) children.push(TextInput({ label: 'Area name', value: state.areaName,
       onChange: value => act(() => { state.areaName = String(value); state.confirm = null; }, false) }));
     if (area) {
@@ -145,11 +145,11 @@ export function routeEditor(storage, refresh) {
       button('Review route', () => act(() => { state.confirm = { area: candidate(false), remove: false }; })));
     if (d.index !== null) children.push(button('Review removal', () => act(() => { state.confirm = { area: candidate(true), remove: true }; })));
     const confirm = state.confirm;
-    if (confirm) children.push(text(confirm.remove ? `Remove ${area.routes[d.index].name} from the selected map?` :
-      `${state.fresh ? 'Select new personal pack' : 'Update selected map'} · ${confirm.area.name} · ${confirm.area.routes.length} ${confirm.area.routes.length === 1 ? 'route' : 'routes'}`),
+    if (confirm) children.push(text(confirm.remove ? `Remove ${area.routes[d.index].name} from the selected area?` :
+      `${state.fresh ? 'Select new personal pack' : 'Update selected area'} · ${confirm.area.name} · ${confirm.area.routes.length} ${confirm.area.routes.length === 1 ? 'route' : 'routes'}`),
       ...(!confirm.remove ? parsedRoute(confirm.area.routes[d.index === null ? confirm.area.routes.length - 1 : d.index]) : []),
-      ...(state.fresh ? [text('This replaces the selected map. Existing saved sectors and courses are kept.')] : []),
-      button('Confirm selected map', () => act(() => {
+      ...(state.fresh ? [text('This replaces the selected area. Existing saved sectors are kept.')] : []),
+      button('Confirm selected area', () => act(() => {
         if (state.confirm !== confirm) throw Error('Draft changed. Review again before saving.');
         selectArea(storage, confirm.area); current = null;
       })), button('Cancel route change', () => act(() => { state.confirm = null; })));

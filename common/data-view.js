@@ -6,13 +6,6 @@ import { daylight } from './daylight.js';
 
 const DAYLIGHT = activityFields.filter(field => field.group === 'Daylight').map(field => field.id);
 const PAGE_COUNT = 5;
-function hillText(value, unit) {
-  if (!Number.isFinite(value)) return '—';
-  if (value > 0 && value < 0.1) return '<0.1' + unit;
-  if (value < 0 && value > -0.1) return '>−0.1' + unit;
-  return number(value, unit);
-}
-
 const CUSTOM_COUNT = 4;
 const CUSTOM_POOL_COUNT = 28;
 const ACTIVITY_BY_ID = activityFields.reduce((result, item) => { result[item.id] = item; return result; }, {});
@@ -171,29 +164,6 @@ export const dataViews = {
       if (rows.length === 5) rows.push(this.row('zoneLoad', values.zoneLoad));
       pages.push(rows);
     }
-    if (this.hasCoursePage()) {
-      const fresh = this.alive !== false && !this.focusLost && (!this.foreground || this.foreground()) &&
-        !['paused', 'finished'].includes(s.phase) && this.gpsEnabled && !Number.isFinite(s.backgroundAt) &&
-        !this.backgroundRequest && !this.backgroundLeaving && Number.isFinite(this.courseReadingAt) && now >= this.courseReadingAt &&
-        now - this.courseReadingAt <= 2500 && Number.isFinite(this.fixAt) && now >= this.fixAt && now - this.fixAt <= 15000;
-      const next = fresh && this.mapNextWaypoint;
-      const name = value => value.length > 16 ? value.slice(0, 16) + '…' : value;
-      pages.push([name(this.mapArea.name), next ? name(next.name) : fresh ? 'No next waypoint' : 'Waiting for GPS',
-        field('Remaining', number(next ? next.metres : null, ' m')), field('Gain', number(next ? next.ascent : null, ' m'))]);
-    }
-    if (this.hasHillPage(now)) {
-      const progress = this.mapHill, hill = progress.hill;
-      const signed = value => {
-        const shown = hillText(value, '%');
-        return value > 0 && /^[0-9]/.test(shown) ? '+' + shown : shown;
-      };
-      const direction = hill.change < 0 ? 'Down' : 'Up';
-      const change = hill.change < 0 ? 'loss' : 'gain';
-      pages.push([`${direction} hill ${progress.index + 1} · ${hill.difficulty}`,
-        field('Progress', number(progress.percent, '%')), field('Distance left', hillText(progress.remaining, ' m')),
-        field(`Planned ${change} left`, hillText(Math.abs(progress.change), ' m')),
-        field('Course grade', signed(progress.grade)), field('Avg grade', signed(hill.grade))]);
-    }
     if (this.hasDaylightPage()) {
       const active = this.alive !== false && !this.focusLost && (!this.foreground || this.foreground()) &&
         !['paused', 'finished'].includes(s.phase) && !Number.isFinite(s.backgroundAt) &&
@@ -220,48 +190,27 @@ export const dataViews = {
     return typeof value === 'string' && value ? value : '—';
   },
   phonePageCount() { return this.activityProfile ? this.activityProfile.pages.length : 0; },
-  nativePageCount() { return this.workoutForeground === true ? 3 + (typeof this.drawEffect === 'function' ? 1 : 0) : 0; },
+  nativePageCount() { return this.workoutForeground === true ? 2 + (typeof this.drawEffect === 'function' ? 1 : 0) : 0; },
   standardPageIndex() {
     return this.dataState.page - this.phonePageCount() - this.nativePageCount();
   },
   hasDaylightPage() {
     return this.gpsEnabled === true && !!this.session && ['Outdoor', 'Boulder'].includes(this.session.mode);
   },
-  hasCoursePage() {
-    return Boolean(this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) && this.mapFollowing === 'approach' &&
-      this.mapArea && this.mapArea.waypoints && this.mapArea.waypoints.length);
-  },
-  hasHillPage(now = Date.now()) {
-    const s = this.session, progress = this.mapHill, hill = progress && progress.hill;
-    return Boolean(s && s.mode === 'Outdoor' && ['approach', 'return'].includes(this.mapFollowing) && progress && hill &&
-      this.alive !== false && !this.focusLost && (!this.foreground || this.foreground()) &&
-      !['paused', 'finished'].includes(s.phase) && this.gpsEnabled && !Number.isFinite(s.backgroundAt) &&
-      !this.backgroundRequest && !this.backgroundLeaving && Number.isFinite(this.courseReadingAt) && now >= this.courseReadingAt &&
-      now - this.courseReadingAt <= 2500 && Number.isFinite(this.fixAt) && now >= this.fixAt && now - this.fixAt <= 5000 &&
-      Number.isInteger(progress.index) && progress.index >= 0 && Number.isFinite(progress.remaining) && progress.remaining >= 0 &&
-      Number.isFinite(progress.change) && Number.isFinite(progress.grade) && Number.isFinite(progress.percent) && progress.percent >= 0 && progress.percent <= 100 &&
-      Number.isFinite(hill.change) && Number.isFinite(hill.grade) && typeof hill.difficulty === 'string' && hill.difficulty.length > 0);
-  },
   syncDataPages(now) {
-    const course = this.hasCoursePage(), hill = this.hasHillPage(now), sun = this.hasDaylightPage();
-    const oldCourse = this.dataCourseShown === undefined ? course : this.dataCourseShown;
-    const oldHill = this.dataHillShown === undefined ? hill : this.dataHillShown;
+    const sun = this.hasDaylightPage();
     const oldSun = this.dataSunShown === undefined ? sun : this.dataSunShown;
-    this.dataCourseShown = course; this.dataHillShown = hill; this.dataSunShown = sun;
-    if (oldCourse === course && oldHill === hill && oldSun === sun) return false;
+    this.dataSunShown = sun;
+    if (oldSun === sun) return false;
     const base = this.phonePageCount() + this.nativePageCount() + PAGE_COUNT + (validZoneStats(this.session) ? 1 : 0);
     const page = this.dataState.page;
-    const oldEnd = base + Number(oldCourse) + Number(oldHill);
-    const end = base + Number(course) + Number(hill);
-    if (page === oldEnd + Number(oldSun)) this.dataState.page = end + Number(sun);
-    else if (oldSun && page === oldEnd) this.dataState.page = sun ? end : 0;
-    else if (oldCourse && page === base) this.dataState.page = course ? base : 0;
-    else if (oldHill && page === base + Number(oldCourse)) this.dataState.page = hill ? base + Number(course) : course ? base : 0;
+    if (page === base + Number(oldSun)) this.dataState.page = base + Number(sun);
+    else if (oldSun && page === base) this.dataState.page = sun ? base : 0;
     return true;
   },
   standardPageCount(now = Date.now()) {
     return PAGE_COUNT + (validZoneStats(this.session) ? 1 : 0) +
-      Number(this.hasCoursePage()) + Number(this.hasHillPage(now)) + Number(this.hasDaylightPage());
+      Number(this.hasDaylightPage());
   },
   displayedDataFields(now = Date.now(), data) {
     const result = data || this.dataPages(now);
@@ -272,8 +221,6 @@ export const dataViews = {
         field('Native altitude', this.nativeValue('altitude')), field('Native ascent', this.nativeValue('total_up_altitude')), 'Finish both logs separately'];
       if (nativeIndex === 1) return ['Native distance: ' + this.nativeValue('distance'), 'Native speed: ' + this.nativeValue('speed'),
         'Native avg speed: ' + this.nativeValue('avg_speed'), 'Native vertical speed: ' + this.nativeValue('vertical_speed')];
-      if (nativeIndex === 2) return this.nativeNavigation ? [this.nativeNavigation.turn || '—', this.nativeNavigation.remaining || '—',
-        this.nativeNavigation.course || '—'] : ['No native navigation', '—', '—'];
       return [];
     }
     const phoneIndex = this.dataState.page;
@@ -312,22 +259,18 @@ export const dataViews = {
     return status ? `${number(status.trainingLoad)} / ${number(status.vo2Max)}` : '—';
   },
   dataEffectPage() {
-    return this.workoutForeground === true && this.dataState.page === this.phonePageCount() + 3 && typeof this.drawEffect === 'function';
+    return this.workoutForeground === true && this.dataState.page === this.phonePageCount() + 2 && typeof this.drawEffect === 'function';
   },
   dataHeading(now) {
     if (this.activityNotice && this.activityNoticeUntil > now) return this.activityNotice;
-    if (this.courseNotice && this.courseNoticeUntil > now) return this.courseNotice;
     const page = this.dataState.page, phone = this.phonePageCount(), native = this.nativePageCount();
     if (page < phone) return `PAGE ${page + 1} / ${phone}`;
-    const index = page - phone - native, hill = this.hasHillPage(now), course = this.hasCoursePage();
+    const index = page - phone - native;
     const sun = this.hasDaylightPage();
-    const last = PAGE_COUNT + (validZoneStats(this.session) ? 1 : 0) + Number(course) + Number(hill) - 1;
+    const last = PAGE_COUNT + (validZoneStats(this.session) ? 1 : 0) - 1;
     if (index === last + 1 && sun) return 'DAYLIGHT';
     if (index === last + 1 + Number(sun)) return 'TAP TO CHANGE';
-    if (this.workoutForeground === true && page === phone + 2) return 'NATIVE NAV';
-    if (this.workoutForeground === true && native > 3 && page === phone + 3) return 'ZEPP EFFECT';
-    if (hill && index === last) return 'HILL PROGRESS';
-    if (course && index === last - Number(hill)) return 'WAYPOINT';
+    if (this.workoutForeground === true && native > 2 && page === phone + 2) return 'ZEPP EFFECT';
     return 'LIVE STATS';
   },
   dataView() {

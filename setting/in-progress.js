@@ -5,7 +5,6 @@ import { validFix } from '../common/outdoor.js';
 import { validZoneStats, zoneLoad } from '../common/load.js';
 import { phaseSections } from '../common/analytics.js';
 import { locatedPauses } from '../common/navigation.js';
-import { trackView } from './track.js';
 import { attemptView } from './attempt.js';
 const key = 'crux.paused';
 const phases = ['approach', 'prep', 'rest', 'climb', 'descent'];
@@ -224,7 +223,7 @@ export function inProgressView(storage, refresh) {
   const totals = getTotals(s, s.pausedAt);
   const children = [text('Climbing in progress'), text('As of pause · ' + new Date(s.pausedAt).toLocaleString()), text(`${duration(totals.totalDuration)} active · ${s.attempts.length} completed climbs · ${totals.pitches} completed pitches`), ...(s.current ? [text('Current pitch in progress at pause · not counted as completed')] : []), button(saved.expanded ? 'Hide paused details' : 'Show paused details', () => update(value => {
     value.expanded = !value.expanded;
-  })), ...(saved.confirm ? [text('Clear the retained stats and GPS/pins?'), button('Confirm clear paused snapshot', () => update(value => {
+  })), ...(saved.confirm ? [text('Clear the retained stats?'), button('Confirm clear paused snapshot', () => update(value => {
     value.session = null;
     value.expanded = false;
     value.confirm = false;
@@ -239,7 +238,7 @@ export function inProgressView(storage, refresh) {
       overall = sections[0],
       load = zoneLoad(s);
     const ascent = totals.ascentCount ? measure(totals.ascentM, 'm') + (totals.ascentCount < s.attempts.length ? ' (partial)' : '') : 'Unavailable';
-    children.push(text('Session ' + new Date(s.startedAt).toLocaleString()), text('Retained after resume until finished sync, replacement or Clear. Includes saved GPS and pins.'), text('Turning watch sharing off stops future sends. Clear this copy here in Logbook.'), text(`${totals.routes} completed routes · ${totals.sends} sends · completed ascent ${ascent}`), text('Distance ' + measure(overall.distanceM, 'm')), text(`Speed ${overall.distanceM !== null && totals.totalDuration > 0 ? measure(overall.distanceM / totals.totalDuration * 3600, 'km/h') : 'Unavailable'} · Pace ${overall.distanceM > 0 ? duration(totals.totalDuration / overall.distanceM * 1000) + '/km' : 'Unavailable'}`), text(`HR average ${measure(totals.heartRateAvg, 'bpm')} · max ${measure(totals.heartRateMax, 'bpm')} · Zone load ${measure(load, 'AU')}`));
+    children.push(text('Session ' + new Date(s.startedAt).toLocaleString()), text('Retained after resume until finished sync, replacement or Clear.'), text('Turning watch sharing off stops future sends. Clear this copy here in Logbook.'), text(`${totals.routes} completed routes · ${totals.sends} sends · completed ascent ${ascent}`), text('Distance ' + measure(overall.distanceM, 'm')), text(`Speed ${overall.distanceM !== null && totals.totalDuration > 0 ? measure(overall.distanceM / totals.totalDuration * 3600, 'km/h') : 'Unavailable'} · Pace ${overall.distanceM > 0 ? duration(totals.totalDuration / overall.distanceM * 1000) + '/km' : 'Unavailable'}`), text(`HR average ${measure(totals.heartRateAvg, 'bpm')} · max ${measure(totals.heartRateMax, 'bpm')} · Zone load ${measure(load, 'AU')}`));
     sections.forEach(section => children.push(text(`${section.name} · ${duration(section.duration)} · distance ${measure(section.distanceM, 'm')} · gain ${measure(section.gainM, 'm')} · loss ${measure(section.lossM, 'm')}`)));
     if (s.current) {
       const review = {
@@ -260,8 +259,6 @@ export function inProgressView(storage, refresh) {
     }))] : []), ...(page < s.attempts.length - 1 ? [button('Next completed climb', () => update(value => {
       value.page = page + 1;
     }))] : [])]));
-    const map = trackView(frozen);
-    if (map) children.push(map);else children.push(text('No recorded map available.'));
   }
   return panel(children);
 }

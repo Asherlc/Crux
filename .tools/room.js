@@ -156,7 +156,7 @@ async function openRoom() {
   $('member').hidden = role !== 'member';
   if (role === 'member' || role === 'owner') {
     $('media').hidden = false;
-    disposeMedia = mountMedia($('capture'), () => latest && Date.now() - latest.at < 20000 ? latest : null);
+    disposeMedia = mountMedia($('capture'));
   }
   if (members || summary) {
     $('group').hidden = false;

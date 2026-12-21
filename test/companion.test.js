@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { saveMemo, readMemo, clearMemo, memoKey } from '../common/companion.js';
-import { setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity, hasRecorded, historyKey, setSessionNotes } from '../common/companion.js';
-import { attemptKey, editAttempt, editPin, resetAttempt, setFavoritePin, getTotals, cropEntry } from '../common/companion.js';
+import { setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity, hasRecorded, historyKey } from '../common/companion.js';
+import { attemptKey, editAttempt, resetAttempt, getTotals, cropEntry } from '../common/companion.js';
 import { routeCatalog } from '../common/outdoor.js';
 import { zoneLoad, loadDays, trainingSources } from '../common/load.js';
 import { gradeBreakdown } from '../common/breakdown.js';
@@ -11,61 +10,22 @@ import { createSession, startAttempt, finishAttempt, finishSession, setPhase, re
 import { cropSession, cropBounds } from '../common/crop.js';
 import { saveClimb, readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, validatePlan, historyLimit } from '../common/companion.js';
 
+const memoKey = 'crux.memo';
+function seedNotes(store, id, notes) {
+  const rows = JSON.parse(store.getItem(historyKey));
+  rows.find(row => row.session.startedAt === id).notes = notes;
+  store.setItem(historyKey, JSON.stringify(rows));
+}
+function seedPin(store, id, slot, point, details) {
+  const rows = JSON.parse(store.getItem(historyKey));
+  const entry = rows.find(row => row.session.startedAt === id);
+  entry.pinEdits = { ...entry.pinEdits, [slot]: { point, details } };
+  store.setItem(historyKey, JSON.stringify(rows));
+}
 function storage() {
   const data = new Map();
   return { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
 }
-
-test('memo slot accepts strict canonical Base64 and enforces exact audio byte limit', () => {
-  const store = storage();
-  for (const opus of ['TQ==', 'TWE=', 'TWFu', '+/8=']) {
-    assert.deepEqual(saveMemo(store, { startedAt: 0, pin: 0, opus }), { saved: true });
-    assert.deepEqual(readMemo(store), { startedAt: 0, pin: 0, opus });
-  }
-  const maximum = Buffer.alloc(131072).toString('base64');
-  saveMemo(store, { startedAt: Number.MAX_SAFE_INTEGER, pin: 12, opus: maximum });
-  const original = store.getItem(memoKey);
-  for (const opus of ['', 'TQ', 'TQ=', 'TR==', 'TWF=', 'TW=F', '====', 'A===', 'TQ==\n', 'T WFu', '-_8=', 'éAAA', Buffer.alloc(131073).toString('base64')]) {
-    assert.throws(() => saveMemo(store, { startedAt: 0, pin: 0, opus }));
-    assert.equal(store.getItem(memoKey), original);
-  }
-  for (const changes of [{ startedAt: -1 }, { startedAt: 0.5 }, { startedAt: '1' }, { startedAt: Number.MAX_SAFE_INTEGER + 1 }, { pin: -1 }, { pin: 13 }, { pin: 1.5 }, { pin: '1' }, { opus: null }]) assert.throws(() => saveMemo(store, { startedAt: 0, pin: 0, opus: 'TQ==', ...changes }));
-});
-
-test('explicit memo transfer replaces only its slot, survives history writes and is removable', () => {
-  const store = storage();
-  saveMemo(store, { startedAt: 0, pin: 2, opus: 'TQ==' });
-  assert.equal(store.getItem('crux.history'), undefined);
-  for (let i = 1; i <= historyLimit; i++) saveClimb(store, session(i));
-  assert.equal(readMemo(store).pin, 2);
-  saveMemo(store, { startedAt: 5, pin: 0, opus: 'TWFu', extra: 'omitted' });
-  assert.deepEqual(readMemo(store), { startedAt: 5, pin: 0, opus: 'TWFu' });
-  assert.equal(JSON.stringify(readHistory(store)).includes('opus'), false);
-  clearMemo(store);
-  assert.equal(store.getItem(memoKey), undefined);
-  assert.equal(readMemo(store), null);
-  clearMemo(store);
-  store.setItem(memoKey, '{bad');
-  assert.throws(() => readMemo(store));
-  clearMemo(store);
-});
-
-test('climbMemo side request replies success only after persistence, without history or network', () => {
-  let side;
-  const code = readFileSync(new URL('../app-side/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
-  new Function('AppSideService', 'BaseSideService', 'saveMemo', code)(value => { side = value; }, value => value, saveMemo);
-  side.settings = storage();
-  const call = req => {
-    const responses = [];
-    side.onRequest(req, (error, data) => responses.push({ error, data }));
-    assert.equal(responses.length, 1);
-    return responses[0];
-  };
-  assert.deepEqual(call({ method: 'climbMemo', startedAt: 0, pin: 12, opus: 'TQ==' }), { error: null, data: { saved: true } });
-  assert.ok(call({ method: 'climbMemo', startedAt: 0, pin: 13, opus: 'TQ==' }).error);
-  side.settings = { setItem() { throw Error('Storage full'); } };
-  assert.match(call({ method: 'climbMemo', startedAt: 0, pin: 0, opus: 'TQ==' }).error.message, /Storage full/);
-});
 
 test('phone overrides preserve watch source, annotations and effective summary/catalog/export on resync', () => {
   const store = storage();
@@ -148,7 +108,7 @@ test('every history mutation stores one original trace and small edits only', ()
   nameRoute(store, 1000, 1, { name: 'Corner' }); verify();
   nameRoute(store, 1000, 1, { notes: 'High feet' }); verify();
   setEffort(store, 1000, 5); verify();
-  setSessionNotes(store, 1000, 'Phone-only details'); verify();
+  seedNotes(store, 1000, 'Phone-only details'); verify();
   setEffort(store, 1000, ''); verify();
   assert.equal(readHistory(store)[0].session.attempts[0].grade, '5.10a');
   saveClimb(store, climb); verify();
@@ -156,27 +116,6 @@ test('every history mutation stores one original trace and small edits only', ()
   assert.equal(readHistory(store)[0].session.attempts[0].grade, climb.attempts[0].grade);
 });
 
-test('session notes are independent phone metadata, survive edits/resync and clear explicitly', () => {
-  const store = storage();
-  const climb = session(1000);
-  saveClimb(store, climb);
-  setEffort(store, 1000, 8);
-  nameRoute(store, 1000, 1, { name: 'Corner', notes: 'Route notes' });
-  setSessionNotes(store, 1000, 'Whole session notes');
-  editAttempt(store, 1000, attemptKey(climb, 0), { style: 'Repeat' });
-  saveClimb(store, climb);
-  const entry = readHistory(store)[0];
-  assert.equal(entry.notes, 'Whole session notes');
-  assert.equal(entry.effort, 8);
-  assert.equal(entry.routes[1].notes, 'Route notes');
-  assert.equal(entry.session.notes, undefined);
-  assert.equal(JSON.parse(store.getItem('crux.history'))[0].session.notes, undefined);
-  assert.throws(() => setSessionNotes(store, 1000, null));
-  setSessionNotes(store, 1000, '');
-  saveClimb(store, climb);
-  assert.equal(readHistory(store)[0].notes, undefined);
-  assert.equal(readHistory(store)[0].effort, 8);
-});
 function session(startedAt, mode = 'Indoor', grade = '5.9', style = 'Flash') {
   const value = createSession(mode, startedAt, { system: 'YDS' });
   startAttempt(value, startedAt + 100);
@@ -398,7 +337,6 @@ test('hardest recorded route grades compare within each scale and route', () => 
   assert.deepEqual(routeHardest(climb, 2), { YDS: '5.15d' });
 });
 
-
 test('outdoor rock edits and history round trips retain expanded grades while indoor edits stay canonical', () => {
   const store = storage();
   const s = createSession('Outdoor', 1000);
@@ -429,7 +367,6 @@ test('outdoor rock edits and history round trips retain expanded grades while in
   editAttempt(store, 20000, indoorKey, { grade: '5.10a' });
   assert.equal(readHistory(store)[0].session.attempts[0].grade, '5.10a');
 });
-
 
 import { analyze, difficultyRows } from '../common/analytics.js';
 import { encodeSession, encodeGPX } from '../common/fit.js';
@@ -486,7 +423,7 @@ test('edit before and after exclusion retains overrides through annotations resy
   editAttempt(store, startedAt, key, { excluded: true });
   editAttempt(store, startedAt, key, { ascentM: null, style: 'Repeat', falls: 2 });
   nameRoute(store, startedAt, 1, { name: 'Renamed', notes: 'Feet' });
-  setEffort(store, startedAt, 5); setSessionNotes(store, startedAt, 'Keep this session note');
+  setEffort(store, startedAt, 5); seedNotes(store, startedAt, 'Keep this session note');
   saveClimb(store, climb);
   let entry = readHistory(store)[0];
   assert.equal(entry.excluded[0].attempt.ascentM, null);
@@ -577,7 +514,6 @@ test('ascent and exclusion edits reject coercion or invalid values atomically', 
   }
 });
 
-
 function pinSession() {
   const s = measuredSession();
   s.gps = { start: { lat: 37, lon: -122 }, pins: [
@@ -586,92 +522,6 @@ function pinSession() {
   ] };
   return s;
 }
-const pinDetails = () => ({ kind: 'Water', name: '  Spring & ledge  ', note: '  Approach water  ' });
-
-test('pin metadata applies without attempt edits and GPX uses corrected labels with original GPS', () => {
-  const store = storage(); const s = pinSession(); saveClimb(store, s);
-  editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails());
-  const entry = readHistory(store)[0];
-  assert.deepEqual(entry.edits, {});
-  assert.deepEqual(entry.session.gps.pins[0], { ...s.gps.pins[0], kind: 'Water', name: 'Spring & ledge', note: 'Approach water' });
-  assert.deepEqual(entry.session.gps.pins[1], s.gps.pins[1]);
-  assert.deepEqual(entry.session.gps.start, s.gps.start); assert.deepEqual(entry.session.trace, s.trace);
-  assert.equal(entry.session.finishedAt, s.finishedAt);
-  const gpx = encodeGPX(entry.session);
-  assert.match(gpx, /Spring &amp; ledge/); assert.match(gpx, /Approach water/); assert.match(gpx, /Water/);
-  assert.match(gpx, /lat="37.001" lon="-122.001"/);
-  assert.match(gpx, /Trailhead/); assert.match(gpx, /<trk>/);
-  const raw = store.getItem('crux.history'); const saved = JSON.parse(raw)[0];
-  assert.deepEqual(saved.session, s);
-  assert.deepEqual(saved.pinEdits[1].point, s.gps.pins[0]);
-  assert.equal((raw.match(/"gps":/g) || []).length, 1); assert.equal((raw.match(/"trace":/g) || []).length, 1);
-  const waypointOnly = { ...entry.session, trace: [] };
-  assert.match(encodeGPX(waypointOnly), /Spring &amp; ledge/);
-  assert.doesNotMatch(encodeGPX(waypointOnly), /<trk>/);
-});
-
-test('pin edits survive identical resync and other phone writes while reset restores watch metadata', () => {
-  const store = storage(); const s = pinSession(); saveClimb(store, s);
-  const key = attemptKey(s, 0);
-  editAttempt(store, s.startedAt, key, { beta: 'Feet first', ascentM: 15 });
-  editPin(store, s.startedAt, 2, s.gps.pins[1], pinDetails());
-  setSessionNotes(store, s.startedAt, 'Whole session'); setEffort(store, s.startedAt, 6);
-  nameRoute(store, s.startedAt, 1, { name: 'Route annotation' }); saveClimb(store, s);
-  let entry = readHistory(store)[0];
-  assert.equal(entry.session.gps.pins[1].name, 'Spring & ledge');
-  assert.equal(entry.session.gps.pins[1].id, s.gps.pins[1].id); assert.equal(entry.session.gps.pins[1].at, s.gps.pins[1].at);
-  assert.equal(entry.session.attempts[0].beta, 'Feet first'); assert.equal(entry.effort, 6);
-  assert.equal(entry.notes, 'Whole session'); assert.equal(entry.routes[1].name, 'Route annotation');
-  assert.deepEqual(Object.keys(entry.pinEdits[2].point).sort(), ['at', 'id', 'lat', 'lon']);
-  editPin(store, s.startedAt, 2, entry.session.gps.pins[1], null);
-  entry = readHistory(store)[0];
-  assert.deepEqual(entry.session.gps.pins, s.gps.pins); assert.equal(entry.pinEdits, undefined);
-  assert.equal(JSON.parse(store.getItem('crux.history'))[0].pinEdits, undefined);
-  assert.equal(entry.session.attempts[0].beta, 'Feet first');
-  editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails());
-  editPin(store, s.startedAt, 1, s.gps.pins[0], null);
-  assert.deepEqual(readHistory(store)[0].session.gps.pins[0], s.gps.pins[0]);
-  s.mode = 'Boulder'; saveClimb(store, s);
-  editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails());
-  assert.equal(readHistory(store)[0].session.gps.pins[0].kind, 'Water');
-});
-
-test('pin identities reject stale writes and are pruned when slots coordinates ids or drop times change', () => {
-  for (const change of [pin => { pin.lat += 0.001; }, pin => { pin.lon += 0.001; },
-    pin => { pin.id = 5; }, pin => { pin.at = 5; }, pin => { delete pin.id; }, pin => { delete pin.at; }]) {
-    const store = storage(); const s = pinSession(); saveClimb(store, s);
-    const expected = { ...s.gps.pins[1] }; editPin(store, s.startedAt, 2, expected, pinDetails());
-    change(s.gps.pins[1]); saveClimb(store, s);
-    assert.equal(readHistory(store)[0].pinEdits, undefined);
-    assert.deepEqual(readHistory(store)[0].session.gps.pins, s.gps.pins);
-    assert.throws(() => editPin(store, s.startedAt, 2, expected, pinDetails()), /changed/);
-    assert.throws(() => editPin(store, s.startedAt, 2, expected, null), /changed/);
-  }
-  const store = storage(); const s = pinSession(); saveClimb(store, s);
-  editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails());
-  s.gps.pins.reverse(); saveClimb(store, s);
-  assert.equal(readHistory(store)[0].pinEdits, undefined);
-  editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails());
-  s.gps.pins = []; saveClimb(store, s);
-  assert.equal(readHistory(store)[0].pinEdits, undefined);
-});
-
-test('invalid pin edits cannot change location slots or storage and optional identity absence is exact', () => {
-  const store = storage(); const s = pinSession(); saveClimb(store, s);
-  const before = store.getItem('crux.history');
-  for (const slot of [0, 13, 1.5, '1', null]) assert.throws(() => editPin(store, s.startedAt, slot, s.gps.pins[0], pinDetails()), /slot/);
-  for (const point of [null, {}, { lat: 91, lon: 0 }, { ...s.gps.pins[0], id: undefined }, { ...s.gps.pins[0], at: undefined },
-    { ...s.gps.pins[0], id: 1 }, { ...s.gps.pins[0], at: 1 }, { ...s.gps.pins[0], lat: '37.001' }]) assert.throws(() => editPin(store, s.startedAt, 1, point, pinDetails()), /changed/);
-  for (const details of [{}, [], undefined, { ...pinDetails(), kind: 'Other' }, { ...pinDetails(), name: '' },
-    { ...pinDetails(), note: 'bad\n' }, { ...pinDetails(), name: 'x'.repeat(25) }, { ...pinDetails(), lat: 0 }, { ...pinDetails(), slot: 2 }]) assert.throws(() => editPin(store, s.startedAt, 1, s.gps.pins[0], details));
-  assert.throws(() => editPin(store, s.startedAt + 1, 1, s.gps.pins[0], pinDetails()), /retained/);
-  assert.equal(store.getItem('crux.history'), before);
-  for (const mode of ['Indoor', 'Hangboard']) {
-    s.mode = mode; saveClimb(store, s);
-    assert.throws(() => editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails()), /climbing or bouldering/);
-  }
-});
-
 test('beta supports trimmed multiline notes clearing overrides and exclusion restoration without stale metadata', () => {
   const store = storage(); const s = measuredSession(); s.attempts[0].beta = 'Watch beta'; saveClimb(store, s);
   const key = attemptKey(s, 0);
@@ -752,22 +602,19 @@ test('trim composes with annotations, grade/beta/exclusion and pin overrides thr
   const first = attemptKey(s, 0), second = attemptKey(s, 1);
   editAttempt(store, s.startedAt, first, { grade: '5.10a', style: 'Redpoint', beta: 'High feet' });
   editAttempt(store, s.startedAt, second, { excluded: true, beta: 'Excluded beta' });
-  for (let slot = 1; slot <= 3; slot++) editPin(store, s.startedAt, slot, s.gps.pins[slot - 1], { kind: 'Pin', name: 'Named ' + slot, note: 'Phone note' });
-  nameRoute(store, s.startedAt, 0, { name: 'Route', notes: 'Route note' }); setEffort(store, s.startedAt, 4); setSessionNotes(store, s.startedAt, 'Session note');
+  for (let slot = 1; slot <= 3; slot++) seedPin(store, s.startedAt, slot, s.gps.pins[slot - 1], { kind: 'Pin', name: 'Named ' + slot, note: 'Phone note' });
+  nameRoute(store, s.startedAt, 0, { name: 'Route', notes: 'Route note' }); setEffort(store, s.startedAt, 4); seedNotes(store, s.startedAt, 'Session note');
   cropEntry(store, s.startedAt, 26000, 14500);
   let entry = readHistory(store)[0];
   assert.equal(entry.session.attempts[0].grade, '5.10a'); assert.equal(entry.session.attempts[0].beta, 'High feet');
   assert.equal(entry.excluded[0].attempt.beta, 'Excluded beta');
   assert.equal(entry.session.gps.pins.length, 2); assert.equal(entry.session.gps.pins[1].name, 'Named 2');
-  const beforePin = store.getItem('crux.history');
-  assert.throws(() => editPin(store, s.startedAt, 3, s.gps.pins[2], { kind: 'Pin', name: 'Hidden', note: '' }), /changed/);
-  assert.equal(store.getItem('crux.history'), beforePin);
   assert.equal(sessionLoad(entry), 4 * 13500 / 60000);
   assert.deepEqual(getTotals(entry.session), getTotals({ ...cropSession(s, 14500), attempts: entry.session.attempts }));
   assert.equal(aggregate([entry]).attempts, 1); assert.equal(aggregate([entry]).sends, 1);
-  setSessionNotes(store, s.startedAt, 'Changed note'); setEffort(store, s.startedAt, 5);
+  seedNotes(store, s.startedAt, 'Changed note'); setEffort(store, s.startedAt, 5);
   editAttempt(store, s.startedAt, first, { falls: 2 }); nameRoute(store, s.startedAt, 0, { notes: 'Changed route note' });
-  editPin(store, s.startedAt, 1, entry.session.gps.pins[0], { kind: 'Water', name: 'Edited while trimmed', note: '' });
+  seedPin(store, s.startedAt, 1, entry.session.gps.pins[0], { kind: 'Water', name: 'Edited while trimmed', note: '' });
   saveClimb(store, JSON.parse(JSON.stringify(s))); entry = readHistory(store)[0];
   assert.equal(entry.session.finishedAt, 14500); assert.equal(entry.effort, 5); assert.equal(entry.notes, 'Changed note');
   cropEntry(store, s.startedAt, 14500, null); entry = readHistory(store)[0];
@@ -785,7 +632,7 @@ test('stale or invalid crop requests leave storage intact, and incompatible resy
     assert.throws(() => cropEntry(store, s.startedAt, s.finishedAt, until)); assert.equal(store.getItem('crux.history'), before);
   }
   for (const change of [s => { s.finishedAt++; }, s => { delete s.descentCuts; }]) {
-    const store = storage(); const s = finalDescent(); saveClimb(store, s); setSessionNotes(store, s.startedAt, 'Kept');
+    const store = storage(); const s = finalDescent(); saveClimb(store, s); seedNotes(store, s.startedAt, 'Kept');
     cropEntry(store, s.startedAt, 26000, 14500); change(s); saveClimb(store, s);
     assert.equal(readHistory(store)[0].crop, undefined); assert.equal(JSON.parse(store.getItem('crux.history'))[0].crop, undefined);
     assert.equal(readHistory(store)[0].session.finishedAt, s.finishedAt); assert.equal(readHistory(store)[0].notes, 'Kept');
@@ -795,7 +642,6 @@ test('stale or invalid crop requests leave storage intact, and incompatible resy
   assert.throws(() => cropEntry(store, s.startedAt, 26000, null), /No active/);
   assert.throws(() => cropEntry(store, 999, 26000, 14500), /retained/);
 });
-
 
 const LIFE = 30 * 86400000;
 const CLOCK = 2000000000000;
@@ -827,8 +673,8 @@ test('trash retains one original plus all effective edits, crop, notes, routes a
   const store = storage(), s = finalDescent(); saveClimb(store, s, CLOCK);
   const key = attemptKey(s, 0);
   editAttempt(store, s.startedAt, key, { beta: 'High feet', grade: '5.10a', excluded: true }, CLOCK);
-  editPin(store, s.startedAt, 1, s.gps.pins[0], { kind: 'Water', name: 'Spring', note: 'Fill up' }, CLOCK);
-  setSessionNotes(store, s.startedAt, 'Session notes', CLOCK); nameRoute(store, s.startedAt, 1, { name: 'Route name' }, CLOCK);
+  seedPin(store, s.startedAt, 1, s.gps.pins[0], { kind: 'Water', name: 'Spring', note: 'Fill up' }, CLOCK);
+  seedNotes(store, s.startedAt, 'Session notes', CLOCK); nameRoute(store, s.startedAt, 1, { name: 'Route name' }, CLOCK);
   setEffort(store, s.startedAt, 7, CLOCK); setActivity(store, s.startedAt, { title: 'Trip', trainingExcluded: true }, CLOCK);
   cropEntry(store, s.startedAt, s.finishedAt, 14500, CLOCK);
   const effective = readHistory(store, CLOCK)[0];
@@ -851,8 +697,8 @@ test('deleted sessions reject all mutations, stale guards and resync without cha
   for (const action of [
     () => saveClimb(store, s, CLOCK), () => setActivity(store, s.startedAt, { title: 'No' }, CLOCK),
     () => editAttempt(store, s.startedAt, key, { falls: 2 }, CLOCK), () => resetAttempt(store, s.startedAt, key, CLOCK),
-    () => editPin(store, s.startedAt, 1, s.gps.pins[0], null, CLOCK), () => nameRoute(store, s.startedAt, 1, {}, CLOCK),
-    () => setSessionNotes(store, s.startedAt, 'No', CLOCK), () => setEffort(store, s.startedAt, 2, CLOCK),
+    () => nameRoute(store, s.startedAt, 1, {}, CLOCK),
+    () => setEffort(store, s.startedAt, 2, CLOCK),
     () => cropEntry(store, s.startedAt, s.finishedAt, 14500, CLOCK), () => deleteActivity(store, s.startedAt, s.finishedAt, CLOCK)
   ]) { assert.throws(action, /trash/i); assert.equal(store.getItem(historyKey), before); }
   for (const operation of [restoreActivity, eraseActivity]) {
@@ -932,7 +778,6 @@ test('hasRecorded checks active or trashed finished originals without applying e
   assert.equal(hasRecorded(store, s.startedAt, CLOCK + LIFE), false);
 });
 
-
 test('personal catalog keeps exact linked guide grades through summary edits and omits count mismatches only from matching', () => {
   const store = storage();
   const climb = session(5000, 'Outdoor', '5.10a');
@@ -963,92 +808,6 @@ test('personal catalog keeps exact linked guide grades through summary edits and
   assert.deepEqual(routeCatalog(readHistory(store))[0].pitches, first.guidePitches);
 });
 
-test('favorite slots are sorted unique metadata and preserve one watch original', () => {
-  const store = storage(), s = pinSession(); saveClimb(store, s);
-  for (const slot of [2, 1, 2]) setFavoritePin(store, s.startedAt, slot, s.gps.pins[slot - 1], true);
-  editPin(store, s.startedAt, 1, s.gps.pins[0], pinDetails());
-  editAttempt(store, s.startedAt, attemptKey(s, 0), { beta: 'High feet' });
-  setSessionNotes(store, s.startedAt, 'Private notes');
-  saveClimb(store, JSON.parse(JSON.stringify(s)));
-  assert.deepEqual(readHistory(store)[0].favoritePins, [1, 2]);
-  const raw = JSON.parse(store.getItem(historyKey))[0];
-  assert.deepEqual(raw.session, s);
-  assert.equal((store.getItem(historyKey).match(/"gps":/g) || []).length, 1);
-  for (const slot of [1, 2, 2]) setFavoritePin(store, s.startedAt, slot, s.gps.pins[slot - 1], false);
-  assert.equal('favoritePins' in readHistory(store)[0], false);
-});
-
-test('favorite and pin edits share active identity guards and injected history time', () => {
-  const store = storage(), s = pinSession(); saveClimb(store, s);
-  const before = store.getItem(historyKey);
-  for (const favorite of [null, 1, 'true', undefined, {}, []]) {
-    assert.throws(() => setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], favorite), /Favorite/);
-  }
-  for (const update of [
-    (slot, point, now) => setFavoritePin(store, s.startedAt, slot, point, true, now),
-    (slot, point, now) => editPin(store, s.startedAt, slot, point, pinDetails(), now)
-  ]) {
-    for (const slot of [0, 13, 1.5, '1', null, 5]) assert.throws(() => update(slot, s.gps.pins[0], 100000));
-    for (const point of [null, { lat: 99, lon: -122 }, { ...s.gps.pins[1], id: 999 }, { ...s.gps.pins[1], at: undefined }]) {
-      assert.throws(() => update(2, point, 100000), /Saved pin changed/);
-    }
-    assert.throws(() => update(1, s.gps.pins[0], -1), /history time/);
-  }
-  assert.equal(store.getItem(historyKey), before);
-  deleteActivity(store, s.startedAt, s.finishedAt, 100000);
-  assert.throws(() => editPin(store, s.startedAt, 1, s.gps.pins[0], null, 100001), /trash/);
-  assert.throws(() => setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], true, 100001), /trash/);
-  restoreActivity(store, s.startedAt, 100000, 100002);
-  for (const mode of ['Indoor', 'Hangboard']) {
-    saveClimb(store, { ...s, mode }, 100003);
-    assert.throws(() => setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], true, 100004), /climbing or bouldering/);
-  }
-});
-
-test('hidden cropped favorites survive writes and trash while hidden pin edits are rejected until restore', () => {
-  const store = storage(), s = finalDescent(); saveClimb(store, s, 100000);
-  const pin = s.gps.pins[2];
-  setFavoritePin(store, s.startedAt, 3, pin, true, 100000);
-  cropEntry(store, s.startedAt, s.finishedAt, 14500, 100001);
-  assert.equal(readHistory(store, 100001)[0].session.gps.pins.length, 2);
-  for (const favorite of [true, false]) assert.throws(() => setFavoritePin(store, s.startedAt, 3, pin, favorite, 100002), /Saved pin changed/);
-  assert.throws(() => editPin(store, s.startedAt, 3, pin, pinDetails(), 100002), /Saved pin changed/);
-  setSessionNotes(store, s.startedAt, 'Keep favorites', 100002);
-  saveClimb(store, JSON.parse(JSON.stringify(s)), 100003);
-  deleteActivity(store, s.startedAt, 14500, 100004);
-  assert.deepEqual(readDeleted(store, 100005)[0].favoritePins, [3]);
-  restoreActivity(store, s.startedAt, 100004, 100006);
-  cropEntry(store, s.startedAt, 14500, null, 100007);
-  const restored = readHistory(store, 100007)[0];
-  assert.deepEqual(restored.favoritePins, [3]);
-  assert.deepEqual(restored.session.gps.pins[2], pin);
-  editPin(store, s.startedAt, 3, pin, pinDetails(), 100008);
-  setFavoritePin(store, s.startedAt, 3, pin, false, 100009);
-  assert.equal('favoritePins' in readHistory(store, 100009)[0], false);
-});
-
-test('favorites follow original slot identity on sync and never import watch stars', () => {
-  for (const change of [
-    s => { s.gps.pins.reverse(); },
-    s => { s.gps.pins[1].id++; },
-    s => { delete s.gps.pins[1].at; },
-    s => { s.gps.pins[1].lat += 0.01; },
-    s => { s.gps.pins.pop(); },
-    s => { s.mode = 'Indoor'; }
-  ]) {
-    const store = storage(), s = pinSession(); saveClimb(store, s);
-    setFavoritePin(store, s.startedAt, 2, s.gps.pins[1], true);
-    change(s); saveClimb(store, s);
-    assert.equal('favoritePins' in readHistory(store)[0], false);
-  }
-  const store = storage(), s = pinSession();
-  s.mode = 'Boulder'; s.favoritePins = [1, 2]; saveClimb(store, s);
-  assert.equal('favoritePins' in readHistory(store)[0], false);
-  setFavoritePin(store, s.startedAt, 1, s.gps.pins[0], true);
-  saveClimb(store, JSON.parse(JSON.stringify(s)));
-  assert.deepEqual(readHistory(store)[0].favoritePins, [1]);
-});
-
 test('stored favorites normalize only valid raw pins in supported modes', () => {
   const store = storage(), s = pinSession();
   s.gps.pins.push({ lat: 999, lon: 0 });
@@ -1061,7 +820,6 @@ test('stored favorites normalize only valid raw pins in supported modes', () => 
     assert.deepEqual(readHistory(store)[0].favoritePins, expected);
   }
 });
-
 
 import { importActivities } from '../common/companion.js';
 const importedRow = (startedAt = CLOCK) => ({ format: 'FIT', mode: 'Outdoor', startedAt,
@@ -1095,7 +853,7 @@ test('imported edits survive duplicate import trash restore and blocked watch re
   assert.equal('falls' in entry.session.attempts[0], false);
   editAttempt(store, CLOCK, key, { grade: '5.10b/c', falls: 0, beta: 'Measured later' }, CLOCK + 100000);
   setActivity(store, CLOCK, { title: 'Imported title' }, CLOCK + 100000);
-  setSessionNotes(store, CLOCK, 'Keep notes', CLOCK + 100000);
+  seedNotes(store, CLOCK, 'Keep notes', CLOCK + 100000);
   nameRoute(store, CLOCK, 1, { name: 'Personal route' }, CLOCK + 100000);
   const edited = store.getItem(historyKey);
   assert.deepEqual(importActivities(store, batch({ ...row, gainM: 999 }), CLOCK + 100000), { added: 0, skipped: 1 });
@@ -1197,7 +955,6 @@ test('concurrent valid history updates survive import pre-write and readback con
     assert.equal(writes, when === 'before' ? 0 : 1);
   }
 });
-
 
 function linkedSession() {
   const s = session(5000, 'Outdoor', '5.10a'); s.attempts[0].discipline = 'rock';
@@ -1389,7 +1146,6 @@ test('pitch edit storage must read back exactly without claiming rollback after 
   assert.deepEqual(readHistory(store)[0].edits[key].pitchGrades, ['5.8', '5.9']);
 });
 
-
 test('invalid pitch edit never prunes expired trash or revives an expired activity', () => {
   const store = storage(), s = linkedSession(), key = attemptKey(s, 0), now = 10000 + 30 * 24 * 60 * 60 * 1000;
   saveClimb(store, s, 10000);
@@ -1398,7 +1154,6 @@ test('invalid pitch edit never prunes expired trash or revives an expired activi
   assert.throws(() => editAttempt(store, s.startedAt, key, { pitchGrades: ['5.8', '5.9'] }, now), /no longer retained/);
   assert.equal(store.getItem(historyKey), before);
 });
-
 
 test('phone pitch labels use the attempt Outdoor discipline and scale for canonical guides', () => {
   for (const [discipline, system, labels] of [['rock', 'UIAA', ['IV', 'V']], ['ice', 'Ice', ['WI2', 'WI4']],
@@ -1416,7 +1171,6 @@ test('phone pitch labels use the attempt Outdoor discipline and scale for canoni
     assert.equal(store.getItem(historyKey), before);
   }
 });
-
 
 test('watch effort sync strips ratings into metadata in all modes without mutating payloads or read writes', () => {
   for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
@@ -1539,7 +1293,7 @@ test('imported activities keep phone-only effort and cannot enable watch fallbac
 test('rating metadata composes with crop edits exclusions and trash restoration without raw session duplication', () => {
   const store = storage(), s = finalDescent(), key = attemptKey(s, 0);
   saveClimb(store, { ...s, rpe: 6 }, CLOCK); setEffort(store, s.startedAt, 7.5, CLOCK);
-  setSessionNotes(store, s.startedAt, 'Kept note', CLOCK);
+  seedNotes(store, s.startedAt, 'Kept note', CLOCK);
   setActivity(store, s.startedAt, { title: 'Kept title', trainingExcluded: true }, CLOCK);
   editAttempt(store, s.startedAt, key, { excluded: true, beta: 'Keep beta' }, CLOCK);
   cropEntry(store, s.startedAt, s.finishedAt, 14500, CLOCK);
@@ -1582,7 +1336,6 @@ test('rating projection does not add writes and reset prunes expiry with its one
   const fail = { ...store, setItem() { throw Error('Storage unavailable'); } };
   assert.throws(() => useWatchEffort(fail, 1000, CLOCK), /Storage unavailable/);
 });
-
 
 const distributionRange = [100, 120, 140, 160, 180, 200];
 const zoneAt = (year, month, day, hour = 10) => new Date(year, month - 1, day, hour).getTime();

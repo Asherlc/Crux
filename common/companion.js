@@ -22,34 +22,6 @@ export function bulkJSON(entries) {
 export const historyKey = 'crux.history';
 export const historyLimit = 100;
 const trashLifetime = 30 * 24 * 60 * 60 * 1000;
-export const memoKey = 'crux.memo';
-
-export function memoPayload(value) {
-  if (!value || !Number.isSafeInteger(value.startedAt) || value.startedAt < 0 || !Number.isInteger(value.pin) || value.pin < 0 || value.pin > 12) throw new Error('Invalid memo timestamp or pin');
-  const opus = value.opus;
-  if (typeof opus !== 'string' || opus.length === 0 || opus.length % 4 !== 0 || opus.length > 174764) throw new Error('Memo must be padded Base64, up to 128 KiB');
-  const padding = opus.endsWith('==') ? 2 : opus.endsWith('=') ? 1 : 0;
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  const end = opus.length - padding;
-  for (let i = 0; i < end; i++) if (alphabet.indexOf(opus[i]) < 0) throw new Error('Invalid memo Base64');
-  const last = alphabet.indexOf(opus[end - 1]);
-  if ((padding === 2 && last % 16 !== 0) || (padding === 1 && last % 4 !== 0) || opus.length / 4 * 3 - padding > 131072) throw new Error('Invalid memo Base64 padding or size');
-  return { startedAt: value.startedAt, pin: value.pin, opus };
-}
-
-export function saveMemo(storage, value) {
-  storage.setItem(memoKey, JSON.stringify(memoPayload(value)));
-  return { saved: true };
-}
-
-export function readMemo(storage) {
-  const raw = storage.getItem(memoKey);
-  if (!raw) return null;
-  if (raw.length > 175000) throw new Error('Stored memo exceeds size limit');
-  return memoPayload(JSON.parse(raw));
-}
-
-export function clearMemo(storage) { storage.removeItem(memoKey); }
 
 function identity(a) {
   return a && Number.isFinite(a.startedAt) && Number.isFinite(a.finishedAt) ? JSON.stringify([a.startedAt, a.finishedAt]) : null;
@@ -257,38 +229,6 @@ export function editAttempt(storage, startedAt, key, changes, now = Date.now()) 
     catch (_) { throw new Error('Pitch grades could not be verified. Reopen history before retrying'); }
     if (actual !== raw) throw new Error('Pitch grades could not be verified. Reopen history before retrying');
   }
-}
-
-export function editPin(storage, startedAt, slot, point, details, now = Date.now()) {
-  const { history, entry, saved } = activePin(storage, startedAt, slot, point, now);
-  const clean = details === null ? null : validatePinDetails(details);
-  if (clean) {
-    const identity = { lat: saved.lat, lon: saved.lon };
-    ['id', 'at'].forEach(key => { if (Object.prototype.hasOwnProperty.call(saved, key)) identity[key] = saved[key]; });
-    entry.pinEdits = { ...entry.pinEdits, [slot]: { point: identity, details: clean } };
-  } else if (entry.pinEdits) delete entry.pinEdits[slot];
-  writeHistory(storage, history, now);
-}
-
-function activePin(storage, startedAt, slot, point, now) {
-  if (!Number.isInteger(slot) || slot < 1 || slot > 12) throw new Error('Pin slot must be 1–12');
-  const history = readStoredHistory(storage, now);
-  const entry = activeEntry(history, startedAt);
-  if (!['Outdoor', 'Boulder'].includes(entry.session.mode)) throw new Error('Pins require a climbing or bouldering session');
-  const session = applyCrop(entry).session;
-  const saved = session.gps && Array.isArray(session.gps.pins) && session.gps.pins[slot - 1];
-  if (!samePin(saved, point)) throw new Error('Saved pin changed. Reload before editing');
-  return { history, entry, saved };
-}
-
-export function setFavoritePin(storage, startedAt, slot, point, favorite, now = Date.now()) {
-  if (typeof favorite !== 'boolean') throw new Error('Favorite must be true or false');
-  const { history, entry } = activePin(storage, startedAt, slot, point, now);
-  const slots = (entry.favoritePins || []).filter(value => value !== slot);
-  if (favorite) slots.push(slot);
-  if (slots.length) entry.favoritePins = slots.sort((a, b) => a - b);
-  else delete entry.favoritePins;
-  writeHistory(storage, history, now);
 }
 
 export function resetAttempt(storage, startedAt, key, now = Date.now()) {
@@ -513,15 +453,6 @@ export function useWatchEffort(storage, startedAt, now = Date.now()) {
   if (entry.session.imported) throw new Error('Imported activities have no watch effort');
   delete entry.effort;
   delete entry.effortCleared;
-  writeHistory(storage, history, now);
-}
-
-export function setSessionNotes(storage, startedAt, notes, now = Date.now()) {
-  if (typeof notes !== 'string') throw new Error('Session notes must be text');
-  const history = readStoredHistory(storage, now);
-  const entry = activeEntry(history, startedAt);
-  if (notes === '') delete entry.notes;
-  else entry.notes = notes;
   writeHistory(storage, history, now);
 }
 

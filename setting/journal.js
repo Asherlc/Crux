@@ -1,9 +1,4 @@
-import { historyMode } from '../common/load.js';
-import { readHistory, attemptKey, editAttempt, editPin, samePin, setFavoritePin } from '../common/companion.js';
-import { readArea, selectArea, areaKey } from './areas.js';
-import { validateArea, placeKinds } from '../common/areas.js';
-import { pinKinds, validatePinDetails } from '../common/live-map.js';
-import { validFix } from '../common/outdoor.js';
+import { readHistory, attemptKey, editAttempt } from '../common/companion.js';
 import { pitchLabels, pitchRanges } from '../common/pitch-grades.js';
 import { toByteArray, fromByteArray } from 'base64-js';
 
@@ -11,104 +6,7 @@ const coverKey = 'crux.cover';
 const text = value => Text({}, [String(value)]);
 const button = (label, onClick) => Button({ label, onClick });
 let current = null;
-let browser = null;
-const pinDetails = pin => {
-  try { return validatePinDetails({ kind: pin.kind, name: pin.name, note: pin.note ?? '' }); }
-  catch (_) { return { kind: 'Pin', name: '', note: '' }; }
-};
-const journalState = (storage, startedAt) => ({ storage, startedAt, open: false, climbPage: 0, pinPage: 0, editor: null });
-
-export function savedPinsView(storage, history, openSession, refresh) {
-  if (!history) { if (browser?.storage === storage) { browser.revision++; browser.pending = null; } return null; }
-  if (!browser || browser.storage !== storage) browser = { storage, kind: 'All', query: '', page: 0, revision: 0 };
-  const state = browser;
-  const revision = state.revision;
-  const selectedAt = JSON.parse(storage.getItem('crux.view') || '{}').selected;
-  const act = (action, redraw = true) => {
-    try {
-      const view = JSON.parse(storage.getItem('crux.view') || '{}');
-      if (browser !== state || state.revision !== revision || !view.savedPins || view.selected !== selectedAt || (view.tab && view.tab !== 'Logbook')) return;
-      state.message = ''; action(); state.error = '';
-    } catch (error) { state.error = error.message; state.pending = null; redraw = true; }
-    if (redraw) refresh();
-  };
-  const pins = [];
-  history.forEach(({ session, favoritePins }) => {
-    if (!['Outdoor', 'Boulder'].includes(session.mode) || !Array.isArray(session.gps?.pins)) return;
-    session.gps.pins.slice(0, 12).forEach((point, index) => {
-      if (!validFix(point)) return;
-      const details = pinDetails(point);
-      const favorite = Array.isArray(favoritePins) && favoritePins.includes(index + 1);
-      if (state.favorites && !favorite) return;
-      if (state.kind !== 'All' && details.kind !== state.kind) return;
-      if (!(details.name + '\n' + details.note).toLowerCase().includes(state.query.trim().toLowerCase())) return;
-      pins.push({ startedAt: session.startedAt, mode: session.mode, slot: index + 1, point, details, favorite });
-    });
-  });
-  state.page = Math.max(0, Math.min(state.page, Math.ceil(pins.length / 5) - 1));
-  const change = updates => act(() => { Object.assign(state, updates); state.pending = null; state.revision++; });
-  const freshPin = (item, checkDetails = false) => {
-    const entry = readHistory(storage).find(value => value.session.startedAt === item.startedAt && ['Outdoor', 'Boulder'].includes(value.session.mode));
-    const point = entry?.session.gps?.pins?.[item.slot - 1];
-    if (!samePin(point, item.point) || (checkDetails && JSON.stringify(pinDetails(point)) !== JSON.stringify(item.details))) throw Error('Pin changed or is no longer retained. Choose a pin from the current list.');
-    return point;
-  };
-  const withPlace = (area, item) => {
-    if (!area) throw Error('Select a map in Areas before adding a pin.');
-    const point = freshPin(item, true), details = pinDetails(point), places = area.places || [];
-    if (places.some(place => place.point.lat === point.lat && place.point.lon === point.lon)) throw Error('This location is already in the selected map.');
-    return { ...area, places: [...places, {
-      name: details.name || `Pin ${item.slot}`, kind: placeKinds.includes(details.kind) ? details.kind : 'Other', point: { lat: point.lat, lon: point.lon },
-    }] };
-  };
-  const children = [text('Saved pins'), text('Climbing and Bouldering pins from retained sessions on this phone. Favorites stay with their session. Add to map creates a separate location copy only after confirmation.'),
-    button(state.favorites ? 'Show all pins' : 'Favorites only', () => change({ favorites: !state.favorites, page: 0 })),
-    View({}, ['All', ...pinKinds].map(kind => button(`${state.kind === kind ? '✓ ' : ''}${kind}`, () => change({ kind, page: 0 })))),
-    text('Pin includes bare, unnamed watch pins.'),
-    TextInput({ label: 'Search pin names / notes', value: state.query, onChange: query => change({ query: String(query).slice(0, 100), page: 0 }) }),
-    text(`${pins.length} matching ${pins.length === 1 ? 'pin' : 'pins'} · page ${state.page + 1} of ${Math.max(1, Math.ceil(pins.length / 5))}`),
-    ...pins.slice(state.page * 5, state.page * 5 + 5).map(item => View({}, [
-      text(`${new Date(item.startedAt).toLocaleString()} · ${historyMode(item.mode)} · pin ${item.slot}`),
-      text(`${item.details.name || 'Unnamed'} · ${item.details.kind} · ${item.point.lat.toFixed(5)}, ${item.point.lon.toFixed(5)}`),
-      ...(item.details.note ? [text(item.details.note)] : []),
-      button(`${item.favorite ? 'Unstar' : 'Star'} pin ${item.slot}`, () => act(() => {
-        setFavoritePin(storage, item.startedAt, item.slot, item.point, !item.favorite);
-        state.pending = null; state.revision++;
-      })),
-      button('Add to map · pin ' + item.slot, () => act(() => {
-        const area = readArea(storage);
-        validateArea(withPlace(area, item));
-        state.pending = { item, raw: storage.getItem(areaKey), name: area.name };
-        state.revision++;
-      })),
-      button('Open pin ' + item.slot, () => act(() => {
-        const point = freshPin(item);
-        current = { ...journalState(storage, item.startedAt), open: true, pinPage: Math.floor((item.slot - 1) / 5),
-          editor: { type: 'pin', slot: item.slot, point: { ...point }, ...pinDetails(point) } };
-        state.revision++;
-        openSession(item.startedAt);
-      }, false)),
-    ])),
-    ...(!pins.length ? [text('No saved pins match. Record GPS pins in Climbing or Bouldering, then sync the session to this phone.')] : []),
-    ...(state.page ? [button('Previous saved pins', () => change({ page: state.page - 1 }))] : []),
-    ...((state.page + 1) * 5 < pins.length ? [button('Next saved pins', () => change({ page: state.page + 1 }))] : []),
-  ];
-  const pending = state.pending;
-  if (pending) children.push(
-    text(`Copy ${pending.item.details.name || 'Pin ' + pending.item.slot} to selected map ${pending.name}? This creates a separate location copy with name and kind only. Session notes and timestamps are excluded.`),
-    text(`${pending.item.point.lat.toFixed(5)}, ${pending.item.point.lon.toFixed(5)}. After copying, use Load area on the connected watch to transfer this map.`),
-    button('Confirm add to map', () => act(() => {
-      if (state.pending !== pending) return;
-      if (storage.getItem(areaKey) !== pending.raw) throw Error('Selected map changed. Review the pin and map again.');
-      selectArea(storage, withPlace(readArea(storage), pending.item));
-      state.pending = null; state.revision++;
-      state.message = `Location copied to ${pending.name}. Use Load area again on the connected watch to transfer the updated map.`;
-    })), button('Cancel add to map', () => act(() => { if (state.pending === pending) { state.pending = null; state.revision++; } })),
-  );
-  if (state.message) children.push(text(state.message));
-  if (state.error) children.push(text(state.error));
-  return View({}, children);
-}
+const journalState = (storage, startedAt) => ({ storage, startedAt, open: false, climbPage: 0, editor: null });
 
 export function parseCover(raw, startedAt) {
   if (typeof raw !== 'string' || raw.length > 60200) throw Error('Cover JSON is too large. Use a JPEG data URL up to 60000 characters.');
@@ -173,9 +71,9 @@ export function journalView(storage, entry, refresh = () => {}, editingElsewhere
     state.open = !state.open; state.editor = null; state.copy = false;
   }))];
   if (!state.open) return View({}, children);
-  children.push(text(session.mode === 'Hangboard' ? 'Private session journal. Audio transfers separately from the watch.' : 'Beta and pin details are phone-only. Watch originals stay unchanged.'),
+  children.push(text(session.mode === 'Hangboard' ? 'Private session journal.' : 'Climb beta stays on the phone. Watch originals stay unchanged.'),
     button('Copy Journal JSON', () => act(() => { state.copy = !state.copy; })),
-    ...(state.copy ? [text('Export this journal JSON for backup or compatible Crux imports. It includes the optional effort rating, session notes, route names and notes, beta, GPS and HR when recorded. Audio is separate. No upload. Keep the copied data private.'),
+    ...(state.copy ? [text('Export this journal JSON for backup or compatible Crux imports. It includes the optional effort rating, route names and notes, beta, GPS and HR when recorded. Older sessions can also include session notes. No upload. Keep the copied data private.'),
       TextInput({ label: 'Journal JSON', multiline: true, value: JSON.stringify({ ...session, journal: { notes: entry.notes || '', routes: entry.routes || {},
         ...(Number.isFinite(entry.effort) && entry.effort >= 0 && entry.effort <= 10 ? { effort: entry.effort } : {}) } }), onChange: () => {} })] : []));
   if (session.mode === 'Hangboard') return View({}, children);
@@ -203,25 +101,6 @@ export function journalView(storage, entry, refresh = () => {}, editingElsewhere
         }, editor) }),
         button('Done beta', () => act(() => { state.editor = null; }, editor)),
       ] : [button('Edit beta ' + (index + 1), () => edit({ type: 'beta', key }))]),
-    ]);
-  });
-  const pins = ['Outdoor', 'Boulder'].includes(session.mode) && Array.isArray(session.gps?.pins) ? session.gps.pins.slice(0, 12) : [];
-  if (pins.length) page(pins, 'pinPage', 'pins', (pin, index) => {
-    if (!validFix(pin)) return text(`Pin ${index + 1} · position unavailable`);
-    const details = pinDetails(pin);
-    const editor = state.editor;
-    const open = editor?.type === 'pin' && editor.slot === index + 1;
-    return View({}, [text(`Pin ${index + 1} · ${details.name || 'Unnamed'} · ${details.kind}`), ...(details.note ? [text(details.note)] : []),
-      ...(open ? [
-        View({}, pinKinds.map(kind => button(`${editor.kind === kind ? '✓ ' : ''}${kind}`, () => act(() => { editor.kind = kind; }, editor)))),
-        TextInput({ label: 'Journal pin name (1–24 characters)', value: editor.name, onChange: value => act(() => { editor.name = String(value).slice(0, 24); }, editor) }),
-        TextInput({ label: 'Journal pin note (optional, up to 100 characters)', value: editor.note, onChange: value => act(() => { editor.note = String(value).slice(0, 100); }, editor) }),
-        button('Save pin details', () => act(() => {
-          editPin(storage, session.startedAt, editor.slot, editor.point, validatePinDetails({ kind: editor.kind, name: editor.name, note: editor.note })); state.editor = null;
-        }, editor)),
-        button('Reset pin to watch', () => act(() => { editPin(storage, session.startedAt, editor.slot, editor.point, null); state.editor = null; }, editor)),
-        button('Cancel pin details', () => act(() => { state.editor = null; }, editor)),
-      ] : [button('Edit pin ' + (index + 1), () => edit({ type: 'pin', slot: index + 1, point: { ...pin }, ...details }))]),
     ]);
   });
   const rawCover = storage.getItem(coverKey);

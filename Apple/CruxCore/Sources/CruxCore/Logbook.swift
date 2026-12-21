@@ -15,9 +15,6 @@ public extension CruxCore {
     func overlayEffort(_ raw: String, startedAt: Int64, effort: String) throws -> String {
         try call("overlayEffort", raw, String(startedAt), effort)
     }
-    func overlayNotes(_ raw: String, startedAt: Int64, notes: String) throws -> String {
-        try call("overlayNotes", raw, String(startedAt), notes)
-    }
     func keyFor(_ raw: String, startedAt: Int64, index: Int) throws -> String {
         try call("keyFor", raw, String(startedAt), String(index))
     }

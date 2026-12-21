@@ -60,7 +60,7 @@ function chart(series, name, unit, color, wallMs, estimates = []) {
     ...points.map(p => View({ style: { position: 'absolute',
       left: `${wallMs ? 6 + p.ms / wallMs * 88 : 50}%`, top: `${max === min ? 50 : 88 - (p.value - min) / (max - min) * 76}%`,
       width: '4px', height: '4px', borderRadius: '50%', backgroundColor: color, transform: 'translate(-50%, -50%)' } }, []))]));
-  if (estimates.length) children.push(text('Coral lines · estimated fall confirmations', C.estimate, { fontSize: '12px' }));
+  if (estimates.length) children.push(text('Coral lines · automatically detected falls', C.estimate, { fontSize: '12px' }));
   children.push(View({ style: { display: 'flex', justifyContent: 'space-between', gap: '8px' } }, [text('Start · 0m 0s', C.muted), text(`Finish · ${duration(wallMs)}`, C.muted)]));
   const first = points[0], last = points[points.length - 1];
   if (points.length === 1) children.push(text(`Only sample · ${value(first.value)} at ${duration(first.ms)}`, C.muted));
@@ -86,7 +86,7 @@ export function attemptView(session, index) {
     `Recorded HR avg ${heartRate(a.avgHeartRate) ? number(a.avgHeartRate) + ' bpm' : 'Unavailable'} · max ${heartRate(a.maxHeartRate) ? number(a.maxHeartRate) + ' bpm' : 'Unavailable'}`));
   if (!model.timed) children.push(text('Climb timestamps unavailable. Recorded summary only.', C.muted));
   if (events.length) {
-    children.push(text('Detected fall estimates', C.estimate, { fontSize: '15px', fontWeight: 'bold', marginTop: '10px' }));
+    children.push(text('Detected falls', C.estimate, { fontSize: '15px', fontWeight: 'bold', marginTop: '10px' }));
     events.forEach(event => {
       const seconds = Math.floor((event.at - a.startedAt) / 1000);
       children.push(text(`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} · ${event.metres < 0.1 ? '<0.1' : number(event.metres)} m`));

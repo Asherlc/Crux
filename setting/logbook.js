@@ -1,7 +1,6 @@
 import { bulkJSON, readHistory, validateRange, getTotals, setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity } from '../common/companion.js';
 import { matchesMode } from '../common/load.js';
 import { localDay } from '../common/analytics.js';
-import { validFix } from '../common/outdoor.js';
 import { hangProgress } from '../common/hangboard.js';
 import { pitchLabels } from '../common/pitch-grades.js';
 
@@ -11,22 +10,19 @@ const button = (label, onClick) => Button({ label, color: 'primary', onClick });
 const row = children => View({ style: { display: 'flex', flexWrap: 'wrap', gap: '6px', margin: '8px 0' } }, children);
 let book = null;
 let detail = null;
-const pins = entry => Array.isArray(entry.session.gps?.pins) ? entry.session.gps.pins : [];
 
 function searchText(entry) {
-  return [entry.title, entry.notes,
+  return [entry.title,
     ...Object.values(entry.routes || {}).flatMap(route => [route?.name, route?.notes]),
     ...entry.session.attempts.flatMap(attempt => [attempt.routeName, `${attempt.system || ''} ${attempt.grade || ''}`, attempt.beta,
       ...(entry.session.mode === 'Outdoor' ? (pitchLabels(attempt) || []).map(grade => `${attempt.system} ${grade}`) : []),
     ]),
-    ...pins(entry).flatMap(pin => [pin?.name, pin?.note]),
   ].filter(value => typeof value === 'string').join('\n').toLowerCase();
 }
 function tagged(entry, tag) {
-  if (tag === 'Notes') return Boolean(entry.notes || Object.values(entry.routes || {}).some(route => route?.notes) || entry.session.attempts.some(attempt => attempt.beta) || pins(entry).some(pin => pin?.note));
+  if (tag === 'Notes') return Boolean(Object.values(entry.routes || {}).some(route => route?.notes) || entry.session.attempts.some(attempt => attempt.beta));
   if (tag === 'Effort') return Number.isFinite(entry.effort);
   if (tag === 'Workout plan') return Boolean(entry.session.plan);
-  if (tag === 'GPS or pins') return validFix(entry.session.gps?.start) || pins(entry).some(validFix) || (Array.isArray(entry.session.trace) && entry.session.trace.some(point => Array.isArray(point) && validFix({ lat: point[3], lon: point[4] })));
   return true;
 }
 function label(entry) {
@@ -52,13 +48,13 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
   const act = (action, redraw = true) => {
     try {
       const view = JSON.parse(storage.getItem('crux.view') || '{}');
-      if (book !== state || state.revision !== revision || view.selected !== selectedAt || view.savedPins || (view.tab && view.tab !== 'Logbook')) return;
+      if (book !== state || state.revision !== revision || view.selected !== selectedAt || (view.tab && view.tab !== 'Logbook')) return;
       action(); state.error = '';
     } catch (error) { state.error = error.message; redraw = true; }
     state.revision++; if (redraw) refresh();
   };
   const activeIds = new Set(history.map(entry => entry.session.startedAt));
-  const tags = ['All tags', 'Notes', 'Effort', 'GPS or pins'];
+  const tags = ['All tags', 'Notes', 'Effort'];
   if (history.some(entry => entry.session.plan)) tags.push('Workout plan');
   else if (state.tag === 'Workout plan') state.tag = 'All tags';
   const hasHangboardHistory = history.some(entry => entry.session.mode === 'Hangboard');

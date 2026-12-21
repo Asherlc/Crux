@@ -113,8 +113,7 @@ test('voice language labels and every fixed cue use only allowlisted asset-relat
   const d = device();
   assert.deepEqual(d.voiceLanguages, { en: 'English', es: 'Español', fr: 'Français', de: 'Deutsch', zh: 'Mandarin', ja: 'Japanese' });
   const cues = ['preview', 'lap', 'hr-low', 'hr-high', 'time', 'distance', 'ascent', 'nutrition', 'pressure',
-    'target', 'ready', 'hang', 'rest', 'complete',
-    'off-course', 'waypoint', 'uphill', 'downhill', 'hill-done', 'turn-right', 'turn-left', 'turn-around'];
+    'target', 'ready', 'hang', 'rest', 'complete'];
   for (const language of Object.keys(d.voiceLanguages)) for (const cue of cues) {
     d.playVoice(language, cue);
     const p = d.players.at(-1);
@@ -131,9 +130,9 @@ test('voice language labels and every fixed cue use only allowlisted asset-relat
 test('voice and legacy cues mutually replace before preparation and stale callbacks never affect the latest player', () => {
   const d = device();
   d.playCue('Hang'); const legacy = d.players[0];
-  d.playVoice('fr', 'uphill'); const voice = d.players[1];
+  d.playVoice('fr', 'ascent'); const voice = d.players[1];
   assert.equal(legacy.stops, 1);
-  assert.ok(d.calls.findIndex(call => call[0] === 'stop') < d.calls.findIndex(call => call[0] === 'source' && call[1] === 'raw/fr-uphill.mp3'));
+  assert.ok(d.calls.findIndex(call => call[0] === 'stop') < d.calls.findIndex(call => call[0] === 'source' && call[1] === 'raw/fr-ascent.mp3'));
   legacy.emit('prepare', true); legacy.emit('complete'); legacy.emit('play', false); legacy.emit('stop');
   assert.equal(legacy.starts, 0); assert.equal(voice.stops, 0);
   voice.emit('prepare', true); assert.equal(voice.starts, 1);
@@ -143,7 +142,7 @@ test('voice and legacy cues mutually replace before preparation and stale callba
   assert.equal(rest.stops, 0);
   rest.emit('prepare', true); assert.equal(rest.starts, 1);
   d.playVoice('ja', 'ready'); const next = d.players[3];
-  d.playVoice('de', 'hill-done'); const last = d.players[4];
+  d.playVoice('de', 'pressure'); const last = d.players[4];
   assert.equal(next.stops, 1);
   next.emit('prepare', true); next.emit('complete'); next.emit('play', false);
   assert.equal(next.starts, 0); assert.equal(last.stops, 0);
@@ -306,7 +305,7 @@ test('each native callback drains a cancelled preparing owner once before synchr
 
 test('STARTING cancellation waits for PLAY and never starts or cleans a later explicit request from an old callback', () => {
   const d = device({ singleton: true, release: true, status: true });
-  assert.equal(d.playVoice('de', 'uphill'), true);
+  assert.equal(d.playVoice('de', 'ascent'), true);
   const old = d.players[0]; old.emit('prepare', true);
   assert.equal(old.starts, 1); assert.equal(old.getStatus(), old.state.STARTING);
   d.stopCue();

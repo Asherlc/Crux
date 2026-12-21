@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Decoder, Stream, Encoder, Profile } from "@garmin/fitsdk";
-import { encodeSession, encodeGPX, decodeVoiceMemo } from "../common/fit.js";
+import { encodeSession, encodeGPX } from "../common/fit.js";
 
 import { readFit } from "../.tools/read-fit.js";
 import { readImports } from "../common/import.js";
@@ -90,7 +90,6 @@ test("malformed and uncompleted inputs are rejected before encoding", () => {
   assert.throws(() => encodeSession(null));
 });
 
-
 function timedSession() {
   const s = session();
   s.pauses = [[start + 15000, start + 20000], [start + 35000, start + 40000]];
@@ -176,39 +175,12 @@ test("GPX splits on pauses, missing fixes and long gaps, without fabricated posi
   assert.throws(() => encodeGPX({ ...s, phase: "rest" }), /completed/);
 });
 
-
 test("pause overlap is apportioned at lap boundaries including recovery", () => {
   const s = timedSession();
   s.pauses = [[start + 5000, start + 15000]];
   const laps = decode(s).messages.lapMesgs;
   assert.deepEqual(laps.map(l => l.totalTimerTime), [5, 10, 5, 20, 10]);
   assert.equal(laps.reduce((n,l) => n + l.totalTimerTime, 0), 50);
-});
-
-
-test("voice memo decoding preserves exact raw bytes and accepts byte-limit boundary", () => {
-  const bytes = Uint8Array.from([0, 1, 127, 128, 254, 255, 42]);
-  const memo = { startedAt: 0, pin: 0, opus: Buffer.from(bytes).toString("base64") };
-  assert.deepEqual(decodeVoiceMemo(memo), bytes);
-  assert.throws(() => decodeVoiceMemo(Object.assign([], memo)), /voice memo object/);
-  for (const size of [1, 2, 3, 128 * 1024]) {
-    const original = Uint8Array.from({ length: size }, (_, i) => i % 256);
-    assert.deepEqual(decodeVoiceMemo({ startedAt: Number.MAX_SAFE_INTEGER, pin: 12, opus: Buffer.from(original).toString("base64") }), original);
-  }
-});
-
-test("voice memo rejects malformed, noncanonical, unbounded or nonstandard Base64 inputs", () => {
-  const good = { startedAt: 123, pin: 1, opus: "AA==" };
-  for (const patch of [
-    { startedAt: -1 }, { startedAt: 1.5 }, { startedAt: Infinity }, { startedAt: "123" },
-    { startedAt: Number.MAX_SAFE_INTEGER + 1 }, { pin: -1 }, { pin: 13 }, { pin: 1.2 }, { pin: "1" },
-    { opus: "" }, { opus: null }, { opus: 123 }, { opus: "A" }, { opus: "AA" }, { opus: "AA=" },
-    { opus: "AA==\n" }, { opus: "AA A" }, { opus: "_w==" }, { opus: "-w==" },
-    { opus: "data:audio/opus;base64,AA==" }, { opus: "AB==" }, { opus: "AAB=" },
-    { opus: "=AAA" }, { opus: "====" }, { opus: "AAAA====" },
-    { opus: Buffer.alloc(128 * 1024 + 1).toString("base64") }, { opus: "A".repeat(174768) }
-  ]) assert.throws(() => decodeVoiceMemo({ ...good, ...patch }));
-  for (const memo of [null, [], {}, { pin: 0, opus: "AA==" }, { startedAt: 0, opus: "AA==" }]) assert.throws(() => decodeVoiceMemo(memo));
 });
 
 test("FIT session includes bounded rounded calories and skips missing or invalid values", () => {
@@ -221,7 +193,6 @@ test("FIT session includes bounded rounded calories and skips missing or invalid
     assert.equal(decode({ ...session(), calorieDelta: value }).messages.sessionMesgs[0].totalCalories, undefined);
   }
 });
-
 
 test("FIT omits unknown climb and session ascent while keeping recovery zero", () => {
   const s = timedSession();
@@ -271,7 +242,6 @@ test("FIT recorded zero remains explicit in active laps, session and legacy summ
   assert.equal(Object.hasOwn(fallback.lapMesgs[0], "totalAscent"), false);
   for (const ascentM of [NaN, Infinity, -1, "12"]) assert.throws(() => encodeSession({ ...session(), attempts: [{ ascentM }] }), /Invalid attempt ascent/);
 });
-
 
 function hangboardSession(seconds = 27, plan = null) {
   return { startedAt: start, finishedAt: start + seconds * 1000, phase: "finished", pausedMs: 0, pauses: [],
@@ -367,7 +337,6 @@ test("Hangboard export rejects missing plans and ambiguous pauses without changi
   assert.ok(encodeGPX(s).includes('<trkpt lat="-45" lon="-120"><ele>-20</ele>'));
 });
 
-
 test("GPX named saved waypoints precede track, escape metadata and never export raw IDs or imagined measurements", () => {
   const s = session(); s.trace = [[0, 120, -20, -45, -120]];
   const originalFit = encodeSession(s);
@@ -434,7 +403,6 @@ test("GPX invalid pin labels fall back safely and Unicode/XML controls cannot in
   assert.doesNotMatch(gpx, /[\u0000\uffff]/);
 });
 
-
 test("GPX ignores sentinel waypoints and limits saved pins to the first twelve numbered slots", () => {
   const s = session(); s.gps = { start: { lat: 0, lon: 0 }, pins: [
     { lat: 0, lon: 0 }, null, ...Array.from({ length: 11 }, (_, i) => ({ lat: i + 1, lon: 2 }))
@@ -462,7 +430,6 @@ test("GPX waypoint and track coordinates use exact plain decimals including tiny
   const tiny = { ...session(), gps: { pins: [{ lat: 0.0000001, lon: -0.0000002 }] } };
   assert.ok(encodeGPX(tiny).includes('lat="0.0000001" lon="-0.0000002"'));
 });
-
 
 const measuredZones = (ms = [10000,10000,10000,10000,10000], coverage = 50000) => ({ hrZones: { range:[80,100,120,140,160,180], ms }, hrCoverageMs:coverage });
 const savedRecovery = (s, samples = [[0,150],[60000,140],[120000,130]], elapsedMs = 120000) => ({ startedAt:s.finishedAt, samples, elapsedMs });
@@ -614,7 +581,6 @@ test("legacy and non-Outdoor sessions do not acquire travel laps", () => {
   assert.equal(decode(session()).messages.lapMesgs.length, 1);
 });
 
-
 test("FIT travel triggers distinguish intermediate automatic boundaries, marks and session end", () => {
   const s = { ...session(), mode: "Outdoor", pausedMs: 0, pauses: [], attempts: [], travelLaps: [
     travelLap(0, 20000), travelLap(20000, 40000, { manual: true }), travelLap(40000, 60000, { phase: "descent" })] };
@@ -622,7 +588,6 @@ test("FIT travel triggers distinguish intermediate automatic boundaries, marks a
   s.travelLaps[2].manual = true;
   assert.equal(decode(s).messages.lapMesgs.at(-1).lapTrigger, "manual");
 });
-
 
 function importedSession(patch = {}, attempts = []) {
   return { ...session(), mode: "Outdoor", pausedMs: 0, pauses: [], attempts,
@@ -725,7 +690,6 @@ test("imported GPX isolates unlocated pauses and uses recorded track gap cadence
   delete s.imported; assert.equal((encodeGPX(s).match(/<trkseg>/g) || []).length, 1);
 });
 
-
 function restoreHeartImport(attempt, trace, pauses = []) {
   return readImports({ activities: [{ format: "FIT", mode: "Outdoor", startedAt: start, finishedAt: start + 60000,
     pausedMs: pauses.reduce((sum, p) => sum + p[1] - p[0], 0), pauses, trace, traceInterval: 5, sourceSamples: trace.length,
@@ -774,7 +738,6 @@ test("imported summaries never promote paused-only trace HR into activity or sum
   assert.equal(m.sessionMesgs[0].maxHeartRate, 180);
 });
 
-
 test("recorded distance marks use stock FIT distance trigger including a final mark without changing automatic or manual boundaries", () => {
   const s = { ...session(), mode: "Outdoor", pausedMs: 0, pauses: [], attempts: [], travelLaps: [
     travelLap(0, 15000, { manual: false, trigger: "distance", distanceM: 100.5, motion: { samples: 2 } }),
@@ -789,7 +752,6 @@ test("recorded distance marks use stock FIT distance trigger including a final m
   assert.ok(m.lapMesgs.every(lap => lap.totalAscent === undefined));
   assert.equal(JSON.stringify(s), before);
 });
-
 
 test("real recorded GPS distance crossing exports a final SDK distance lap with valid CRC", () => {
   const s = createSession("Outdoor", start); s.mountain = true; setPhase(s, "approach", start);
@@ -806,7 +768,6 @@ test("real recorded GPS distance crossing exports a final SDK distance lap with 
   assert.ok(Math.abs(m.lapMesgs[0].totalDistance - marked.distanceM) < 0.01);
   assert.equal(m.lapMesgs[0].totalTimerTime, 10); assert.equal(m.lapMesgs[0].totalAscent, undefined);
 });
-
 
 test("native Mountain FIT uses only measured known phase distances, preserving zero and imported priority", () => {
   const s = { ...session(), mode: "Outdoor", mountain: true, pausedMs: 0, attempts: [],
@@ -844,7 +805,6 @@ test("phase distance additions leave native non-Mountain FIT byte-equivalent", (
     assert.deepEqual(encodeSession(s), before);
   }
 });
-
 
 test("real Mountain 3D distance mark retains measured lap distance and SDK distance trigger", () => {
   const s = createSession("Outdoor", start, { discipline: "rock" });

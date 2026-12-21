@@ -336,20 +336,10 @@ test('phone pages precede native pages, effect heading updates, and moveData wra
   assert.equal(p.fields.find(f => f.key === 'dataHeading').text, 'PAGE 1 / 1');
   p.moveData(1); assert.equal(p.dataState.page, 1);
   assert.match(p.displayedDataFields(Date.now())[0], /Native duration/);
-  p.dataState.page = 4; p.fields = []; p.dynamic = {}; p.dataView(); assert.equal(draws, 1);
+  p.dataState.page = 3; p.fields = []; p.dynamic = {}; p.dataView(); assert.equal(draws, 1);
   assert.equal(p.fields.find(f => f.key === 'dataHeading').text, 'ZEPP EFFECT');
-  p.moveData(1); assert.equal(p.dataState.page, 5);
-  p.dataState.page = 10; p.moveData(1); assert.equal(p.dataState.page, 0);
-});
-
-test('native navigation page is identified and keeps three placeholder rows until data arrives', () => {
-  const p = page(); p.workoutForeground = true; p.initDataSensors({}); p.dataState.page = 2; p.dataView();
-  assert.equal(p.fields.find(f => f.key === 'dataHeading').text, 'NATIVE NAV');
-  assert.deepEqual(p.displayedDataFields(Date.now()), ['No native navigation', '—', '—']);
-  p.nativeNavigation = { turn: 'Left', remaining: '2 km remaining', course: 'NW 100°' };
-  assert.deepEqual(p.displayedDataFields(Date.now()), ['Left', '2 km remaining', 'NW 100°']);
-  p.activityNotice = 'ALERT'; p.activityNoticeUntil = Date.now() + 10000;
-  assert.equal(p.dataHeading(Date.now()), 'ALERT');
+  p.moveData(1); assert.equal(p.dataState.page, 4);
+  p.dataState.page = 9; p.moveData(1); assert.equal(p.dataState.page, 0);
 });
 
 test('elapsed remains wall time, paused phase time freezes, live ascent and fall totals are included', () => {
@@ -403,66 +393,6 @@ test('auto-scroll remains on configured pages and pauses with the session', () =
   p.dataState.page = 0; p.session.phase = 'paused'; p.dataState.lastScroll = 1000; p.updateData(10000);
   assert.equal(p.dataState.page, 0);
 });
-
-test('named course Data page follows ordinary/HR pages, precedes custom fields and shows fresh distance/gain', () => {
-  const p = page(createSession('Outdoor', 0)); p.initDataSensors({});
-  p.mapFollowing = 'approach'; p.mapArea = { name: 'Crag approach', waypoints: [{ index: 0, name: 'Water' }] };
-  p.gpsEnabled = true; p.courseReadingAt = 1000; p.fixAt = 1000;
-  p.mapNextWaypoint = { name: 'Water', metres: 123.4, ascent: 45.6 };
-  p.activityProfile = { pages: [['hr']], autoScroll: 0 };
-  p.workoutForeground = true;
-  p.session.hrZones = { range: [100, 120, 140, 160, 180, 200], ms: [0, 0, 0, 0, 0] };
-  assert.equal(p.standardPageCount(), 8);
-  p.dataState.page = p.phonePageCount() + p.nativePageCount() + 6;
-  assert.equal(p.dataHeading(1000), 'WAYPOINT');
-  assert.deepEqual(p.displayedDataFields(1000), ['Crag approach', 'Water', 'Remaining: 123.4 m', 'Gain: 45.6 m']);
-  const pool = p.customFieldPool(1000);
-  assert.equal(pool.length, 28); assert.equal(pool.some(row => row.includes('Water')), false);
-  p.dataState.page += 1;
-  assert.equal(p.dataHeading(1000), 'DAYLIGHT');
-  p.dataState.page += 1;
-  assert.equal(p.displayedDataFields(1000).length, 4);
-  assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
-  p.mapNextWaypoint.ascent = null; p.dataState.page -= 2;
-  assert.equal(p.displayedDataFields(1000)[3], 'Gain: —');
-});
-
-test('course Data never retains distances through pause, blur, stale fix, missing model or stopped following', () => {
-  const p = page(createSession('Boulder', 0)); p.initDataSensors({});
-  p.mapFollowing = 'approach'; p.mapArea = { name: 'W'.repeat(40), waypoints: [{ index: 0, name: 'Next' }] };
-  p.mapNextWaypoint = { name: 'W'.repeat(40), metres: 30, ascent: 0 };
-  p.courseReadingAt = 1000; p.fixAt = 1000; p.gpsEnabled = true; p.dataState.page = 5;
-  assert.ok(p.dataPageFields(1000)[0].length <= 17);
-  assert.equal(p.dataPageFields(1000)[3], 'Gain: 0 m');
-  for (const change of [() => { p.session.phase = 'paused'; p.session.pausedAt = 1000; },
-    () => { p.focusLost = true; }, () => { p.courseReadingAt = null; }, () => { p.fixAt = -15000; },
-    () => { p.gpsEnabled = false; }, () => { p.session.backgroundAt = 1000; }]) {
-    p.session.phase = 'rest'; delete p.session.backgroundAt;
-    p.focusLost = false; p.courseReadingAt = 1000; p.fixAt = 1000; p.gpsEnabled = true;
-    change(); assert.equal(p.dataPageFields(1000)[2], 'Remaining: —'); assert.equal(p.dataPageFields(1000)[3], 'Gain: —');
-  }
-  p.session.phase = 'rest'; delete p.session.backgroundAt; p.gpsEnabled = true;
-  p.courseReadingAt = 1000; p.fixAt = 1000; p.mapNextWaypoint = null;
-  assert.equal(p.dataPageFields(1000)[1], 'No next waypoint');
-  p.dataView(); p.mapFollowing = null; p.updateData(1001);
-  assert.equal(p.dataState.page, 0); assert.equal(p.renderCount, 1);
-  assert.equal(p.hasCoursePage(), false);
-});
-
-test('course page changes keep custom last and HR-zone insertion keeps the waypoint page selected', () => {
-  const p = page(createSession('Outdoor', 0)); p.initDataSensors({});
-  p.mapArea = { name: 'Crag', waypoints: [{ index: 0, name: 'Next' }] };
-  p.dataState.page = 5; p.dataView();
-  p.mapFollowing = 'approach'; p.updateData(1000);
-  assert.equal(p.dataState.page, 6);
-  p.dataView(); p.mapFollowing = null; p.updateData(2000);
-  assert.equal(p.dataState.page, 5);
-  p.mapFollowing = 'approach'; p.updateData(2500); p.dataState.page = 5;
-  p.dataSensors.Workout = { getUserHrZoneSettings() { return { range: [100, 120, 140, 160, 180, 200] }; } };
-  p.sampleData(3000); assert.equal(p.dataState.page, 6);
-  assert.equal(p.dataHeading(3000), 'WAYPOINT');
-});
-
 
 const dayRange = [100, 120, 140, 160, 180, 200];
 function dayPage(mode, at) {
@@ -601,7 +531,6 @@ test('day checkpoint cap omits the whole incomplete array and never restarts lat
   });
 });
 
-
 function hillPage() {
   const p = page(createSession('Outdoor', 0)); p.initDataSensors({});
   p.alive = true; p.gpsEnabled = true; p.foreground = () => !p.background;
@@ -610,142 +539,6 @@ function hillPage() {
     hill: { from: 1, to: 3, start: 100, end: 300, distance: 200, change: 40, grade: 20, difficulty: 'Steep', color: 0xff887a } };
   return p;
 }
-
-test('fresh Outdoor hill progress precedes daylight, six planned rows with signed grades, gain or loss and no mutations', t => {
-  t.mock.method(Date, 'now', () => 1000);
-  const p = hillPage(), before = JSON.stringify([p.session, p.mapHill]);
-  assert.equal(p.hasHillPage(1000), true); assert.equal(p.standardPageCount(1000), 7);
-  const expected = ['Up hill 2 · Steep', 'Progress: 37.5%', 'Distance left: 123.4 m', 'Planned gain left: 25 m', 'Course grade: +12.4%', 'Avg grade: +20%'];
-  assert.deepEqual(p.dataPages(1000)[5], expected);
-  p.dataState.page = 5; assert.equal(p.dataHeading(1000), 'HILL PROGRESS');
-  p.dataView();
-  assert.deepEqual(p.fields.filter(field => /^data\d+$/.test(field.key || '')).map(field => field.text), expected);
-  assert.ok(p.fields.every(field => field.y >= 42 && field.y <= 310));
-  assert.equal(JSON.stringify([p.session, p.mapHill]), before);
-  p.mapFollowing = 'return'; p.mapHill.hill.change = -40; p.mapHill.hill.grade = -20;
-  p.mapHill.change = -10; p.mapHill.grade = -4;
-  assert.deepEqual(p.dataPages(1000)[5], ['Down hill 2 · Steep', 'Progress: 37.5%', 'Distance left: 123.4 m', 'Planned loss left: 10 m', 'Course grade: -4%', 'Avg grade: -20%']);
-  p.hillAlerts = false; assert.equal(p.hasHillPage(1000), true);
-  p.mapHill.remaining = 0; p.mapHill.change = 0; p.mapHill.percent = 100;
-  assert.ok(p.dataPages(1000)[5].includes('Planned loss left: 0 m'));
-});
-
-test('hill freshness requires foreground Outdoor following, 2.5s course reading and 5s GPS with complete finite progress', () => {
-  for (const mutate of [
-    p => { p.session.mode = 'Boulder'; }, p => { p.mapFollowing = 'track'; }, p => { p.mapFollowing = null; },
-    p => { p.session.phase = 'paused'; }, p => { p.session.phase = 'finished'; }, p => { p.gpsEnabled = false; },
-    p => { p.alive = false; }, p => { p.focusLost = true; }, p => { p.background = true; },
-    p => { p.session.backgroundAt = 900; }, p => { p.backgroundRequest = {}; }, p => { p.backgroundLeaving = true; },
-    p => { p.courseReadingAt = null; }, p => { p.courseReadingAt = -1501; }, p => { p.courseReadingAt = 1001; },
-    p => { p.fixAt = null; }, p => { p.fixAt = -4001; }, p => { p.fixAt = 1001; },
-    p => { p.mapHill = null; }, p => { p.mapHill.hill = null; }, p => { p.mapHill.percent = 101; },
-    p => { p.mapHill.grade = NaN; }, p => { p.mapHill.remaining = -1; }, p => { p.mapHill.change = null; },
-  ]) {
-    const p = hillPage(); mutate(p);
-    assert.equal(p.hasHillPage(1000), false);
-    assert.equal(p.dataPages(1000).length, p.gpsEnabled ? 6 : 5);
-  }
-  const p = hillPage(); p.courseReadingAt = -1500; p.fixAt = -4000;
-  assert.equal(p.hasHillPage(1000), true);
-});
-
-test('hill and waypoint transitions preserve real custom editor and never turn a removed guidance page into custom', t => {
-  t.mock.method(Date, 'now', () => 1000);
-  const p = hillPage(); p.mapHill = null;
-  p.dataState.page = 6; p.dataView(); assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
-  const hill = hillPage().mapHill;
-  p.mapHill = hill; p.updateData(1000);
-  assert.equal(p.dataState.page, 7); assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
-  p.fields = []; p.buttons = []; p.dataView();
-  assert.equal(p.buttons.filter(button => button.text.endsWith(' ›')).length, 4);
-  p.mapArea = { name: 'Ridge', waypoints: [{ name: 'Top' }] }; p.updateData(1000);
-  assert.equal(p.dataState.page, 8); assert.equal(p.dataHeading(1000), 'TAP TO CHANGE');
-  p.dataState.page = 5; p.dataView(); assert.equal(p.dataHeading(1000), 'WAYPOINT');
-  p.mapHill = null; p.updateData(1000);
-  assert.equal(p.dataState.page, 5); assert.equal(p.dataHeading(1000), 'WAYPOINT');
-  p.mapHill = hill; p.updateData(1000);
-  assert.equal(p.dataState.page, 5); assert.equal(p.dataHeading(1000), 'WAYPOINT');
-  p.dataState.page = 6; p.dataView(); assert.equal(p.dataHeading(1000), 'HILL PROGRESS');
-  p.mapHill = null; p.updateData(1000);
-  assert.equal(p.dataState.page, 5); assert.equal(p.dataHeading(1000), 'WAYPOINT');
-  p.mapHill = hill; p.updateData(1000); p.dataState.page = 6; p.dataView();
-  p.mapFollowing = null; p.updateData(1000);
-  assert.equal(p.dataState.page, 0); assert.equal(p.dataHeading(1000), 'LIVE STATS');
-  p.fields = []; p.buttons = []; p.dataView();
-  assert.equal(p.buttons.filter(button => button.text.endsWith(' ›')).length, 0);
-});
-
-test('configured and native page offsets stay intact and HR insertion preserves hill or waypoint selection', t => {
-  t.mock.method(Date, 'now', () => 1000);
-  for (const selected of ['hill', 'waypoint', 'custom']) {
-    const p = hillPage();
-    p.mapArea = { name: 'Ridge', waypoints: [{ name: 'Top' }] };
-    p.activityProfile = { pages: [['time'], ['hr']], autoScroll: 3 }; p.workoutForeground = true;
-    const base = p.phonePageCount() + p.nativePageCount() + 5;
-    p.dataState.page = base + (selected === 'hill' ? 1 : selected === 'custom' ? 3 : 0); p.dataView();
-    p.dataSensors.Workout = { getUserHrZoneSettings() { return { range: [100, 120, 140, 160, 180, 200] }; } };
-    const old = p.dataState.page; p.sampleData(1000);
-    assert.equal(p.dataState.page, old + 1);
-    assert.equal(p.dataHeading(1000), selected === 'hill' ? 'HILL PROGRESS' : selected === 'waypoint' ? 'WAYPOINT' : 'TAP TO CHANGE');
-    const pages = p.dataPages(1000); assert.match(pages[5][0], /^Light:/);
-    assert.equal(pages[6][0], 'Ridge'); assert.match(pages[7][0], /^Up hill/);
-    p.mapHill = null; p.updateData(1000);
-    if (selected === 'waypoint') assert.equal(p.dataHeading(1000), 'WAYPOINT');
-  }
-  const p = hillPage(); p.activityProfile = { pages: [['time'], ['hr']], autoScroll: 3 };
-  p.dataState.page = 0; p.dataView(); p.dataState.lastScroll = 1000;
-  p.courseReadingAt = 4000; p.fixAt = 4000; p.updateData(4000);
-  assert.equal(p.dataState.page, 1);
-});
-
-
-test('expired hill-only progress redraws during sampling and cannot become the custom editing page', t => {
-  t.mock.method(Date, 'now', () => 1000);
-  const p = hillPage(); p.dataState.page = 5; p.dataView();
-  const before = p.renderCount || 0;
-  p.sampleData(3501);
-  assert.equal(p.dataState.page, 0); assert.equal(p.renderCount, before + 1);
-  assert.equal(p.dataHeading(3501), 'LIVE STATS');
-  p.fields = []; p.buttons = []; t.mock.method(Date, 'now', () => 3501); p.dataView();
-  assert.deepEqual(p.buttons.map(button => button.text), ['Next', 'Back']);
-  assert.equal(p.fields.filter(field => /^data\d+$/.test(field.key || '')).length, 5);
-});
-
-
-test('hill direction determines planned gain or loss even at zero and grades retain formatter bounds without extra signs', () => {
-  const p = hillPage();
-  for (const [hillChange, remainingChange, label] of [[40, -3, 'gain'], [40, 0, 'gain'], [-40, 3, 'loss'], [-40, 0, 'loss']]) {
-    p.mapHill.hill.change = hillChange; p.mapHill.change = remainingChange;
-    const rows = p.dataPages(1000)[5];
-    assert.ok(rows.includes(`Planned ${label} left: ${Math.abs(remainingChange)} m`));
-    assert.ok(rows[0].startsWith(hillChange < 0 ? 'Down hill' : 'Up hill'));
-  }
-  p.mapHill.remaining = 0.04; p.mapHill.change = 0.04; p.mapHill.hill.change = 40;
-  const tiny = p.dataPages(1000)[5];
-  assert.ok(tiny.includes('Distance left: <0.1 m'));
-  assert.ok(tiny.includes('Planned gain left: <0.1 m'));
-  for (const [grade, shown] of [[0.04, '<0.1%'], [-0.04, '>−0.1%'], [1.25, '+1.3%'], [-1.25, '-1.2%'], [0, '0%']]) {
-    p.mapHill.grade = grade; p.mapHill.hill.grade = grade;
-    const rows = p.dataPages(1000)[5];
-    assert.ok(rows.includes('Course grade: ' + shown));
-    assert.ok(rows.includes('Avg grade: ' + shown));
-    assert.equal(rows.some(row => /\+<|\+>|\+−|\+\+/.test(row)), false);
-  }
-});
-
-test('flat heading guards retain lap then activity then course notice precedence before hill and waypoint titles', () => {
-  const p = hillPage(); p.mapArea = { name: 'Ridge', waypoints: [{ name: 'Top' }] };
-  p.dataState.page = 6;
-  assert.equal(p.dataHeading(1000), 'HILL PROGRESS');
-  p.courseNotice = 'Next stop'; p.courseNoticeUntil = 2000;
-  assert.equal(p.dataHeading(1000), 'Next stop');
-  p.activityNotice = 'Low HR'; p.activityNoticeUntil = 2000;
-  assert.equal(p.dataHeading(1000), 'Low HR');
-  p.activityNoticeUntil = 1000; p.courseNoticeUntil = 1000;
-  assert.equal(p.dataHeading(1000), 'HILL PROGRESS');
-  p.dataState.page = 5; assert.equal(p.dataHeading(1000), 'WAYPOINT');
-});
-
 
 test('reserve and custom overrides freeze in supported modes and malformed overrides fall back safely', () => {
   const device = [100, 120, 140, 160, 180, 200];
@@ -795,7 +588,6 @@ test('custom inclusive zone starts classify real intervals and midnight without 
     }
   }
 });
-
 
 test('custom and reserve time-in-zones rows use saved thresholds with neutral labels only', () => {
   for (const source of ['custom', 'reserve', 'manual', 'device', undefined]) {

@@ -41,20 +41,19 @@ final class FITTransferTests: XCTestCase {
     }
 
     func testPendingQueuePreservesAllItemsAndDuplicateIDs() throws {
-        let initial = (1...32).map { PendingFIT(id: Int64($0), gpsAllowed: $0.isMultiple(of: 2)) }
-        let expanded = try XCTUnwrap(FITPendingQueue.append(PendingFIT(id: 33, gpsAllowed: true), to: initial))
+        let initial = (1...32).map { PendingFIT(id: Int64($0)) }
+        let expanded = try XCTUnwrap(FITPendingQueue.append(PendingFIT(id: 33), to: initial))
         XCTAssertEqual(expanded.count, 33)
         XCTAssertEqual(expanded.first?.id, 1)
-        XCTAssertNil(FITPendingQueue.append(PendingFIT(id: 33, gpsAllowed: false), to: expanded))
-        let persisted = (1...40).map { PendingFIT(id: Int64($0), gpsAllowed: $0.isMultiple(of: 2)) }
+        XCTAssertNil(FITPendingQueue.append(PendingFIT(id: 33), to: expanded))
+        let persisted = (1...40).map { PendingFIT(id: Int64($0)) }
         XCTAssertEqual(FITPendingQueue.decode(try JSONEncoder().encode(persisted)), persisted)
     }
 
     func testFileTransferStatusUsesTransferKindAndNeutralFailure() {
-        XCTAssertEqual(Companion.fileTransferStatus(kind: "memo", succeeded: true), "Memo transferred")
         XCTAssertEqual(Companion.fileTransferStatus(kind: "area", succeeded: true), "Area transferred")
         XCTAssertEqual(Companion.fileTransferStatus(kind: nil, succeeded: true), "Session transferred")
-        XCTAssertEqual(Companion.fileTransferStatus(kind: "memo", succeeded: false), "Memo transfer failed.")
+        XCTAssertEqual(Companion.fileTransferStatus(kind: nil, succeeded: false), "Session transfer failed.")
     }
 }
 #endif

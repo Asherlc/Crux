@@ -142,11 +142,11 @@ test('real detected estimates use confirmation wall time including pauses behind
     assert.deepEqual(alt.children.slice(0, 2).map(n => n.props.style.width), ['1px', '1px']);
     assert.deepEqual(alt.children.slice(2).map(n => n.props.style.width), ['4px', '4px', '4px', '4px']);
     assert.equal(parseFloat(alt.children[0].props.style.left), 6 + 5000 / 70000 * 88);
-    assert.ok(labels.includes('Coral lines · estimated fall confirmations'));
+    assert.ok(labels.includes('Coral lines · automatically detected falls'));
     assert.deepEqual(s, original);
     s.trace = [];
     assert.ok(texts(attemptView(s, 0)).includes('1:05 · 4 m'));
-    assert.ok(!texts(attemptView(s, 0)).includes('Coral lines · estimated fall confirmations'));
+    assert.ok(!texts(attemptView(s, 0)).includes('Coral lines · automatically detected falls'));
   }
 });
 
@@ -161,16 +161,16 @@ test('first twelve detections stay bounded independently of summary totals and i
   assert.equal(texts(attemptView(s, 0)).filter(label => /^0:\d{2} · \d+ m$/.test(label)).length, 12);
   for (const events of [undefined, [[109999, 2]], [[111000, -1]], [[111000, 1], [111000, 2]], Array.from({ length: 13 }, (_, i) => [111000 + i, 1])]) {
     s.attempts[0].fallEvents = events;
-    assert.ok(!texts(attemptView(s, 0)).includes('Detected fall estimates'));
+    assert.ok(!texts(attemptView(s, 0)).includes('Detected falls'));
   }
   for (const [mode, discipline] of [['Indoor', 'top-rope'], ['Boulder', 'boulder'], ['Outdoor', 'top-rope']]) {
     s.mode = mode;
     s.attempts[0].discipline = discipline;
     s.attempts[0].fallEvents = [[111000, 2]];
-    assert.ok(!texts(attemptView(s, 0)).includes('Detected fall estimates'));
+    assert.ok(!texts(attemptView(s, 0)).includes('Detected falls'));
   }
   s.mode = 'Outdoor'; s.attempts[0].discipline = 'lead';
-  assert.ok(texts(attemptView(s, 0)).includes('Detected fall estimates'));
+  assert.ok(texts(attemptView(s, 0)).includes('Detected falls'));
 });
 
 
@@ -184,7 +184,7 @@ test('tiny positive estimates stay distinct from zero and invalid timing never d
     const invalid = structuredClone(s);
     Object.assign(invalid.attempts[0], change);
     const tree = attemptView(invalid, 0);
-    assert.ok(!texts(tree).includes('Detected fall estimates'));
+    assert.ok(!texts(tree).includes('Detected falls'));
     assert.ok(!nodes(tree).some(node => node.props.style?.width === '1px'));
   }
   delete s.attempts[0].fallEvents;

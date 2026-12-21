@@ -53,7 +53,7 @@ test('only newly saved finished native sessions with explicit opt-in are sent', 
   assert.equal(f.requests.length, 1);
 });
 
-test('raw FIT retains HR, grade, falls and outcome, with GPS only by explicit choice', async () => {
+test('raw FIT retains HR, grade, falls and outcome, with location omitted even for old GPS opt-ins', async () => {
   for (const gps of [false, true]) {
     const f = fixture(gps);
     const s = session();
@@ -62,8 +62,8 @@ test('raw FIT retains HR, grade, falls and outcome, with GPS only by explicit ch
     assert.equal(f.requests.length, 1);
     const m = decode(f.requests[0]);
     assert.equal(m.recordMesgs[0].heartRate, 120);
-    assert.equal(m.recordMesgs[0].positionLat, gps ? 536870912 : undefined);
-    assert.equal(m.recordMesgs[0].positionLong, gps ? Math.round(-120 * 2147483648 / 180) : undefined);
+    assert.equal(m.recordMesgs[0].positionLat, undefined);
+    assert.equal(m.recordMesgs[0].positionLong, undefined);
     assert.equal(m.splitMesgs[0].climbGradeYds, '510a');
     assert.equal(m.splitMesgs[0].numFalls, 2);
     assert.equal(m.splitMesgs[0].climbSend, 0);
@@ -118,7 +118,7 @@ test('settings validates endpoint and token, never echoes a saved token, retries
   action(view, 'Bearer token').onChange(token);
   action(view, 'Enable FIT uploads').onClick();
   const config = JSON.parse(f.storage.getItem(fitConfigKey));
-  assert.equal(config.gps, false);
+  assert.equal(config.gps, undefined);
   view = render(f.storage);
   assert.ok(!JSON.stringify(view).includes(token));
   assert.ok(JSON.stringify(view).includes('upload.example.com:8443'));
@@ -147,30 +147,21 @@ test('startup without pending work avoids history; erased pending sessions are d
   assert.deepEqual(f.queue(), { synced: [], pending: [] });
 });
 
-
-test('GPS sharing choice in settings controls coordinates in the next saved FIT', async () => {
-  for (const gps of [true, false]) {
-    const f = fixture(false, false);
-    let view = render(f.storage);
-    action(view, 'Full HTTPS upload URL').onChange(url);
-    action(view, 'Bearer token').onChange(token);
-    action(view, 'GPS sharing off · turn on').onClick();
-    view = render(f.storage);
-    if (!gps) {
-      action(view, 'GPS sharing on · turn off').onClick();
-      view = render(f.storage);
-    }
-    action(view, 'Enable FIT uploads').onClick();
-    const config = JSON.parse(f.storage.getItem(fitConfigKey));
-    assert.equal(config.gps, gps);
-    view = render(f.storage);
-    assert.match(JSON.stringify(view), /Disconnecting clears pending retries/);
-    const s = session(config.since + 1);
-    saveClimb(f.storage, s);
-    await uploadSavedFit(f.service, f.send, s);
-    assert.equal(f.requests.length, 1);
-    assert.equal(decode(f.requests[0]).recordMesgs[0].positionLat, gps ? 536870912 : undefined);
-  }
+test('new upload settings always exclude coordinates', async () => {
+  const f = fixture(false, false);
+  let view = render(f.storage);
+  action(view, 'Full HTTPS upload URL').onChange(url);
+  action(view, 'Bearer token').onChange(token);
+  action(view, 'Enable FIT uploads').onClick();
+  const config = JSON.parse(f.storage.getItem(fitConfigKey));
+  assert.equal(config.gps, undefined);
+  view = render(f.storage);
+  assert.match(JSON.stringify(view), /Disconnecting clears pending retries/);
+  const s = session(config.since + 1);
+  saveClimb(f.storage, s);
+  await uploadSavedFit(f.service, f.send, s);
+  assert.equal(f.requests.length, 1);
+  assert.equal(decode(f.requests[0]).recordMesgs[0].positionLat, undefined);
 });
 
 test('changing a populated draft destination requires fresh token entry', async () => {
@@ -220,7 +211,6 @@ test('a later successful upload reports the earlier pending failure and retries 
   assert.deepEqual(f.queue(), { synced: [later.startedAt, earlier.startedAt], pending: [] });
   assert.equal(f.storage.getItem(fitStatusKey), 'FIT uploaded.');
 });
-
 
 test('expired token can be replaced explicitly without changing pending or synced uploads', async () => {
   const f = fixture(true);

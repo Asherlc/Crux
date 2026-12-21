@@ -14,7 +14,7 @@ export function stopBackground() {
   try { stop({ url: file, file, complete_func: () => {} }); } catch (_) {}
 }
 
-export function startBackground(session, callback, strapOnly = false) {
+export function startBackground(session, callback) {
   if (pending) pending.cancel();
   let done = false;
   let cancelled = false;
@@ -34,7 +34,7 @@ export function startBackground(session, callback, strapOnly = false) {
     }
     try {
       const code = start({ url: file, file,
-        param: JSON.stringify({ startedAt: session.startedAt, from: Date.now(), strapOnly: strapOnly === true, pressureAlert: session.mode === 'Outdoor' && session.pressureAlert === true,
+        param: JSON.stringify({ startedAt: session.startedAt, from: Date.now(), pressureAlert: session.mode === 'Outdoor' && session.pressureAlert === true,
           pressure: session.mode === 'Outdoor' && session.pressureAlert === true ? session.pressure : undefined }),
         complete_func: info => {
           if (done || cancelled) return;

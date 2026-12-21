@@ -57,30 +57,26 @@ export const activityFields = [
   { id: 'dusk', label: 'Civil dusk', group: 'Daylight' }
 ];
 
-export const shortcutActions = ['Default', 'Data', 'Compass', 'Map', 'Music', 'Off'];
-export const backActions = ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route'];
 
 const booleanControls = ['auto', 'autoLock', 'autoPitchStart', 'autoPitchFinish', 'leadFalls'];
 const backControls = ['backClimb', 'backOther'];
 const controlKeys = [...booleanControls, 'startPhase', ...backControls];
-const retiredControlValues = { startPhase: ['rest', 'approach'], backClimb: ['Lap', 'Phase menu'], backOther: ['Lap', 'Phase menu'] };
 function validControl(key, value) {
   if (booleanControls.includes(key)) return typeof value === 'boolean';
-  if (key === 'startPhase') return retiredControlValues.startPhase.includes(value);
-  if (backControls.includes(key)) return backActions.includes(value) || retiredControlValues[key].includes(value);
+  if (key === 'startPhase') return ['rest', 'approach'].includes(value);
+  if (backControls.includes(key)) return typeof value === 'string';
   return false;
 }
 
 export function controlDefaults(mode, values, workout = false) {
   if (!['Indoor', 'Boulder', 'Outdoor'].includes(mode) || !values || typeof values !== 'object') return {};
   const result = {};
-  for (const key of [...booleanControls, ...backControls]) {
+  for (const key of booleanControls) {
     if (mode === 'Outdoor' && key === 'auto') continue;
     if (mode === 'Indoor' && !['auto', 'autoLock', 'leadFalls'].includes(key)) continue;
     if (mode === 'Boulder' && !['auto', 'autoLock'].includes(key)) continue;
-    if (workout && ['autoLock', 'backClimb', 'backOther'].includes(key)) continue;
+    if (workout && key === 'autoLock') continue;
     if (Object.prototype.hasOwnProperty.call(values, key) && validControl(key, values[key])) result[key] = values[key];
-    if (backControls.includes(key) && Object.prototype.hasOwnProperty.call(values, key) && !backActions.includes(values[key])) delete result[key];
   }
   return result;
 }
@@ -180,16 +176,12 @@ export function validateActivity(value) {
   if (value.zone6Start !== undefined) profile.zone6Start = value.zone6Start;
   if (value.maxHr !== undefined) profile.maxHr = value.maxHr;
   if (value.restHr !== undefined) profile.restHr = value.restHr;
-  if (value.shortcut !== undefined) {
-    if (!shortcutActions.includes(value.shortcut)) throw new Error('Shortcut must be Default, Data, Compass, Map, Music or Off');
-    profile.shortcut = value.shortcut;
-  }
   if (value.controls !== undefined) {
     shape(value.controls, controlKeys, 'Activity controls');
     const controls = {};
     for (const key of Object.keys(value.controls)) {
       if (!validControl(key, value.controls[key])) throw new Error('Invalid activity control ' + key);
-      if (booleanControls.includes(key) || backControls.includes(key) && backActions.includes(value.controls[key])) controls[key] = value.controls[key];
+      if (booleanControls.includes(key)) controls[key] = value.controls[key];
     }
     if (Object.keys(controls).length) profile.controls = controls;
   }

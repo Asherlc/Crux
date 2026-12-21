@@ -173,7 +173,7 @@ struct Recorder: View {
             #endif
             Text("Roped climbing detects pitch starts by default. Turn pitch auto-start off to start manually.")
                 .font(.footnote).foregroundStyle(.secondary)
-            Toggle("Lead fall estimates", isOn: $leadFalls)
+            Toggle("Automatic lead fall detection", isOn: $leadFalls)
             Toggle("Pitch auto-finish", isOn: $pitchAutoFinish)
             Toggle("Pitch auto-start", isOn: $autoPitchStart)
             HStack {
@@ -204,7 +204,6 @@ struct Recorder: View {
     }
 
     @ViewBuilder private func session(_ entry: Entry) -> some View {
-        if entry.session.phase == "paused", let recovery = book.recoveries[entry.id] { RecoveryReadout(recovery: recovery) }
         if entry.session.mode == "Hangboard" { hangboard(entry) }
         else { standardSession(entry) }
     }
@@ -385,27 +384,9 @@ struct Recorder: View {
             }
         }
         if ["Outdoor", "Boulder"].contains(record.mode) {
-            if record.mode == "Outdoor" {
-                Picker("Course", selection: Binding(get: { book.guidanceAreaIndex ?? -1 }, set: { book.selectGuidanceArea($0 < 0 ? nil : $0) })) {
-                    Text("No course").tag(-1)
-                    ForEach(book.guidanceCourseIndices, id: \.self) { index in
-                        Text(book.guidanceCourseName(at: index) ?? "Course \(index + 1)").tag(index)
-                    }
-                }
-                if book.gpsEnabled {
-                    TimelineView(.periodic(from: .now, by: 5)) { _ in
-                        CourseGuidancePanel(guidance: book.courseGuidance,
-                                            waiting: book.gpsEnabled && book.guidanceAreaIndex != nil)
-                    }
-                }
-            }
-            Toggle("Record GPS trail", isOn: $book.gpsEnabled)
+            Toggle("Use location for nearby climbs", isOn: $book.gpsEnabled)
             if book.gpsEnabled {
                 if let status = book.locationStatus { Text(status).font(.caption) }
-                if !paused {
-                    Button { book.pinCurrentLocation() } label: { Label("Drop location pin", systemImage: "mappin.and.ellipse") }
-                        .buttonStyle(.bordered)
-                }
             }
         }
         if let alert = book.metricAlert {
