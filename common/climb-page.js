@@ -1153,8 +1153,7 @@ return BasePage({
     }, false, this.setup.mode === 'Outdoor' ? 245 : 78, this.setup.mode === 'Outdoor' ? 150 : 324);
     this.gradeControls(this.setup, this.setup.mode === 'Outdoor' ? 152 : 212);
     if (this.setup.mode === 'Outdoor') {
-      this.button('Nearby climbs', 212, () => this.openBook({ nearby: true }), false, 78, 194, 21);
-      this.button('Routes', 212, () => this.openBook(), false, 282, 120);
+      this.button('Choose route', 212, () => this.openBook({ nearby: true }), false, 78, 324, 21);
     }
     this.button(this.session ? 'Save setup' : 'Begin session', 274, () => this.saveSetup(), true, 78, 324);
     if (!this.session) this.button('Signals', 335, () => this.openReady(), false, 78, 150);

@@ -7,7 +7,7 @@ function catalog(value) {
   value.forEach(item => {
     if (!item || typeof item.name !== 'string' || !item.name.trim() || item.name !== item.name.trim() || item.name.length > 120
         || !Number.isInteger(item.count) || item.count < 1 || item.count > 30 || items.some(p => p.name === item.name)) throw new Error('Invalid sector list');
-    items.push({ name: item.name, count: item.count });
+    items.push({ name: item.name, count: item.count, ...(item.path ? { path: [...item.path] } : {}) });
   });
   return items;
 }

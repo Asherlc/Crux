@@ -286,11 +286,11 @@ Named downloads follow up to 64 area IDs per catalogue and can return up to 24 s
 
 Crux uses sectors downloaded to the watch; the app does not ship the catalogue database. Phone saved sectors stay separate from the selected area. Review routes and confirm before replacing a sector or the active region destination.
 
-On the watch, open **Climbing → Routes** before starting or **GPS → Routes** during a session. A route is optional. To record without one, go back to setup and tap **Begin session**.
+On the watch, open **Climbing → Choose route** before starting or **GPS → Routes** during a session. A route is optional. To record without one, go back to setup and tap **Begin session**.
 
 - **Get areas from phone** appears when the watch is empty. Use **Add all results** on the phone, then **Get all** on the watch to transfer a whole tree. Tap **Browse areas** and choose **All routes** or **All problems** at any level to search the whole branch without GPS.
 - **Manage offline areas → From phone** lists areas you saved in the Zepp phone app. Download an area or tap **Get all**. Use **Sync region** to refresh a saved destination. **Remove all** clears downloaded areas on this watch after confirmation. It keeps phone copies, the selected map and the logbook.
-- **Nearby climbs** on initial Outdoor setup opens a one-shot search in downloaded areas within 150 m. It requests a fix without starting a timed trail. **Routes** beside it opens offline browsing without a location prompt.
+- **Choose route** on initial Outdoor setup opens a one-shot search in downloaded areas within 150 m. It requests a fix without starting a timed trail. **Browse areas** and **Search by name** remain available during the lookup and from nearby results; name search covers all downloaded areas.
 
 Filter results by **Name** or **Grade**. Check the name, approximate location and grade, then choose **Prepare route** before starting or **Use route** at rest. During a climb you can preview routes. In setup, **Clear** removes the prepared route and leaves recording stopped. A selected crag gives priority to exact matches, then to references within 30 m or in the same crag within 150 m.
 

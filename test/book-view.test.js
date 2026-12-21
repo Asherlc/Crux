@@ -373,7 +373,7 @@ test('one-time GPS cleans up on fix, Back, timeout and focus loss without enabli
     h.p.openBook(); assert.equal(read, undefined);
     h.click('Nearby climbs'); assert.match(h.text(), /Finding GPS/);
     assert.equal(h.p.buttons.some(button => button.label === 'Nearby climbs'), false);
-    assert.ok(h.p.texts.some(text => text.value === 'Finding GPS signal…' && text.y === 107));
+    assert.ok(h.p.texts.some(text => text.value === 'Finding GPS signal…' && text.y === 80));
     if (exit === 'fix') read();
     if (exit === 'back') h.click('Back');
     if (exit === 'focus') { h.p.focusLost = true; h.p.closeBook(); }
@@ -385,6 +385,25 @@ test('one-time GPS cleans up on fix, Back, timeout and focus loss without enabli
     assert.deepEqual(h.calls.lookups, exit === 'fix' ? [origin] : []);
     assert.equal(h.calls.prepared.length, 0);
   }
+});
+
+test('direct nearby results page four matches with separated Next and Back controls', () => {
+  const rows = Array.from({ length: 4 }, (_, index) => reference(`Route ${index + 1}`, '5.9', -105 + index * 0.0001));
+  const h = harness(rows);
+  h.p.gpsEnabled = true; h.p.fix = { ...origin };
+  h.p.openBook({ nearby: true });
+  assert.equal(h.p.bookPicker.page, 0);
+  assert.ok(h.p.buttons.some(button => button.label === 'Next' && button.y === 398));
+  assert.ok(h.p.buttons.some(button => button.label === 'Back' && button.y === 398));
+  layout(h.p);
+  const back = h.p.buttons.find(button => button.label === 'Back');
+  const next = h.p.buttons.find(button => button.label === 'Next');
+  assert.ok(back.x >= next.x + next.w);
+  h.click('Next');
+  assert.ok(h.p.buttons.some(button => button.label.startsWith('Route 4')));
+  layout(h.p);
+  h.click('Back');
+  assert.equal(h.p.view, 'setup');
 });
 
 test('detail names center above the fixed grade with larger short names and balanced two-line words', () => {

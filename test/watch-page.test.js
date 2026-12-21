@@ -202,7 +202,8 @@ test('real book guide confirmation seeds P1 and continues P2 before start, at re
       assert.equal(p.openBook({ rows: [row], switching: false, prompt: null }), true);
     } else {
       if (p.session) { p.liveFix = () => row.point; p.show('gps'); }
-      click(p, 'Routes'); click(p, 'Nearby climbs');
+      if (p.session) { click(p, 'Routes'); click(p, 'Nearby climbs'); }
+      else click(p, 'Choose route');
     }
     p.routeChoices = [guide];
     const local = p.localBookGuide;
@@ -238,7 +239,7 @@ test('book guide changes require review again and stale owner confirmation canno
     { discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.11a' }] };
   const { p } = inputDevice({ realSectors: true, nearbyBook: () => [row] });
   click(p, 'Climbing'); p.routeChoices = [guide];
-  click(p, 'Routes'); click(p, 'Nearby climbs'); click(p, 'Book route · 5.10b/c');
+  click(p, 'Choose route'); click(p, 'Book route · 5.10b/c');
   guide.pitches[0].grade = '5.9';
   click(p, 'Prepare route'); assert.equal(p.view, 'book'); assert.equal(p.preparedRoute || null, null);
   assert.match(p.bookPicker.notice, /changed/);
@@ -616,14 +617,14 @@ test('book lookup failures and ineligible starts preserve manual and selected-ro
   }
 });
 
-test('setup Nearby climbs starts lookup directly while Routes stays offline, then preparation survives approach', () => {
+test('setup Choose route starts lookup directly and preparation survives approach', () => {
   let reads = 0;
   const { p } = inputDevice({ realSectors: true, nearbyBook() { reads++; return [bookRow()]; } });
-  click(p, 'Climbing'); click(p, 'Routes');
-  assert.equal(p.view, 'book'); assert.equal(reads, 0); assert.equal(p.session, null);
+  click(p, 'Climbing'); click(p, 'Choose route');
+  assert.equal(p.view, 'book'); assert.equal(reads, 1); assert.equal(p.session, null);
   assert.equal(p.gpsEnabled, false);
-  p.back(); click(p, 'Nearby climbs');
-  assert.equal(p.view, 'book'); assert.equal(reads, 1);
+  assert.ok(p.widgets.some(w => w.spec.text === 'Browse areas'));
+  assert.ok(p.widgets.some(w => w.spec.text === 'Search by name'));
   assert.ok(p.widgets.some(w => w.spec.text === 'Book route · 5.10b/c'));
   click(p, 'Book route · 5.10b/c'); click(p, 'Prepare route');
   assert.equal(p.view, 'setup'); assert.equal(p.session, null); assert.equal(p.checkpoints.length, 0);
@@ -680,7 +681,8 @@ test('manual route previews do not mutate active pitches, and rest selects witho
     p.liveFix = () => bookRow().point;
     const before = JSON.stringify(p.session);
     p.show('gps');
-    click(p, 'Routes'); click(p, 'Nearby climbs'); click(p, 'Book route · 5.10b/c');
+    click(p, 'Routes'); click(p, 'Nearby climbs');
+    click(p, 'Book route · 5.10b/c');
     if (!climbing) {
       click(p, 'Use route'); assert.equal(p.session.current, null); assert.equal(p.session.selectedRoute.route.name, 'Book route');
     } else {
@@ -696,7 +698,9 @@ test('book lifecycle discards stale actions and returns to a usable owner on foc
     const { p } = inputDevice({ realSectors: true, nearbyBook: () => [bookRow()] });
     click(p, 'Climbing');
     if (active) { click(p, 'Begin session'); p.liveFix = () => bookRow().point; p.show('gps'); }
-    click(p, 'Routes'); click(p, 'Nearby climbs'); click(p, 'Book route · 5.10b/c');
+    if (active) { click(p, 'Routes'); click(p, 'Nearby climbs'); }
+    else click(p, 'Choose route');
+    click(p, 'Book route · 5.10b/c');
     const stale = p.widgets.find(w => ['Prepare route', 'Use route'].includes(w.spec.text)).spec.click_func;
     p.onPause(); assert.equal(p.bookPicker, null); assert.equal(p.routePrompt, null);
     stale(); assert.equal(p.preparedRoute || null, null);
@@ -3102,12 +3106,12 @@ test('watch sample auto-start uses selected guide grade and continues its linked
   assert.equal(p.session.current.linkedPitch, true);
 });
 
-test('Routes opens the finder directly, with offline areas one level deeper and Back returning to the owner', () => {
+test('Choose route opens the finder with offline areas available and Back returning to the owner', () => {
   const { p } = inputDevice({ realSectors: true });
   click(p, 'Climbing');
   for (const owner of ['setup', 'gps']) {
     if (owner === 'gps') { click(p, 'Begin session'); p.show('gps'); }
-    click(p, 'Routes');
+    click(p, owner === 'setup' ? 'Choose route' : 'Routes');
     assert.equal(p.view, 'book');
     assert.equal(p.widgets.some(w => w.spec.text === 'Clear all'), false);
     click(p, 'Manage offline areas');
@@ -3139,7 +3143,7 @@ test('choose a downloaded crag from the route finder and prepare a top-rope clim
     nearbyBook(point) { assert.deepEqual(point, route.point); return [bookRow()]; }
   });
   p.request = () => assert.fail('Offline search should not contact the phone');
-  click(p, 'Climbing'); click(p, 'Lead'); click(p, 'Routes');
+  click(p, 'Climbing'); click(p, 'Lead'); click(p, 'Choose route');
   click(p, 'Browse areas'); click(p, 'Granite');
   assert.equal(p.view, 'book'); assert.equal(p.bookPicker.level, 'list');
   p.back(); assert.equal(p.view, 'places');
@@ -3165,7 +3169,7 @@ test('nested browsing searches direct and descendant climbs and returns to the s
     const { p } = inputDevice({ realSectors: true, realMaps: true,
       listSectors: () => packs.map(({ name, path }) => ({ name, path, count: 2 })),
       readSector: name => packs.find(pack => pack.name === name) });
-    click(p, 'Climbing'); click(p, 'Routes'); click(p, 'Browse areas'); click(p, 'Valley ›');
+    click(p, 'Climbing'); click(p, 'Choose route'); click(p, 'Browse areas'); click(p, 'Valley ›');
     click(p, 'West ›'); click(p, 'Wall');
     assert.deepEqual(p.bookPicker.rows.map(r => r.name), ['Arch']);
     p.back(); p.back(); click(p, 'All routes');
@@ -3196,6 +3200,34 @@ test('nested browsing searches direct and descendant climbs and returns to the s
   assert.equal(p.view, 'edit');
   assert.equal(p.session.attempts[0].routeName, 'Ramp block');
   assert.equal(p.session.selectedProblem.name, 'Arch block');
+  p.onDestroy();
+});
+
+test('Search by name cancels a pending nearby fix and searches a nested downloaded pack', () => {
+  let read, stopped = 0;
+  const { p } = inputDevice({ realSectors: true, realMaps: true,
+    listSectors: () => [{ name: 'Granite', path: ['Valley', 'Wall'], count: 1 }],
+    readSector: () => ({ name: 'Granite', path: ['Valley', 'Wall'], routes: [bookRoute(bookRow('Arch'))] }),
+    Geolocation: class {
+      onChange(fn) { read = fn; }
+      start() {}
+      offChange() {}
+      stop() { stopped++; }
+      getStatus() { return 'A'; }
+      getLatitude() { return 40; }
+      getLongitude() { return -119; }
+    }
+  });
+  click(p, 'Climbing'); click(p, 'Choose route');
+  assert.equal(typeof read, 'function');
+  click(p, 'Search by name');
+  assert.equal(p.bookPicker.level, 'groups');
+  read();
+  assert.equal(stopped, 1);
+  click(p, 'ABCDEF'); click(p, 'A'); click(p, 'Done');
+  click(p, 'Arch · 5.10b/c'); click(p, 'Prepare route');
+  assert.equal(p.preparedRoute.route.name, 'Arch');
+  assert.equal(p.session, null);
   p.onDestroy();
 });
 
@@ -4655,7 +4687,7 @@ test('first crown step chooses a route, with explicit shared GPS warning and fil
     const rows = ['First', 'Second', 'Third'].map(name => ({ ...bookRow(), name }));
     const { p, crown } = inputDevice({ realSectors: true, nearbyBook: () => rows });
     click(p, 'Climbing');
-    click(p, 'Routes'); click(p, 'Nearby climbs');
+    click(p, 'Choose route');
     crown(-delta);
     assert.ok(focusedButton(p).spec.text.startsWith(delta === 1 ? 'First' : 'Third'));
     if (delta === 1) {
