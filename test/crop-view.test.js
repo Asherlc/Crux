@@ -16,8 +16,8 @@ const View = native('View');
 const Text = native('Text');
 const Button = native('Button');
 const TextInput = native('TextInput');
-const { trackModel, trackView } = new Function('View', 'Text', 'validFix', 'rangeTo', 'locatedPauses',
-  trackSource.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {trackModel,trackView};'
+const { trackModel } = new Function('View', 'Text', 'validFix', 'rangeTo', 'locatedPauses',
+  trackSource.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {trackModel};'
 )(View, Text, validFix, rangeTo, locatedPauses);
 const walk = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...(tree.children || []).flatMap(walk)];
 const texts = tree => walk(tree).filter(n => n.type === 'Text').map(n => n.children.join(''));
@@ -66,7 +66,7 @@ function harness(s = fixture()) {
   const cropView = new Function(
     'View', 'Text', 'TextInput', 'Button', 'cropBounds', 'cropSession', 'cropEntry',
     'readHistory', 'getTotals', 'phaseSections', 'localDay', 'zoneLoad',
-    'formatDistance', 'trackModel', 'trackView',
+    'formatDistance', 'trackModel',
     source.replace(/^import .*;\n/gm, '').replace('export function cropView', 'function cropView') +
       '\nreturn cropView;'
   )(
@@ -79,7 +79,7 @@ function harness(s = fixture()) {
       calls.reads++;
       return readHistory(store);
     },
-    getTotals, phaseSections, localDay, zoneLoad, formatDistance, trackModel, trackView
+    getTotals, phaseSections, localDay, zoneLoad, formatDistance, trackModel
   );
   let tree;
   const h = {
@@ -207,10 +207,6 @@ test('GPS stepping uses actual recorded fixes, elevation leaves gaps and retaine
   h.click('Elevation');
   const dots = walk(h.tree).filter(n => n.props.style?.borderRadius === '50%');
   assert.equal(dots.length, 5);
-  h.click('Preview retained map');
-  assert.ok(texts(h.tree).some(s => s.includes('Full-session elevation')));
-  assert.ok(walk(h.tree).filter(n => n.props.style?.position === 'relative').length >= 2);
-  h.click('Hide retained map');
   assert.equal(walk(h.tree).filter(n => n.props.style?.position === 'relative').length, 1);
 });
 

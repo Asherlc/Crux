@@ -2,7 +2,7 @@ import { Geolocation } from '@zos/sensor';
 import { nearbyBook } from './route-book.js';
 import { validFix, rangeTo } from './outdoor.js';
 import { gradeRank } from './grades.js';
-import { preferCrag, routeSignature, mapPoint, usableProblem } from './watch-gps.js';
+import { routeSignature, usableProblem } from './watch-gps.js';
 import { readSector } from './sector-store.js';
 
 const GROUPS = ['ABCDEF', 'GHIJKL', 'MNOPQR', 'STUVWX', 'YZ', '01234', '56789', ' ()-./'];
@@ -140,7 +140,7 @@ function lookup(page, state, point, origin) {
   state.rows = []; state.page = 0; state.filter = ''; state.grade = ''; state.selected = null;
   reviewGuide(state, null);
   state.level = 'list'; state.point = { ...point }; state.origin = origin; state.notice = '';
-  try { state.rows = preferCrag(copyRows(nearbyBook(point), point), page.mapTarget); }
+  try { state.rows = copyRows(nearbyBook(point), point); }
   catch (_) { state.notice = 'Routes unavailable · go Back'; }
   page.render();
 }
@@ -212,7 +212,7 @@ export const bookViews = {
       if (prompt && (this.routePrompt !== prompt || prompt.session !== s || prompt.phase !== s.phase || prompt.current !== s.current)) return false;
       point = livePoint(this);
       if (!point) return false;
-      rows = preferCrag(copyRows(options.rows, point), this.mapTarget);
+      rows = copyRows(options.rows, point);
       if (!rows.length) return false;
     } else if (options.areas) {
       if (this.view !== 'places') return false;
@@ -227,8 +227,6 @@ export const bookViews = {
       rows, point, origin: auto ? 'Live GPS · opening fix' : '', level: auto ? 'list' : 'origin',
       page: 0, gradePage: 0, filter: '', grade: '', selected: null, guide: null, guideSignature: null, guidePitch: 0, guideGrade: null, notice: '', revision: 0 };
     if (!auto) {
-      try { this.readAreaCache(); } catch (_) { state.notice = 'Saved map unavailable'; }
-      state.map = mapPoint(this);
       state.empty = this.refreshSectors?.() && !this.sectorOffline.length;
       if (options.areas) {
         state.level = 'list';
@@ -293,16 +291,7 @@ export const bookViews = {
       this.text(state.notice || (state.locating ? 'Finding GPS signal…' : 'Search within 150 m'), 73, 18);
       button('Use GPS', 110, () => { if (!state.locating) locate(this, state); }, true);
       button('Browse areas', 167, () => this.openPlaces('sectors'));
-      button('Choose on map', 224, () => this.openMaps());
-      if (state.map) button(short(state.map.label), 281, () => {
-        const latest = mapPoint(this);
-        if (!latest || latest.label !== state.map.label || latest.point.lat !== state.map.point.lat || latest.point.lon !== state.map.point.lon) {
-          state.notice = 'Map point changed · go Back'; this.render(); return;
-        }
-        stopLookup(state);
-        lookup(this, state, latest.point, latest.label);
-      }, false, 78, 324, 19);
-      const manageY = state.map ? 338 : 281;
+      const manageY = 235;
       button('Manage offline areas', manageY, () => this.openSectors(), false, 78, 324, 22);
       button('Back', manageY + 57, () => this.backBook(), false, 140, 200);
       return;

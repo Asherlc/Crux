@@ -13,9 +13,7 @@ import * as analytics from '../common/analytics.js';
 import { locatedPauses } from '../common/navigation.js';
 import * as gradeData from '../common/grades.js';
 import { routeCatalog, validFix, rangeTo, maxRoutePitches } from '../common/outdoor.js';
-import { journalView, savedPinsView } from '../setting/journal.js';
-import * as courseHelpers from '../setting/courses.js';
-import { courseHills } from '../common/hills.js';
+import { journalView } from '../setting/journal.js';
 import * as sessionData from '../common/session.js';
 import { sessionPerformance, trainingView } from '../setting/performance.js';
 import { cropView } from '../setting/crop-view.js';
@@ -195,8 +193,6 @@ test('offline import validates before replacement and selection survives invalid
 function nativePage(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const courseDependencies = { ...companion, ...areas, ...areaActions, ...courseHelpers, daylight, validFix, rangeTo, courseHills, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
-  const courseView = new Function(...Object.keys(courseDependencies), source('../setting/course-view.js').replace(/^export /gm, '') + '\nreturn courseView;')(...Object.values(courseDependencies));
   const routeDependencies = { ...areaActions, ...areas, ...gradeData, ...sessionData, maxRoutePitches, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const routeEditor = new Function(...Object.keys(routeDependencies), source('../setting/route-editor.js').replace(/^export /gm, '') + '\nreturn routeEditor;')(...Object.values(routeDependencies));
   const bookDependencies = { matchesMode, pitchLabels, pitchRanges, pitchResult, ...companion, ...analytics, validFix, hangProgress, bytes: areas.bytes, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
@@ -204,7 +200,7 @@ function nativePage(store) {
   const logbook = new Function(...Object.keys(bookDependencies), source('../setting/logbook.js').replace(/^export /gm, '') + '\nreturn {logbookView, activityDetails};')(...Object.values(bookDependencies));
   const importDependencies = { historyMode, ...companion, readImports, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const importView = new Function(...Object.keys(importDependencies), source('../setting/import.js').replace(/^export /gm, '') + '\nreturn importView;')(...Object.values(importDependencies));
-  const dependencies = { pitchLabels, pitchRanges, pitchGradesView, importView, ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...logbook, compareView, lapsView, inspectorView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView,
+  const dependencies = { pitchLabels, pitchRanges, pitchGradesView, importView, ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...logbook, compareView, lapsView, inspectorView, journalView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
@@ -227,170 +223,19 @@ function courseUI(store) {
 const coursePack = name => ({ ...pack, name, approach: [[-122, 37, 100], [-122, 37.001, 110]],
   contours: [{ elevation: 100, points: [[-122, 37], [-122, 37.001]] }], waypoints: [{ index: 1, name: 'Summit', alert: true }] });
 
-function hillsUI(path) {
-  const store = storage(); areaActions.selectArea(store, { ...pack, approach: path });
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  let tree, calls = 0, refreshes = 0;
-  const node = type => (props, children = []) => ({ type, props, children });
-  const deps = { ...companion, ...areas, ...areaActions, ...courseHelpers, daylight, validFix, rangeTo,
-    courseHills: (...args) => { calls++; return courseHills(...args); }, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
-  const courseView = new Function(...Object.keys(deps), source('../setting/course-view.js').replace(/^export /gm, '') + '\nreturn courseView;')(...Object.values(deps));
-  const render = () => { tree = courseView(store, { history: [] }, () => { refreshes++; render(); }); };
-  const nodes = () => { const result = []; const walk = value => {
-    assert.notEqual(value, undefined); assert.notEqual(value, null);
-    if (typeof value === 'object') { result.push(value); value.children.forEach(walk); }
-  }; walk(tree); return result; };
-  const callback = label => { const button = nodes().find(node => node.props.label === label); assert.ok(button, label); return button.props.onClick; };
-  render();
-  return { store, render, nodes, callback, click: label => callback(label)(), reset: () => courseView(store, null),
-    text: () => nodes().filter(node => node.type === 'Text').flatMap(node => node.children),
-    get calls() { return calls; }, get refreshes() { return refreshes; } };
-}
-
-test('real hill preview is collapsed with one shared measurement, bounded ordered pages and reversible inspection without writes', () => {
-  const path = Array.from({ length: 10 }, (_, i) => [-122, 37 + i * 0.002, i % 2 ? 30 : 0]);
-  const expected = courseHills(path), h = hillsUI(path);
-  assert.ok(expected.hills.length > 5); assert.equal(h.calls, 1);
-  assert.ok(!h.nodes().some(node => node.props.label?.startsWith('Inspect hill')));
-  const original = h.store.getItem(areaActions.areaKey);
-  h.store.setItem = () => { throw Error('Preview must never write'); };
-  h.click('Hill segments'); assert.equal(h.calls, 2);
-  assert.equal(h.nodes().filter(node => node.props.label?.startsWith('Inspect hill')).length, 5);
-  assert.ok(h.text().includes('Hills page 1 of 2'));
-  assert.ok(h.text().some(value => value.startsWith('Hill 1 · Up · Steep ·')));
-  assert.ok(!h.text().some(value => value.includes('%') || value.startsWith('Cumulative ')));
-  assert.equal(h.text().filter(value => value.startsWith('Distance ')).length, 1);
-  h.click('Next hills'); h.click('Inspect hill 6');
-  assert.ok(h.text().some(value => value.startsWith('Hill 6 · Down')));
-  const hill = expected.hills[5];
-  assert.ok(h.text().includes(`Cumulative ${Math.round(hill.start)}–${Math.round(hill.end)} m · length ${Math.round(hill.distance)} m`));
-  assert.ok(h.text().includes(`Net elevation −30 m · average grade ${hill.grade.toFixed(1)}%`));
-  assert.ok(h.nodes().some(node => node.props.style?.backgroundColor === '#' + hill.color.toString(16).padStart(6, '0')));
-  assert.ok(h.nodes().filter(node => node.type === 'Text').every(node => node.props.style.color === '#dce5ef'));
-  h.click('Reverse preview');
-  assert.ok(h.text().includes('Hills page 1 of 2'));
-  h.click('Inspect hill 1'); assert.ok(h.text().some(value => value.startsWith('Hill 1 · Down')));
-  assert.equal(h.store.getItem(areaActions.areaKey), original);
-  assert.deepEqual(JSON.parse(original).approach, path);
-});
-
-test('hill preview distinguishes unavailable, partial and flat elevation without empty pagination', () => {
-  const cases = [
-    { path: [[-122, 37], [-122, 37.002]], label: 'Elevation unavailable. No usable elevation pairs.' },
-    { path: [[-122, 37, 0], [-122, 37.002, 0]], label: 'No qualifying hill segments.' },
-    { path: [[-122, 37, 0], [-122, 37.002, 30], [-122, 37.004]], partial: true },
-  ];
-  for (const item of cases) {
-    const h = hillsUI(item.path); h.click('Hill segments');
-    if (item.label) { assert.ok(h.text().includes(item.label)); assert.ok(!h.text().some(value => value.startsWith('Hills page'))); }
-    if (item.partial) {
-      assert.ok(h.text().some(value => value.includes('ascent 30 m (partial)') && value.includes('descent 0 m (partial)')));
-      assert.ok(!h.text().some(value => value.startsWith('Hills page')));
-    }
-  }
-});
-
-test('hill callbacks are invalid after direction, page, reviewed selection, raw map and navigation changes', () => {
-  const path = Array.from({ length: 11 }, (_, i) => [-122, 37 + i * 0.002, i % 2 ? 30 : 0]);
-  const h = hillsUI(path); h.click('Hill segments');
-  const oldPage = h.callback('Next hills'); h.click('Reverse preview');
-  let before = h.refreshes; oldPage(); assert.equal(h.refreshes, before);
-  const oldInspect = h.callback('Inspect hill 1'); h.click('Next hills');
-  before = h.refreshes; oldInspect(); assert.equal(h.refreshes, before);
-  const reviewed = h.callback('Inspect hill 6');
-  h.store.setItem('crux.view', JSON.stringify({ tab: 'Areas', areaReviewResult: true, areaName: 'Other' }));
-  reviewed(); assert.equal(h.refreshes, before);
-  h.render(); const replaced = h.callback('Inspect hill 6');
-  areaActions.selectArea(h.store, { ...pack, source: 'Same-name replacement', approach: path });
-  replaced(); assert.equal(h.refreshes, before);
-  h.render(); assert.ok(h.nodes().some(node => node.props.label === 'Hill segments'));
-  h.click('Hill segments'); const exited = h.callback('Inspect hill 1');
-  h.store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' })); h.reset(); before = h.refreshes;
-  exited(); assert.equal(h.refreshes, before);
-  h.store.setItem('crux.view', JSON.stringify({ tab: 'Areas' })); h.render();
-  assert.ok(h.nodes().some(node => node.props.label === 'Hill segments'));
-});
-
-test('hill action handles a storage read failure without changing the preview or escaping the callback', () => {
-  const h = hillsUI([[-122, 37, 0], [-122, 37.002, 30]]);
-  const open = h.callback('Hill segments'), get = h.store.getItem;
-  let failed = false;
-  h.store.getItem = key => {
-    if (key === 'crux.view' && !failed) { failed = true; throw Error('Storage temporarily unavailable'); }
-    return get(key);
-  };
-  assert.doesNotThrow(open);
-  assert.ok(h.text().includes('Storage temporarily unavailable'));
-  assert.ok(h.nodes().some(node => node.props.label === 'Hill segments'));
-  h.click('Hill segments');
-  assert.ok(h.nodes().some(node => node.props.label === 'Inspect hill 1'));
-});
-
-test('selected map shows paged places and named lines with OSM credit and confirmed removal while another pack is reviewed', () => {
-  const store = storage();
-  const selected = areas.validateArea({ ...coursePack('Active map'), osm: true,
-    lines: Array.from({ length: 6 }, (_, i) => [[-122, 37 + i / 100], [-122, 37.001 + i / 100]]),
-    lineLabels: Array.from({ length: 6 }, (_, i) => ({ index: i, kind: i % 2 ? 'Road' : 'Trail', name: 'Line name ' + i })),
-    places: Array.from({ length: 6 }, (_, i) => ({ name: 'Place name ' + i, kind: i ? 'Parking' : 'Water', point: { lat: 37 + i / 100, lon: -122 } })),
-  });
-  areaActions.selectArea(store, selected); areaActions.importArea(store, JSON.stringify({ ...pack, name: 'Other review' }));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas', areaName: 'Other review', areaSource: pack.source, areaReviewResult: true }));
-  const ui = courseUI(store);
-  assert.ok(ui.text().includes('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright'));
-  assert.ok(!ui.text().includes('Selected map · 6 places · 6 named lines'));
-  ui.click('Maps and courses');
-  assert.ok(ui.text().includes('Selected map · 6 places · 6 named lines'));
-  assert.ok(ui.text().includes('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright'));
-  assert.ok(ui.text().includes('Place name 0 · Water · 37.00000, -122.00000'));
-  assert.ok(ui.text().includes('Line 1 · Line name 0 · Trail'));
-  assert.equal(ui.render().filter(node => node.props.label?.startsWith('Remove place ')).length, 5);
-  const rawResults = store.getItem(areaActions.resultsKey);
-  ui.click('Remove place 1'); ui.click('Cancel remove place');
-  assert.deepEqual(areaActions.readArea(store), selected);
-  ui.click('Remove place 1'); ui.click('Confirm remove place');
-  const expected = areas.validateArea({ ...selected, places: selected.places.slice(1) });
-  assert.deepEqual(areaActions.readArea(store), expected);
-  assert.equal(store.getItem(areaActions.resultsKey), rawResults);
-  assert.equal(JSON.parse(store.getItem('crux.view')).areaReviewResult, false);
-  assert.ok(!store.getItem('crux.view').includes('37.00000'));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas', mapsOpen: true, areaPlacePage: 0, areaLinePage: 1 }));
-  assert.ok(ui.text().includes('Line 6 · Line name 5 · Road'));
-  areaActions.selectArea(store, { ...selected, places: selected.places.slice(0, 1), lineLabels: selected.lineLabels.slice(0, 1) });
-  assert.ok(ui.text().includes('Selected map · 1 place · 1 named line'));
-});
-
-test('map-place removal rejects canceled, replaced-map and other-tab confirmations while legacy maps stay unchanged', () => {
-  for (const change of ['cancel', 'replace', 'tab', 'collapse']) {
-    const store = storage(), selected = areas.validateArea({ ...pack, places: [{ name: 'Spring', kind: 'Water', point: { lat: 37, lon: -122 } }] });
-    areaActions.selectArea(store, selected); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-    const ui = courseUI(store); ui.click('Maps and courses'); ui.click('Remove place 1'); const confirm = ui.callback('Confirm remove place');
-    if (change === 'cancel') ui.click('Cancel remove place');
-    if (change === 'collapse') ui.click('Hide maps and courses');
-    if (change === 'replace') areaActions.selectArea(store, { ...selected, source: 'Same-name replacement' });
-    if (change === 'tab') { ui.click('Logbook'); ui.render(); }
-    confirm(); assert.equal(areaActions.readArea(store).places.length, 1, change);
-  }
-  const store = storage(); areaActions.selectArea(store, pack); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  const before = store.getItem(areaActions.areaKey), ui = courseUI(store);
-  ui.click('Maps and courses');
-  assert.ok(!ui.render().some(node => node.props.label?.startsWith('Remove place ')));
-  assert.ok(!ui.text().includes('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright'));
-  assert.equal(store.getItem(areaActions.areaKey), before);
-});
-
 test('selected route editor saves edited imported grades to reviewed sectors while preserving the original result and map context', () => {
   const store = storage(); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   const imported = areas.validateArea(coursePack('Imported'));
   areaActions.importArea(store, JSON.stringify(imported));
   const ui = courseUI(store);
   ui.click('Select for watch'); ui.click('Details');
-  assert.ok(ui.render().some(node => node.props.label === 'Review selected map'));
+  assert.ok(ui.render().some(node => node.props.label === 'Review selected area'));
   const resultsBefore = store.getItem(areaActions.resultsKey);
   ui.click('Edit selected routes');
   ui.input('Pitch grades · one per line or comma separated', '5.10a/b, rock UK Trad HVS');
   ui.click('Review route');
   assert.deepEqual(areaActions.readArea(store), imported);
-  ui.click('Confirm selected map');
+  ui.click('Confirm selected area');
   const edited = areaActions.readArea(store);
   assert.equal(edited.name, imported.name); assert.equal(edited.source, imported.source);
   assert.deepEqual(edited.routes[0].pitches, [
@@ -405,7 +250,7 @@ test('selected route editor saves edited imported grades to reviewed sectors whi
   assert.ok(ui.text().some(label => label.includes('Corner · pitch 1 · rock · YDS 5.9')));
   ui.click('Save reviewed routes');
   const originalConfirm = ui.callback('Confirm sector replacement');
-  ui.click('Review selected map');
+  ui.click('Review selected area');
   originalConfirm();
   assert.ok(!ui.render().some(node => node.props.label === 'Confirm sector replacement'));
   assert.deepEqual(areaActions.readSector(store, imported.name).routes, edited.routes);
@@ -426,13 +271,13 @@ test('route editor creates explicit personal packs with 64 grades and resets eph
   ui.input('Pitch grades · one per line or comma separated', Array(64).fill('5.9').join(','));
   ui.click('Review route');
   assert.equal(areaActions.readArea(store), null);
-  ui.click('Confirm selected map');
+  ui.click('Confirm selected area');
   const selected = areaActions.readArea(store);
   assert.equal(selected.source, 'Personal routes'); assert.equal(selected.routes[0].pitches.length, 64);
   assert.deepEqual(areaActions.readSectors(store), []);
   assert.ok(ui.text().some(label => label.includes('64 pitch entries per route')));
   ui.click('Edit selected routes'); ui.input('Route name', 'Unsaved'); ui.click('Review route');
-  const confirm = ui.callback('Confirm selected map');
+  const confirm = ui.callback('Confirm selected area');
   ui.click('Logbook'); ui.render(); confirm();
   assert.equal(areaActions.readArea(store).routes[0].name, 'Long route');
   ui.click('Areas');
@@ -440,101 +285,18 @@ test('route editor creates explicit personal packs with 64 grades and resets eph
   assert.ok(!store.getItem('crux.view').includes('Unsaved'));
 });
 
-test('route editor stale review cannot replace a different selected map and invalid removal leaves selection intact', () => {
+test('route editor stale review cannot replace a different selected area and invalid removal leaves selection intact', () => {
   const store = storage(); areaActions.selectArea(store, pack);
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   const ui = courseUI(store);
   ui.click('Edit selected routes'); ui.input('Route name', 'Changed'); ui.click('Review route');
-  const confirm = ui.callback('Confirm selected map');
+  const confirm = ui.callback('Confirm selected area');
   const replacement = { ...pack, name: 'Replacement' }; areaActions.selectArea(store, replacement);
   confirm(); assert.equal(areaActions.readArea(store).name, 'Replacement');
   assert.equal(areaActions.readArea(store).routes[0].name, 'Corner');
   ui.click('Edit selected routes'); ui.click('Review removal');
-  assert.ok(!ui.render().some(node => node.props.label === 'Confirm selected map'));
+  assert.ok(!ui.render().some(node => node.props.label === 'Confirm selected area'));
   assert.equal(areaActions.readArea(store).routes.length, 1);
-});
-
-test('course library keeps complete canonical packs with case-sensitive names, atomic bounds and independent clear', () => {
-  const store = storage(); const original = coursePack('Course'); areaActions.selectArea(store, original);
-  areaActions.saveCourse(store, original);
-  assert.deepEqual(areaActions.readCourses(store)[0], areas.validateArea(original));
-  assert.throws(() => areaActions.saveCourse(store, original));
-  areaActions.saveCourse(store, { ...original, source: 'Replacement' }, true);
-  assert.equal(areaActions.readCourses(store)[0].source, 'Replacement');
-  areaActions.saveCourse(store, coursePack('course'));
-  for (let i = 2; i < 12; i++) areaActions.saveCourse(store, coursePack('Course ' + i));
-  const before = store.getItem(areaActions.coursesKey);
-  assert.throws(() => areaActions.saveCourse(store, coursePack('Overflow')));
-  assert.equal(store.getItem(areaActions.coursesKey), before);
-  assert.throws(() => areaActions.saveCourse(store, { ...original, approach: [] }, true));
-  assert.equal(store.getItem(areaActions.coursesKey), before);
-  areaActions.clearAreas(store); assert.equal(store.getItem(areaActions.coursesKey), before);
-  store.setItem(areaActions.coursesKey, '[{bad'); assert.throws(() => areaActions.readCourses(store));
-  areaActions.clearCourses(store); assert.deepEqual(areaActions.readCourses(store), []);
-});
-
-test('native courses explicitly save, confirm replacement/removal/clear, paginate and select for existing watch area', () => {
-  const store = storage(); areaActions.selectArea(store, coursePack('Trail'));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' })); const ui = courseUI(store);
-  ui.click('Maps and courses');
-  assert.ok(ui.text().some(value => typeof value === 'string' && value.includes('111 m · ascent 10 m')));
-  ui.input('Course name', ''); ui.click('Save selected map as course'); assert.deepEqual(areaActions.readCourses(store), []);
-  ui.input('Course name', 'Trail copy'); const selected = store.getItem(areaActions.areaKey); ui.click('Save selected map as course');
-  assert.equal(areaActions.readCourses(store)[0].name, 'Trail copy'); assert.equal(store.getItem(areaActions.areaKey), selected);
-  assert.ok(!store.getItem('crux.view').includes('Trail copy'));
-  const library = store.getItem(areaActions.coursesKey); ui.click('Save selected map as course');
-  assert.equal(store.getItem(areaActions.coursesKey), library); ui.click('Cancel course action');
-  ui.click('Save selected map as course'); ui.click('Confirm course replacement');
-  ui.click('Remove course Trail copy'); assert.equal(areaActions.readCourses(store).length, 1); ui.click('Cancel course action');
-  ui.click('Remove course Trail copy'); ui.click('Confirm remove course'); assert.equal(areaActions.readCourses(store).length, 0);
-  for (let i = 0; i < 6; i++) areaActions.saveCourse(store, coursePack('Saved ' + i));
-  ui.click('Next courses'); assert.ok(ui.text().includes('courses page 2 of 2'));
-  ui.click('Select course Saved 5'); assert.equal(areaActions.readArea(store).name, 'Saved 5');
-  let reply;
-  side(store).onRequest({ method: 'climbArea' }, (error, value) => { assert.equal(error, null); reply = value; });
-  assert.deepEqual(reply, { area: areaActions.readArea(store) });
-  ui.click('Clear stored areas'); assert.equal(areaActions.readCourses(store).length, 6);
-  ui.click('Clear saved courses'); ui.click('Cancel course action'); assert.equal(areaActions.readCourses(store).length, 6);
-  ui.click('Clear saved courses'); ui.click('Confirm clear courses'); assert.equal(areaActions.readCourses(store).length, 0);
-});
-
-test('waypoint native editor uses one-based points and explicit nearby-pin conversion within thirty metres', () => {
-  const store = storage(); areaActions.selectArea(store, coursePack('Trail')); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  const recorded = sessionData.createSession('Outdoor', 1000); sessionData.finishSession(recorded, 2000);
-  recorded.gps = { pins: [{ lat: 37.0001, lon: -122, at: 1500, kind: 'Water', name: 'Spring', note: '' }, { lat: 38, lon: -122, at: 1600 }] };
-  companion.saveClimb(store, recorded); const ui = courseUI(store);
-  ui.click('Maps and courses');
-  ui.click('Add waypoint'); ui.click('Choose nearby saved pin');
-  assert.ok(ui.text().some(value => typeof value === 'string' && value.includes('11 m from point 1')));
-  assert.ok(!ui.render().some(node => node.props.label === 'Use saved pin 2'));
-  ui.click('Use saved pin 1'); assert.equal(areaActions.readArea(store).waypoints.length, 1);
-  assert.equal(ui.render().find(node => node.props.label === 'Waypoint name (1–40 characters)').props.value, 'Spring');
-  ui.click('Waypoint alert off'); ui.click('Save waypoint');
-  assert.deepEqual(areaActions.readArea(store).waypoints, [{ index: 0, name: 'Spring', alert: true }, { index: 1, name: 'Summit', alert: true }]);
-  assert.ok(!store.getItem('crux.view').includes('Spring')); assert.ok(!store.getItem('crux.view').includes('37.0001'));
-  ui.click('Edit waypoint 1'); ui.input('Approach point number (1–2)', '2'); ui.click('Save waypoint');
-  assert.equal(areaActions.readArea(store).waypoints.length, 2); // Duplicate destination is rejected.
-  ui.input('Approach point number (1–2)', '1e0'); ui.click('Save waypoint'); assert.equal(areaActions.readArea(store).waypoints.length, 2);
-  ui.input('Approach point number (1–2)', '1'); ui.input('Waypoint name (1–40 characters)', '  Fountain  '); ui.click('Save waypoint');
-  assert.equal(areaActions.readArea(store).waypoints[0].name, 'Fountain');
-  ui.click('Edit waypoint 1'); ui.click('Remove waypoint'); ui.click('Cancel course action'); assert.equal(areaActions.readArea(store).waypoints.length, 2);
-  ui.click('Remove waypoint'); ui.click('Confirm remove waypoint'); assert.equal(areaActions.readArea(store).waypoints.length, 1);
-});
-
-test('course and waypoint stale handlers preserve selected map and library, malformed courses remain clearable', () => {
-  const store = storage(); areaActions.selectArea(store, coursePack('Trail')); areaActions.saveCourse(store, coursePack('Saved'));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' })); const ui = courseUI(store);
-  ui.click('Maps and courses');
-  const select = ui.callback('Select course Saved'); areaActions.saveCourse(store, coursePack('New')); const selected = store.getItem(areaActions.areaKey); select();
-  assert.equal(store.getItem(areaActions.areaKey), selected);
-  ui.click('Remove course Saved'); const remove = ui.callback('Confirm remove course');
-  areaActions.saveCourse(store, coursePack('Another')); const library = store.getItem(areaActions.coursesKey); remove(); assert.equal(store.getItem(areaActions.coursesKey), library);
-  ui.click('Add waypoint'); ui.input('Waypoint name (1–40 characters)', 'Stale'); const save = ui.callback('Save waypoint');
-  areaActions.selectArea(store, coursePack('Other')); const other = store.getItem(areaActions.areaKey); save(); assert.equal(store.getItem(areaActions.areaKey), other);
-  ui.click('Add waypoint'); const crossTab = ui.callback('Save waypoint'); store.setItem('crux.view', JSON.stringify({ tab: 'Trends' })); crossTab(); assert.equal(store.getItem(areaActions.areaKey), other);
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas', mapsOpen: true })); store.setItem(areaActions.coursesKey, '[{bad');
-  assert.ok(ui.text().some(value => typeof value === 'string' && value.startsWith('Course library unavailable')));
-  ui.click('Clear saved courses'); ui.click('Confirm clear courses'); assert.deepEqual(areaActions.readCourses(store), []);
 });
 
 test('native Areas controls keep typing and validation offline and expose explicit selection', () => {
@@ -875,7 +637,7 @@ test('catalogue result offers explicit region download and rejects stale result 
   const texts = render().filter(node => node.type === 'Text').flatMap(node => node.children);
   assert.ok(texts.includes('Choose a public crag point and radius to discover nearby areas. Catalogue coverage may be incomplete.'));
   assert.ok(texts.includes('Name searches send the name to Mountain Project and OpenBeta. HTTPS pack downloads contact the URL you provide.'));
-  assert.ok(texts.includes('Approximate coordinates and grades require review. Catalogue results may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. Bouldering problems support V and Font grades. No complete route database or navigation guarantee.'));
+  assert.ok(texts.includes('Approximate coordinates and grades require review. Catalogue results may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. Bouldering problems support V and Font grades.'));
 });
 
 test('pasted and HTTPS results cannot spoof OpenBeta provenance', () => {
@@ -889,7 +651,7 @@ test('pasted and HTTPS results cannot spoof OpenBeta provenance', () => {
   assert.ok(!nativePage(store)().some(node => node.props.label === 'Download region'));
 });
 
-test('malformed sector library has a scoped Clear even with malformed selected map and results', () => {
+test('malformed sector library has a scoped Clear even with malformed selected area and results', () => {
   for (const saved of ['{bad', '{}', '[{}]', JSON.stringify([pack, pack])]) {
     const store = storage();
     store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
@@ -933,55 +695,15 @@ test('saved sectors use singular route labels, short removal labels, and confirm
   assert.equal(store.getItem(areaActions.areaKey), selected);
 });
 
-
-test('phone Hill segments totals include one shared maximum in either direction without per-hill maxima', () => {
-  for (const [path, maximum, partial] of [
-    [[[-122, 37, 0], [-122, 37.002, 30], [-122, 37.004, 10]], 30, false],
-    [[[-122, 37, -40], [-122, 37.002, -20]], -20, false],
-    [[[-122, 37, 0], [-122, 37.002, 0]], 0, false],
-    [[[-122, 37, -12], [-122, 37.002]], -12, true],
-  ]) {
-    const h = hillsUI(path); h.click('Hill segments');
-    const label = `Maximum elevation ${maximum} m${partial ? ' (partial)' : ''}`;
-    assert.equal(h.text().filter(value => value === label).length, 1);
-    if (partial) assert.ok(h.text().includes('No usable elevation pairs.'));
-    h.click('Reverse preview'); assert.equal(h.text().filter(value => value === label).length, 1);
-  }
-  const unknown = hillsUI([[-122, 37], [-122, 37.002]]); unknown.click('Hill segments');
-  assert.ok(unknown.text().includes('Maximum elevation unavailable'));
-  assert.ok(unknown.text().includes('Elevation unavailable. No usable elevation pairs.'));
-  const empty = hillsUI([]);
-  assert.equal(empty.nodes().some(node => node.props.label === 'Hill segments'), false);
-});
-
-test('course daylight stays private and uses the final approach point', t => {
-  t.mock.method(Date, 'now', () => Date.UTC(2026, 5, 21, 10));
-  const h = hillsUI([[10,40,10], [-105,40,20]]);
-  h.store.setItem = () => assert.fail('preview cannot write');
-  const stale = h.callback('Daylight');
-  assert.ok(!h.text().some(s => s.includes('Approach end')));
-  h.click('Daylight');
-  assert.ok(h.text().includes('Sunrise in 1h 32m'));
-  h.click('Hide daylight'); stale();
-  assert.ok(!h.text().some(s => s.includes('Approach end')));
-});
-
-test('Areas keeps climbing routes visible while map tools close and invalidate pending saves', () => {
+test('Areas keeps climbing routes visible without navigation controls', () => {
   const store = storage();
   areaActions.selectArea(store, coursePack('Trail'));
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   const ui = courseUI(store);
   const labels = () => ui.render().map(node => node.props.label);
   assert.ok(labels().includes('Edit selected routes'));
-  assert.ok(!labels().includes('Save selected map as course'));
-  ui.click('Maps and courses');
-  ui.input('Course name', 'Draft');
-  const save = ui.callback('Save selected map as course');
-  ui.click('Hide maps and courses');
+  assert.ok(!labels().includes('Save selected area as course'));
   assert.ok(!labels().includes('Course name'));
-  assert.ok(labels().includes('Edit selected routes'));
-  save();
-  assert.deepEqual(areaActions.readCourses(store), []);
 });
 
 test('Areas remembers GPS opt-in, previews once and selects the exact map pin for offline sync', async () => {

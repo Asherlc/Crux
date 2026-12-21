@@ -1,5 +1,4 @@
 import SwiftUI
-import CruxCore
 
 struct MetricsSettings: View {
     @AppStorage("customZones") private var customZones = false
@@ -10,10 +9,21 @@ struct MetricsSettings: View {
     @AppStorage("metric_zone5") private var zone5 = 170
     @AppStorage("metric_low_hr") private var lowHR = 0
     @AppStorage("metric_high_hr") private var highHR = 0
-    let fields: [MetricField]
 
-    static func enabled(_ key: String, defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: "metric_\(key)") as? Bool ?? ["hr", "ascent", "phaseTime"].contains(key)
+    static func profile(defaults: UserDefaults = .standard) throws -> String {
+        let pages = [["ascent", "hr", "phaseTime"]]
+        let lowHR = defaults.integer(forKey: "metric_low_hr")
+        let highHR = defaults.integer(forKey: "metric_high_hr")
+        let conflictingHR = conflictingHRLimits(lowHR, highHR)
+        let alerts: [String: Int] = ["timeMinutes": defaults.integer(forKey: "metric_time"),
+            "distanceM": defaults.integer(forKey: "metric_distance"), "ascentM": defaults.integer(forKey: "metric_ascent_alert"),
+            "lowHr": conflictingHR || !validHRLimit(lowHR) ? 0 : lowHR,
+            "highHr": conflictingHR || !validHRLimit(highHR) ? 0 : highHR]
+        let starts = zoneStarts(defaults)
+        var value: [String: Any] = ["pages": pages, "alerts": alerts]
+        if defaults.bool(forKey: "customZones") && validZoneStarts(starts) { value["zoneStarts"] = starts }
+        let data = try JSONSerialization.data(withJSONObject: value)
+        return String(decoding: data, as: UTF8.self)
     }
 
     private static func normalizedZoneStarts(_ values: [Int]) -> [Int] {
@@ -34,29 +44,8 @@ struct MetricsSettings: View {
         validHRLimit(low) && validHRLimit(high) && low >= high
     }
 
-    static func profile(_ core: CruxCore, defaults: UserDefaults = .standard) throws -> String {
-        let selected = try core.metricFields().map(\.id).filter { enabled($0, defaults: defaults) }
-        let pages = stride(from: 0, to: selected.count, by: 6).map { Array(selected.dropFirst($0).prefix(6)) }
-        let lowHR = defaults.integer(forKey: "metric_low_hr")
-        let highHR = defaults.integer(forKey: "metric_high_hr")
-        let conflictingHR = conflictingHRLimits(lowHR, highHR)
-        let alerts: [String: Int] = ["timeMinutes": defaults.integer(forKey: "metric_time"),
-            "distanceM": defaults.integer(forKey: "metric_distance"), "ascentM": defaults.integer(forKey: "metric_ascent_alert"),
-            "lowHr": conflictingHR || !validHRLimit(lowHR) ? 0 : lowHR,
-            "highHr": conflictingHR || !validHRLimit(highHR) ? 0 : highHR]
-        let starts = zoneStarts(defaults)
-        var value: [String: Any] = ["pages": pages, "alerts": alerts]
-        if defaults.bool(forKey: "customZones") && validZoneStarts(starts) { value["zoneStarts"] = starts }
-        let data = try JSONSerialization.data(withJSONObject: value)
-        return String(decoding: data, as: UTF8.self)
-    }
     var body: some View {
         Form {
-            Section("Live fields") {
-                ForEach(fields) { field in
-                    MetricToggle(field: field, fields: fields)
-                }
-            }
             Section("Alerts · 0 disables") {
                 Threshold("Minutes", "metric_time", 0...1440, step: 5)
                 Threshold("Distance (m)", "metric_distance", 0...100000, step: 100)
@@ -85,26 +74,7 @@ struct MetricsSettings: View {
                 }
             }
         }
-        .navigationTitle("Metrics")
-    }
-}
-
-private struct MetricToggle: View {
-    let field: MetricField
-    let fields: [MetricField]
-    @State private var showLimit = false
-    @AppStorage private var enabled: Bool
-    init(field: MetricField, fields: [MetricField]) {
-        self.fields = fields
-        self.field = field
-        _enabled = AppStorage(wrappedValue: MetricsSettings.enabled(field.id), "metric_\(field.id)")
-    }
-    var body: some View {
-        Toggle(field.label, isOn: Binding(get: { enabled }, set: { value in
-            if value && fields.filter({ MetricsSettings.enabled($0.id) }).count >= 36 { showLimit = true }
-            else { enabled = value }
-        }))
-        .alert("Select up to 36 fields", isPresented: $showLimit) { Button("OK") {} }
+        .navigationTitle("Alerts and zones")
     }
 }
 

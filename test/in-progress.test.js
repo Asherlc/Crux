@@ -290,7 +290,7 @@ test('successful final sync clears only matching pause, and cleanup failure neve
   assert.equal(JSON.parse(store.getItem(key)).session, null);
   assert.equal(readHistory(store).length, 2);
 });
-test('native card is compact, retained after resume, expands measured current/completed details and map', () => native(() => {
+test('native card is compact, retained after resume, expands measured current/completed details without a map', () => native(() => {
   const store = storage(),
     s = paused();
   savePaused(store, s);
@@ -314,7 +314,7 @@ test('native card is compact, retained after resume, expands measured current/co
   click(tree, 'Show paused details');
   tree = inProgressView(store, refresh);
   const detail = words(tree);
-  for (const word of ['Speed', 'Pace', 'Zone load', 'Ridge', '5.9', 'Current pitch', 'Completed climb 1 of 1', 'Session terrain', 'saved GPS', 'stops future sends']) assert.ok(detail.includes(word), word);
+  for (const word of ['Speed', 'Pace', 'Zone load', 'Ridge', '5.9', 'Current pitch', 'Completed climb 1 of 1', 'stops future sends']) assert.ok(detail.includes(word), word);
   assert.match(detail, /Climb 2 · 5.9/);
   assert.match(detail, /Recorded HR avg 155 bpm · max 160 bpm/);
   assert.match(detail, /Recorded gain 6 m/);
@@ -381,7 +381,7 @@ test('native completed climb pagination, rounding and no-map view use actual sto
   click(inProgressView(store, refresh), 'Show paused details');
   let tree = inProgressView(store, refresh);
   assert.match(words(tree), /Completed climb 1 of 2/);
-  assert.match(words(tree), /No recorded map/);
+  assert.doesNotMatch(words(tree), /recorded map|Session terrain/);
   click(tree, 'Next completed climb');
   tree = inProgressView(store, refresh);
   assert.match(words(tree), /Completed climb 2 of 2/);
@@ -567,7 +567,6 @@ test('corrupt confirmation expires with changed bytes without clearing a newer r
   assert.equal(store.getItem(key), undefined);
 }));
 
-
 test('late paused copies cannot resurrect a deleted finished activity with or without prior pause storage', () => native(() => {
   for (const hadPause of [false, true]) {
     const store = storage(), s = paused();
@@ -581,7 +580,6 @@ test('late paused copies cannot resurrect a deleted finished activity with or wi
     assert.equal(inProgressView(store, () => {}), null);
   }
 }));
-
 
 test('paused receiver accepts only optional aligned null, watch and strap labels alongside measured HR', () => {
   const s = paused();

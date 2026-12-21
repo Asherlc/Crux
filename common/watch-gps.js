@@ -3,16 +3,6 @@ import { gradeRank } from './grades.js';
 
 export const FIX_MAX_AGE = 15000;
 
-export function mapPoint(page) {
-  if (page.mapTarget && validFix(page.mapTarget.point)) return { label: 'Target · ' + page.mapTarget.name, point: { ...page.mapTarget.point } };
-  const area = page.mapArea;
-  if (!area) return null;
-  if (area.routes && area.routes[0] && validFix(area.routes[0].point)) return { label: 'Map · ' + area.name, point: { ...area.routes[0].point } };
-  const last = area.approach && area.approach[area.approach.length - 1];
-  const point = last && { lon: last[0], lat: last[1] };
-  return validFix(point) ? { label: 'Approach · ' + area.name, point } : null;
-}
-
 export function freshFix(point, at, now) {
   return validFix(point) && Number.isFinite(at) && now >= at && now - at <= FIX_MAX_AGE;
 }
@@ -56,21 +46,6 @@ export function wallFix(state, session, point, now) {
     if (candidate.count >= 3 && now - candidate.since >= 5000) return accept();
   } else wall.candidate = { point: copy, at: now, since: now, count: 1 };
   return false;
-}
-
-export function rememberFix(session, point) {
-  if (!session || !['Outdoor', 'Boulder'].includes(session.mode) || !validFix(point)) return false;
-  if (!session.gps) session.gps = { pins: [] };
-  if (!session.gps.start) session.gps.start = { lat: point.lat, lon: point.lon };
-  return true;
-}
-
-export function addPin(session, point) {
-  if (!rememberFix(session, point)) return false;
-  const pins = session.gps.pins || (session.gps.pins = []);
-  if (pins.length >= 12) return false;
-  pins.push({ lat: point.lat, lon: point.lon });
-  return true;
 }
 
 export function usableRoute(route, allowNonrock = false) {
@@ -169,24 +144,4 @@ export function mergedRouteMatches(groups, point, mode = 'Outdoor') {
     });
   });
   return routeMatches(Array.from(unique.values()), point, mode);
-}
-
-
-// Keep the existing nearby membership and grade order inside each priority tier.
-export function preferCrag(rows, target) {
-  if (!Array.isArray(rows)) return [];
-  if (!target || target.kind !== 'Crag' || !validFix(target.point) || typeof target.name !== 'string' ||
-      !target.name.trim() || /[\x00-\x1f\x7f]/.test(target.name)) return rows;
-  const exact = [], crag = [], other = [];
-  const name = target.name.trim().toLowerCase();
-  for (const row of rows) {
-    if (!row || !validFix(row.point)) { other.push(row); continue; }
-    if (row.name === target.name && row.point.lat === target.point.lat && row.point.lon === target.point.lon) {
-      exact.push(row); continue;
-    }
-    const metres = rangeTo(target.point, row.point).metres;
-    const location = typeof row.location === 'string' && row.location.split(',')[0].trim().toLowerCase() === name;
-    (metres <= 30 || (location && metres <= 150) ? crag : other).push(row);
-  }
-  return exact.concat(crag, other);
 }

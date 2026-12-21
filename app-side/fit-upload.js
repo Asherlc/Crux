@@ -48,7 +48,6 @@ async function drain(storage, send, config, active, retained) {
       let success = false, message, status;
       try {
         const input = fitInput(retained.get(id));
-        if (config.gps !== true && input.trace) input.trace = input.trace.map(t => [t[0], t[1], t[2], null, null]);
         const bytes = encodeSession(input);
         const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
         if (!current()) return;

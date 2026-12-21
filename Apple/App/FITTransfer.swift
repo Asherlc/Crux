@@ -8,12 +8,6 @@ import SwiftUI
 @MainActor @Observable
 final class FITTransfer {
     var endpoint: String { didSet { defaults.set(endpoint, forKey: "fitEndpoint") } }
-    var includeGPS: Bool {
-        didSet {
-            defaults.set(includeGPS, forKey: "fitIncludeGPS")
-            if oldValue != includeGPS { invalidateQueue(status: "GPS preference changed. Pending uploads cleared.") }
-        }
-    }
     var enabled: Bool { didSet { defaults.set(enabled, forKey: "fitEnabled") } }
     private(set) var status = "Direct FIT uploads are off."
     private(set) var pendingCount = 0
@@ -40,7 +34,6 @@ final class FITTransfer {
         self.directory = directory
         session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         endpoint = defaults.string(forKey: "fitEndpoint") ?? ""
-        includeGPS = defaults.bool(forKey: "fitIncludeGPS")
         enabled = defaults.bool(forKey: "fitEnabled")
         pendingCount = pending().count
     }
@@ -50,7 +43,6 @@ final class FITTransfer {
         let changed = endpoint != url || (try? KeychainToken.load()) != token
         if changed {
             invalidateQueue(status: "Receiver credentials changed. Pending uploads cleared.")
-            includeGPS = false
         }
         try KeychainToken.save(token)
         endpoint = url
@@ -64,14 +56,13 @@ final class FITTransfer {
         invalidateQueue(status: "Disconnected. Pending uploads cleared.")
         enabled = false
         endpoint = ""
-        includeGPS = false
         try? KeychainToken.delete()
         defaults.removeObject(forKey: "fitEnabledAt")
     }
 
     func enqueue(id: Int64) {
         guard enabled, id >= enabledAt else { return }
-        guard let queue = FITPendingQueue.append(PendingFIT(id: id, gpsAllowed: includeGPS), to: pending()) else { return }
+        guard let queue = FITPendingQueue.append(PendingFIT(id: id), to: pending()) else { return }
         save(queue)
         retryPending()
     }
@@ -90,7 +81,7 @@ final class FITTransfer {
         uploadTask = Task {
             defer { if generation == currentGeneration { running = false; uploadTask = nil } }
             do {
-                let bytes = try core.fitBytes(json, includeGPS: includeGPS && item.gpsAllowed)
+                let bytes = try core.fitBytes(json)
                 let request = try FITUploadRequest.make(url: endpoint, token: token, body: bytes)
                 var lastError: Error?
                 for attempt in 0..<4 {
@@ -141,7 +132,7 @@ final class FITTransfer {
     }
 }
 
-struct PendingFIT: Codable, Equatable { let id: Int64; let gpsAllowed: Bool }
+struct PendingFIT: Codable, Equatable { let id: Int64 }
 enum FITPendingQueue {
     static func decode(_ data: Data) -> [PendingFIT] {
         (try? JSONDecoder().decode([PendingFIT].self, from: data)) ?? []
@@ -232,8 +223,7 @@ struct FITSettings: View {
                 }
             }
             Section("Privacy and delivery") {
-                Toggle("Share GPS coordinates", isOn: $transfer.includeGPS)
-                Text("Coordinates are omitted unless enabled. Uploads apply to future finished or received sessions.")
+                Text("Coordinates are always omitted. Uploads apply to future finished or received sessions.")
                     .font(.footnote).foregroundStyle(.secondary)
                 LabeledContent("Pending", value: "\(transfer.pendingCount)")
                 Text(transfer.status).font(.footnote)

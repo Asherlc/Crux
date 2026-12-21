@@ -24,7 +24,7 @@ Compared with [COROS Outdoor Climb](https://support.coros.com/hc/en-us/articles/
 | Task | Assessment | Experience in Crux |
 | --- | --- | --- |
 | Start at the wall and track pitches | Ready | Climbing and Climbing Workout sessions begin at rest/belay. Lead and Top rope detect pitch starts by default, with manual starts and an independent opt-out. Track climbing and rest/belay with pause and finish. Optional lowering detection can finish a single pitch. |
-| Find a crag and route offline | Partial | Fresh GPS finds candidates within 150 m. The watch prioritizes the selected crag, sorts ties by distance and can filter by first grade. Full names, estimated range and shared-point warnings aid selection. Identical coordinates still need your judgment. |
+| Find a crag and route offline | Partial | Fresh GPS finds candidates within 150 m. The watch lets you browse saved areas and filter suggestions by first grade. Full names, estimated range and shared-point warnings aid selection. Identical coordinates still need your judgment. |
 | Get names and grades without a phone | Partial | Downloaded sectors are available offline. Use **Climbing → Routes → Sync region** for the saved destination; manually downloaded sectors remain available too. Single-grade personal references remain YDS. |
 | Locate a route against a steep wall | Field check | Jump filtering helps with isolated bad fixes. Reflections can still move the apparent position. Crux can display a supported host GPS mode but cannot switch it automatically. |
 | Finish a single pitch | Field check | Optional auto-finish looks for a return to starting height. Linked climbs and multipitch guides have guards against early closure. |
@@ -45,7 +45,7 @@ Synthetic readings exercised the single-pitch return, an elevated rest followed 
 
 ## What still needs testing
 
-Use a known gym circuit to check missed starts, false attempts and rest timing. Compare route suggestions with a known dense crag and check guide advancement against a familiar multipitch route. Review existing recordings for fall estimates. No deliberate fall is needed.
+Use a known gym circuit to check missed starts, false attempts and rest timing. Compare route suggestions with a known dense crag and check guide advancement against a familiar multipitch route. Check automatically detected falls against existing recordings. No deliberate fall is needed.
 
 [Recording controls](README.md#record-a-climb) · [Route library](README.md#route-library) · [Phone logbook](README.md#phone-logbook)
 

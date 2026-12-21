@@ -59,7 +59,7 @@ export function historyPages(s) {
       });
     });
     if (fallRows.length) {
-      for (let i = 0; i < fallRows.length; i += 4) pages.push({ title: 'Fall estimates', rows:
+      for (let i = 0; i < fallRows.length; i += 4) pages.push({ title: 'Detected falls', rows:
         ['Min:sec into climb · first 12', ...fallRows.slice(i, i + 4)] });
     }
     if (s.mode === 'Outdoor') {
@@ -314,10 +314,8 @@ export const historyViews = {
     if (!target) { this.show('history'); return; }
     this.text(this.historyDeletePartial ? 'REMOVED FROM WATCH' : 'DELETE FROM WATCH?', 54, 24, 0xff887a);
     this.text(date(Number(target.id)), 98, 18);
-    this.text(this.historyDeletePartial ? 'Some files could not be removed' : 'Local log + all 13 memo slots', 142, 18);
+    this.text(this.historyDeletePartial ? 'Some files could not be removed' : 'Delete this watch log?', 142, 18);
     this.text('Phone copy is unchanged', 180, 18);
-    const state = this.recoveryState;
-    if (state && state.running && String(state.owner.startedAt) === target.id) this.text('Its HR recovery will end', 216, 18);
     this.text(this.historyDeleteNotice || '', 252, 16);
     this.button(this.historyDeletePartial ? 'Retry cleanup' : 'Delete from watch', 294, () => this.confirmHistoryDelete(target));
     this.button(this.historyDeletePartial ? 'Back' : 'Keep activity', 362, () => this.show(this.historyDeletePartial ? 'history' : 'historyStats'), true, 140, 200);
@@ -330,9 +328,6 @@ export const historyViews = {
     try {
       const result = deleteSaved(target.id, target);
       if (!result.removed) throw Error('Removal failed');
-      if (this.recoverySyncId === target.id) this.recoverySyncId = null;
-      if (this.recoveryState && String(this.recoveryState.owner.startedAt) === target.id) this.closeRecovery();
-      if (this.noteSession && String(this.noteSession.startedAt) === target.id) { this.endNote(); this.noteSession = null; }
       if (this.saved && String(this.saved.startedAt) === target.id) this.saved = null;
       this.historyPage = 0;
       if (!result.complete) {

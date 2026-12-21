@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activityFields, shortcutActions, backActions, controlDefaults, profileZoneRange, validateActivity, activityKey, readActivity } from '../common/activity.js';
+import { activityFields, controlDefaults, profileZoneRange, validateActivity, activityKey, readActivity } from '../common/activity.js';
 import { dataViews } from '../common/data-view.js';
 import { createSession } from '../common/session.js';
 
@@ -99,28 +99,20 @@ test('cached JSON profiles round trip and malformed caches throw instead of defa
   assert.throws(() => readActivity({ getItem: () => { throw new Error('Storage unavailable'); } }, 'Outdoor'), /Storage unavailable/);
 });
 
-
-test('optional shortcuts validate every action and preserve legacy absence', () => {
-  assert.deepEqual(shortcutActions, ['Default', 'Data', 'Compass', 'Map', 'Music', 'Off']);
+test('legacy shortcuts are ignored without losing data pages', () => {
+  const shortcutActions = ( ['Default', 'Data', 'Compass', 'Map', 'Music', 'Off']);
   assert.deepEqual(validateActivity({}), defaults());
   assert.equal('shortcut' in validateActivity({}), false);
   assert.equal('shortcut' in validateActivity({ shortcut: undefined }), false);
   for (const shortcut of shortcutActions) {
     const profile = validateActivity({ pages: [['hr', 'grade']], shortcut });
-    assert.equal(profile.shortcut, shortcut);
+    assert.equal(profile.shortcut, undefined);
     assert.deepEqual(profile.pages, [['hr', 'grade']]);
     for (const mode of ['Indoor', 'Outdoor', 'Boulder']) {
       const stored = { getItem: key => key === activityKey(mode) ? JSON.stringify(profile) : null };
       assert.deepEqual(readActivity(stored, mode), profile);
     }
   }
-  for (const shortcut of ['', 'data', 'Maps', 'GPS', 'Running', 0, false, null, [], {}]) {
-    assert.throws(() => validateActivity({ shortcut }), /Shortcut/);
-    assert.throws(() => readActivity({ getItem: () => JSON.stringify({ shortcut }) }, 'Outdoor'), /Shortcut/);
-  }
-  assert.throws(() => validateActivity({ shortcut: new String('Data') }), /Shortcut/);
-  const explicitDefault = validateActivity({ shortcut: 'Default' });
-  assert.deepEqual(explicitDefault, { ...defaults(), shortcut: 'Default' });
   assert.deepEqual(readActivity({ getItem: () => '{}' }, 'Indoor'), defaults());
 });
 
@@ -132,7 +124,7 @@ test('optional user-supplied maximum HR preserves legacy absence and validates i
     const result = validateActivity(input);
     assert.equal(result.maxHr, maxHr);
     for (const mode of ['Indoor', 'Outdoor', 'Boulder']) assert.deepEqual(readActivity({ getItem: () => JSON.stringify(input) }, mode), result);
-    assert.equal(result.shortcut, 'Data'); assert.equal(result.alerts.highHr, 180);
+    assert.equal(result.shortcut, undefined); assert.equal(result.alerts.highHr, 180);
   }
   for (const maxHr of [0, 99, 241, 190.5, '190', null, true, NaN, Infinity, {}, []]) {
     assert.throws(() => validateActivity({ maxHr }), /Maximum HR/);
@@ -140,14 +132,13 @@ test('optional user-supplied maximum HR preserves legacy absence and validates i
   assert.throws(() => readActivity({ getItem: () => '{"maxHr":null}' }, 'Indoor'), /Maximum HR/);
 });
 
-
 test('optional controls preserve legacy absence, false values and independent fresh snapshots', () => {
   for (const value of [{}, { controls: undefined }, { controls: {} }]) assert.deepEqual(validateActivity(value), defaults());
   const controls = { auto: false, autoLock: false, autoPitchFinish: true, leadFalls: false,
     startPhase: 'approach', backClimb: 'Pin tools', backOther: 'Off' };
   const input = { pages: [['hr']], shortcut: 'Data', maxHr: 190, controls };
   const clean = validateActivity(input);
-  assert.deepEqual(clean.controls, { auto: false, autoLock: false, autoPitchFinish: true, leadFalls: false, backClimb: 'Pin tools', backOther: 'Off' }); assert.notEqual(clean.controls, controls);
+  assert.deepEqual(clean.controls, { auto: false, autoLock: false, autoPitchFinish: true, leadFalls: false }); assert.notEqual(clean.controls, controls);
   for (const mode of ['Indoor', 'Outdoor', 'Boulder']) {
     const cached = readActivity({ getItem: () => JSON.stringify(input) }, mode);
     assert.deepEqual(cached.controls, clean.controls);
@@ -157,16 +148,9 @@ test('optional controls preserve legacy absence, false values and independent fr
 });
 
 test('back actions and all control values validate strictly without consent or unrelated fields', () => {
-  assert.deepEqual(backActions, ['Normal', 'Off', 'Climb', 'Transition', 'GPS pin', 'Pin tools', 'Record pitch', 'Edit last', 'Switch route']);
   for (const key of ['auto', 'autoLock', 'autoPitchFinish', 'leadFalls']) {
     for (const value of [true, false]) assert.equal(validateActivity({ controls: { [key]: value } }).controls[key], value);
     for (const value of [0, 1, 'false', null, undefined, {}, []]) assert.throws(() => validateActivity({ controls: { [key]: value } }), new RegExp(key));
-  }
-  for (const key of ['backClimb', 'backOther']) {
-    for (const action of backActions) {
-      assert.equal(validateActivity({ controls: { [key]: action } }).controls[key], action);
-    }
-    for (const value of ['', 'off', 'GPS', 'Map', true, 0, null, undefined]) assert.throws(() => validateActivity({ controls: { [key]: value } }), new RegExp(key));
   }
   for (const startPhase of ['rest', 'approach']) assert.equal(validateActivity({ controls: { startPhase } }).controls, undefined);
   for (const startPhase of ['climb', 'prep', 'descent', 'Rest', null, true, 0]) assert.throws(() => validateActivity({ controls: { startPhase } }), /startPhase/);
@@ -186,8 +170,7 @@ test('control defaults filter actual session fields by mode and workout while pr
   assert.deepEqual(controlDefaults('Indoor', values, true), { auto: false, leadFalls: false });
   assert.deepEqual(controlDefaults('Boulder', values), { auto: false, autoLock: false });
   assert.deepEqual(controlDefaults('Boulder', values, true), { auto: false });
-  assert.deepEqual(controlDefaults('Outdoor', values), { autoLock: false, autoPitchStart: true, autoPitchFinish: true, leadFalls: false,
-    backClimb: 'Pin tools', backOther: 'Off' });
+  assert.deepEqual(controlDefaults('Outdoor', values), { autoLock: false, autoPitchStart: true, autoPitchFinish: true, leadFalls: false });
   assert.deepEqual(controlDefaults('Outdoor', values, true), { autoPitchStart: true, autoPitchFinish: true, leadFalls: false });
   assert.equal(JSON.stringify(values), before);
   const copied = controlDefaults('Outdoor', values); copied.leadFalls = true; assert.equal(values.leadFalls, false);
@@ -204,7 +187,6 @@ test('control defaults skip missing, malformed and inherited values without addi
   assert.deepEqual(controlDefaults('Outdoor', bad), {}); assert.deepEqual(controlDefaults('Indoor', bad), {});
   assert.deepEqual(controlDefaults('Outdoor', { autoPitchFinish: false, startPhase: 'rest' }), { autoPitchFinish: false });
 });
-
 
 test('nutrition accepts every minute from 5 through 60 and legacy 90 while disabled stays absent', () => {
   for (const nutritionMinutes of [...Array.from({ length: 56 }, (_, i) => i + 5), 90]) {
@@ -225,13 +207,12 @@ test('legacy Lap and Phase menu defaults are stripped without losing other profi
   assert.deepEqual(controlDefaults('Outdoor', input), {});
   assert.deepEqual(validateActivity({ pages: [['grade', 'approach', 'descent']], controls: { startPhase: 'approach', backOther: 'Lap', autoPitchFinish: false } }),
     { pages: [['grade']], autoScroll: 0, alerts: { lowHr: 0, highHr: 0, timeMinutes: 0, distanceM: 0, ascentM: 0 }, controls: { autoPitchFinish: false } });
-  assert.deepEqual(validateActivity({ controls: { backOther: 'Phase menu', backClimb: 'Edit last' } }).controls, { backClimb: 'Edit last' });
+  assert.deepEqual(validateActivity({ controls: { backOther: 'Phase menu', backClimb: 'Edit last' } }).controls, undefined);
   assert.deepEqual(controlDefaults('Outdoor', input, true), {});
   assert.deepEqual(controlDefaults('Indoor', input), {});
   assert.deepEqual(controlDefaults('Boulder', input), {});
   assert.deepEqual(input, { backOther: 'Lap', backClimb: 'Lap' });
 });
-
 
 test('legacy Outdoor profiles drop removed rows and alert keys while preserving remaining native order', () => {
   const stored = JSON.stringify({ pages: [['hr', 'travelSpeed', 'grade'], ['lapTime'], ['phaseTime', 'prevHR']], alerts: {
@@ -242,7 +223,6 @@ test('legacy Outdoor profiles drop removed rows and alert keys while preserving 
   assert.deepEqual(profile.alerts, { ...defaults().alerts, lowHr: 80, distanceM: 500 });
   assert.throws(() => validateActivity({ pages: [['unknown']] }), /Unknown activity field/);
 });
-
 
 test('zone profiles preserve defaults and use explicit maximum or reserve boundaries', () => {
   for (const value of [null, undefined, {}, { maxHr: undefined, restHr: undefined, zoneStarts: undefined }]) {
@@ -290,7 +270,6 @@ test('zone overrides reject malformed shapes, nulls, conflicts and sparse or uno
     assert.throws(() => validateActivity(input), Error);
   }
 });
-
 
 test('Indoor leadFalls keeps explicit true or false independent of Auto including Workout without manufacturing absence', () => {
   for (const workout of [false, true]) {

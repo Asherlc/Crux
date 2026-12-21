@@ -151,7 +151,7 @@ AppService({
       if (pressureEnabled) { try { vibrator = new Vibrator(); } catch (_) {} }
       heart = undefined;
       barometer = undefined;
-      if (data.strapOnly !== true) { try { heart = new HeartRate(); heart.onCurrentChange(onHeart); } catch (_) {} }
+      try { heart = new HeartRate(); heart.onCurrentChange(onHeart); } catch (_) {}
       try { barometer = new Barometer(); barometer.onChange(onAltitude); } catch (_) {}
       try { time = new Time(); time.onPerMinute(onMinute); } catch (_) {}
     } catch (_) { cleanup(); exit(); }

@@ -1,14 +1,7 @@
 import { profileNames } from '../common/activity.js';
-import { daylight } from '../common/daylight.js';
-import { validateLiveMap, validatePinRequest } from '../common/live-map.js';
-import { validFix } from '../common/outdoor.js';
-import { liveTrackView } from './track.js';
-import { readArea } from './areas.js';
-import { livePinView } from './pins.js';
 
 export const liveKey = 'crux.live';
 const fieldsKey = 'crux.liveFields';
-const pinKey = 'crux.livePin';
 const freshMs = 6000;
 const durationLimit = 90 * 86400000;
 const numbers = {
@@ -33,10 +26,9 @@ export function validateLiveFrame(frame) {
     if (names.length !== 3 || !names.every(k => ['startedAt', 'at', 'closed'].includes(k))) throw Error('Invalid live close');
     return { startedAt: frame.startedAt, at: frame.at, closed: true };
   }
-  const hasMap = Object.prototype.hasOwnProperty.call(frame, 'map');
   const hasSource = Object.prototype.hasOwnProperty.call(frame, 'hrSource');
   const hasFalls = names.some(k => fallKeys.includes(k));
-  if (names.length !== keys.length + (hasMap ? 1 : 0) + (hasSource ? 1 : 0) + (hasFalls ? fallKeys.length : 0) || !names.every(k => keys.includes(k) || k === 'map' || k === 'hrSource' || fallKeys.includes(k)) || typeof frame.partial !== 'boolean'
+  if (names.length !== keys.length + (hasSource ? 1 : 0) + (hasFalls ? fallKeys.length : 0) || !names.every(k => keys.includes(k) || k === 'hrSource' || fallKeys.includes(k)) || typeof frame.partial !== 'boolean'
       || !['Indoor', 'Boulder', 'Outdoor', 'Hangboard'].includes(frame.mode)
       || !['approach', 'prep', 'rest', 'climb', 'descent', 'paused', 'finished'].includes(frame.phase)) throw Error('Invalid live frame');
   const bounds = hasFalls ? allNumbers : numbers;
@@ -60,28 +52,11 @@ export function validateLiveFrame(frame) {
   }
   if (['paused', 'finished'].includes(frame.phase) && (frame.heartRate !== null || frame.altitude !== null)) throw Error('Inactive live readings');
   if (frame.mode === 'Hangboard' && (frame.grade !== null || (frame.goal !== null && frame.goal > 500))) throw Error('Invalid hangboard frame');
-  if (hasMap) {
-    if (!['Outdoor', 'Boulder'].includes(frame.mode) || ['paused', 'finished'].includes(frame.phase)) throw Error('Inactive live map');
-    const map = validateLiveMap(frame.map, frame.startedAt, frame.at);
-    if (map.course && map.course.hill !== null && frame.mode !== 'Outdoor') throw Error('Hill guidance requires Climbing');
-    return { ...frame, map };
-  }
   return { ...frame };
 }
 export function isLiveTab(storage) {
   try { const view = JSON.parse(storage.getItem('crux.view') || '{}'); return !!view && view.tab === 'Live'; }
   catch (_) { return false; }
-}
-function readPath(path, frame) {
-  if (!Array.isArray(path) || path.length > 120 || !frame.map) throw Error('Invalid live path');
-  let previous = null, time = null;
-  return path.map(point => {
-    if (point === null) { previous = null; return null; }
-    if (!Array.isArray(point) || point.length !== 3 || !stamp(point[0]) || point[0] < frame.startedAt || (time !== null && point[0] - time < 5000) || point[0] > frame.at
-        || !validFix({ lat: point[1], lon: point[2] }) || (previous !== null && (point[0] - previous < 5000 || point[0] - previous > 10000))) throw Error('Invalid live path');
-    time = point[0]; previous = time;
-    return point.slice();
-  });
 }
 function snapshot(storage, service) {
   try {
@@ -89,49 +64,13 @@ function snapshot(storage, service) {
     if (service && service.liveSnapshot && service.liveSnapshot.raw === raw) return service.liveSnapshot;
     if (!raw || raw.length > 32768) return null;
     const value = JSON.parse(raw);
-    if (!record(value) || !stamp(value.receivedAt) || !Object.keys(value).every(k => ['receivedAt', 'frame', 'path'].includes(k))) return null;
+    if (!record(value) || !stamp(value.receivedAt) || !Object.keys(value).every(k => ['receivedAt', 'frame'].includes(k))) return null;
     const frame = validateLiveFrame(value.frame);
     if (frame.closed) return null;
     const saved = { raw, receivedAt: value.receivedAt, frame };
-    if (Object.prototype.hasOwnProperty.call(value, 'path')) saved.path = readPath(value.path, frame);
     if (service) service.liveSnapshot = saved;
     return saved;
   } catch (_) { return null; }
-}
-function clearPin(storage) {
-  if (storage.getItem(pinKey) != null) storage.removeItem(pinKey);
-}
-function nextPath(saved, frame, gap) {
-  const path = saved && saved.frame.map ? (saved.path || []).slice() : [];
-  const last = path.length ? path[path.length - 1] : null;
-  let index = path.length - 1;
-  while (index >= 0 && path[index] === null) index--;
-  const sampled = index >= 0 ? path[index] : null;
-  if (!frame.map.fix) {
-    if (last !== null) path.push(null);
-  } else {
-    if (last && (gap || frame.at - last[0] > 10000)) path.push(null);
-    if (!sampled || frame.at - sampled[0] >= 5000) path.push([frame.at, frame.map.fix.lat, frame.map.fix.lon]);
-  }
-  const bounded = path.slice(-120);
-  if (bounded[0] === null) bounded.shift();
-  return bounded;
-}
-function pendingPin(storage, frame) {
-  const raw = storage.getItem(pinKey);
-  if (raw == null) return null;
-  try {
-    if (raw.length > 1024) throw Error('Invalid pin request');
-    const input = JSON.parse(raw);
-    // Draft text is still being edited and is not a sendable pin request.
-    if (record(input) && input.startedAt === frame.startedAt && !Object.prototype.hasOwnProperty.call(input, 'id')) return null;
-    // Validate expired requests at their original timestamp so the UI can retain
-    // them for explicit Clear. Only the fresh branch below can send them.
-    const request = validatePinRequest(input, frame.startedAt, input && stamp(input.id) && input.id < frame.at ? input.id : frame.at);
-    if (request.id === undefined) return null;
-    if (frame.map.pins.some(pin => pin.id === request.id)) { clearPin(storage); return null; }
-    return frame.map.fix && frame.map.pins.length < 12 && request.id <= frame.at && frame.at - request.id <= freshMs ? request : null;
-  } catch (_) { clearPin(storage); return null; }
 }
 function cancelExpiry(service) {
   if (service.liveExpiry && typeof clearTimeout === 'function') {
@@ -141,9 +80,9 @@ function cancelExpiry(service) {
 }
 export function clearLive(service) {
   cancelExpiry(service);
-  service.liveSnapshot = null; service.liveMapGap = false;
+  service.liveSnapshot = null;
   try { if (service.settings.getItem(liveKey) != null) service.settings.removeItem(liveKey); } catch (_) {}
-  try { clearPin(service.settings); } catch (_) {}
+  try { service.settings.removeItem('crux.livePin'); } catch (_) {}
 }
 function expireLive(service, raw, receivedAt) {
   cancelExpiry(service);
@@ -169,12 +108,7 @@ export function receiveLive(service, input, now = Date.now()) {
   try {
     const storage = service.settings;
     if (service.liveDestroyed || !isLiveTab(storage)) { clearLive(service); return { watching: false }; }
-    let frame;
-    try { frame = validateLiveFrame(input); }
-    catch (error) {
-      if (input && input.startedAt === service.liveStartedAt && input.at > service.liveAt) service.liveMapGap = true;
-      throw error;
-    }
+    const frame = validateLiveFrame(input);
     if (!stamp(now)) return { watching: false };
     const saved = snapshot(storage, service);
     if (!Number.isFinite(service.liveStartedAt)) {
@@ -189,18 +123,14 @@ export function receiveLive(service, input, now = Date.now()) {
     }
     if (Number.isFinite(service.liveStartedAt) && (frame.startedAt < service.liveStartedAt
         || (frame.startedAt === service.liveStartedAt && frame.at <= service.liveAt))) return { watching: false };
-    const same = saved && saved.frame.startedAt === frame.startedAt && now >= saved.receivedAt && now - saved.receivedAt < freshMs;
     const value = { receivedAt: now, frame };
-    if (frame.map) value.path = nextPath(same ? saved : null, frame, service.liveMapGap);
     const raw = JSON.stringify(value);
     if (raw.length > 32768) return { watching: false };
     storage.setItem(liveKey, raw);
     service.liveStartedAt = frame.startedAt; service.liveAt = frame.at;
-    service.liveSnapshot = { ...value, raw }; service.liveMapGap = false;
-    if (!same || !frame.map) clearPin(storage);
+    service.liveSnapshot = { ...value, raw };
     expireLive(service, raw, now);
-    const pin = frame.map ? pendingPin(storage, frame) : null;
-    return pin ? { watching: true, pin } : { watching: true };
+    return { watching: true };
   } catch (_) { return { watching: false }; }
 }
 
@@ -238,7 +168,6 @@ function choices(storage) {
   let value;
   try { value = JSON.parse(storage.getItem(fieldsKey) || 'null'); } catch (_) {}
   const result = { mode: record(value) && modes.includes(value.mode) ? value.mode : 'Outdoor', editing: !!(value && value.editing === true), modes: {} };
-  if (record(value) && value.focusCourse === true) result.focusCourse = true;
   for (const mode of modes) {
     let fields = value && value.modes && value.modes[mode];
     if (!fields && mode === 'Outdoor' && value && value.modes) fields = value.modes.Indoor;
@@ -281,30 +210,6 @@ export function liveView(storage) {
     if (progress) children.push(text(progress, C.cyan));
     if (frame.stage === 'Awaiting') children.push(text('Awaiting next step', C.muted));
     if (frame.partial) children.push(text('Partial measurements', C.muted));
-    if (frame.map) {
-      const course = frame.map.course, focused = config.focusCourse === true;
-      let area = null;
-      if (!course) {
-        try { area = readArea(storage); } catch (_) { /* Cached terrain is optional. */ }
-      }
-      children.push(course ? liveTrackView(frame, saved.path || [], null, focused) : liveTrackView(frame, saved.path || [], area));
-      if (!paused && frame.phase !== 'finished' && frame.map.fix && frame.at - frame.map.fixAt + age <= 15000) {
-        const sun = daylight(frame.map.fix, now);
-        if (sun) children.push(text('Daylight estimate · ' + sun.sunNext, C.cyan));
-      }
-      if (course) children.push(button(focused ? 'Show all' : 'Focus course', () => {
-        try {
-          const age = Date.now() - saved.receivedAt;
-          if (!isLiveTab(storage) || age < 0 || age >= freshMs || storage.getItem(liveKey) !== saved.raw) return;
-          const next = choices(storage);
-          if ((next.focusCourse === true) !== focused) return;
-          if (focused) delete next.focusCourse;
-          else next.focusCourse = true;
-          save(next);
-        } catch (_) { /* Keep the current preference on storage failure. */ }
-      }));
-      children.push(livePinView(storage, frame, saved.receivedAt));
-    }
     config.modes[frameMode].metrics.forEach(id => {
       const m = metrics.find(m => m[0] === id);
       const title = frame.mode === 'Hangboard' && id === 'done' ? 'Holds done' : frame.mode === 'Hangboard' && id === 'goal' ? 'Holds planned' : m[1];

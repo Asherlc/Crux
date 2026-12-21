@@ -8,7 +8,7 @@ let package = Package(
     targets: [
         .target(name: "CQuickJS"),
         .target(name: "CruxCore", dependencies: ["CQuickJS"], resources: [
-            .copy("core.js"), .copy("QuickJS-LICENSE.txt")
+            .copy("core.js"), .copy("transfer.js"), .copy("QuickJS-LICENSE.txt")
         ]),
         .testTarget(name: "CruxCoreTests", dependencies: ["CruxCore"])
     ]

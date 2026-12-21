@@ -4,7 +4,7 @@ import { voiceLanguages, playVoice, stopCue } from './cues.js';
 const key = 'climb-voice';
 const enabled = language => typeof language === 'string' && Object.prototype.hasOwnProperty.call(voiceLanguages, language);
 const foreground = page => page.alive && page.foreground();
-const priority = ['off-course', 'hang', 'rest', 'complete', 'lap'];
+const priority = ['hang', 'rest', 'complete', 'lap'];
 
 export const voiceViews = {
   loadVoice() {

@@ -8,19 +8,15 @@ import { detect as detectClimb } from '../common/detection.js';
 import { autoSample, autoEnabled, applyPlan } from '../common/watch.js';
 import { motionSample, consumeMotion } from '../common/motion.js';
 import { zoneLoad as load } from '../common/load.js';
-import { liveSnapshot } from './live.js';
 import { validFix } from '../common/outdoor.js';
-import { courseGuidance } from './guidance.js';
-export { decodeStrap } from './accessories.js';
 export * from './logbook.js';
-export { fitBytes } from './transfer.js';
 export * from './training.js';
 import { validateArea } from '../common/areas.js';
-import { wallFix, rememberFix, addPin, nextRoutePitch, mergedRouteMatches, usableRoute, usableProblem, routeKey } from '../common/watch-gps.js';
+import { wallFix, nextRoutePitch, mergedRouteMatches, usableRoute, usableProblem, routeKey } from '../common/watch-gps.js';
 import { activityAlert } from '../common/alerts.js';
 import { validBelayAltitude, observeStop, stoppedHigh } from '../common/belay.js';
 import { recordZone } from './metrics.js';
-export { configureMetrics, zoneSummary, metricFields, metrics, recoveryStart, recoveryAppend, recoveryRead, recoveryFinish } from './metrics.js';
+export { configureMetrics, zoneSummary, metrics } from './metrics.js';
 
 export function grades(system) {
   if (!Array.isArray(ladders[system])) throw new Error('Unknown grading system');
@@ -179,17 +175,6 @@ export function zoneLoad(json) {
   return JSON.stringify(load(session.restoreSession(json)));
 }
 
-export function live(json, now) {
-  return JSON.stringify(liveSnapshot(session.restoreSession(json), Number(now)));
-}
-
-export function guidance(json, area, latitude, longitude) {
-  if (typeof latitude !== 'string' || typeof longitude !== 'string' || !latitude.trim() || !longitude.trim()) return 'null';
-  const lat = Number(latitude), lon = Number(longitude);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return 'null';
-  return JSON.stringify(courseGuidance(json, area, lat, lon));
-}
-
 export function detect(json, now, altitude, kind) {
   const state = JSON.parse(json);
   const event = detectClimb(state, Number(now), Number(altitude), kind);
@@ -218,7 +203,7 @@ export function sample(json, time, grade, reading) {
   }
   const pulse = record.applePulse;
   const fresh = pulse && now >= pulse.at && now - pulse.at <= 5000 ? pulse : {};
-  session.recordTrace(record, now, { altitude: validAltitude, point, heartRate: fresh.heartRate, hrSource: fresh.hrSource });
+  session.recordTrace(record, now, { altitude: validAltitude, heartRate: fresh.heartRate, hrSource: fresh.hrSource });
   if (record.appleMetrics) {
     record.appleAlert = activityAlert(record, now, record.appleMetrics.alerts, fresh.heartRate, fresh.at);
   }
@@ -291,25 +276,6 @@ export function routeRows(json, lat, lon, mode = 'Outdoor') {
   return JSON.stringify([...unique.values()]);
 }
 
-export function trace(json, point, pin) {
-  const record = session.restoreSession(json), fix = JSON.parse(point);
-  const now = Number(fix.at);
-  if (!['rest', 'climb'].includes(record.phase) || !Number.isFinite(now) || now < record.startedAt || !rememberFix(record, fix)) {
-    return JSON.stringify({ json, accepted: false });
-  }
-  const ok = pin !== 'true';
-  if (ok) session.recordTrace(record, now, { point: fix });
-  const pinned = pin === 'true' && addPin(record, fix);
-  if (ok) {
-    record.gps ??= { pins: [], trail: [] };
-    record.gps.trail ??= [];
-    if (!record.gps.trail.length || now - record.gps.trail[record.gps.trail.length - 1].at >= 10000) {
-      record.gps.trail.push({ lat: fix.lat, lon: fix.lon, at: now });
-      if (record.gps.trail.length > 1500) record.gps.trail.shift();
-    }
-  }
-  return JSON.stringify({ json: session.serializeSession(record), accepted: ok || pinned });
-}
 export function filteredFix(state, json, point, now) {
   const record = session.restoreSession(json), filter = JSON.parse(state);
   if (filter.wall?.pitch === record.current?.startedAt && filter.wall) filter.wall.pitch = record.current;

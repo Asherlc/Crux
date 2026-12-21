@@ -37,7 +37,7 @@ export function fitUploadView(storage) {
     text('Automatically send new workouts to your HTTPS endpoint. Only enable uploads to a host you trust.'),
     text('Your URL and Bearer token are stored locally on your phone.'),
     text('FIT includes heart rate, ascent, supported grades, outcomes and falls.'),
-    text('Private labels, notes, memos and pins are omitted. GPS is off by default.')
+    text('Uploads omit private labels and location.')
   ];
   const message = storage.getItem(fitStatusKey);
   if (message) children.push(text(message));
@@ -45,8 +45,7 @@ export function fitUploadView(storage) {
     if (draft?.storage !== storage || draft.raw !== raw) draft = { storage, raw, token: '' };
     const input = draft;
     children.push(text('Enabled · ' + fitUploadHost(config.url)),
-      text(config.gps === true ? 'GPS coordinates included' : 'GPS coordinates excluded'),
-      text('Disconnect to change GPS sharing. Disconnecting clears pending retries.'),
+      text('Disconnecting clears pending retries.'),
       text('Use a replacement token for the same account. Pending uploads will use the updated token.'),
       TextInput({ label: 'Replacement token', value: '', onChange: value => {
         if (current() && draft === input) input.token = String(value).trim();
@@ -64,7 +63,7 @@ export function fitUploadView(storage) {
         if (current()) storage.setItem(retryKey, String(Date.now()));
       }));
   } else {
-    if (draft?.storage !== storage || draft.raw !== raw) draft = { storage, raw, url: '', token: '', gps: false };
+    if (draft?.storage !== storage || draft.raw !== raw) draft = { storage, raw, url: '', token: '' };
     const input = draft;
     children.push(TextInput({ label: 'Full HTTPS upload URL', value: input.url, onChange: value => {
       if (!current() || draft !== input) return;
@@ -77,14 +76,9 @@ export function fitUploadView(storage) {
       }
     } }),
       TextInput({ label: 'Bearer token', value: '', onChange: value => { input.token = String(value).trim(); } }),
-      button(input.gps ? 'GPS sharing on · turn off' : 'GPS sharing off · turn on', () => {
-        if (!current() || draft !== input) return;
-        input.gps = !input.gps;
-        status(input.gps ? 'GPS coordinates will be included.' : 'GPS coordinates will be excluded.');
-      }),
       button('Enable FIT uploads', () => {
         if (!current() || draft !== input) return;
-        const next = { url: input.url, token: input.token, gps: input.gps, since: Date.now() };
+        const next = { url: input.url, token: input.token, since: Date.now() };
         const encoded = JSON.stringify(next);
         if (!readFitConfig(encoded)) return status('Enter a valid HTTPS URL without credentials or fragments, and a Bearer token.');
         clearQueue(storage);

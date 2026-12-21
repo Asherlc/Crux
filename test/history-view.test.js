@@ -250,11 +250,10 @@ test('native Stats paging, confirmed deletion, cleanup retry and stale action gu
   const h = harness(); const s = h.saved(); h.p.saved = s; h.p.openHistoryStats();
   assert.equal(h.p.view, 'historyStats'); h.click('Next'); assert.equal(h.p.historyStatsPage, 1);
   h.click('Previous'); assert.equal(h.p.historyStatsPage, 0);
-  h.p.recoveryState = { owner: s, running: true }; h.click('Delete');
-  assert.ok(h.p.fields.some(f => f.text === 'Its HR recovery will end'));
+  h.click('Delete');
   h.click('Keep activity'); assert.equal(h.p.closedRecovery, undefined); assert.ok(h.store.loadSaved('1000'));
   h.click('Delete'); h.fail.memo = 1; h.click('Delete from watch');
-  assert.equal(h.p.historyDeletePartial, true); assert.equal(h.p.saved, null); assert.equal(h.p.closedRecovery, true);
+  assert.equal(h.p.historyDeletePartial, true); assert.equal(h.p.saved, null);
   assert.ok(h.p.fields.some(f => /Cleanup failed/.test(f.text)));
   delete h.fail.memo; h.click('Retry cleanup'); assert.equal(h.p.view, 'history');
   assert.equal(h.p.historyNotice, 'Deleted from watch');
@@ -420,7 +419,6 @@ test('empty Outdoor and all other modes preserve existing pages without travel t
     }
   }
 });
-
 
 function zoneSession(startedAt, finishedAt, changes = {}) {
   const s = createSession('Indoor', startedAt);
@@ -638,7 +636,6 @@ test('load opening cancels during a lost-focus read and stale paging callbacks c
   assert.equal(h.p.historyLoad, null);
 });
 
-
 test('single observed date stays explicit even across midnight and only overnight fallback has unavailable split', () => {
   const h = harness();
   const start = new Date(2026, 11, 17, 23, 58).getTime();
@@ -776,7 +773,6 @@ test('Mountain saved pace rounds seconds and step length retains hundredths', ()
     'Cadence: 120 steps/min', 'Step length: 1.95 m']);
 });
 
-
 function estimatedFallSession(mode = 'Indoor') {
   const discipline = mode === 'Indoor' ? 'lead' : 'rock';
   const s = createSession(mode, 1000, { discipline, system: 'YDS' });
@@ -794,7 +790,7 @@ function estimatedFallSession(mode = 'Indoor') {
   finishSession(s, start + 21000);
   return s;
 }
-const fallPages = (h, s) => h.historyPages(s).filter(page => page.title === 'Fall estimates');
+const fallPages = (h, s) => h.historyPages(s).filter(page => page.title === 'Detected falls');
 
 test('real Indoor lead and Outdoor rock detections appear immediately after climbing totals at confirmation wall offsets', () => {
   for (const mode of ['Indoor', 'Outdoor']) {
@@ -802,7 +798,7 @@ test('real Indoor lead and Outdoor rock detections appear immediately after clim
     assert.equal(s.hrCount, 0, 'detector fixture does not fabricate HR');
     assert.equal(s.attempts[0].falls, 2);
     const pages = h.historyPages(s), index = pages.findIndex(page => page.title === 'Climbing totals');
-    assert.deepEqual(pages[index + 1], { title: 'Fall estimates', rows: [
+    assert.deepEqual(pages[index + 1], { title: 'Detected falls', rows: [
       'Min:sec into climb · first 12', 'Climb 1 · 0:06 · 3 m', 'Climb 1 · 0:16 · 3 m',
     ] });
     assert.equal(fallPages(h, s).length, 1, 'no instructions-only page or extra swipe');
@@ -810,7 +806,7 @@ test('real Indoor lead and Outdoor rock detections appear immediately after clim
     assert.ok(pages.every(page => page.rows.length <= 5));
     assert.equal(JSON.stringify(s), before);
     const legacy = JSON.parse(before); delete legacy.attempts[0].fallEvents;
-    assert.deepEqual(pages.filter(page => page.title !== 'Fall estimates'), h.historyPages(legacy));
+    assert.deepEqual(pages.filter(page => page.title !== 'Detected falls'), h.historyPages(legacy));
   }
 });
 
@@ -847,7 +843,7 @@ test('recorded first-twelve caps paginate four detections per page and preserve 
   assert.equal(rows.some(row => row.includes('0:13')), false);
   assert.ok(h.historyPages(s).find(page => page.title === 'Climbing totals').rows.includes('Falls: 15'));
   h.store.saveHistory(s); h.p.saved = s; h.p.openHistoryStats();
-  h.p.historyStatsPage = h.historyPages(s).findIndex(page => page.title === 'Fall estimates');
+  h.p.historyStatsPage = h.historyPages(s).findIndex(page => page.title === 'Detected falls');
   h.p.render();
   const fields = h.p.fields.filter(field => field.y >= 116 && field.y <= 276);
   assert.deepEqual(fields.map(field => field.y), [116, 156, 196, 236, 276]);

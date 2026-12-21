@@ -50,39 +50,14 @@ test('guest summary allowlist, opt-in trace, revocation and role boundaries', as
   assert.equal(await call(shared, 'state'), 403);
 });
 
-test('watch position requires a member link, fresh GPS, bounded cadence and same recording', async t => {
-  const { call, create, service, send, connect, tick, traffic } = await setup(t);
-  const member = await create('member', { name: 'P1' });
-  const viewer = await create('viewer');
+test('legacy member links no longer send watch positions', async t => {
+  const { service, send, traffic } = await setup(t);
+  service.settings.setItem('crux.connection.member', JSON.stringify({ url: 'https://test.local/#' + 'p'.repeat(43), since: 0, until: time + 100000 }));
   const frame = { startedAt: time, at: time, map: { fix: { lat: 45, lon: 9 }, fixAt: time, pins: ['private'] } };
   service.liveSnapshot = { frame };
   const notify = () => forward(service, 'member', frame, send, time);
   await notify();
   assert.equal(traffic.length, 0);
-  await connect('member', viewer);
-  await notify();
-  assert.equal(traffic.length, 1);
-  assert.equal(await call(viewer, 'position', { at: time, lat: 45, lon: 9 }), 403);
-  await connect('member', member);
-  frame.at += 6000;
-  await notify();
-  assert.equal(traffic.length, 2);
-  frame.at = time;
-  await notify();
-  await notify();
-  assert.equal(traffic.length, 3);
-  assert.deepEqual(JSON.parse(traffic.at(-1).body), { lat: 45, lon: 9, at: time });
-  const members = async () => (await call(viewer, 'state')).members;
-  assert.equal((await members())[0].point.at, time);
-  assert.equal(await call(member, 'position', { at: time, lat: 46, lon: 9 }), 400);
-  frame.startedAt += 1;
-  frame.at = frame.map.fixAt = time + 5000;
-  await notify();
-  assert.equal(traffic.length, 3);
-  tick(30000);
-  assert.equal((await members())[0].point, null);
-  tick(3600000);
-  assert.equal(await call(viewer, 'state'), 403);
 });
 
 test('Field Room rejects coach/feed roles and workout plan sharing while preserving room state', async t => {

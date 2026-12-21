@@ -5,7 +5,7 @@ import { savePaused, clearPaused } from '../setting/in-progress.js';
 import { receiveLive, clearLive, isLiveTab } from '../setting/live.js';
 import { BaseSideService } from '@zeppos/zml/base-side';
 import { readActivity } from '../common/activity.js';
-import { saveClimb, readHistory, saveMemo } from '../common/companion.js';
+import { saveClimb, readHistory } from '../common/companion.js';
 import { routeCatalog, validFix } from '../common/outdoor.js';
 import { validateArea } from '../common/areas.js';
 import { downloadAreas, findProblems, discoverNearbyAreas, downloadSelectedArea } from './catalogue.js';
@@ -97,7 +97,11 @@ async function destinationList(service) {
 }
 
 AppSideService(BaseSideService({
-  onInit() { syncFit(this); },
+  onInit() {
+    try { this.settings.removeItem('crux.connection.member'); } catch (_) {}
+    try { this.settings.removeItem('crux.connection.member.status'); } catch (_) {}
+    syncFit(this);
+  },
   onRequest(req, reply) {
     if (req?.method === 'climbProblems') {
       const hasName = Object.prototype.hasOwnProperty.call(req, 'name');
@@ -126,10 +130,9 @@ AppSideService(BaseSideService({
     if (req && req.method === 'climbLive') {
       const response = receiveLive(this, req.frame);
       reply(null, response);
-      if (response.watching && this.liveSnapshot?.frame.map?.fix) connected(this, 'member', this.liveSnapshot.frame);
       return;
     }
-    if (!req || !['saveClimb', 'climbRoutes', 'climbArea', 'climbMemo', 'climbSectors', 'climbSector', 'climbActivity', 'climbPaused'].includes(req.method)) return;
+    if (!req || !['saveClimb', 'climbRoutes', 'climbArea', 'climbSectors', 'climbSector', 'climbActivity', 'climbPaused'].includes(req.method)) return;
     try {
       let data;
       if (req.method === 'saveClimb') {
@@ -138,7 +141,6 @@ AppSideService(BaseSideService({
       }
       else if (req.method === 'climbPaused') data = savePaused(this.settings, req.session);
       else if (req.method === 'climbActivity') data = { profile: readActivity(this.settings, req.mode) };
-      else if (req.method === 'climbMemo') data = saveMemo(this.settings, req);
       else if (req.method === 'climbRoutes') data = { routes: routeCatalog(readHistory(this.settings)) };
       else if (req.method === 'climbArea') data = { area: readArea(this.settings) };
       else if (req.method === 'climbSectors') data = { sectors: readSectors(this.settings).map(area => ({ name: area.name, count: area.routes.length })) };
@@ -159,7 +161,7 @@ AppSideService(BaseSideService({
     if (key === 'crux.connection.request' && newValue && this.settings.getItem(key) === newValue) {
       try {
         const { role } = JSON.parse(newValue);
-        if (['member', 'strava', 'webhook', 'archive', 'feed'].includes(role)) return connected(this, role);
+        if (['strava', 'webhook', 'archive'].includes(role)) return connected(this, role);
       } catch {}
       return;
     }

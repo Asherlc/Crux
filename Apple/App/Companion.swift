@@ -13,9 +13,6 @@ struct LiveStatus: Codable {
     let elapsed: Int64
     let pulse: Double?
     let updated: Date
-    var paused: Bool? = nil
-    var trace: [[Double]]? = nil
-    var pins: [[Double]]? = nil
 }
 
 @MainActor @Observable
@@ -37,12 +34,6 @@ final class Companion: NSObject, WCSessionDelegate {
     private var pendingAreas = Set<URL>()
     private(set) var remote: LiveStatus?
     private(set) var status: String?
-    private(set) var locationSharing = false
-
-    func setSharing(_ enabled: Bool) {
-        locationSharing = enabled
-        publish(book?.active, pulse: book?.pulse)
-    }
 
     func activate(book: Logbook) {
         guard WCSession.isSupported() else { return }
@@ -102,18 +93,14 @@ final class Companion: NSObject, WCSessionDelegate {
     }
 
     func publish(_ entry: Entry?, pulse: Double?) {
-        if entry == nil { locationSharing = false }
         guard let connection else { return }
         do {
             var context: [String: Any] = ["recording": entry != nil]
             if let entry {
-                let projection = locationSharing && entry.session.phase != "paused"
-                    ? try book?.core.live(entry.json, now: Int64(Date().timeIntervalSince1970 * 1000)) : nil
                 let snapshot = LiveStatus(id: entry.id, title: entry.title, phase: entry.session.phase,
                                           grade: entry.session.current?.grade, sends: entry.totals.sends,
                                           routes: entry.session.attempts.count, elapsed: entry.totals.totalDuration,
-                                          pulse: pulse, updated: Date(), paused: projection?.paused,
-                                          trace: projection?.trace, pins: projection?.pins)
+                                          pulse: pulse, updated: Date())
                 context["live"] = try JSONEncoder().encode(snapshot)
             }
             try connection.updateApplicationContext(context)
@@ -142,15 +129,6 @@ final class Companion: NSObject, WCSessionDelegate {
         } else {
             enqueue(file)
         }
-    }
-
-    func sendMemo(_ file: URL, session id: Int64, pin: Int) {
-        guard let connection else { status = "Connect the companion app to send this memo."; return }
-        do {
-            let validated = try MemoStore.validate(file)
-            connection.transferFile(validated, metadata: ["kind": "memo", "session": id, "pin": pin])
-            status = "Memo queued for iPhone"
-        } catch { status = "Memo could not be sent. \(error.localizedDescription)" }
     }
 
     func sendArea(_ file: URL) {
@@ -256,23 +234,12 @@ final class Companion: NSObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
         // The incoming URL expires when this callback returns.
         let metadata = file.metadata ?? [:]
-        let isMemo = metadata["kind"] as? String == "memo"
-        let memoID = metadata["session"] as? Int64
-        let memoPin = metadata["pin"] as? Int ?? 0
+        guard metadata["kind"] as? String != "memo" else { return }
         let isArea = metadata["kind"] as? String == "area"
-        let data: Data?
-        if isMemo {
-            let bytes = try? file.fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            if let bytes, bytes > 0, bytes <= MemoStore.sharingLimit {
-                data = try? Data(contentsOf: file.fileURL)
-            } else { data = nil }
-        } else { data = try? Data(contentsOf: file.fileURL) }
+        let data = try? Data(contentsOf: file.fileURL)
         Self.imports.enter()
         Task { @MainActor in
-            if isMemo, let data, let memoID, (0...12).contains(memoPin) {
-                do { try MemoStore.importData(data, session: memoID, pin: memoPin); status = "Memo received" }
-                catch { status = "Memo rejected. \(error.localizedDescription)" }
-            } else if isArea, let data, let raw = String(data: data, encoding: .utf8) {
+            if isArea, let data, let raw = String(data: data, encoding: .utf8) {
                 do { try book?.importAreaData(raw); status = "Area imported" }
                 catch { status = "Area rejected. \(error.localizedDescription)" }
             } else { _ = importSession(data) }
@@ -288,7 +255,7 @@ final class Companion: NSObject, WCSessionDelegate {
     }
 
     nonisolated static func fileTransferStatus(kind: String?, succeeded: Bool) -> String {
-        let label = kind == "memo" ? "Memo" : kind == "area" ? "Area" : "Session"
+        let label = kind == "area" ? "Area" : "Session"
         return succeeded ? "\(label) transferred" : "\(label) transfer failed."
     }
 

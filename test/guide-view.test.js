@@ -230,40 +230,38 @@ test('real guide ranges reflect previous recorded counts without overwriting man
 });
 
 test('pre-start previews use the real route without creating or selecting a session', () => {
-  for (const origin of ['areaRoutes', 'sectors']) {
-    const h = harness(31), { p } = h;
-    const chosen = p.session.selectedRoute.route;
-    p.session = null; p.view = origin;
-    const owner = { routes: [chosen] };
-    if (origin === 'areaRoutes') { p.mapArea = owner; p.areaRoutePage = 4; }
-    else { p.sectorArea = owner; p.sectorRoutePage = 4; }
-    const setup = JSON.stringify(p.setup);
-    assert.equal(p.previewGuide(chosen, origin), true);
-    assert.match(h.text(), /31 guide pitches/);
-    assert.equal(p.buttons.some(button => button.label.startsWith('P1 ·')), false);
-    layout(p);
-    h.click('Previous');
-    assert.match(h.text(), /Page 16\/16/);
-    h.click('Back');
-    assert.equal(p.view, origin);
-    assert.equal(origin === 'areaRoutes' ? p.areaRoutePage : p.sectorRoutePage, 4);
-    assert.equal(p.session, null);
-    assert.equal(JSON.stringify(p.setup), setup);
-    assert.deepEqual(p.saved, []);
-  }
+  const origin = 'sectors';
+  const h = harness(31), { p } = h;
+  const chosen = p.session.selectedRoute.route;
+  p.session = null; p.view = origin;
+  const owner = { routes: [chosen] };
+  p.sectorArea = owner; p.sectorRoutePage = 4;
+  const setup = JSON.stringify(p.setup);
+  assert.equal(p.previewGuide(chosen, origin), true);
+  assert.match(h.text(), /31 guide pitches/);
+  assert.equal(p.buttons.some(button => button.label.startsWith('P1 ·')), false);
+  layout(p);
+  h.click('Previous');
+  assert.match(h.text(), /Page 16\/16/);
+  h.click('Back');
+  assert.equal(p.view, origin);
+  assert.equal(p.sectorRoutePage, 4);
+  assert.equal(p.session, null);
+  assert.equal(JSON.stringify(p.setup), setup);
+  assert.deepEqual(p.saved, []);
 });
 
 test('preview guards setup, route availability, session start and original origin', () => {
   for (const change of ['setup', 'owner', 'removed', 'session', 'close', 'route']) {
     const h = harness(), { p } = h;
     const selected = p.session.selectedRoute.route;
-    p.session = null; p.view = 'areaRoutes'; p.mapArea = { routes: [selected] };
-    assert.equal(p.previewGuide(selected, 'sectors'), false);
-    assert.equal(p.previewGuide(selected, 'areaRoutes'), true);
+    p.session = null; p.view = 'sectors'; p.sectorArea = { routes: [selected] };
+    assert.equal(p.previewGuide(selected, 'home'), false);
+    assert.equal(p.previewGuide(selected, 'sectors'), true);
     const next = p.buttons.find(button => button.label === 'Next').action;
     if (change === 'setup') p.setup = { ...p.setup };
-    if (change === 'owner') p.mapArea = { routes: [selected] };
-    if (change === 'removed') p.mapArea.routes = [];
+    if (change === 'owner') p.sectorArea = { routes: [selected] };
+    if (change === 'removed') p.sectorArea.routes = [];
     if (change === 'session') p.session = { mode: 'Outdoor', phase: 'rest' };
     if (change === 'close') p.closeGuide();
     if (change === 'route') selected.pitches = [...selected.pitches];

@@ -3,24 +3,6 @@ import XCTest
 
 final class RecordingTests: XCTestCase {
     @MainActor
-    func testStrapMeasurementDecoder() async throws {
-        let core = try CruxCore()
-        // Standard 8-bit and 16-bit heart-rate values.
-        XCTAssertEqual(try core.strapRate([0, 72]), 72)
-        XCTAssertEqual(try core.strapRate([1, 200, 0]), 200)
-
-        // Truncated payloads, extra bytes, and out-of-range values are invalid.
-        XCTAssertNil(try core.strapRate([1, 200]))
-        XCTAssertNil(try core.strapRate([0]))
-        XCTAssertNil(try core.strapRate([0, 72, 0]))
-        XCTAssertNil(try core.strapRate([0, 0]))
-        XCTAssertNil(try core.strapRate([0, 255]))
-
-        // Contact-detection-supported with no contact is reported as loss.
-        XCTAssertNil(try core.strapRate([4, 72]))
-        XCTAssertNil(try core.strapRate([5, 200, 0]))
-    }
-    @MainActor
     func testBoulderTraceAndReview() async throws {
         let core = try CruxCore()
         var json = try core.start(mode: "Boulder", now: 0, automatic: true)
@@ -217,9 +199,6 @@ final class RecordingTests: XCTestCase {
     @MainActor
     func testSharedDisplayAndHeartRateContinuity() async throws {
         let core = try CruxCore()
-        let fields = try core.metricFields().map(\.id)
-        XCTAssertFalse(fields.contains("approach"))
-        XCTAssertFalse(fields.contains("descent"))
         var json = try core.start(mode: "Outdoor", now: 1000)
         let profile = #"{"pages":[["hr","phaseTime"]],"zoneStarts":[90,110,130,150,170],"alerts":{"highHr":160}}"#
         json = try core.configureMetrics(json, profile: profile)
