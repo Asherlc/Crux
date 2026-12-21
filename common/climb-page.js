@@ -829,15 +829,16 @@ return BasePage({
     if (this.view === 'live' && this.session && this.session.phase !== previousPhase) this.render();
     if (this.session) this.updatePhone(Date.now());
     if (this.view === 'phone') this.updatePhoneView();
+    const point = this.liveFix();
     if (this.session) {
       const now = Date.now();
       const fresh = at => Number.isFinite(at) && now >= at && now - at <= 5000;
       if (recordTrace(this.session, now, { heartRate: fresh(this.hrAt) ? this.hr : null,
         hrSource: fresh(this.hrAt) ? this.hrSource : null,
-        altitude: fresh(this.altAt) ? this.lastAltitude : null })) this.dirty = true;
+        altitude: fresh(this.altAt) ? this.lastAltitude : null, altAt: this.altAt,
+        point, fixAt: this.fixAt, distanceState: this.distanceState || (this.distanceState = {}) })) this.dirty = true;
     }
     this.checkSessionControls(Date.now());
-    this.liveFix();
     if (this.view === 'gps') this.updateGps();
     if (this.view === 'nearby') this.updateNearby();
     const progress = this.session && this.session.mode !== 'Hangboard' && planProgress(this.session, Date.now());
@@ -1833,6 +1834,7 @@ return BasePage({
     }
   },
   stopGps() {
+    this.distanceState = null;
     this.wallState = {};
     this.gpsToken = null;
     this.position = null;

@@ -385,18 +385,20 @@ export function recordTrace(session, now, sample = {}) {
   session.traceSeenAt = now;
   const hr = Number.isFinite(sample.heartRate) && sample.heartRate > 0 ? sample.heartRate : null;
   const altitude = Number.isFinite(sample.altitude) ? sample.altitude : null;
+  // Live watches keep the last fix on the page, outside the saved session.
+  const anchor = sample.distanceState || session;
   const p = sample.point;
   const geo = p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 &&
     Math.abs(p.lon) <= 180 && (p.lat !== 0 || p.lon !== 0);
   const phase = session.phase;
   if (hr === null && altitude === null && !geo) {
-    session.phaseGpsPoint = null;
+    anchor.phaseGpsPoint = null;
     session.phaseGpsAt = null;
     return false;
   }
   const stats = SECTION_PHASES.includes(phase) ? phaseStat(session, phase) : null;
   if (geo && stats) {
-    const previous = session.phaseGpsPoint;
+    const previous = anchor.phaseGpsPoint;
     const mountain = mountainTravel(session);
     const threeD = distance3DTravel(session);
     const current = { lat: p.lat, lon: p.lon };
@@ -418,11 +420,11 @@ export function recordTrace(session, now, sample = {}) {
       // A repeated poll keeps the original height/time pair, never refreshing it.
       if (age === 0 && previous.lat === p.lat && previous.lon === p.lon) {
         if (current.altitude === null || current.altAt < previous.altAt) previous.altitude = null;
-      } else { session.phaseGpsPoint = null; session.phaseGpsAt = null; }
+      } else { anchor.phaseGpsPoint = null; session.phaseGpsAt = null; }
     } else if (previous && session.phaseGpsPhase === phase && fresh) {
       const range = rangeTo(previous, p);
       if (range && mountain && (range.metres > 100 || range.metres > age * 0.02)) {
-        session.phaseGpsPoint = null;
+        anchor.phaseGpsPoint = null;
         session.phaseGpsAt = null;
       } else if (range && range.metres >= 3 && range.metres <= 100) {
         const rise = threeD ? travelRise(previous, current) : null;
@@ -433,21 +435,23 @@ export function recordTrace(session, now, sample = {}) {
           stats.horizontalM = (stats.horizontalM || 0) + range.metres;
           stats.distance3DCount = (stats.distance3DCount || 0) + (rise === null ? 0 : 1);
         }
-        session.phaseGpsPoint = current;
+        anchor.phaseGpsPoint = current;
         session.phaseGpsAt = now;
       } else if (threeD && range && (range.metres === 0 || travelRise(previous, current) === null)) {
         // Keep sub-threshold horizontal accumulation, but never bridge missing heights.
         previous.altitude = null;
       }
     } else {
-      session.phaseGpsPoint = current;
+      anchor.phaseGpsPoint = current;
       session.phaseGpsAt = now;
       session.phaseGpsPhase = phase;
     }
   } else if (!geo) {
-    session.phaseGpsPoint = null;
+    anchor.phaseGpsPoint = null;
     session.phaseGpsAt = null;
   }
+  const storePoint = geo && !sample.distanceState;
+  if (!storePoint && hr === null && altitude === null) return session.phaseGpsAt === now;
   const trace = session.trace || (session.trace = []);
   const tracePhases = session.tracePhases || (session.tracePhases = []);
   while (tracePhases.length < trace.length) tracePhases.push(null);
@@ -474,7 +478,7 @@ export function recordTrace(session, now, sample = {}) {
     }
     sources.push(source);
   }
-  trace.push([seconds, hr, altitude, geo ? Math.round(p.lat * 1e6) / 1e6 : null, geo ? Math.round(p.lon * 1e6) / 1e6 : null]);
+  trace.push([seconds, hr, altitude, storePoint ? Math.round(p.lat * 1e6) / 1e6 : null, storePoint ? Math.round(p.lon * 1e6) / 1e6 : null]);
   tracePhases.push(SECTION_PHASES.includes(phase) ? phase : null);
   const cuts = session.mode === 'Outdoor' && phase === 'descent' && session.descentCuts;
   if (cuts && cuts.length && now > cuts[cuts.length - 1][0]) cuts.push(descentCut(session, now));

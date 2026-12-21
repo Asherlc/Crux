@@ -439,22 +439,31 @@ test('pitch Review identifies unchanged, single, multiple and newly assigned gra
   }
 });
 
-test('watch trace keeps fresh altitude without position samples', t => {
+test('watch measures distance without saving coordinates or empty trace rows', t => {
   let now = 1700000000000;
   t.mock.method(Date, 'now', () => now);
   for (const extension of [false, true]) {
-    const samples = [];
-    const { p } = inputDevice({ extension, recordTrace(s, at, sample) { samples.push(sample); return false; } });
+    const { p } = inputDevice({ extension });
     click(p, 'Climbing'); click(p, 'Begin session');
     p.session.autoPitchStart = false;
-    p.fixAt = now - 1000; p.altAt = now - 2000; p.lastAltitude = 123;
-    let point = { lat: 37, lon: -122 };
+    p.gpsEnabled = true;
+    p.activityProfile = validateActivity({ alerts: { distanceM: 10 } });
+    p.altAt = now - 2000; p.lastAltitude = 123;
+    let point = { lat: 37.1234, lon: -122.4567 };
     p.liveFix = () => point;
-    p.tick();
-    assert.equal(samples.at(-1).point, undefined);
-    assert.equal(samples.at(-1).altitude, 123);
-    now += 6000; point = null; p.tick();
-    assert.equal(samples.at(-1).point, undefined); assert.equal(samples.at(-1).altitude, null);
+    p.fixAt = now; p.tick();
+    assert.deepEqual(p.session.trace.at(-1).slice(2), [123, null, null]);
+    const rows = p.session.trace.length;
+    now += 6000; point.lat += 0.0001; p.fixAt = now; p.tick();
+    const stats = p.session.phaseStats[p.session.phase];
+    assert.ok(stats.distanceM > 10 && stats.distanceM < 12);
+    now += 1000; p.tick();
+    assert.equal(p.activityNotice, 'Distance 10 m');
+    assert.equal(p.session.trace.length, rows);
+    assert.doesNotMatch(JSON.stringify(p.session), /-122\.4567/);
+    p.stopGps();
+    now += 6000; point.lat += 0.0001; p.fixAt = now; p.tick();
+    assert.equal(stats.gpsCount, 1);
     p.onDestroy();
   }
 });
