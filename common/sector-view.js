@@ -28,6 +28,13 @@ function matches(area, item) {
 }
 
 export const sectorViews = {
+  saveNearbySector(area) {
+    if (!area?.name || area.name !== area.name.trim() || listSectors().some(item => item.name === area.name)) {
+      throw Error('Review existing sector on watch');
+    }
+    saveSector(area);
+    if (this.view === 'sectors') { this.refreshSectors(); this.render(); }
+  },
   openSectors(fromPhone = false) {
     this.cancelSectors();
     this.sectorsOrigin = ['book', 'gps'].includes(this.view) ? this.view : ['edit', 'problems'].includes(this.view) ? 'edit' : 'setup';

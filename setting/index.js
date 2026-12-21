@@ -31,7 +31,7 @@ import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { setSessionNotes, validateRange } from '../common/companion.js';
 import { readMemo, clearMemo } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
-import { readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors, readDestination, saveDestination, removeDestination, setDestinationAutoRefresh, regionDownloadedAtKey } from './areas.js';
+import { nearbyQueryKey, nearbyResultKey, readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors, readDestination, saveDestination, removeDestination, setDestinationAutoRefresh, regionDownloadedAtKey } from './areas.js';
 import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, getTotals } from '../common/companion.js';
 
 const viewKey = 'crux.view';
@@ -101,6 +101,82 @@ const heartGraph = (session, retained) => {
   ]);
 };
 
+let areasOpen = false;
+let nearbyNonce = 0;
+function startNearby(storage, radiusM = 1000, center, reuse) {
+  const nonce = nearbyNonce = Math.max(Date.now(), nearbyNonce + 1);
+  storage.setItem(nearbyResultKey, '');
+  storage.setItem(nearbyQueryKey, JSON.stringify({ nonce, radiusM, center, reuse }));
+}
+
+function nearbyView(storage, view, setView, button, action) {
+  const enabled = storage.getItem('crux.nearbyGPS') === 'true';
+  const query = JSON.parse(storage.getItem(nearbyQueryKey) || 'null');
+  const result = JSON.parse(storage.getItem(nearbyResultKey) || 'null');
+  const radius = query?.radiusM || 1000;
+  const controls = [
+    heading('Nearby'),
+    text('Open Crux on your watch for a single GPS fix when you open Areas. The phone sends coordinates rounded to three decimal places to OpenBeta. No trail is recorded.'),
+    row([button(enabled ? 'Turn off watch GPS lookup' : 'Use watch GPS', () => {
+      storage.setItem('crux.nearbyGPS', String(!enabled));
+      if (!enabled) startNearby(storage);
+      else {
+        storage.setItem(nearbyQueryKey, '');
+        storage.setItem(nearbyResultKey, '');
+      }
+    }), ...(enabled ? [button('Refresh GPS', () => startNearby(storage, radius))] : []),
+    button(view.areaCoordinates ? 'Hide coordinates' : 'Coordinates', () => setView({ areaCoordinates: !view.areaCoordinates }))]),
+  ];
+  if (view.areaCoordinates) {
+    controls.push(TextInput({ label: 'Latitude, longitude', value: storage.getItem('crux.areaCoordinates') || '',
+      onChange: value => storage.setItem('crux.areaCoordinates', value) }),
+    button('Search coordinates', () => action(() => {
+      const parts = (storage.getItem('crux.areaCoordinates') || '').split(',').map(s => s.trim());
+      if (parts.length !== 2 || parts.some(s => !s || !Number.isFinite(Number(s)))) throw Error('Enter latitude, longitude.');
+      startNearby(storage, radius, { lat: Number(parts[0]), lon: Number(parts[1]) });
+    })));
+  }
+  if (!query) return controls;
+  const current = () => JSON.parse(storage.getItem(viewKey) || '{}').tab === 'Areas' &&
+    JSON.parse(storage.getItem(nearbyQueryKey) || 'null')?.nonce === query.nonce;
+  controls.push(row([[250, '250 m'], [1000, '1 km'], [5000, '5 km']].map(([metres, label]) =>
+    button((metres === radius ? '✓ ' : '') + label, () => {
+      if (current() && metres !== radius) startNearby(storage, metres, query.center, query.nonce);
+    }))));
+  if (result?.nonce !== query.nonce) return [...controls, text(query.center ? 'Finding nearby areas…' : 'Waiting for watch GPS…')];
+  if (!result.areas?.length) return [...controls, text(result.message || 'No nearby crags. Increase the radius or search by name.')];
+  const areas = result.areas;
+  const choose = index => {
+    if (current()) setView({ nearbySelected: index, nearbySnapshot: query.nonce });
+  };
+  const download = index => action(() => {
+    if (current()) requestArea(storage, areas[index].name, undefined, undefined, { nonce: query.nonce, index });
+  });
+  const label = (area, i) => (i + 1) + '. ' + area.name + ' · ' + area.metres + ' m';
+  controls.push(text('Downloads save to this phone and sync to the open watch app. Existing sectors require review.'));
+  controls.push(button(view.nearbyMap ? 'Show list' : 'Show map', () => setView({ nearbyMap: !view.nearbyMap })));
+  if (view.nearbyMap) {
+    const selected = view.nearbySnapshot === query.nonce && areas[view.nearbySelected] ? view.nearbySelected : 0;
+    const pin = (x, y, color) => ({ position: 'absolute', left: x + '%', top: y + '%', transform: 'translate(-50%, -50%)',
+      borderRadius: '50%', backgroundColor: color, width: '26px', height: '26px', textAlign: 'center', lineHeight: '26px' });
+    controls.push(View({ style: { position: 'relative', height: '244px', width: '244px', margin: '12px auto', backgroundColor: '#101a25', borderRadius: '50%', border: '1px solid #527087' } }, [
+      Text({ style: { position: 'absolute', top: '2%', left: '46%', color: '#fff' } }, ['N ↑']),
+      View({ style: { ...pin(50, 50, '#72dce8'), border: '3px solid #fff' } }, []),
+      ...areas.map((area, i) => {
+        const angle = area.bearing * Math.PI / 180;
+        const distance = area.metres / radius * 43;
+        return View({ style: { ...pin(50 + Math.sin(angle) * distance, 50 - Math.cos(angle) * distance, i === selected ? '#b9f36b' : '#f4c95d'),
+          zIndex: i === selected ? 2 : 1 }, onClick: () => choose(i) }, [
+          Text({ style: { color: '#101a25', fontWeight: 'bold' } }, [String(i + 1)])
+        ]);
+      })
+    ]), text((query.center ? 'Search center' : 'Watch position') + ' in blue · radius ' + radius + ' m'),
+    text(label(areas[selected], selected)), button('Download selected area', () => download(selected)));
+  }
+  areas.forEach((area, i) => controls.push(button(label(area, i), () => view.nearbyMap ? choose(i) : download(i))));
+  return controls;
+}
+
 AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
@@ -108,6 +184,14 @@ AppSettingsPage({
       if (view.tab && !['Logbook', 'Trends', 'Areas', 'Watch', 'Live'].includes(view.tab)) {
         view.tab = 'Logbook';
         storage.setItem(viewKey, JSON.stringify(view));
+      }
+      if (view.tab === 'Areas' && !areasOpen) {
+        areasOpen = true;
+        if (storage.getItem('crux.nearbyGPS') === 'true') startNearby(storage);
+      } else if (view.tab !== 'Areas' && areasOpen) {
+        areasOpen = false;
+        storage.setItem(nearbyQueryKey, '');
+        storage.setItem(nearbyResultKey, '');
       }
       if (shownMemo && (shownMemo.storage !== storage || shownMemo.selectedAt !== (view.selected ?? null) || (view.tab && view.tab !== 'Logbook'))) shownMemo = null;
       if (view.tab !== 'Areas' || !view.mapsOpen) placeRemoval = null;
@@ -289,19 +373,22 @@ AppSettingsPage({
           }
           content = card([
             heading('Areas'),
+            ...nearbyView(storage, view, setView, button, areaAction),
+            ...(regionRequest?.nearby ? [text(storage.getItem(statusKey) || '')] : []),
+            heading('Area name or pack'),
             text('Find an area by name or download a JSON/GeoJSON pack from an HTTPS URL. Name searches include subareas. Use Add all results to save them together.'),
             TextInput({ label: 'Area name or HTTPS pack URL', value: storage.getItem(inputKey) || '', onChange: value => {
               destinationConfirmation = null;
               cancelDownload(storage); storage.setItem(inputKey, value);
             } }),
             button('Download', () => areaAction(() => { destinationConfirmation = null; requestArea(storage, storage.getItem(inputKey) || ''); })),
-            text('Area discovery sends your name query to the configured catalogues, Mountain Project and OpenBeta. It does not send device location or session data. HTTPS pack downloads contact the URL you provide.'),
+            text('Name searches send the name to Mountain Project and OpenBeta. HTTPS pack downloads contact the URL you provide.'),
             TextInput({ label: 'Paste area pack JSON (offline)', multiline: true, value: storage.getItem(pasteKey) || '', onChange: value => {
               destinationConfirmation = null;
               cancelDownload(storage); storage.setItem(pasteKey, value);
             } }),
             button('Validate pasted pack', () => areaAction(() => { destinationConfirmation = null; importArea(storage, storage.getItem(pasteKey) || ''); })),
-            text(storage.getItem(statusKey) || ''),
+            ...(!regionRequest?.nearby ? [text(storage.getItem(statusKey) || '')] : []),
             text(selected ? `Selected for watch offline copy: ${selected.name} · ${selected.source}` : 'No area selected for the watch.'),
             ...(selected?.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
             ...(selected && view.areaReviewResult ? [button('Review selected map', () => setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null }))] : []),

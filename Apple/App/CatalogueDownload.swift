@@ -5,29 +5,65 @@ import JavaScriptCore
 // Only the phone loads the discovery adapters. The watch receives validated packs.
 @MainActor
 enum CatalogueDownload {
+    struct NearbyArea: Identifiable {
+        let name: String
+        let metres: Double
+        let latitude: Double
+        let longitude: Double
+        fileprivate let json: String
+        var id: String { json }
+    }
+
+    static func nearby(center: [String: Double], radius: Int) async throws -> [NearbyArea] {
+        struct Summary: Decodable { let name: String; let metres: Double; let coordinates: Coordinates }
+        struct Coordinates: Decodable { let latitude: Double; let longitude: Double }
+        let areas = try await lookup(.nearby, center: center, radius: radius)
+        return try areas.map { json in
+            let area = try JSONDecoder().decode(Summary.self, from: Data(json.utf8))
+            return NearbyArea(
+                name: area.name,
+                metres: area.metres,
+                latitude: area.coordinates.latitude,
+                longitude: area.coordinates.longitude,
+                json: json
+            )
+        }
+    }
+
+    static func download(_ area: NearbyArea) async throws -> [String] {
+        try await lookup(.selected, input: area.json)
+    }
+
     static func search(name: String, center: [String: Double]? = nil, radius: Int = 250) async throws -> [String] {
-        try await lookup(name: name, center: center, radius: radius, problems: false)
+        try await lookup(.areas, input: name, center: center, radius: radius)
     }
 
     static func findProblems(name: String, center: [String: Double]?) async throws -> [String] {
-        try await lookup(name: name, center: center, radius: 250, problems: true)
+        try await lookup(.problems, input: name, center: center)
     }
 
-    private static func lookup(name: String, center: [String: Double]?, radius: Int, problems: Bool) async throws -> [String] {
-        guard !name.contains("://"), let context = JSContext(),
+    private enum Lookup: String { case areas, problems, nearby, selected }
+
+    private static func lookup(_ mode: Lookup, input: String = "", center: [String: Double]? = nil, radius: Int = 250) async throws -> [String] {
+        guard mode == .selected || !input.contains("://"), let context = JSContext(),
               let url = Bundle.main.url(forResource: "catalogue", withExtension: "js") else {
             throw URLError(.badURL)
         }
         context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
         let search = context.evaluateScript("""
-            (name, center, radius, problems, send, finish) => {
+            (name, center, radius, mode, send, finish) => {
                 const request = options => new Promise((resolve, reject) => {
                     send(options, (body, error) => error ? reject(new Error(error)) : resolve({body}));
                 });
-                const lookup = problems
-                    ? Catalogue.findProblems(center ? {center} : {name}, request)
-                    : Catalogue.downloadAreas(name, request, center || undefined, radius);
-                lookup.then(packs => finish(packs.map(p => JSON.stringify(p)), ""),
+                const lookup = async () => {
+                    switch (mode) {
+                    case 'nearby': return Catalogue.discoverNearbyAreas({center, radiusM: radius}, request);
+                    case 'selected': return Catalogue.downloadSelectedArea(JSON.parse(name), request);
+                    case 'problems': return Catalogue.findProblems(center ? {center} : {name}, request);
+                    default: return Catalogue.downloadAreas(name, request, center || undefined, radius);
+                    }
+                };
+                lookup().then(packs => finish(packs.map(p => JSON.stringify(p)), ""),
                           error => finish([], error.message));
             }
             """)
@@ -51,7 +87,7 @@ enum CatalogueDownload {
                         userInfo: [NSLocalizedDescriptionKey: error]))
                 } else { continuation.resume(returning: packs) }
             }
-            search?.call(withArguments: [name, center as Any? ?? NSNull(), radius, problems, send, finish])
+            search?.call(withArguments: [input, center as Any? ?? NSNull(), radius, mode.rawValue, send, finish])
         }
     }
 
@@ -64,6 +100,11 @@ enum CatalogueDownload {
         if let body = options.forProperty("body"), body.isString { request.httpBody = body.toString().data(using: .utf8) }
         request.allHTTPHeaderFields = options.forProperty("headers")?.toDictionary() as? [String: String]
         request.httpShouldHandleCookies = false
+        return try await responseBody(for: request, url: url)
+    }
+
+    // Keep the bounded byte stream off the main actor while the list is visible.
+    nonisolated private static func responseBody(for request: URLRequest, url: URL) async throws -> String {
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               http.url == url || (url.path.isEmpty && http.url == url.appendingPathComponent("")) else {

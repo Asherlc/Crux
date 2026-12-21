@@ -6929,3 +6929,53 @@ test('a stale belay tap cannot silently start another route and a high sensor st
   assert.equal(jump.session.current.routeIndex, 2);
   jump.onDestroy();
 });
+
+test('both Zepp apps provide a foreground area fix without recording and stop on pause', () => {
+  for (const extension of [false, true]) {
+    let read, starts = 0, stops = 0;
+    const { p } = inputDevice({ extension, Geolocation: class {
+      onChange(callback) { read = callback; } offChange() {}
+      start() { starts++; } stop() { stops++; }
+      getStatus() { return 'A'; }
+      getLatitude() { return 37.2; } getLongitude() { return -122.03; }
+    } });
+    const responses = [];
+    p.onResume();
+    const request = () => p.onRequest({ method: 'climbAreaFix' }, (error, data) => responses.push({ error, data }));
+    request();
+    assert.equal(starts, 1);
+    read(); read();
+    assert.equal(stops, 1);
+    assert.deepEqual(responses, [{ error: null, data: { point: { lat: 37.2, lon: -122.03 } } }]);
+    assert.ok(!p.session && !p.gpsEnabled);
+    request();
+    p.onPause();
+    read();
+    assert.equal(stops, 2);
+    assert.equal(responses.length, 2);
+    assert.ok(responses[1].error);
+    request();
+    assert.equal(starts, 2);
+    assert.ok(responses[2].error);
+    p.onDestroy();
+  }
+});
+
+test('a nearby phone download can add a new watch sector but never replace a saved one', () => {
+  for (const extension of [false, true]) {
+    const saved = [];
+    const { p } = inputDevice({ extension, realSectors: true, listSectors: () => saved, saveSector: area => saved.push(area) });
+    p.onResume();
+    const area = { name: 'Slab', count: 1 };
+    const responses = [];
+    const send = () => p.onRequest({ method: 'climbSaveNearby', area }, (error, data) => responses.push(error || data));
+    send();
+    assert.deepEqual(responses[0], { saved: true });
+    send();
+    assert.match(responses[1].message, /existing sector/);
+    assert.deepEqual(saved, [area]);
+    p.onDestroy();
+    send();
+    assert.match(responses[2].message, /unavailable/);
+  }
+});

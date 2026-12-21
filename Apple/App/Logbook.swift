@@ -537,7 +537,7 @@ final class Logbook {
         try await saveDownloads(CatalogueDownload.search(name: name))
     }
 
-    private func saveDownloads(_ packs: [String]) throws -> Int {
+    func saveDownloads(_ packs: [String]) throws -> Int {
         let savedBefore = areaPacks.count
         for pack in packs { try importAreaData(pack, transfer: true) }
         return areaPacks.count - savedBefore
