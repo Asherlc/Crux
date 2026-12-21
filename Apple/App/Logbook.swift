@@ -369,6 +369,29 @@ final class Logbook {
         save { _, now in try action(active.json, now) }
     }
 
+    func discard(_ displayed: Entry) {
+        guard let active, active.id == displayed.id, active.session.phase == "paused",
+              active.session.phase == displayed.session.phase else { return }
+        do {
+            try FileManager.default.removeItem(at: url(active.id))
+            clearActiveRecording()
+            workout.discard()
+            companion.publish(nil, pulse: nil)
+        } catch {
+            self.error = "Couldn’t discard the paused session: \(error.localizedDescription)"
+        }
+    }
+
+    private func clearActiveRecording() {
+        active = nil
+        recorderEntry = nil
+        gpsEnabled = false
+        sensors.stop()
+        stopLocation()
+        sensorStatus = nil
+        pulse = nil
+    }
+
     func startAttempt(_ entry: Entry, grade: String) {
         let point = freshFix.map { ["lat": $0.coordinate.latitude, "lon": $0.coordinate.longitude] }
         save(entry) { try core.startAttempt($0, grade: grade, now: $1, point: point) }
@@ -517,13 +540,7 @@ final class Logbook {
             if persist { try write(entry) }
             if phase == "finished" {
                 history.insert(entry, at: 0)
-                active = nil
-                recorderEntry = nil
-                gpsEnabled = false
-                sensors.stop()
-                stopLocation()
-                sensorStatus = nil
-                pulse = nil
+                clearActiveRecording()
                 workout.stop(at: Date(timeIntervalSince1970: Double(now) / 1000), pauses: entry.session.pauses ?? [])
                 companion.send(url(entry.id))
                 #if os(iOS)

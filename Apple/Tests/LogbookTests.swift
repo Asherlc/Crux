@@ -91,6 +91,52 @@ final class LogbookTests: XCTestCase {
     }
 
     @MainActor
+    func testPausedOutdoorAndBoulderCanSaveOrDiscard() throws {
+        for mode in ["Outdoor", "Boulder"] {
+            let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let book = try Logbook(directory: root)
+            let now = milliseconds() - 10000
+            book.save { core, _ in try core.start(mode: mode, now: now) }
+            let started = try XCTUnwrap(book.active)
+            book.save { core, _ in try core.startAttempt(started.json, grade: mode == "Boulder" ? "V3" : "5.8", now: now + 1000) }
+            let climbing = try XCTUnwrap(book.active)
+            book.save { try $0.pause(climbing.json, now: $1) }
+            let paused = try XCTUnwrap(book.active)
+            book.save(paused) { try book.core.finish($0, now: $1) }
+            XCTAssertNil(book.active)
+            XCTAssertEqual(book.history.first?.session.phase, "finished")
+            XCTAssertEqual(book.history.first?.session.attempts.first?.style, "Attempt")
+            XCTAssertEqual(try Logbook(directory: root).history.count, 1)
+
+            let discardRoot = URL.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: discardRoot) }
+            let discardBook = try Logbook(directory: discardRoot)
+            discardBook.save { core, _ in try core.start(mode: mode, now: now) }
+            let rest = try XCTUnwrap(discardBook.active)
+            discardBook.save(rest) { try discardBook.core.pause($0, now: $1) }
+            let pausedRest = try XCTUnwrap(discardBook.active)
+            discardBook.discard(pausedRest)
+            XCTAssertNil(discardBook.active)
+            XCTAssertTrue(discardBook.history.isEmpty)
+            let reopened = try Logbook(directory: discardRoot)
+            XCTAssertNil(reopened.active)
+            XCTAssertTrue(reopened.history.isEmpty)
+            reopened.save { core, _ in try core.start(mode: mode, now: now + 5000) }
+            let replacement = try XCTUnwrap(reopened.active)
+            reopened.save(replacement) { try reopened.core.pause($0, now: $1) }
+            let replacementPaused = try XCTUnwrap(reopened.active)
+            reopened.discard(pausedRest)
+            XCTAssertEqual(reopened.active?.id, replacementPaused.id)
+            let file = discardRoot.appending(path: "\(replacementPaused.id).json")
+            try FileManager.default.removeItem(at: file)
+            reopened.discard(replacementPaused)
+            XCTAssertEqual(reopened.active?.session.phase, "paused")
+            XCTAssertNotNil(reopened.error)
+        }
+    }
+
+    @MainActor
     func testLocalOverlayEditsDoNotRewriteRecording() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

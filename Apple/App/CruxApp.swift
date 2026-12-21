@@ -5,6 +5,18 @@ import CruxCore
 let lime = Color(red: 0.77, green: 0.98, blue: 0.27)
 private let slate = Color(red: 0.14, green: 0.20, blue: 0.25)
 
+@MainActor
+private func action(_ title: String, _ icon: String, primary: Bool = false,
+                    destructive: Bool = false, perform: @escaping () -> Void) -> some View {
+    Button(action: perform) {
+        Label(title, systemImage: icon)
+            .font(.headline)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .foregroundStyle(primary ? Color.black : Color.white)
+            .background(destructive ? Color.red : primary ? lime : slate, in: Capsule())
+    }
+}
+
 @main
 struct CruxApp: App {
     private let logbook: Result<Logbook, Error>
@@ -44,7 +56,6 @@ struct CruxApp: App {
 
 struct Recorder: View {
     @Bindable var book: Logbook
-    @State private var confirming = false
     @State private var requestingHealth = false
     @State private var healthError: String?
     @State private var showingLowMovesHelp = false
@@ -230,11 +241,9 @@ struct Recorder: View {
         }
     }
 
-    @ViewBuilder private func standardSession(_ entry: Entry) -> some View {
+    @ViewBuilder private func sessionHeader(_ entry: Entry) -> some View {
         let record = entry.session
         let paused = record.phase == "paused"
-        let autoStart = record.mode == "Outdoor" ? record.autoPitchStart == true : record.auto == true
-        let pending = record.attempts.indices.filter { record.attempts[$0].unreviewed == true }
         HStack {
             Text(paused ? "Paused" : record.current == nil ? (record.mode == "Outdoor" ? "Rest / belay" : "Rest") : "Climbing")
                 .foregroundStyle(lime)
@@ -257,12 +266,25 @@ struct Recorder: View {
         #endif
         .monospacedDigit()
         .accessibilityLabel("Session time")
+    }
+
+    @ViewBuilder private func standardSession(_ entry: Entry) -> some View {
+        let record = entry.session
+        let paused = record.phase == "paused"
+        let autoStart = record.mode == "Outdoor" ? record.autoPitchStart == true : record.auto == true
+        let pending = record.attempts.indices.filter { record.attempts[$0].unreviewed == true }
+        #if os(watchOS)
+        if !paused { sessionHeader(entry) }
+        #else
+        sessionHeader(entry)
+        #endif
 
         if paused {
-            action("Resume", "play.fill", primary: true) {
-                book.save(entry) { try book.core.resume($0, now: $1) }
-            }
+            PausedSessionControls(book: book, entry: entry, pending: !pending.isEmpty)
         } else {
+            action("Pause", "pause.fill", primary: true) {
+                book.save(entry) { try book.core.pause($0, now: $1) }
+            }
             if record.current == nil {
                 if let last = record.attempts.last, last.unreviewed != true {
                     Text("\(last.routeName ?? "Last climb") · \(last.grade ?? "Ungraded") · \(last.style)")
@@ -369,19 +391,6 @@ struct Recorder: View {
                     }
                 }
             }
-            action("Pause", "pause.fill") {
-                book.save(entry) { try book.core.pause($0, now: $1) }
-            }
-            if pending.isEmpty && record.current == nil {
-                action("Finish", "flag.checkered") { confirming = true }
-                    .confirmationDialog("Finish session?", isPresented: $confirming) {
-                        Button("Save session") {
-                            guard let latest = book.active, latest.id == entry.id, latest.session.phase == "rest",
-                                  !latest.session.attempts.contains(where: { $0.unreviewed == true }) else { return }
-                            book.save { try $0.finish(latest.json, now: $1) }
-                        }
-                    }
-            }
         }
         if ["Outdoor", "Boulder"].contains(record.mode) {
             Toggle("Use location for nearby climbs", isOn: $book.gpsEnabled)
@@ -419,16 +428,6 @@ struct Recorder: View {
         }
     }
 
-    private func action(_ title: String, _ icon: String, primary: Bool = false,
-                        perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
-            Label(title, systemImage: icon)
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 46)
-                .foregroundStyle(primary ? Color.black : Color.white)
-                .background(primary ? lime : slate, in: Capsule())
-        }
-    }
 }
 
 private struct RemoteLivePanel: View {
@@ -460,6 +459,81 @@ private struct RemoteLivePanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(12)
         .background(slate, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+}
+
+private struct PausedSessionControls: View {
+    let book: Logbook
+    let entry: Entry
+    let pending: Bool
+    @State private var showingChoices = false
+    @State private var confirmingDiscard = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: showingChoices ? 4 : 8) {
+            if showingChoices {
+                #if os(iOS)
+                if let current = entry.session.current {
+                    Text("Active climb will be saved as Attempt · \(current.grade)")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if pending {
+                    Text("Resume and review the pending climb before saving.")
+                        .font(.footnote).foregroundStyle(.orange)
+                }
+                #endif
+                Group {
+                action("Save & finish", "flag.checkered", primary: true) { save() }
+                    .disabled(pending)
+                action("Keep tracking", "arrow.uturn.backward") { showingChoices = false }
+                action("Discard session", "trash", destructive: true) { confirmingDiscard = true }
+                }
+                #if os(watchOS)
+                .labelStyle(.titleOnly)
+                #endif
+                .alert("Discard this paused session?", isPresented: $confirmingDiscard) {
+                    Button("Discard session", role: .destructive) { book.discard(entry) }
+                    Button("Keep tracking", role: .cancel) {}
+                }
+                #if os(watchOS)
+                if entry.session.current != nil {
+                    Text("Active climb saves as Attempt.").font(.caption).foregroundStyle(.secondary)
+                }
+                if pending {
+                    Text("Resume and review pending climb before saving.").font(.caption).foregroundStyle(.orange)
+                }
+                #endif
+            } else {
+                #if os(watchOS)
+                HStack {
+                    Text("Paused").font(.headline).foregroundStyle(lime)
+                    Spacer()
+                    Text(Duration.milliseconds(entry.totals.totalDuration).formatted(.time(pattern: .minuteSecond)))
+                        .font(.headline.monospacedDigit())
+                }
+                .accessibilityElement(children: .combine)
+                action("Resume", "play.fill", primary: true) { resume() }
+                action("Finish", "flag.checkered") { showingChoices = true }
+                #else
+                HStack {
+                    action("Resume", "play.fill", primary: true) { resume() }
+                    action("Finish", "flag.checkered") { showingChoices = true }
+                }
+                #endif
+            }
+        }
+    }
+
+    private func resume() {
+        book.save(entry) { try book.core.resume($0, now: $1) }
+    }
+
+    private func save() {
+        guard let latest = book.active, latest.id == entry.id, latest.session.phase == "paused",
+              latest.session.current?.startedAt == entry.session.current?.startedAt,
+              !latest.session.attempts.contains(where: { $0.unreviewed == true }) else { return }
+        book.save(entry) { try book.core.finish($0, now: $1) }
     }
 }
 

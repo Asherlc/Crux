@@ -1575,31 +1575,47 @@ return BasePage({
     const progress = this.planAtRest() && planProgress(s, Date.now());
     const split = outdoorClimb || s.phase === 'paused' || guided || this.liveBelay;
     const manualStart = s.phase === 'rest' && ((s.mode === 'Boulder' && s.auto === true) || (s.mode === 'Outdoor' && s.autoPitchStart === true));
-    this.button(s.phase === 'paused' ? 'Resume' : progress && progress.awaiting ? 'Advance rep' : s.phase === 'climb' ? 'End climb' : this.liveBelay ? 'Next pitch' : 'Start climb',
-      254, () => this.toggleClimb(), !manualStart, split ? 80 : 78, split ? 150 : 324);
-    if (this.liveBelay) this.button('New route', 254, () => this.requestRouteStart(true), false, 245, 155);
-    if (guided && s.phase === 'rest') this.button('Guide', 254, () => this.openGuide('live', null), false, 245, 155);
-    if (outdoorClimb) this.button('Next pitch', 254, () => this.continuePitch(), true, 245, 155);
+    if (guided && (outdoorClimb || (this.liveBelay && s.phase === 'rest'))) {
+      this.button(outdoorClimb ? 'End climb' : 'Next pitch', 254, () => this.toggleClimb(), true, 65, 120, 19);
+      this.button(outdoorClimb ? 'Next pitch' : 'New route', 254,
+        () => outdoorClimb ? this.continuePitch() : this.requestRouteStart(true), false, 195, 96, 19);
+      this.button('Guide', 254, () => this.openGuide('live', outdoorClimb ? s.current : null), false, 301, 114, 19);
+    } else {
+      this.button(s.phase === 'paused' ? 'Resume' : progress && progress.awaiting ? 'Advance rep' : s.phase === 'climb' ? 'End climb' : this.liveBelay ? 'Next pitch' : 'Start climb',
+        254, () => this.toggleClimb(), !manualStart, split ? 80 : 78, split ? 150 : 324);
+      if (this.liveBelay) this.button('New route', 254, () => this.requestRouteStart(true), false, 245, 155);
+      if (guided && s.phase === 'rest') this.button('Guide', 254, () => this.openGuide('live', null), false, 245, 155);
+      if (outdoorClimb) this.button('Next pitch', 254, () => this.continuePitch(), true, 245, 155);
+    }
     const review = s.phase === 'rest' ? s.attempts.filter(a => a.unreviewed).length : 0;
     this.liveUndoShown = Boolean(progress && progress.canUndo && s.phase === 'rest');
-    if (this.liveUndoShown) {
-      this.button('Undo', 318, () => { if (planProgress(s, Date.now()).canUndo) this.planMove('undo'); }, false, 80, 150);
-      this.button('Options', 318, () => this.show('menu'), false, 245, 155);
+    if (s.phase === 'paused') {
+      this.button('Live stats', 318, () => this.openData('live'), false, 80, 150);
+    } else if (this.liveUndoShown) {
+      this.button('Undo', 318, () => { if (planProgress(s, Date.now()).canUndo) this.planMove('undo'); }, false, 65, 120, 19);
     } else if (review) {
-      this.button(`Review ${review}`, 318, () => { this.routePage = Math.floor(s.attempts.findIndex(a => a.unreviewed) / 3); this.show('routes'); }, true, 80, 150);
-      this.button('Options', 318, () => this.show('menu'), false, 245, 155);
+      this.button(`Review ${review}`, 318, () => { this.routePage = Math.floor(s.attempts.findIndex(a => a.unreviewed) / 3); this.show('routes'); }, true, 65, 120, 19);
     } else if (outdoorClimb) {
-      this.button('Switch route', 318, () => this.requestRouteStart(true), false, 80, guided ? 125 : 150, guided ? 20 : 24);
-      if (guided) this.button('Guide', 318, () => this.openGuide('live'), false, 215, 85, 22);
-      this.button('Options', 318, () => this.show('menu'), false, guided ? 310 : 245, guided ? 90 : 155, guided ? 22 : 24);
+      this.button('Switch route', 318, () => this.requestRouteStart(true), false, 65, 120, 19);
     } else {
-      this.button('Live stats', 318, () => this.openData('live'), false, 80, 150, 22);
-      this.button('Options', 318, () => this.show('menu'), false, 245, 155);
+      this.button('Live stats', 318, () => this.openData('live'), false, 65, 120, 19);
+    }
+    if (s.phase !== 'paused') this.button('Pause', 318, () => this.pauseFromLive(), true, 195, 96, 19);
+    this.button('Options', 318, () => this.show('menu'), false,
+      s.phase === 'paused' ? 245 : 301, s.phase === 'paused' ? 155 : 114, s.phase === 'paused' ? 24 : 19);
+    if (s.phase === 'paused') {
+      this.button('Finish', 254, () => this.show('finish'), false, 245, 155);
     }
     this.add(ui.widget.FILL_RECT, { x: 100, y: 374, w: 280, h: 1, color: 0x444444 });
     this.text('', 378, 19, C.muted, 'session');
     this.text('', 411, 18, C.lime, 'plan');
     this.updateLive();
+  },
+  pauseFromLive() {
+    this.detector = {};
+    this.pauseTracking();
+    this.persist();
+    this.show('live');
   },
   updateLive() {
     const s = this.session;
@@ -1650,12 +1666,10 @@ return BasePage({
   menu() {
     if (this.session.mode === 'Hangboard') { this.hangControls(); return; }
     this.text('SESSION', 42, 24, C.cyan);
-    const paused = this.session.phase === 'paused';
     const actions = [
-      [paused ? 'Resume' : 'Pause', () => { this.detector = {}; paused ? this.resumeTracking() : this.pauseTracking(); this.persist(); this.show('live'); }],
       ['Climb setup', () => { this.setup = { mode: this.session.mode, discipline: this.session.discipline, system: this.session.system, grade: this.session.grade, plan: this.session.plan }; this.show('setup'); }],
       ['Previous climbs', () => { this.routePage = 0; this.show('routes'); }],
-      [this.session.mode === 'Outdoor' ? 'Climbing phases' : 'Finish session', () => this.show(this.session.mode === 'Outdoor' ? 'outdoor' : 'finish')],
+      ...(this.session.mode === 'Outdoor' ? [['Climbing phases', () => this.show('outdoor')]] : []),
       ['Auto / wrist lock', () => this.show('controls')],
       ['Back', () => this.show('live')]
     ];
@@ -1784,8 +1798,7 @@ return BasePage({
     });
     this.button('GPS / nearby routes', 197, () => this.show('gps'));
     this.button('Climbing controls', 253, () => this.show('outdoorControls'));
-    this.button('Finish session', 309, () => this.show('finish'));
-    this.button('Back', 371, () => this.show('live'), false, 140, 200);
+    this.button('Back', 309, () => this.show('live'), false, 140, 200);
   },
   syncGps() {
     const s = this.session;

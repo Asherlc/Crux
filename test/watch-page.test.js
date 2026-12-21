@@ -2020,12 +2020,63 @@ test('Outdoor guide entry points and compact progress preserve live controls wit
   assert.match(p.dynamic.plan.value, /P1–2\/31$/);
   click(p, 'Guide'); assert.deepEqual(opened.at(-1), ['live', p.session.current]);
   const buttons = p.widgets.filter(w => w.type === 'button' && w.spec.y === 318).map(w => w.spec);
-  assert.deepEqual(buttons.map(b => b.text), ['Switch route', 'Guide', 'Options']);
+  assert.deepEqual(buttons.map(b => b.text), ['Switch route', 'Pause', 'Options']);
   for (const b of buttons) for (const x of [b.x, b.x + b.w]) for (const y of [b.y, b.y + b.h]) assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, b.text);
-  assert.equal(buttons[0].text_size, 20); assert.equal(buttons[0].w, 125);
+  assert.equal(buttons[0].text_size, 19); assert.equal(buttons[0].w, 120);
   for (let i = 1; i < buttons.length; i++) assert.ok(buttons[i - 1].x + buttons[i - 1].w <= buttons[i].x);
   const calls = scans; now++; p.tick(); now++; p.tick(); assert.equal(scans, calls);
   click(p, 'End climb'); click(p, 'Guide'); assert.deepEqual(opened.at(-1), ['edit', p.attempt()]);
+  p.onDestroy();
+});
+
+test('Outdoor and Bouldering live controls expose pause, paused finish, stats and options by clicks', t => {
+  for (const mode of ['Outdoor', 'Boulder']) {
+    const { p } = sessionDevice(mode);
+    p.show('live');
+    assert.ok(!p.widgets.some(w => w.type === 'button' && /^(Finish|Finish session)$/.test(w.spec.text)));
+    click(p, 'Options');
+    assert.ok(!p.widgets.some(w => w.type === 'button' && /^(Finish|Finish session)$/.test(w.spec.text)));
+    assert.equal(p.widgets.some(w => w.type === 'button' && w.spec.text === 'Climbing phases'), mode === 'Outdoor');
+    if (mode === 'Outdoor') {
+      click(p, 'Climbing phases');
+      assert.ok(!p.widgets.some(w => w.type === 'button' && /^(Finish|Finish session)$/.test(w.spec.text)));
+      assert.ok(p.widgets.some(w => w.type === 'button' && w.spec.text === 'Back' && w.spec.y === 309));
+    }
+    p.show('live');
+    click(p, 'Pause');
+    assert.equal(p.session.phase, 'paused');
+    assert.ok(p.widgets.some(w => w.type === 'button' && w.spec.text === 'Live stats'));
+    const liveStats = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Live stats').spec;
+    const options = p.widgets.find(w => w.type === 'button' && w.spec.text === 'Options').spec;
+    assert.deepEqual([liveStats.x, liveStats.w, options.x, options.w], [80, 150, 245, 155]);
+    assert.ok(p.widgets.some(w => w.type === 'button' && w.spec.text === 'Finish' && w.spec.y === 254));
+    click(p, 'Finish');
+    click(p, 'Keep tracking');
+    assert.equal(p.session.phase, 'paused');
+    click(p, 'Resume');
+    assert.notEqual(p.session.phase, 'paused');
+    p.onDestroy();
+
+    const saved = sessionDevice(mode).p;
+    click(saved, 'Pause'); click(saved, 'Finish'); click(saved, 'Save & finish');
+    assert.equal(saved.session, null);
+    assert.equal(saved.saved.phase, 'finished');
+    saved.onDestroy();
+
+    const discarded = sessionDevice(mode).p;
+    click(discarded, 'Pause'); click(discarded, 'Finish');
+    click(discarded, 'Discard session'); click(discarded, 'Discard session');
+    assert.equal(discarded.session, null);
+    assert.equal(discarded.view, 'home');
+    discarded.onDestroy();
+  }
+  const { p } = sessionDevice('Outdoor');
+  p.chooseRoute(guidedRoute(3, 'Guide plus belay'), true);
+  p.atBelay = () => true;
+  p.show('live');
+  const row = p.widgets.filter(w => w.type === 'button' && w.spec.y === 254).map(w => w.spec);
+  assert.deepEqual(row.map(button => button.text), ['Next pitch', 'New route', 'Guide']);
+  for (let i = 1; i < row.length; i++) assert.ok(row[i - 1].x + row[i - 1].w <= row[i].x);
   p.onDestroy();
 });
 
@@ -4249,7 +4300,7 @@ test('next-day paused reopen sends as-of-pause snapshot on focus, never resumes 
   assert.equal(getTotals(p.session, now).totalDuration, duration);
   assert.equal(listeners, 0); assert.ok(!p.recoveryState); assert.equal(p.writes.length, 0);
   assert.equal(p.session.pauses, undefined);
-  p.show('menu'); click(p, 'Resume');
+  p.show('live'); click(p, 'Resume');
   assert.equal(p.session.phase, 'rest'); assert.deepEqual(p.session.pauses, [[pausedAt, now]]);
   assert.equal(getTotals(p.session, now).totalDuration, duration);
 });

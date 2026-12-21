@@ -163,7 +163,10 @@ function suggestPitch(record) {
 export const pause = edit(session.pauseSession);
 export const resume = edit(session.resumeSession);
 export const finish = edit((record, now) => {
-  if (record.phase === 'paused' && !record.current) session.resumeSession(record, now);
+  if (record.phase === 'paused') {
+    session.resumeSession(record, now);
+    if (record.current) session.finishAttempt(record, now, { style: 'Attempt' });
+  }
   session.finishSession(record, now);
 });
 
