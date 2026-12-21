@@ -49,7 +49,7 @@ function ascentText(totals, count) {
   const partial = totals.ascentCount < count;
   return `${partial ? '≥' : ''}${partial ? Math.floor(totals.ascentM) : Math.round(totals.ascentM)}`;
 }
-const homeItems = ['Climbing', 'Bouldering', 'Logbook'];
+const homeItems = ['Climbing', 'Bouldering', 'Logbook', 'Settings'];
 const preferenceKeys = ['auto', 'autoPitchStart', 'autoPitchFinish', 'leadFalls', 'autoLock', 'pressureAlert'];
 function title(value) { return value.replace(/(^|[- ])\w/g, letter => letter.toUpperCase()); }
 // One small vector pictogram per screen, independent of the watch font.
@@ -62,7 +62,10 @@ function sportIcon(canvas, sport) {
     }
   }
   const light = 0x89f6a8, dark = 0x22ad89;
-  if (sport === 'rest') {
+  if (sport === 'Settings') {
+    stroke(C.white, 4, 13,18, 59,18); stroke(C.white, 4, 13,36, 59,36); stroke(C.white, 4, 13,54, 59,54);
+    stroke(light, 8, 27,12, 27,24); stroke(light, 8, 42,30, 42,42); stroke(light, 8, 23,48, 23,60);
+  } else if (sport === 'rest') {
     stroke(0xe7e9ed, 2, 56,2, 56,32, 23,69);
     stroke(C.white, 11, 39,19, 39,27);
     stroke(C.white, 7, 38,29, 33,47, 47,49, 48,66);
@@ -918,6 +921,7 @@ return BasePage({
     if (this.view === 'rating') { this.show('summary'); return; }
     if (['pitchGrades', 'pitchReview'].includes(this.view)) { this.closePitchGrades(); this.show('fields'); return; }
     if (this.view === 'book') { this.backBook(); return; }
+    if (this.view === 'settings') { this.show('home'); return; }
     if (this.view === 'problems') {
       const state = this.problemPicker;
       if (!state || state.level === 'list') this.show('edit');
@@ -996,6 +1000,7 @@ return BasePage({
       return;
     }
     if (this.view === 'home') this.home();
+    else if (this.view === 'settings') this.settingsView();
     else if (this.view === 'book') this.bookView();
     else if (this.view === 'places') this.placesView();
     else if (this.view === 'defaults') this.defaultsView();
@@ -1063,10 +1068,16 @@ return BasePage({
       const row = Math.abs(offset);
       const width = [258, 300, 280][row];
       this.button(label, 214 + offset * 63, () => {
-        if (label === 'Logbook') { this.historyPage = 0; this.show('history'); }
+        if (label === 'Settings') this.show('settings');
+        else if (label === 'Logbook') { this.historyPage = 0; this.show('history'); }
         else this.selectMode(label === 'Bouldering' ? 'Boulder' : 'Outdoor');
       }, false, row ? 240 - width / 2 : 131, width, [41, 32, 27][row], !offset);
     });
+  },
+  settingsView() {
+    this.text('SETTINGS', 48, 25, C.cyan);
+    this.button('Offline areas', 174, () => this.openSectors(), true);
+    this.button('Back', 356, () => this.show('home'), false, 140, 200);
   },
   selectMode(mode) {
     const discipline = recordingDisciplines[mode][0];
@@ -1377,7 +1388,6 @@ return BasePage({
     prompt.scope = name === null ? [] : [name];
     prompt.local = name === null;
     prompt.routes = this.routeEntries(this.startRouteMatches(fix, prompt.scope, prompt.local), prompt.bookRows);
-    prompt.gradeOnly = false;
     prompt.level = 'routes'; prompt.page = 0;
     this.routeNotice = prompt.routes.length ? '' : 'No routes / sector unavailable';
     this.render();
@@ -1435,23 +1445,13 @@ return BasePage({
     const prompt = this.routePrompt;
     if (prompt.selected) { this.nearbyDetail(prompt); return; }
     const picking = prompt.level === 'sectors';
-    const matches = !picking && prompt.routes.length > 3 ? prompt.routes.filter(entry =>
-      entry.system === prompt.session.system && entry.grade === prompt.session.grade) : [];
-    const filter = matches.length > 0 && matches.length < prompt.routes.length;
     const choices = picking ? [...(prompt.localChoice ? [{ name: null, label: 'History' }] : []), ...prompt.names]
-      : filter && prompt.gradeOnly ? matches : prompt.routes;
+      : prompt.routes;
     const pages = Math.max(1, Math.ceil(choices.length / 3));
     const count = (pages > 1 ? `${prompt.page + 1} / ${pages} · ` : '') + countLabel(choices.length, picking ? 'choice' : 'route');
-    if (filter && !this.routeNotice) {
-      this.text(count, 37, 20, C.cyan);
-      this.button(prompt.gradeOnly ? 'All grades' : 'Only ' + prompt.session.grade, 78, () => {
-        prompt.gradeOnly = !prompt.gradeOnly; prompt.page = 0; this.render();
-      }, false, 125, 230, 21);
-    } else {
-      this.text(picking ? 'NEARBY SECTORS' : 'NEARBY ROUTES', 37, 23, C.cyan);
-      this.text(this.routeNotice || 'Choose or start Unlisted', 76, 16, C.muted);
-      this.text(count, 105, 15, C.muted);
-    }
+    this.text(picking ? 'NEARBY SECTORS' : 'NEARBY ROUTES', 37, 23, C.cyan);
+    this.text(this.routeNotice || 'Choose or start Unlisted', 76, 16, C.muted);
+    this.text(count, 105, 15, C.muted);
     if (!choices.length) this.text('No routes · Back for sectors', 195, 20, C.muted);
     choices.slice(prompt.page * 3, prompt.page * 3 + 3).forEach((entry, i) => {
       if (picking) {
@@ -1890,7 +1890,7 @@ return BasePage({
         delete this.session.selectedProblem;
         this.persist(); this.render();
       }, false, 245, 155, 18);
-    } else this.button(boulder ? 'Problems' : 'Routes', 201, () => boulder ? this.openSectors() : this.openBook(), false,
+    } else this.button(boulder ? 'Problems' : 'Routes', 201, () => boulder ? this.openPlaces('sectors') : this.openBook(), false,
       retry ? 245 : 140, retry ? 155 : 200);
     this.button('Nearby', 277, () => { this.nearbyPage = 0; this.show('nearby'); }, false, 78, 324);
     this.button('Back', 353, () => this.back(), false, 140, 200);
@@ -1913,7 +1913,7 @@ return BasePage({
       this.dynamic[`nearby${i}`] = this.widgets[this.widgets.length - 1];
     });
     this.button('More', 315, () => { this.nearbyPage = this.nearbyPage ? 0 : 1; this.updateNearby(); });
-    if (boulder) this.button('Problems', 375, () => { this.show('gps'); this.openSectors(); }, false, 100, 175);
+    if (boulder) this.button('Problems', 375, () => this.openPlaces('sectors'), false, 100, 175);
     else this.button(this.loadingRoutes ? 'Loading…' : 'Load / refresh', 375, () => this.loadRoutes(), false, 100, 175);
     this.button('Back', 375, () => this.show('gps'), false, 290, 100);
     this.updateNearby();
@@ -2165,7 +2165,7 @@ return BasePage({
     button('Search name', 330, () => {
       state.level = 'groups'; state.request = null; state.status = ''; this.render();
     }, false, 76, 168, 20);
-    button('Saved', 330, () => this.openSectors(), false, 250, 150);
+    button('Saved', 330, () => this.openPlaces('sectors'), false, 250, 150);
     button('Grade / result', 388, () => this.show('edit'), true, 124, 232);
   },
   attempt() { return this.editingSession().attempts[this.editIndex]; },

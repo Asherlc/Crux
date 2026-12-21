@@ -192,26 +192,23 @@ test('rows remain hardest-first and all dense results are reachable three at a t
   assert.equal(h.calls.lookups.length, 1);
 });
 
-test('native name prefix and exact grade filters combine and reset without new sector reads', () => {
+test('native name prefix filters results without changing displayed grades or rereading sectors', () => {
   const h = harness([reference('Alpine route', '5.10a'), reference('Another route', '5.8'), reference('Beta route', '5.10a')]);
   h.p.openBook(); h.click('Nearby climbs'); h.click('Name'); layout(h.p);
   h.click('ABCDEF'); layout(h.p); h.click('A'); h.click('Done');
   assert.equal(h.p.bookPicker.filter, 'A');
-  h.click('Grade'); layout(h.p); h.click('5.10a');
-  assert.equal(h.p.buttons.filter(button => [157, 215, 273].includes(button.y)).length, 1);
+  assert.ok(h.p.buttons.some(button => button.label.includes('5.10a')));
   h.pick(); assert.match(h.text(), /Alpine route/); h.click('Back');
   h.click('Name · A'); h.click('Delete'); h.click('Done');
-  h.click('5.10a'); h.click('All grades');
-  assert.equal(h.p.bookPicker.grade, ''); assert.equal(h.p.bookPicker.filter, '');
+  assert.equal(h.p.bookPicker.filter, '');
   assert.equal(h.calls.lookups.length, 1);
 });
 
-test('Unlisted remains visible through automatic name grade and detail screens', () => {
-  for (const screen of ['list', 'groups', 'letters', 'grades', 'detail']) {
+test('Unlisted remains visible through automatic name and detail screens', () => {
+  for (const screen of ['list', 'groups', 'letters', 'detail']) {
     const h = harness(); h.auto();
     if (screen === 'groups' || screen === 'letters') h.click('Name');
     if (screen === 'letters') h.click('ABCDEF');
-    if (screen === 'grades') h.click('Grade');
     if (screen === 'detail') h.pick();
     layout(h.p); h.click('Unlisted');
     assert.deepEqual(h.calls.committed, [{ route: null, switching: false }], screen);
@@ -284,13 +281,11 @@ test('long reference names remain complete and every control fits the round disp
   }
 });
 
-test('list and grade footer distinguish singular from plural', () => {
+test('list footer distinguishes singular from plural', () => {
   for (const count of [1, 2]) {
     const h = harness(Array.from({ length: count }, (_, i) => reference('Route ' + i, i ? '5.10a' : '5.9')));
     h.p.openBook(); h.click('Nearby climbs');
     assert.ok(h.p.texts.some(text => text.value === count + (count === 1 ? ' route' : ' routes')));
-    layout(h.p); h.click('Grade');
-    assert.ok(h.p.texts.some(text => text.value === count + (count === 1 ? ' grade' : ' grades') + ' · 1/1'));
     layout(h.p);
   }
 });
@@ -336,25 +331,27 @@ test('word-aware full-name wrapping preserves Unicode and never adds rows', () =
   }
 });
 
-test('the route finder offers GPS and offline areas without starting a sensor on entry', () => {
+test('the route finder offers GPS and read-only areas without starting a sensor on entry', () => {
   for (const mapArea of [null, { name: 'Saved crag', routes: [{ point: origin }] }]) {
-    const h = harness([], { mapArea, openMaps() { this.show('maps'); }, openSectors() { this.show('sectors'); } });
+    const h = harness([], { mapArea, openMaps() { this.show('maps'); }, openPlaces() { this.show('places'); } });
     h.p.openBook(); layout(h.p);
     assert.match(h.text(), /FIND A ROUTE/);
     assert.ok(h.p.buttons.some(b => b.label === 'Nearby climbs' && b.primary));
     assert.equal(h.p.buttons.some(b => b.label === 'Map · Saved crag'), false);
     assert.equal(h.calls.opens, 0);
-    h.p.openBook(); h.click('Manage offline areas'); assert.equal(h.p.view, 'sectors');
+    assert.ok(h.p.buttons.some(b => b.label === 'Browse areas'));
+    assert.ok(h.p.buttons.some(b => b.label === 'Search by name'));
   }
 });
 
-test('an empty watch offers phone downloads directly without a pointless location request', () => {
+test('an empty watch points to Settings and offers Back without a pointless location request', () => {
   const h = harness([], { refreshSectors() { this.sectorOffline = []; return true; },
     openSectors(fromPhone) { assert.equal(fromPhone, true); this.show('sectors'); } });
   h.p.openBook(); layout(h.p);
   assert.match(h.text(), /No areas on watch/);
+  assert.match(h.text(), /Settings.*Offline areas/);
   assert.equal(h.p.buttons.some(b => b.label === 'Nearby climbs'), false);
-  h.click('Get areas from phone'); assert.equal(h.p.view, 'sectors');
+  assert.ok(h.p.buttons.some(b => b.label === 'Back'));
 });
 
 test('one-time GPS cleans up on fix, Back, timeout and focus loss without enabling recording', t => {
@@ -393,8 +390,8 @@ test('direct nearby results page four matches with separated Next and Back contr
   h.p.gpsEnabled = true; h.p.fix = { ...origin };
   h.p.openBook({ nearby: true });
   assert.equal(h.p.bookPicker.page, 0);
-  assert.ok(h.p.buttons.some(button => button.label === 'Next' && button.y === 398));
-  assert.ok(h.p.buttons.some(button => button.label === 'Back' && button.y === 398));
+  assert.ok(h.p.buttons.some(button => button.label === 'Next' && button.y === 360));
+  assert.ok(h.p.buttons.some(button => button.label === 'Back' && button.y === 360));
   layout(h.p);
   const back = h.p.buttons.find(button => button.label === 'Back');
   const next = h.p.buttons.find(button => button.label === 'Next');

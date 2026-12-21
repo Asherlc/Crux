@@ -771,7 +771,13 @@ private struct RouteList: View {
     }
 
     private func choices(_ rows: [RouteChoice], filter: Bool = true) -> some View {
-        ForEach(rows.filter { !filter || query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.grades.contains { $0.localizedCaseInsensitiveContains(query) } }) { row in
+        ForEach(rows.filter {
+            #if os(watchOS)
+            !filter || query.isEmpty || rowNameMatches($0, query)
+            #else
+            !filter || query.isEmpty || rowNameMatches($0, query) || $0.grades.contains { $0.localizedCaseInsensitiveContains(query) }
+            #endif
+        }) { row in
             Button {
                 if let onSelect {
                     onSelect(row)
@@ -786,12 +792,22 @@ private struct RouteList: View {
     }
 }
 
+private func rowNameMatches(_ row: RouteChoice, _ query: String) -> Bool {
+    row.name.localizedCaseInsensitiveContains(query)
+}
+
 private struct RouteSearch: ViewModifier {
     let bouldering: Bool
     @Binding var query: String
 
     func body(content: Content) -> some View {
         if bouldering { content }
-        else { content.searchable(text: $query, prompt: "Route or grade") }
+        else {
+            #if os(watchOS)
+            content.searchable(text: $query, prompt: "Route name")
+            #else
+            content.searchable(text: $query, prompt: "Route or grade")
+            #endif
+        }
     }
 }

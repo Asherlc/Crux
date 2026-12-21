@@ -262,7 +262,7 @@ The phone shows catalogue results, pitch grades and saved sectors below the near
 
 Search by area name, download a pack over HTTPS or paste a pack in **Areas**. Save the reviewed routes for transfer to the watch. You can keep up to 24 sectors, each with up to 30 routes.
 
-At a climbing start with several nearby matches, choose a sector or **History**. Check the route name and first grade, especially when several routes share coordinates. **Only** followed by the current grade filters the list. **All grades** restores it.
+At a climbing start with several nearby matches, choose a sector or **History**. Check the route name and first grade, especially when several routes share coordinates.
 
 When several local routes match, a name is shortened or a position is shared, tap a candidate to review the full name, first grade and approximate range. The bearing is relative to true north from the selection fix. **Shared GPS** means several routes use the same point. Check the name and grade before tapping **Start route**. A single short, unambiguous local match starts on selection. Cancel or choose **Unlisted** if none fits. During rest, choose a route manually. Phone and watch library deletion are independent, so removing a phone sector does not erase its downloaded watch copy.
 
@@ -286,13 +286,13 @@ Named downloads follow up to 64 area IDs per catalogue and can return up to 24 s
 
 Crux uses sectors downloaded to the watch; the app does not ship the catalogue database. Phone saved sectors stay separate from the selected area. Review routes and confirm before replacing a sector or the active region destination.
 
-On the watch, open **Climbing → Choose route** before starting or **GPS → Routes** during a session. A route is optional. To record without one, go back to setup and tap **Begin session**.
+On the watch, open **Climbing → Choose route** before starting or **GPS → Routes** during a session. Bouldering **Problems**, nearby **Problems** and review **Saved** open a read-only area browser. Manage downloads in **Settings → Offline areas**. A route is optional. To record without one, go back to setup and tap **Begin session**.
 
-- **Get areas from phone** appears when the watch is empty. Use **Add all results** on the phone, then **Get all** on the watch to transfer a whole tree. Tap **Browse areas** and choose **All routes** or **All problems** at any level to search the whole branch without GPS.
-- **Manage offline areas → From phone** lists areas you saved in the Zepp phone app. Download an area or tap **Get all**. Use **Sync region** to refresh a saved destination. **Remove all** clears downloaded areas on this watch after confirmation. It keeps phone copies, the selected map and the logbook.
+- On an empty watch, the route picker points to **Settings → Offline areas**. Use **From phone** there to list areas saved in the Zepp phone app, download an area or tap **Get all**. Use **Sync region** to refresh a saved destination. **Remove all** clears downloaded areas on this watch after confirmation. It keeps phone copies, the selected map and the logbook.
+- In **Browse areas**, choose **All routes** or **All problems** at any level to search the whole branch without GPS.
 - **Choose route** on initial Outdoor setup opens a one-shot search in downloaded areas within 150 m. It requests a fix without starting a timed trail. **Browse areas** and **Search by name** remain available during the lookup and from nearby results; name search covers all downloaded areas.
 
-Filter results by **Name** or **Grade**. Check the name, approximate location and grade, then choose **Prepare route** before starting or **Use route** at rest. During a climb you can preview routes. In setup, **Clear** removes the prepared route and leaves recording stopped. A selected crag gives priority to exact matches, then to references within 30 m or in the same crag within 150 m.
+Search by name. Grades appear beside the results. Check the name and approximate location, then choose **Prepare route** before starting or **Use route** at rest. During a climb you can preview routes. In setup, **Clear** removes the prepared route and leaves recording stopped. A selected crag gives priority to exact matches, then to references within 30 m or in the same crag within 150 m.
 
 At a Climbing start or route switch, review nearby choices and explicitly choose **Start route** or **Unlisted**. Downloaded sectors and loaded personal routes take priority. The nearby-route prompt can also open **Nearby** while **Unlisted** remains available. Automatic sector suggestions require fresh GPS. Confirmation checks a new fix within 150 m of the selected point. Movement or a lost fix can require another review. Without an eligible exact local guide, a nearby route selection supplies its single-grade YDS reference for deliberate recording. Check names, grades and location against a current guidebook and conditions before relying on them. Real-watch testing is still required.
 

@@ -2375,8 +2375,8 @@ test('crown signs and 90ms debounce move focus, Data cycles, and stale registrat
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   const h = inputDevice({ failOff: true }); const p = h.p;
-  h.crown(1); assert.equal(focusedButton(p).spec.text, 'Logbook');
-  now += 20; h.crown(-1); assert.equal(focusedButton(p).spec.text, 'Logbook');
+  h.crown(1); assert.equal(focusedButton(p).spec.text, 'Settings');
+  now += 20; h.crown(-1); assert.equal(focusedButton(p).spec.text, 'Settings');
   now += 71; h.crown(-1); assert.equal(focusedButton(p).spec.text, 'Climbing');
   h.key('SELECT'); assert.equal(p.view, 'setup');
   const oldKey = h.keys[0], oldCrown = h.crowns[0]; p.build();
@@ -3114,12 +3114,25 @@ test('Choose route opens the finder with offline areas available and Back return
     click(p, owner === 'setup' ? 'Choose route' : 'Routes');
     assert.equal(p.view, 'book');
     assert.equal(p.widgets.some(w => w.spec.text === 'Clear all'), false);
-    click(p, 'Manage offline areas');
-    assert.equal(p.view, 'sectors');
-    assert.equal(p.widgets.some(w => w.spec.text === 'Remove all'), false);
-    click(p, 'Back'); assert.equal(p.view, 'book');
+    assert.ok(p.widgets.some(w => w.spec.text === 'Settings → Offline areas'));
+    assert.equal(p.widgets.some(w => w.spec.text === 'Manage offline areas' || w.spec.text === 'Get areas from phone'), false);
     p.back(); assert.equal(p.view, owner);
   }
+  p.onDestroy();
+});
+
+test('empty bouldering area picker points to Settings and only offers Back', () => {
+  const { p } = inputDevice({ realSectors: true });
+  p.session = createSession('Boulder', 1000, { system: 'V', grade: 'V2' });
+  p.show('gps');
+  assert.equal(p.openPlaces('sectors'), true);
+  const texts = p.widgets.map(w => w.spec.text);
+  assert.ok(texts.includes('No areas on watch'));
+  assert.ok(texts.includes('Settings → Offline areas'));
+  assert.equal(p.widgets.some(w => w.spec.text === 'Filter'), false);
+  assert.equal(p.widgets.some(w => /found/.test(w.spec.text)), false);
+  click(p, 'Back');
+  assert.equal(p.view, 'gps');
   p.onDestroy();
 });
 
@@ -3188,10 +3201,11 @@ test('nested browsing searches direct and descendant climbs and returns to the s
   function browse() {
     click(p, 'Problems');
     if (p.view === 'problems') click(p, 'Saved');
-    click(p, 'Browse areas'); click(p, 'Valley ›'); click(p, 'All problems');
+    assert.equal(p.view, 'places');
+    click(p, 'Valley ›'); click(p, 'All problems');
     assert.deepEqual(p.bookPicker.rows.map(r => r.name).sort(), ['Arch block', 'Base block', 'Ramp block']);
   }
-  browse(); click(p, 'Grade'); click(p, 'V3'); click(p, 'Arch block · V3'); click(p, 'Use problem');
+  browse(); click(p, 'Arch block · V3'); click(p, 'Use problem');
   assert.equal(p.session.selectedProblem.name, 'Arch block');
   startAttempt(p.session, 2000, { grade: p.session.grade });
   finishAttempt(p.session, 5000).unreviewed = true;
@@ -3301,12 +3315,19 @@ test('Boulder lookup names subsequent attempts and editing a detection leaves th
   const { p } = inputDevice({ realSectors: true, listSectors: () => [{ name: sector.name, count: 3 }], readSector: () => sector });
   p.session = createSession('Boulder', 1000, { system: 'V', grade: 'V2' });
   p.show('gps');
-  function select(name) {
+  function select(name, reviewBack = false) {
     click(p, 'Problems');
     if (p.view === 'problems') click(p, 'Saved');
-    click(p, 'Garden · 3'); click(p, 'Browse problems');
+    click(p, 'Garden');
+    if (reviewBack) {
+      p.back(); p.back();
+      assert.ok(p.widgets.some(w => w.spec.text === 'Saved'));
+      click(p, 'Saved'); click(p, 'Garden');
+    }
+    assert.equal(p.view, 'book');
     assert.ok(!p.widgets.some(w => w.spec.text === 'Rope'));
-    click(p, name);
+    click(p, name + ' · ' + (name === 'Slab' ? 'V3' : 'V4'));
+    click(p, 'Use problem');
   }
   select('Slab');
   assert.equal(p.view, 'live');
@@ -3315,7 +3336,7 @@ test('Boulder lookup names subsequent attempts and editing a detection leaves th
   finishAttempt(p.session, 5000).unreviewed = true;
   assert.equal(p.session.attempts[0].routeName, 'Slab');
   p.openEdit(0, 'routes');
-  select('Edge');
+  select('Edge', true);
   assert.equal(p.view, 'edit');
   assert.equal(p.session.attempts[0].routeName, 'Edge');
   assert.equal(p.session.attempts[0].grade, 'V4');
@@ -4691,7 +4712,7 @@ test('first crown step chooses a route, with explicit shared GPS warning and fil
     crown(-delta);
     assert.ok(focusedButton(p).spec.text.startsWith(delta === 1 ? 'First' : 'Third'));
     if (delta === 1) {
-      p.buttonFocus.move(-1); assert.equal(focusedButton(p).spec.text, 'Grade');
+      p.buttonFocus.move(-1); assert.equal(focusedButton(p).spec.text, 'Browse areas');
       p.buttonFocus.move(1);
     }
     p.buttonFocus.press();
@@ -4728,11 +4749,11 @@ test('GPS page reports host mode for automatically active sessions without a pre
   p.onDestroy();
 });
 
-test('home picker offers Climbing and Bouldering without Training or workout setup', () => {
+test('home picker offers Climbing, Bouldering, Logbook and Settings without workout setup', () => {
   const { p } = inputDevice();
   p.show('home');
   const entries = p.widgets.filter(w => w.type === 'button');
-  assert.deepEqual(entries.map(w => w.spec.text), ['Climbing', 'Bouldering', 'Logbook']);
+  assert.deepEqual(entries.map(w => w.spec.text), ['Climbing', 'Bouldering', 'Logbook', 'Settings']);
   entries.forEach(entry => assert.equal(entry.spec.normal_color, 0x000000));
   const climbing = entries.find(w => w.spec.text === 'Climbing');
   assert.equal(climbing.spec.y, 214); assert.equal(climbing.spec.h, 52);
@@ -4742,7 +4763,11 @@ test('home picker offers Climbing and Bouldering without Training or workout set
     const a = entries[i - 1].spec, b = entries[i].spec;
     assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y, `${a.text} overlaps ${b.text}`);
   }
-  click(p, 'Logbook'); assert.equal(p.view, 'history');
+  click(p, 'Settings'); assert.equal(p.view, 'settings');
+  click(p, 'Offline areas'); assert.equal(p.view, 'sectors');
+  p.back(); assert.equal(p.view, 'settings');
+  p.back(); assert.equal(p.view, 'home');
+  p.show('home'); click(p, 'Logbook'); assert.equal(p.view, 'history');
   p.show('home'); click(p, 'Climbing'); assert.equal(p.setup.mode, 'Outdoor');
   assert.equal(p.setup.discipline, 'lead');
   assert.equal(p.widgets.some(w => w.spec.text === 'Lead' && w.type === 'button'), true);
@@ -4860,7 +4885,7 @@ test('height alone cannot link a new route across lowering, weak readings, a pau
   }
 });
 
-test('nearby grade filter preserves shared GPS warnings, Back and exact guide revalidation', () => {
+test('nearby routes preserve grades, shared GPS warnings, Back and exact guide revalidation', () => {
   const { p } = sessionDevice('Outdoor');
   const routes = ['5.8', '5.9', '5.10a', '5.9', '5.7'].map((grade, i) => outdoorRoute('Wall ' + i, grade));
   p.routeChoices = routes;
@@ -4868,22 +4893,26 @@ test('nearby grade filter preserves shared GPS warnings, Back and exact guide re
   p.session.system = 'YDS';
   p.liveFix = () => ({ lat: 37.6998, lon: -122.4 });
   p.requestRouteStart();
-  click(p, 'Only 5.9');
   const texts = () => p.widgets.map(w => w.spec.text);
+  assert.ok(texts().includes('Wall 0 · 5.8'));
+  assert.ok(!texts().some(text => /Only 5\.9|All grades/.test(text)));
+  click(p, 'More');
   assert.ok(texts().includes('Wall 3 · 5.9'));
-  assert.ok(!texts().includes('Wall 0 · 5.8'));
-  click(p, 'Wall 1 · 5.9');
+  click(p, 'Prev');
+  assert.ok(texts().includes('Wall 0 · 5.8'));
+  click(p, 'More');
+  assert.ok(texts().includes('Wall 3 · 5.9'));
+  click(p, 'Wall 3 · 5.9');
   assert.ok(texts().includes('SHARED GPS'));
   assert.ok(texts().includes('≈22 m · 0° true'));
   assert.equal(p.session.current, null);
   const old = p.widgets.find(w => w.spec.text === 'Start route').spec.click_func;
   click(p, 'Back');
-  assert.ok(texts().includes('All grades'));
-  click(p, 'All grades');
+  assert.ok(texts().includes('Wall 3 · 5.9'));
   old();
   assert.equal(p.session.current, null);
-  click(p, 'Wall 1 · 5.9');
-  routes[1].pitches[1].grade = '5.10a';
+  click(p, 'Wall 3 · 5.9');
+  routes[3].pitches[1].grade = '5.10a';
   click(p, 'Start route');
   assert.equal(p.session.current, null);
   assert.match(p.routeNotice, /changed/);

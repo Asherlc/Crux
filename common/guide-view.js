@@ -58,7 +58,8 @@ export const guideViews = {
     return true;
   },
   previewGuide(route, origin) {
-    if (!this.alive || this.focusLost || this.session || !this.setup || this.view !== origin ||
+    const settingsPreview = origin === 'sectors' && this.sectorsOrigin === 'settings';
+    if (!this.alive || this.focusLost || this.session || (!this.setup && !settingsPreview) || this.view !== origin ||
         origin !== 'sectors' || !usableRoute(route)) return false;
     const owner = this.sectorArea;
     if (!owner || !owner.routes.includes(route)) return false;
