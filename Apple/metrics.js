@@ -1,4 +1,4 @@
-import { currentActivityFields, validateActivity } from '../common/activity.js';
+import { validateActivity } from '../common/activity.js';
 import { dataViews } from '../common/data-view.js';
 import { recordedZoneTimes, validZoneStats, zoneLoad } from '../common/load.js';
 import { startRecovery, appendRecovery, recoverySummary } from '../common/recovery.js';
@@ -14,12 +14,6 @@ export function recordZone(record, now, heartRate) {
   record.appleZoneState ??= {};
   dataViews.sampleHrZones.call({ session: record, activityProfile: record.appleMetrics,
     dataState: record.appleZoneState, hr: heartRate, hrAt: now }, now);
-}
-
-export function metricFields() {
-  const unsupported = ['skin', 'skinRange', 'battery', 'load', 'calories',
-    'nativeDistance', 'speed', 'avgSpeed', 'vertSpeed', 'altitude'];
-  return JSON.stringify(currentActivityFields.filter(field => !unsupported.includes(field.id)));
 }
 
 export function metrics(json, time, grade, fix) {

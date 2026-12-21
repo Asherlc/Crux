@@ -115,16 +115,6 @@ final class CruxCoreTests: XCTestCase {
     }
 
     @MainActor
-    func testLiveProjectionExpiresOldLocationsAndKeepsPins() async throws {
-        let core = try CruxCore()
-        let json = #"{"phase":"paused","startedAt":100000,"trace":[[0,0,0,37.7,-122.4],[200,0,0,37.8,-122.5]],"gps":{"pins":[{"lat":37.6,"lon":-122.3},{"lat":99,"lon":0}]}}"#
-        let live = try core.live(json, now: 400000)
-        XCTAssertTrue(live.paused)
-        XCTAssertEqual(live.trace, [[-122.5, 37.8]])
-        XCTAssertEqual(live.pins, [[-122.3, 37.6]])
-    }
-
-    @MainActor
     func testCustomMetricsAndZoneValidation() async throws {
         let core = try CruxCore()
         var json = try core.start(mode: "Boulder", now: 1000)

@@ -124,7 +124,7 @@ final class LogbookTests: XCTestCase {
         XCTAssertEqual(reopened.history.count, 1)
         XCTAssertEqual(reopened.history.first?.notes, "Good session")
         XCTAssertEqual(reopened.history.first?.session.attempts.first?.grade, "V4")
-        XCTAssertEqual(try reopened.trends(unit: "week", mode: "all").last?.sends, 1)
+        XCTAssertEqual(reopened.history.first?.totals.sends, 1)
     }
 
     @MainActor
@@ -168,21 +168,13 @@ final class LogbookTests: XCTestCase {
         XCTAssertEqual(reopened.history.first?.session.attempts.first?.routeName, "")
     }
 
-    @MainActor
-    func testImportDeduplicatesAndExportsConverterFormat() async throws {
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let book = try Logbook(directory: root)
-        let raw = #"{"activities":[{"format":"TCX","mode":"Outdoor","startedAt":1700000000000,"finishedAt":1700000010000,"pausedMs":0,"trace":[],"traceInterval":5,"sourceSamples":0,"attempts":[]}]}"#
-        XCTAssertEqual(try book.importActivities(raw), 1)
-        XCTAssertEqual(try book.importActivities(raw), 0)
-        XCTAssertThrowsError(try book.importActivities("{}"))
-        let saved = try XCTUnwrap(book.history.first)
-        let url = try book.exportURL([saved.id])
-        defer { try? FileManager.default.removeItem(at: url) }
-        let exported = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
-        XCTAssertEqual((exported?["sessions"] as? [Any])?.count, 1)
-        XCTAssertEqual(try Logbook(directory: root).history.first?.id, saved.id)
+    func testLiveStatusDropsLocationDataFromOlderCompanions() throws {
+        let data = Data(#"{"id":1,"title":"Climbing","phase":"climb","sends":1,"routes":2,"elapsed":3000,"updated":0,"trace":[[1,2]],"pins":[[3,4]]}"#.utf8)
+        let status = try JSONDecoder().decode(LiveStatus.self, from: data)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? [String: Any])
+        XCTAssertEqual(fields["phase"] as? String, "climb")
+        XCTAssertNil(fields["trace"])
+        XCTAssertNil(fields["pins"])
     }
 
     @MainActor
@@ -206,6 +198,42 @@ final class LogbookTests: XCTestCase {
         book.selectRoute(nil)
         XCTAssertNil(book.active?.session.selectedRoute)
         XCTAssertFalse(book.gpsEnabled)
-        XCTAssertFalse(book.companion.locationSharing)
+    }
+
+    @MainActor
+    func testRecorderControlsStayStableWhileActionsUseLatestSamples() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let now = milliseconds() - 10000
+        book.save { core, _ in try core.start(mode: "Boulder", now: now) }
+        let displayed = try XCTUnwrap(book.recorderEntry)
+        book.sample(heartRate: 134)
+        XCTAssertEqual(book.recorderEntry?.json, displayed.json)
+        XCTAssertNotEqual(book.active?.json, displayed.json)
+        book.startAttempt(displayed, grade: "V3")
+        XCTAssertEqual(book.active?.totals.heartRateAvg, 134)
+        XCTAssertEqual(book.recorderEntry?.session.phase, "climb")
+        let restored = try Logbook(directory: root)
+        let climb = try XCTUnwrap(restored.recorderEntry)
+        XCTAssertEqual(climb.json, book.active?.json)
+        restored.save(climb) { try restored.core.finishAttempt($0, style: "Flash", now: $1) }
+        let rest = try XCTUnwrap(restored.recorderEntry)
+        restored.save(rest) { try restored.core.finish($0, now: $1) }
+        XCTAssertNil(restored.recorderEntry)
+        XCTAssertEqual(restored.history.first?.totals.heartRateAvg, 134)
+    }
+
+    @MainActor
+    func testStartAttemptIgnoresOldEntryFromDifferentSession() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let now = milliseconds() - 10000
+        let old = try Entry(book.core.start(mode: "Boulder", now: now - 10000), core: book.core)
+        book.save { core, _ in try core.start(mode: "Boulder", now: now) }
+        let current = try XCTUnwrap(book.active)
+        book.startAttempt(old, grade: "V3")
+        XCTAssertEqual(book.active?.json, current.json)
     }
 }

@@ -33,11 +33,9 @@ public final class CruxCore {
     private let runtime: OpaquePointer
     private let context: OpaquePointer
 
+    private var transferLoaded = false
+
     public init() throws {
-        guard let url = Bundle.module.url(forResource: "core", withExtension: "js") else {
-            throw EngineError("Missing Crux JavaScript bundle")
-        }
-        let source = try String(contentsOf: url, encoding: .utf8)
         guard let runtime = JS_NewRuntime() else { throw EngineError("Cannot create QuickJS runtime") }
         guard let context = JS_NewContext(runtime) else {
             JS_FreeRuntime(runtime)
@@ -47,7 +45,15 @@ public final class CruxCore {
         // even if evaluating the bundle throws.
         self.runtime = runtime
         self.context = context
-        let result = JS_Eval(context, source, source.utf8.count, "core.js", JS_EVAL_TYPE_GLOBAL)
+        try evaluate("core")
+    }
+
+    private func evaluate(_ resource: String) throws {
+        guard let url = Bundle.module.url(forResource: resource, withExtension: "js") else {
+            throw EngineError("Missing Crux JavaScript bundle: \(resource)")
+        }
+        let source = try String(contentsOf: url, encoding: .utf8)
+        let result = JS_Eval(context, source, source.utf8.count, url.lastPathComponent, JS_EVAL_TYPE_GLOBAL)
         defer { JS_FreeValue(context, result) }
         if JS_IsException(result) { throw exception() }
     }
@@ -148,10 +154,15 @@ public final class CruxCore {
 
     // Only the bundled module is evaluated. User data crosses the boundary as
     // values, never as source code.
-    func call(_ name: String, _ arguments: String...) throws -> String {
+    func call(_ name: String, _ arguments: String..., bridgeName: String = "CruxBridge") throws -> String {
+        // Recording never needs the FIT SDK and its large device profile.
+        if bridgeName == "CruxTransfer", !transferLoaded {
+            try evaluate("transfer")
+            transferLoaded = true
+        }
         let global = JS_GetGlobalObject(context)
         defer { JS_FreeValue(context, global) }
-        let bridge = JS_GetPropertyStr(context, global, "CruxBridge")
+        let bridge = JS_GetPropertyStr(context, global, bridgeName)
         defer { JS_FreeValue(context, bridge) }
         let function = JS_GetPropertyStr(context, bridge, name)
         defer { JS_FreeValue(context, function) }
