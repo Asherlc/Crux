@@ -325,7 +325,7 @@ final class Logbook {
         if !isForeground { stopLocation() }
     }
 
-    func start(_ mode: String, automatic: Bool, health: Bool, settings: String = "{}") async {
+    func start(_ mode: String, automatic: Bool, health: Bool, settings: String = "{}", preferredSystem: String? = nil) async {
         guard !starting, !workout.busy, active == nil else { return }
         starting = true
         defer { starting = false }
@@ -339,7 +339,15 @@ final class Logbook {
         }
         metricAlert = nil
         save { core, now in
-            let json = try core.start(mode: mode, now: now, automatic: automatic, health: allowed, settings: settings)
+            var json = try core.start(mode: mode, now: now, automatic: automatic, health: allowed, settings: settings)
+            if let preferredSystem {
+                let choices = try core.choices(mode: mode, discipline: mode == "Boulder" ? "boulder" : "lead")
+                if choices.systems.contains(preferredSystem), preferredSystem != choices.systems.first,
+                   let grade = choices.grades[preferredSystem]?.first {
+                    json = try core.configure(json, discipline: mode == "Boulder" ? "boulder" : "lead",
+                                              system: preferredSystem, grade: grade, now: now)
+                }
+            }
             return try core.configureMetrics(json, profile: MetricsSettings.profile())
         }
         if let active, allowed { await workout.start(active.date, recovering: false, paused: false) }

@@ -135,6 +135,24 @@ final class LogbookTests: XCTestCase {
     }
 
     @MainActor
+    func testPreferredGradeSystemIsAppliedAtomicallyAtStart() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+
+        await book.start("Boulder", automatic: false, health: false, preferredSystem: "Font")
+        let fontGrade = try XCTUnwrap(book.core.choices(mode: "Boulder", discipline: "boulder").grades["Font"]?.first)
+        XCTAssertEqual(book.active?.session.system, "Font")
+        XCTAssertEqual(book.active?.session.grade, fontGrade)
+
+        let otherRoot = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: otherRoot) }
+        let otherBook = try Logbook(directory: otherRoot)
+        await otherBook.start("Outdoor", automatic: false, health: false, preferredSystem: "invalid")
+        XCTAssertEqual(otherBook.active?.session.system, "YDS")
+    }
+
+    @MainActor
     func testPausedOutdoorAndBoulderCanSaveOrDiscard() throws {
         for mode in ["Outdoor", "Boulder"] {
             let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
