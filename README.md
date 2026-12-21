@@ -95,6 +95,8 @@ Choose Climbing or Bouldering. In Climbing, tap **Lead** to switch to **Top rope
 
 In Climbing, enable **Pitch finish** for optional automatic pitch handling. A downloaded multipitch guide supplies the next pitch first. Without a guide, or with an overall grade only, end the climb and review it as usual. A steady stop high on the wall can then show **Belay estimate**. Tap **Next pitch** to keep the same route or **New route** to pick another line. A return to base during an eligible single pitch can finish it automatically.
 
+During a live pitch, a steady high stop lasting three minutes shows **Possible belay** and a one-time vibration. It never ends the pitch automatically. Pause and choose **End pitch** to end at the detected stop, or use it without an estimate to count through the pause time. Climbing again clears the live suggestion. The next pitch stays linked to the same route and guide grade, and automatic pitch start can detect its start. This live suggestion is separate from the existing three-second post-attempt **Belay estimate**.
+
 The estimate needs a starting height, at least 6 m of rise and three seconds of stable readings near the high point. A pause, missing or implausible readings, a gap over five seconds or moving more than 3 m from the stop clears the suggestion. Traverses, short pitches and walk-offs may need manual selection. It is a logging aid. It cannot detect whether anyone is on belay.
 
 ### Automatic fall detection

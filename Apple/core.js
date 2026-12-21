@@ -14,7 +14,7 @@ export * from './training.js';
 import { validateArea } from '../common/areas.js';
 import { wallFix, nextRoutePitch, mergedRouteMatches, usableRoute, usableProblem, routeKey } from '../common/watch-gps.js';
 import { activityAlert } from '../common/alerts.js';
-import { validBelayAltitude, observeStop, stoppedHigh } from '../common/belay.js';
+import { validBelayAltitude, trackBelay, possibleBelayAt, observeStop, stoppedHigh } from '../common/belay.js';
 import { recordZone } from './metrics.js';
 export { configureMetrics, zoneSummary, metrics } from './metrics.js';
 
@@ -91,9 +91,25 @@ function edit(change) {
       delete record.appleBelay;
       delete record.appleAltitudeAt;
     }
+    if (change === session.resumeSession || record.phase === 'finished') clearBelayPrompt(record);
+    else updateBelayPrompt(record, Number(now));
     if (change !== session.pauseSession && change !== session.resumeSession) delete record.appleDetector;
     return session.serializeSession(record);
   };
+}
+
+function clearBelayPrompt(record) {
+  delete record.applePossibleBelayAt;
+  delete record.applePossibleBelaySampleAt;
+}
+
+function updateBelayPrompt(record, now) {
+  const at = record.mode === 'Outdoor' ? possibleBelayAt(record, now) : null;
+  if (at === null) clearBelayPrompt(record);
+  else {
+    record.applePossibleBelayAt = at;
+    record.applePossibleBelaySampleAt = record.belayStop.at;
+  }
 }
 
 function begin(record, now, grade, linked, point = null, sampledAt = now) {
@@ -103,8 +119,11 @@ function begin(record, now, grade, linked, point = null, sampledAt = now) {
   const discipline = pitch?.discipline || record.discipline;
   grade = pitch?.grade || grade;
   if (!validGrade(system, grade, discipline, record.mode)) throw new Error('Invalid grade');
-  const nextPitch = linked || Boolean(pitch && selected.routeIndex !== null);
+  const nextPitch = linked || record.nextPitch === true || Boolean(pitch && selected.routeIndex !== null);
   const current = session.startAttempt(record, now, { grade, system, discipline, nextPitch });
+  record.nextPitch = false;
+  delete record.applePossibleBelayAt;
+  delete record.applePossibleBelaySampleAt;
   delete record.appleBelay;
   if (nextPitch) current.linkedPitch = true;
   if (pitch) {
@@ -154,6 +173,11 @@ export const finishAttempt = edit((record, now, style) => {
   suggestPitch(record);
 });
 
+export const endPitch = edit((record, now) => {
+  session.endPitch(record, now);
+  suggestPitch(record);
+});
+
 function suggestPitch(record) {
   if (!record.selectedRoute) return;
   const pitch = nextRoutePitch(record);
@@ -198,6 +222,9 @@ export function sample(json, time, grade, reading) {
   if (record.appleBelay && altitude != null && !observeStop(record.appleBelay, record.current, now, altitude)) {
     delete record.appleBelay;
   }
+  if (record.mode === 'Outdoor' && altitude !== undefined) {
+    trackBelay(record, now, altitude);
+  }
   // Sensor callbacks are independent. Only count a heart sample once, but
   // pair recent values at trace cadence and keep alert continuity between pulses.
   if (Number.isFinite(heartRate)) {
@@ -230,6 +257,7 @@ export function sample(json, time, grade, reading) {
       suggestPitch(record);
     }
   }
+  updateBelayPrompt(record, now);
   return session.serializeSession(record);
 }
 
@@ -305,6 +333,8 @@ export function selectRoute(json, route) {
     record.selectedRoute = { route: selected, routeIndex: null };
     suggestPitch(record);
   }
+  record.nextPitch = false;
+  delete record.belayStop;
   delete record.appleBelay;
   return session.serializeSession(record);
 }

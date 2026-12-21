@@ -137,6 +137,34 @@ final class LogbookTests: XCTestCase {
     }
 
     @MainActor
+    func testPausedOutdoorEndPitchUpdatesRecorderWithoutSavingAndLinksRestart() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let now = milliseconds() - 10000
+        book.save { core, _ in try core.start(mode: "Outdoor", now: now) }
+        let started = try XCTUnwrap(book.active)
+        book.save { core, _ in try core.startAttempt(started.json, grade: "5.8", now: now + 1000) }
+        let climbing = try XCTUnwrap(book.active)
+        book.save { core, _ in try core.pause(climbing.json, now: now + 5000) }
+        let paused = try XCTUnwrap(book.active)
+
+        book.endPitch(paused)
+
+        let rest = try XCTUnwrap(book.active)
+        XCTAssertEqual(rest.session.phase, "rest")
+        XCTAssertEqual(book.recorderEntry?.session.phase, "rest")
+        XCTAssertTrue(rest.session.nextPitch == true)
+        XCTAssertTrue(book.history.isEmpty)
+
+        book.save { core, time in try core.startAttempt(rest.json, grade: "5.8", now: time) }
+        let next = try XCTUnwrap(book.active)
+        XCTAssertEqual(next.session.current?.routeIndex, rest.session.attempts.first?.routeIndex)
+        XCTAssertTrue(next.session.current?.linkedPitch == true)
+        XCTAssertTrue(book.history.isEmpty)
+    }
+
+    @MainActor
     func testLocalOverlayEditsDoNotRewriteRecording() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

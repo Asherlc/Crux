@@ -119,6 +119,10 @@ public final class CruxCore {
         return try call("nextPitch", json, String(now), grade, pointJSON)
     }
 
+    public func endPitch(_ json: String, now: Int64) throws -> String {
+        try call("endPitch", json, String(now))
+    }
+
     public func finishAttempt(_ json: String, style: String, now: Int64) throws -> String {
         try call("finishAttempt", json, String(now), style)
     }

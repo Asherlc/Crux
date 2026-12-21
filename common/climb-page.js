@@ -6,7 +6,7 @@ import { bookViews } from './book-view.js';
 import { pitchGradesViews } from './pitch-grades-view.js';
 import { nearbyBook } from './route-book.js';
 import { guideState } from './guide.js';
-import { observeStop, stoppedHigh } from './belay.js';
+import { observeStop, stoppedHigh, trackBelay, possibleBelayAt } from './belay.js';
 import { createButtonFocus } from './button-focus.js';
 import { HeartRate, Barometer, Vibrator, Geolocation, Accelerometer, Gyroscope, Battery, BodyTemperature, Calorie, Workout } from '@zos/sensor';
 import { phaseSections } from './analytics.js';
@@ -19,7 +19,7 @@ import { autoSample, autoEnabled, planProgress, applyPlan, movePlan } from './wa
 import { validFix, nearbyRoutes, rangeTo, maxRoutePitches } from './outdoor.js';
 import { freshFix, usableRoute, usableProblem, nextRoutePitch, countLabel, routeKey, routeSignature, mergedRouteMatches, wallFix, bookGuide } from './watch-gps.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase,
-  pauseSession, resumeSession, recoverOutdoorPhase, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt,
+  pauseSession, resumeSession, recoverOutdoorPhase, endPitch, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt,
   recordingDisciplines, styles } from './session.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline } from './grades.js';
 import { storage, loadCurrent, saveCurrent, historyLimit, loadIndex, loadSaved, saveHistory } from './store.js';
@@ -206,6 +206,14 @@ return BasePage({
     }
     if (this.session && this.session.phase !== 'finished') {
       recordSample(this.session, clean);
+      if ('altitude' in sample) {
+        trackBelay(this.session, now, this.lastAltitude);
+        const stop = possibleBelayAt(this.session, now);
+        if (this.session.mode === 'Outdoor' && this.session.phase === 'climb' && stop !== null && this.belayPromptedAt !== stop) {
+          this.belayPromptedAt = stop;
+          try { if (this.vibrator) { this.vibrator.stop(); this.vibrator.start(); } } catch (_) {}
+        } else if (stop === null) this.belayPromptedAt = null;
+      }
       this.dirty = true;
     }
   },
@@ -1537,7 +1545,7 @@ return BasePage({
     let label = s.phase.toUpperCase();
     if (numbered && s.mode === 'Outdoor') {
       const completed = getTotals(s, Date.now()).pitches;
-      label = s.phase === 'climb' ? `CLIMB · P${completed + 1}` : `REST · P${completed}`;
+      label = s.phase === 'climb' ? `CLIMB · P${completed + 1}` : s.nextPitch ? `BELAYING · P${completed}` : `REST · P${completed}`;
     } else if (numbered) {
       label = s.phase === 'climb' ? `CLIMB ${s.attempts.length + 1}` : `REST · C${s.attempts.length}`;
     }
@@ -1573,6 +1581,7 @@ return BasePage({
     const outdoorClimb = s.mode === 'Outdoor' && s.phase === 'climb';
     const guide = s.mode === 'Outdoor' && ['rest', 'climb'].includes(s.phase) ? guideState(s, s.current || null) : null;
     const guided = guide && guide.total > 1;
+    const pausedClimbing = s.phase === 'paused' && s.mode === 'Outdoor' && s.pausedPhase === 'climb';
     this.liveBelay = this.atBelay(Date.now());
     this.liveGuideComplete = Boolean(guided && guide.first > guide.total && s.phase === 'rest');
     const guideName = guided ? Array.from(guide.route.name) : [];
@@ -1587,7 +1596,7 @@ return BasePage({
       this.button('Guide', 254, () => this.openGuide('live', outdoorClimb ? s.current : null), false, 301, 114, 19);
     } else {
       this.button(s.phase === 'paused' ? 'Resume' : progress && progress.awaiting ? 'Advance rep' : s.phase === 'climb' ? 'End climb' : this.liveBelay ? 'Next pitch' : 'Start climb',
-        254, () => this.toggleClimb(), !manualStart, split ? 80 : 78, split ? 150 : 324);
+        254, () => this.toggleClimb(), !manualStart, pausedClimbing ? 42 : split ? 80 : 78, pausedClimbing ? 122 : split ? 150 : 324, pausedClimbing ? 17 : 24);
       if (this.liveBelay) this.button('New route', 254, () => this.requestRouteStart(true), false, 245, 155);
       if (guided && s.phase === 'rest') this.button('Guide', 254, () => this.openGuide('live', null), false, 245, 155);
       if (outdoorClimb) this.button('Next pitch', 254, () => this.continuePitch(), true, 245, 155);
@@ -1609,7 +1618,10 @@ return BasePage({
     this.button('Options', 318, () => this.show('menu'), false,
       s.phase === 'paused' ? 245 : 301, s.phase === 'paused' ? 155 : 114, s.phase === 'paused' ? 24 : 19);
     if (s.phase === 'paused') {
-      this.button('Finish', 254, () => this.show('finish'), false, 245, 155);
+      if (s.mode === 'Outdoor' && s.pausedPhase === 'climb') {
+        this.button('End pitch', 254, () => this.endPausedPitch(s), true, 170, 140, 17);
+        this.button('Finish', 254, () => this.show('finish'), false, 316, 122, 17);
+      } else this.button('Finish', 254, () => this.show('finish'), false, 245, 155);
     }
     this.add(ui.widget.FILL_RECT, { x: 100, y: 374, w: 280, h: 1, color: 0x444444 });
     this.text('', 378, 19, C.muted, 'session');
@@ -1622,11 +1634,27 @@ return BasePage({
     this.persist();
     this.show('live');
   },
+  endPausedPitch(session) {
+    if (this.session !== session || session.mode !== 'Outdoor' || session.phase !== 'paused' || session.pausedPhase !== 'climb') return;
+    const now = Date.now();
+    try { endPitch(session, now); } catch (_) { return; }
+    this.resetDetector();
+    this.belay = null;
+    this.belayPromptedAt = null;
+    this.liveBelay = false;
+    this.nextPitch = true;
+    this.pitchPrefill = null;
+    this.refreshPitchPrefill();
+    this.persist();
+    this.show('live');
+  },
   updateLive() {
     const s = this.session;
     if (!s) return;
     if (s.mode === 'Hangboard') { this.updateHang(Date.now()); return; }
     const now = s.phase === 'paused' ? s.pausedAt : Date.now();
+    const possibleStop = s.mode === 'Outdoor' && (s.phase === 'climb' || (s.phase === 'paused' && s.pausedPhase === 'climb')) ? possibleBelayAt(s, now) : null;
+    const prompt = possibleStop === null ? '' : `Possible belay · ${clock(now - possibleStop)}${s.phase === 'climb' ? ' · Pause' : ''}`;
     if (this.liveBelay && !this.atBelay(now)) { this.render(); return; }
     const elapsed = s.current ? now - s.current.startedAt - s.current.pausedMs : now - s.phaseStartedAt;
     const totals = getTotals(s, Date.now());
@@ -1661,7 +1689,7 @@ return BasePage({
     if (s.phase === 'rest' && s.mode === 'Outdoor' && s.autoPitchStart === true) detectorLabel = 'Pitch start on';
     if (this.liveBelay) detectorLabel = 'Belay estimate';
     const values = { clock: clock(elapsed), stats: `${heart}   ·   ${height} m   ·   ${countText}`,
-      detail: this.liveGuideComplete ? this.nextPitch ? `Manual next · ${grade}` : 'Guide complete · New route' : `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${this.dynamic.liveGrade ? '' : grade + '  '}${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${detectorLabel ? ' · ' + detectorLabel : ''}`, falls,
+      detail: prompt || (this.liveGuideComplete ? this.nextPitch ? `Manual next · ${grade}` : 'Guide complete · New route' : `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${this.dynamic.liveGrade ? '' : grade + '  '}${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${detectorLabel ? ' · ' + detectorLabel : ''}`), falls,
       session: this.reminderText() || (Date.now() < (this.backgroundNoticeUntil || 0) ? this.backgroundNotice : '') || this.sensorNotice || `Session ${clock(totals.totalDuration)}`,
       plan: progress ? progress.complete ? `${progress.done}/${progress.goal} · Complete${progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
         `R${progress.round}/${progress.rounds} S${progress.step} · ${progress.repDone}/${progress.target.reps}${progress.awaiting ? progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ' · Awaiting' : progress.target.open ? ' · Manual' : progress.climbRemaining !== null ? ' · Climb ' + clock(progress.climbRemaining) : progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :

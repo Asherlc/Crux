@@ -1,10 +1,10 @@
-import { observeStop, stoppedHigh } from '../common/belay.js';
+import { observeStop, stoppedHigh, trackBelay, possibleBelayAt } from '../common/belay.js';
 import { daylight } from '../common/daylight.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validPlan, planProgress } from '../common/watch.js';
-import { createSession, startAttempt, finishAttempt, finishSession, pauseSession, resumeSession, recoverOutdoorPhase, getTotals, recordingDisciplines, styles, markTravelLap, recordedLaps, setPhase, recordSample, updateAttempt, removeAttempt, detectedFalls } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, endPitch, pauseSession, resumeSession, recoverOutdoorPhase, getTotals, recordingDisciplines, styles, markTravelLap, recordedLaps, setPhase, recordSample, updateAttempt, removeAttempt, detectedFalls } from '../common/session.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline, gradeIndex, gradeRank } from '../common/grades.js';
 import * as watchBackend from '../common/watch.js';
 import { freshFix, usableRoute, usableProblem, countLabel, nextRoutePitch } from '../common/watch-gps.js';
@@ -994,7 +994,7 @@ function page(audio = {}) {
     'recordTrace', 'motionSample', 'consumeMotion', 'Accelerometer', 'Gyroscope',
     'startBackground', 'resumeBackground', 'stopBackground', 'exit',
     'applyPlan', 'targets', 'validatePlan',
-    'nextRoutePitch', 'rangeTo', 'autoEnabled', 'routeMatches', 'observeStop', 'stoppedHigh', 'recordingDisciplines', 'systemsByDiscipline', 'grades', 'createSession', 'setPhase',
+    'nextRoutePitch', 'rangeTo', 'autoEnabled', 'routeMatches', 'observeStop', 'stoppedHigh', 'trackBelay', 'possibleBelayAt', 'endPitch', 'recordingDisciplines', 'systemsByDiscipline', 'grades', 'createSession', 'setPhase',
     'recordPressure', 'setInterval', 'clearInterval',
     'loadCurrent', 'HeartRate', 'Barometer', 'Vibrator', 'onKey', 'display',
     'dataViews', 'Battery', 'BodyTemperature', 'Calorie', 'Workout',
@@ -1015,7 +1015,7 @@ function page(audio = {}) {
     audio.Gyroscope || class { constructor() { throw new Error('Unavailable'); } },
     (...args) => audio.background.start(...args), session => audio.background.resume(session),
     () => audio.background.stop(), () => audio.exit ? audio.exit() : audio.background.exit(), audio.applyPlan || applyPlan, targets, validatePlan,
-    nextRoutePitch, rangeTo, autoEnabled, routeMatches, observeStop, stoppedHigh, recordingDisciplines, systemsByDiscipline, grades, createSession, setPhase,
+    nextRoutePitch, rangeTo, autoEnabled, routeMatches, observeStop, stoppedHigh, trackBelay, possibleBelayAt, endPitch, recordingDisciplines, systemsByDiscipline, grades, createSession, setPhase,
     recordPressure, audio.setInterval || (() => 1), audio.clearInterval || (() => {}),
     () => audio.loadCurrent ? audio.loadCurrent(current) : nativeStore ? nativeStore.loadCurrent() : current, audio.HeartRate || class {}, audio.Barometer || class {}, audio.Vibrator || class {},
     audio.onKey || (() => {}), audio.display || {}, dataViews,
@@ -4964,6 +4964,56 @@ test('a stale belay tap cannot silently start another route and a high sensor st
   jump.transitionPhase();
   assert.equal(jump.session.current.routeIndex, 2);
   jump.onDestroy();
+});
+
+test('live belay prompt appears after a sustained high stop, vibrates once, and clears on movement', t => {
+  let now = 10000, vibrations = 0;
+  t.mock.method(Date, 'now', () => now);
+  const { p } = inputDevice({ Vibrator: class { stop() {} start() { vibrations++; } } });
+  p.session = createSession('Outdoor', now, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+  const attempt = startAttempt(p.session, now, { discipline: 'rock', system: 'YDS', grade: '5.9' });
+  attempt.startAltitude = 100; attempt.highestAltitude = 110;
+  p.show('live');
+  now += 1000; p.sample({ altitude: 110 }, now);
+  for (let i = 0; i < 180; i++) { now += 1000; p.sample({ altitude: 110 }, now); }
+  p.updateLive();
+  assert.match(p.dynamic.detail.value, /Possible belay · 3:00 · Pause/);
+  assert.equal(vibrations, 1);
+  now += 1000; p.sample({ altitude: 110 }, now); assert.equal(vibrations, 1);
+  now += 1000; p.sample({ altitude: 120 }, now); p.updateLive();
+  assert.doesNotMatch(p.dynamic.detail.value, /Possible belay/);
+  p.onDestroy();
+});
+
+test('paused End pitch returns to belaying and automatic detection links the next guide pitch', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  const { p } = inputDevice();
+  p.session = createSession('Outdoor', now, { discipline: 'rock', system: 'YDS', grade: '5.8' });
+  p.session.selectedRoute = { route: guidedRoute(2), routeIndex: null };
+  p.session.autoPitchStart = true;
+  p.startPitch(now, false);
+  const attempt = p.session.current;
+  attempt.startAltitude = 100; attempt.highestAltitude = 110;
+  now += 1000; p.altitudeChanged(110);
+  for (let i = 0; i < 180; i++) { now += 1000; p.altitudeChanged(110); }
+  p.pauseTracking(now); p.show('live');
+  assert.ok(p.widgets.some(w => w.type === 'button' && w.spec.text === 'End pitch'));
+  assert.ok(p.widgets.some(w => w.type === 'button' && w.spec.text === 'Resume'));
+  assert.ok(p.widgets.some(w => w.type === 'button' && w.spec.text === 'Finish'));
+  const endedAt = now;
+  click(p, 'End pitch');
+  assert.equal(p.session.phase, 'rest');
+  assert.ok(p.widgets.some(w => w.type === 'text' && /BELAYING · P1/.test(w.spec.text)));
+  assert.equal(p.session.current, null);
+  assert.equal(p.nextPitch, true);
+  for (const height of [110, 110, 113.2, 113.5, 116]) { now += 1000; p.altitudeChanged(height); }
+  assert.equal(p.session.current.linkedPitch, true);
+  assert.equal(p.session.current.routeIndex, 1);
+  assert.equal(p.session.current.grade, guidedRoute(2).pitches[1].grade);
+  assert.equal(p.session.attempts[0].finishedAt, endedAt - 180000);
+  assert.equal(p.session.nextPitch, false);
+  p.onDestroy();
 });
 
 test('the Zepp app provides a foreground area fix without recording and stops on pause', () => {

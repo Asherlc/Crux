@@ -38,18 +38,25 @@ struct Session: Decodable {
         let grade: String
         let auto: Bool?
         let startedAt, pausedMs: Int64
+        let routeIndex: Int?
+        let linkedPitch: Bool?
     }
 
     let mode, phase, discipline: String
     let system: String?
     let startedAt, pausedMs: Int64
+    let phaseStartedAt: Int64?
+    let pausedAt: Int64?
     let current: Current?
     let attempts: [Attempt]
     // Older sessions can retain planStartedAt after a plan was cleared.
     struct LegacyPlan: Decodable {}
     let plan: LegacyPlan?
     let auto, autoPitchStart, appleHealth: Bool?
+    let nextPitch: Bool?
     let appleAltitude: Double?
+    let applePossibleBelayAt: Int64?
+    let applePossibleBelaySampleAt: Int64?
     let grade: String?
     let pauses: [[Int64]]?
     struct Point: Decodable, Identifiable { let lat, lon: Double; var id: String { "\(lat),\(lon)" } }
@@ -396,6 +403,10 @@ final class Logbook {
         save(entry) { try core.nextPitch($0, grade: grade, now: $1, point: point) }
     }
 
+    func endPitch(_ entry: Entry) {
+        save(entry) { json, now in try core.endPitch(json, now: now) }
+    }
+
     func settings(leadFalls: Bool, pitchAutoFinish: Bool, autoPitchStart: Bool?, lowMoves: Bool) {
         guard let active else { return }
         save { try $0.settings(active.json, leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: autoPitchStart, lowMoves: lowMoves, now: $1) }
@@ -549,6 +560,8 @@ final class Logbook {
                 #endif
             } else {
                 if !sample || oldPhase != phase || entry.session.plan != nil ||
+                    entry.session.applePossibleBelayAt != active?.session.applePossibleBelayAt ||
+                    entry.session.applePossibleBelaySampleAt != active?.session.applePossibleBelaySampleAt ||
                     entry.session.appleBelay != active?.session.appleBelay ||
                     entry.session.attempts.count != active?.session.attempts.count || choicesChanged {
                     recorderEntry = entry

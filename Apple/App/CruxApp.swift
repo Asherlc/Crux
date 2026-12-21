@@ -89,6 +89,7 @@ struct Recorder: View {
         .background(Color(red: 0.035, green: 0.05, blue: 0.063).ignoresSafeArea())
         .navigationTitle(book.recorderEntry?.title ?? "Crux")
         .sensoryFeedback(.warning, trigger: book.metricAlert) { _, new in new != nil }
+        .sensoryFeedback(.selection, trigger: book.recorderEntry?.session.applePossibleBelayAt) { _, new in new != nil }
         .onChange(of: lowMoves) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
         .onChange(of: leadFalls) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
         .onChange(of: pitchAutoFinish) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
@@ -245,7 +246,7 @@ struct Recorder: View {
         let record = entry.session
         let paused = record.phase == "paused"
         HStack {
-            Text(paused ? "Paused" : record.current == nil ? (record.mode == "Outdoor" ? "Rest / belay" : "Rest") : "Climbing")
+            Text(paused ? "Paused" : record.current == nil ? (record.mode == "Outdoor" ? (record.nextPitch == true ? "Belaying" : "Rest / belay") : "Rest") : "Climbing")
                 .foregroundStyle(lime)
             Spacer()
             Text("\(entry.totals.sends)/\(record.attempts.count) sent")
@@ -254,6 +255,10 @@ struct Recorder: View {
         Group {
             if paused {
                 Text(Duration.milliseconds(entry.totals.totalDuration).formatted(.time(pattern: .minuteSecond)))
+            } else if record.mode == "Outdoor", record.current == nil, record.nextPitch == true,
+                      let phaseStartedAt = record.phaseStartedAt {
+                let phaseStart = Date(timeIntervalSince1970: Double(phaseStartedAt) / 1000)
+                Text(timerInterval: phaseStart...Date.distantFuture, countsDown: false)
             } else {
                 Text(timerInterval: entry.date.addingTimeInterval(Double(record.pausedMs) / 1000)...Date.distantFuture,
                      countsDown: false)
@@ -265,7 +270,7 @@ struct Recorder: View {
         .font(.largeTitle.bold())
         #endif
         .monospacedDigit()
-        .accessibilityLabel("Session time")
+        .accessibilityLabel(record.mode == "Outdoor" && record.current == nil && record.nextPitch == true ? "Belaying" : "Session time")
     }
 
     @ViewBuilder private func standardSession(_ entry: Entry) -> some View {
@@ -282,6 +287,9 @@ struct Recorder: View {
         if paused {
             PausedSessionControls(book: book, entry: entry, pending: !pending.isEmpty)
         } else {
+            if record.mode == "Outdoor", record.current != nil {
+                PossibleBelayPrompt(record: record)
+            }
             action("Pause", "pause.fill", primary: true) {
                 book.save(entry) { try book.core.pause($0, now: $1) }
             }
@@ -350,7 +358,7 @@ struct Recorder: View {
                     }
                 }
             } else {
-                if record.selectedRoute == nil && record.selectedProblem == nil && !(record.mode == "Boulder" && autoStart && !pending.isEmpty) {
+                if record.selectedRoute == nil && record.selectedProblem == nil && record.nextPitch != true && !(record.mode == "Boulder" && autoStart && !pending.isEmpty) {
                     if book.disciplines.count > 1 {
                         Picker("Discipline", selection: Binding(get: { record.discipline }, set: book.setDiscipline)) {
                             ForEach(book.disciplines, id: \.self) { discipline in
@@ -373,11 +381,11 @@ struct Recorder: View {
                     .pickerStyle(.navigationLink)
                     #endif
                 }
-                let label = record.selectedRoute?.routeIndex == nil ? (autoStart ? "Start manually" : "Climb") : "Next pitch"
+                let label = record.nextPitch == true || record.selectedRoute?.routeIndex != nil ? "Next pitch" : (autoStart ? "Start manually" : "Climb")
                 action("\(label) \(book.grade)", "figure.climbing", primary: pending.isEmpty && (!autoStart || book.altitudeUnavailable)) {
                     book.startAttempt(entry, grade: book.grade)
                 }
-                if record.mode == "Outdoor", record.selectedRoute == nil, !record.attempts.isEmpty,
+                if record.mode == "Outdoor", record.selectedRoute == nil, record.nextPitch != true, !record.attempts.isEmpty,
                    !record.attempts.contains(where: { $0.unreviewed == true }) {
                     if let estimate = record.appleBelay, estimate.ready == true, record.autoPitchFinish == true {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -457,6 +465,28 @@ private struct RemoteLivePanel: View {
 
 }
 
+private struct PossibleBelayPrompt: View {
+    let record: Session
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let now = Int64(context.date.timeIntervalSince1970 * 1000)
+            let displayNow = record.phase == "paused" ? record.pausedAt ?? now : now
+            if let at = record.applePossibleBelayAt,
+               let sampleAt = record.applePossibleBelaySampleAt,
+               (record.phase == "paused" || (now >= sampleAt && now - sampleAt <= 5000)), displayNow >= at {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Possible belay · \(Duration.milliseconds(displayNow - at).formatted(.time(pattern: .minuteSecond)))")
+                        .font(.footnote.bold()).foregroundStyle(lime)
+                    if record.phase != "paused" {
+                        Text("Pause to end this pitch").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct PausedSessionControls: View {
     let book: Logbook
     let entry: Entry
@@ -507,11 +537,23 @@ private struct PausedSessionControls: View {
                         .font(.headline.monospacedDigit())
                 }
                 .accessibilityElement(children: .combine)
+                if entry.session.mode == "Outdoor", entry.session.current != nil {
+                    PossibleBelayPrompt(record: entry.session)
+                }
                 action("Resume", "play.fill", primary: true) { resume() }
+                if entry.session.mode == "Outdoor", entry.session.current != nil {
+                    action("End pitch", "flag") { book.endPitch(entry) }
+                }
                 action("Finish", "flag.checkered") { showingChoices = true }
                 #else
+                if entry.session.mode == "Outdoor", entry.session.current != nil {
+                    PossibleBelayPrompt(record: entry.session)
+                }
                 HStack {
                     action("Resume", "play.fill", primary: true) { resume() }
+                    if entry.session.mode == "Outdoor", entry.session.current != nil {
+                        action("End pitch", "flag") { book.endPitch(entry) }
+                    }
                     action("Finish", "flag.checkered") { showingChoices = true }
                 }
                 #endif
