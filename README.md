@@ -77,7 +77,7 @@ For a device check, use a provisioned, paired iPhone and Watch with HealthKit en
 
 ## CI and releases
 
-GitHub Actions runs tests and builds one Zepp app `.zab`. Main pushes automatically receive a serialized patch version commit and matching tag before that exact commit is built. Only pushes to `main` and matching version tags publish GitHub releases with the `.zab` and generated notes. Pull requests and manual runs are read-only.
+GitHub Actions runs tests and builds one Zepp app `.zab`. Main pushes automatically receive a serialized patch version commit and matching tag before that exact commit is built. Only pushes to `main` and matching version tags publish GitHub releases with the `.zab` and generated notes. Main push releases also include a Zepp preview QR code for Amazfit T-Rex 3. Enable Developer Mode in Zepp and scan it to install. Zeus reports that preview codes expire after 7 days. Refresh `ZEPP_APP_TOKEN` and `ZEPP_USER_ID` when the Zeus session expires. Pull requests and manual runs are read-only.
 
 ## Record a climb
 
