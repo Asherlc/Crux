@@ -98,15 +98,10 @@ test('Ready and unknown stages stop an old cue and do not create audio', () => {
   assert.equal(d.players.length, 1); assert.equal(d.players[0].stops, 1);
 });
 
-test('watch and workout cue assets are byte-identical, distinct MP3 files', () => {
+test('watch cue assets are distinct MP3 files', () => {
   const hang = readFileSync(new URL('../assets/round480/raw/hang.mp3', import.meta.url));
   const rest = readFileSync(new URL('../assets/round480/raw/rest.mp3', import.meta.url));
   assert.ok(hang.length > 0 && rest.length > 0); assert.notDeepEqual(hang, rest);
-  for (const stage of ['hang', 'rest']) {
-    const watch = readFileSync(new URL(`../assets/round480/raw/${stage}.mp3`, import.meta.url));
-    const workout = readFileSync(new URL(`../.workout/assets/round480/raw/${stage}.mp3`, import.meta.url));
-    assert.deepEqual(watch, workout);
-  }
 });
 
 test('voice language labels and every fixed cue use only allowlisted asset-relative MP3 names', () => {
@@ -195,15 +190,12 @@ test('unsupported media and every voice prepare or start failure stay nonthrowin
   }
 });
 
-test('voice assets retain watch parity with extension-only navigation prompts in workout', () => {
+test('voice assets exist for every configured language and cue', () => {
   const { voiceLanguages, voiceCues } = device();
   for (const language of Object.keys(voiceLanguages)) for (const cue of voiceCues) {
     const file = `${language}-${cue}.mp3`;
-    const workout = readFileSync(new URL(`../.workout/assets/round480/raw/${file}`, import.meta.url));
-    assert.ok(workout.length > 0, file);
-    if (['turn-right', 'turn-left', 'turn-around'].includes(cue)) continue;
     const watch = readFileSync(new URL(`../assets/round480/raw/${file}`, import.meta.url));
-    assert.ok(watch.equals(workout), file);
+    assert.ok(watch.length > 0, file);
   }
 });
 

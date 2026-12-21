@@ -10,10 +10,6 @@
     "prepreview": "npm run bundle:catalogue",
     "build": "zeus build",
     "preview": "zeus preview --local",
-    "preworkout": "npm run bundle:catalogue",
-    "prepreview:workout": "npm run bundle:catalogue",
-    "workout": "cd .workout && zeus build",
-    "preview:workout": "cd .workout && zeus preview --local",
     "catalogue": "node .tools/build-routes.js",
     "connect": "node .tools/connect.js"
   },

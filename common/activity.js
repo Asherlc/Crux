@@ -68,14 +68,13 @@ function validControl(key, value) {
   return false;
 }
 
-export function controlDefaults(mode, values, workout = false) {
+export function controlDefaults(mode, values) {
   if (!['Indoor', 'Boulder', 'Outdoor'].includes(mode) || !values || typeof values !== 'object') return {};
   const result = {};
   for (const key of booleanControls) {
     if (mode === 'Outdoor' && key === 'auto') continue;
     if (mode === 'Indoor' && !['auto', 'autoLock', 'leadFalls'].includes(key)) continue;
     if (mode === 'Boulder' && !['auto', 'autoLock'].includes(key)) continue;
-    if (workout && key === 'autoLock') continue;
     if (Object.prototype.hasOwnProperty.call(values, key) && validControl(key, values[key])) result[key] = values[key];
   }
   return result;
@@ -83,7 +82,7 @@ export function controlDefaults(mode, values, workout = false) {
 
 
 const obsoleteFields = new Set([
-  'approach', 'descent',
+  'approach', 'descent', 'vertSpeed', 'nativeDistance', 'speed', 'avgSpeed',
   'travelSpeed', 'travelPace', 'cadence', 'stride', 'slope', 'travelVertical',
   'meanSpeed', 'meanPace', 'meanCadence', 'meanStride', 'meanVertical', 'maxSpeed',
   'lapCount', 'lapTime', 'lapDistance', 'lapHR', 'lapGain', 'lapLoss', 'lapSpeed',

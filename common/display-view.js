@@ -21,7 +21,7 @@ const controlValues = {};
 for (const [key, , value] of controlRows) controlValues[key] = value;
 function currentControls(page) {
   const source = page.session || page.setup || {};
-  const values = controlDefaults(page.displayMode, source, page.isWorkout);
+  const values = controlDefaults(page.displayMode, source);
   if (page.displayMode === 'Outdoor' && Object.prototype.hasOwnProperty.call(source, 'auto') && source.auto === true) {
     for (const key of ['autoPitchFinish', 'leadFalls']) if (source[key] === undefined) values[key] = true;
   }
@@ -29,7 +29,7 @@ function currentControls(page) {
 }
 function clearSetupControls(page) {
   if (page.session || !page.setup || page.activityMode !== page.setup.mode) return;
-  for (const key of Object.keys(controlDefaults(page.setup.mode, controlValues, page.isWorkout))) delete page.setup[key];
+  for (const key of Object.keys(controlDefaults(page.setup.mode, controlValues))) delete page.setup[key];
   if (page.setup.mode === 'Outdoor') delete page.setup.startPhase;
   page.seedControls();
 }
@@ -57,7 +57,7 @@ export const displayViews = {
     if (this.session || !this.setup || this.activityMode !== this.setup.mode) return;
     if (this.setup.mode === 'Outdoor') this.setup.autoPitchStart = true;
     if (this.setup.mode === 'Boulder') this.setup.auto = true;
-    Object.assign(this.setup, controlDefaults(this.setup.mode, this.activityProfile && this.activityProfile.controls, this.isWorkout));
+    Object.assign(this.setup, controlDefaults(this.setup.mode, this.activityProfile && this.activityProfile.controls));
   },
   setActivityProfile(profile, mode) {
     const changed = this.activityMode !== mode || JSON.stringify(this.activityProfile) !== JSON.stringify(profile);
@@ -165,7 +165,7 @@ export const displayViews = {
     this.button('Back', 367, () => this.closeDisplay(), false, 140, 200);
   },
   saveDefaults(clear = false) {
-    const keys = Object.keys(controlDefaults(this.displayMode, controlValues, this.isWorkout));
+    const keys = Object.keys(controlDefaults(this.displayMode, controlValues));
     let saved = false;
     try {
       if (!keys.length) throw Error('No control defaults for this mode');
@@ -189,7 +189,7 @@ export const displayViews = {
   },
   defaultsView() {
     const mode = this.displayMode;
-    const relevant = controlDefaults(mode, controlValues, this.isWorkout);
+    const relevant = controlDefaults(mode, controlValues);
     const values = currentControls(this);
     const rows = controlRows.filter(([key]) => Object.prototype.hasOwnProperty.call(relevant, key));
     this.text(`${profileNames[mode]} DEFAULTS`, 39, 23);

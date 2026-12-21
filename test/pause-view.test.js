@@ -21,7 +21,7 @@ function paused() {
 function harness(session = paused()) {
   const calls = [], snapshots = [], text = [], buttons = [], errors = {};
   let respond = () => ({ saved: true });
-  const p = Object.assign({}, pauseViews, { session, alive: true, view: 'breaks', isWorkout: false, gpsEnabled: false,
+  const p = Object.assign({}, pauseViews, { session, alive: true, view: 'breaks', gpsEnabled: false,
     livePhone: false, liveMap: false, persisted: 0, later: 0, renders: 0,
     foreground() { return !this.focusLost; },
     show(view) { this.view = view; this.render(); },
@@ -153,13 +153,10 @@ test('active opt-in waits for the actual pause and consent callbacks cannot enab
   stale.p.session = paused(); enable(); assert.equal(stale.p.session.pauseSync, undefined); assert.equal(stale.p.persisted, 0);
 });
 
-test('Resume later is offered only for standalone paused Outdoor, invokes the page hook and explains saving', () => {
+test('Resume later is offered for paused Outdoor, invokes the page hook and explains saving', () => {
   const h = harness(); assert.ok(h.text.some(line => line.value.includes('Saves the paused session')));
   h.click('Resume later'); assert.equal(h.p.later, 1); assert.equal(h.session.phase, 'paused');
   h.click('Back'); assert.equal(h.p.view, 'menu');
-  const extension = harness(); extension.p.isWorkout = true; extension.p.render();
-  assert.equal(extension.buttons.some(button => button.label === 'Resume later'), false);
-  assert.ok(extension.text.some(line => line.value === 'Native log runs separately'));
   const active = harness(); resumeSession(active.session, 31000); active.p.render();
   assert.equal(active.buttons.some(button => button.label === 'Resume later'), false);
 });
@@ -178,14 +175,12 @@ test('non-Outdoor, active, opted-out and nonforeground sessions never send', asy
 });
 
 test('round 480 layouts keep Back comfortably wide, fit buttons and do not overlap adjacent copy', () => {
-  for (const workout of [false, true]) {
-    const h = harness(); h.session.pauseSync = true; h.p.isWorkout = workout; h.p.render();
-    const back = h.buttons.find(button => button.label === 'Back'); assert.ok(back.y <= 388); assert.ok(back.w >= 200);
-    assert.ok(h.buttons.every(button => button.y + 52 <= 448 && button.w >= 200));
-    for (const line of h.text) for (const button of h.buttons) assert.ok(line.y + line.size + 14 <= button.y || line.y >= button.y + 52);
-  }
-  const h = harness(); h.click('Share pauses: Off');
+  const h = harness(); h.session.pauseSync = true; h.p.render();
+  const back = h.buttons.find(button => button.label === 'Back'); assert.ok(back.y <= 388); assert.ok(back.w >= 200);
   assert.ok(h.buttons.every(button => button.y + 52 <= 448 && button.w >= 200));
+  for (const line of h.text) for (const button of h.buttons) assert.ok(line.y + line.size + 14 <= button.y || line.y >= button.y + 52);
+  const hOff = harness(); hOff.click('Share pauses: Off');
+  assert.ok(hOff.buttons.every(button => button.y + 52 <= 448 && button.w >= 200));
 });
 
 test('focus reopen cannot overlap a cancelled same-pause flight, and permits retry after it settles', async () => {

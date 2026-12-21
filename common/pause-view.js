@@ -79,7 +79,6 @@ export const pauseViews = {
       return;
     }
     const paused = s.phase === 'paused';
-    const later = paused && this.isWorkout === false;
     this.text('CLIMBING BREAKS', 32, 24);
     this.button(`Share pauses: ${s.pauseSync === true ? 'On' : 'Off'}`, 72, () => {
       if (!current()) return;
@@ -91,21 +90,20 @@ export const pauseViews = {
     }, s.pauseSync === true);
     this.text(s.pauseSync === true ? 'Sends session stats' : 'No new pauses will be sent', 131, 18);
     this.text(s.pauseSync === true ? 'Clear in phone Logbook' : 'Clear old copies in Logbook', 165, 17);
-    if (this.isWorkout) this.text('Native log runs separately', 232, 17);
     const message = this.pauseNotice || (s.pauseSync === true ? 'At each new pause' : '');
     if (message) this.text(message.slice(0, 32), 199, 16);
     const transfer = this.pauseTransfer;
     const confirmed = transfer && !transfer.cancelled && transfer.session === s && transfer.startedAt === s.startedAt &&
       transfer.at === s.pausedAt && transfer.saved === true;
-    if (paused && s.pauseSync === true) this.button(transfer && transfer.busy ? 'Sending…' : confirmed ? 'Send again' : 'Retry phone sync', this.isWorkout ? 274 : 266,
+    if (paused && s.pauseSync === true) this.button(transfer && transfer.busy ? 'Sending…' : confirmed ? 'Send again' : 'Retry phone sync', 266,
       () => { if (current()) this.sendPause(true); });
-    if (later) {
+    if (paused) {
       this.button('Resume later', 326, () => {
-        if (current() && s.phase === 'paused' && this.isWorkout === false && typeof this.takeBreak === 'function') this.takeBreak();
+        if (current() && s.phase === 'paused' && typeof this.takeBreak === 'function') this.takeBreak();
       }, true);
       this.text('Saves the paused session.', 232, 16);
     }
-    this.button('Back', later ? 388 : 354, () => this.show('menu'), false, 140, 200);
+    this.button('Back', paused ? 388 : 354, () => this.show('menu'), false, 140, 200);
   },
   async sendPause(force = false) {
     const s = this.session;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activityFields, controlDefaults, profileZoneRange, validateActivity, activityKey, readActivity } from '../common/activity.js';
+import { activityFields, currentActivityFields, controlDefaults, profileZoneRange, validateActivity, activityKey, readActivity } from '../common/activity.js';
 import { dataViews } from '../common/data-view.js';
 import { createSession } from '../common/session.js';
 
@@ -39,9 +39,9 @@ test('profiles default all missing properties and return fresh canonical objects
 
 test('zero to six pages each support one to six known field ids', () => {
   assert.deepEqual(validateActivity({ pages: [] }).pages, []);
-  const max = Array.from({ length: 6 }, () => ['time', 'day', 'hr', 'grade', 'phase', 'speed']);
+  const max = Array.from({ length: 6 }, () => ['time', 'day', 'hr', 'grade', 'phase', 'zoneLoad']);
   assert.deepEqual(validateActivity({ pages: max }).pages, max);
-  for (const field of activityFields.filter(field => field.group !== 'Mountain')) assert.deepEqual(validateActivity({ pages: [[field.id]] }).pages, ['approach', 'descent'].includes(field.id) ? [] : [[field.id]]);
+  for (const field of currentActivityFields) assert.deepEqual(validateActivity({ pages: [[field.id]] }).pages, [[field.id]]);
   assert.deepEqual(validateActivity({ pages: [['hr', 'hr']] }).pages, [['hr', 'hr']]);
   for (const pages of [null, {}, 'hr', Array(7).fill(['hr']), [[]], [Array(7).fill('hr')], [['unknown']], [[25]], [['HR']], [null], ['hr'], Array(1), [Array(1)]]) {
     assert.throws(() => validateActivity({ pages }), /page|field/i);
@@ -161,17 +161,14 @@ test('back actions and all control values validate strictly without consent or u
     JSON.parse('{"__proto__":{}}'), JSON.parse('{"constructor":{}}')]) assert.throws(() => validateActivity({ controls }), /plain object|unknown property/);
 });
 
-test('control defaults filter actual session fields by mode and workout while preserving false', () => {
+test('control defaults filter actual session fields by mode while preserving false', () => {
   const values = { auto: false, autoLock: false, autoPitchStart: true, autoPitchFinish: true, leadFalls: false,
     startPhase: 'approach', backClimb: 'Pin tools', backOther: 'Off', gpsEnabled: true,
     pauseSync: true, pressureAlert: true, livePhone: true, attempts: [], startedAt: 1234 };
   const before = JSON.stringify(values);
   assert.deepEqual(controlDefaults('Indoor', values), { auto: false, autoLock: false, leadFalls: false });
-  assert.deepEqual(controlDefaults('Indoor', values, true), { auto: false, leadFalls: false });
   assert.deepEqual(controlDefaults('Boulder', values), { auto: false, autoLock: false });
-  assert.deepEqual(controlDefaults('Boulder', values, true), { auto: false });
   assert.deepEqual(controlDefaults('Outdoor', values), { autoLock: false, autoPitchStart: true, autoPitchFinish: true, leadFalls: false });
-  assert.deepEqual(controlDefaults('Outdoor', values, true), { autoPitchStart: true, autoPitchFinish: true, leadFalls: false });
   assert.equal(JSON.stringify(values), before);
   const copied = controlDefaults('Outdoor', values); copied.leadFalls = true; assert.equal(values.leadFalls, false);
   for (const mode of ['Hangboard', 'outdoor', 'Running', '', null, undefined]) assert.deepEqual(controlDefaults(mode, values), {});
@@ -224,6 +221,13 @@ test('legacy Outdoor profiles drop removed rows and alert keys while preserving 
   assert.throws(() => validateActivity({ pages: [['unknown']] }), /Unknown activity field/);
 });
 
+test('native workout fields retire without dropping standalone zone load or daylight settings', () => {
+  const profile = validateActivity({ pages: [['vertSpeed', 'nativeDistance', 'speed', 'avgSpeed', 'zoneLoad'], ['sunNext', 'sunrise', 'sunset', 'dawn', 'dusk']] });
+  assert.deepEqual(profile.pages, [['zoneLoad'], ['sunNext', 'sunrise', 'sunset', 'dawn', 'dusk']]);
+  const mixed = validateActivity({ pages: [['hr', 'speed', 'zoneLoad'], ['sunrise', 'grade']] });
+  assert.deepEqual(mixed.pages, [['hr', 'zoneLoad'], ['sunrise', 'grade']]);
+});
+
 test('zone profiles preserve defaults and use explicit maximum or reserve boundaries', () => {
   for (const value of [null, undefined, {}, { maxHr: undefined, restHr: undefined, zoneStarts: undefined }]) {
     assert.equal(profileZoneRange(value), null);
@@ -271,18 +275,16 @@ test('zone overrides reject malformed shapes, nulls, conflicts and sparse or uno
   }
 });
 
-test('Indoor leadFalls keeps explicit true or false independent of Auto including Workout without manufacturing absence', () => {
-  for (const workout of [false, true]) {
-    for (const auto of [false, true]) {
-      const missing = controlDefaults('Indoor', { auto }, workout);
-      assert.deepEqual(missing, { auto });
-      for (const leadFalls of [false, true]) {
-        const input = { auto, leadFalls }, before = JSON.stringify(input);
-        const profile = validateActivity({ controls: input });
-        assert.deepEqual(controlDefaults('Indoor', profile.controls, workout), input);
-        assert.equal(JSON.stringify(input), before);
-        assert.deepEqual(controlDefaults('Boulder', profile.controls, workout), { auto });
-      }
+test('Indoor leadFalls keeps explicit true or false independent of Auto without manufacturing absence', () => {
+  for (const auto of [false, true]) {
+    const missing = controlDefaults('Indoor', { auto });
+    assert.deepEqual(missing, { auto });
+    for (const leadFalls of [false, true]) {
+      const input = { auto, leadFalls }, before = JSON.stringify(input);
+      const profile = validateActivity({ controls: input });
+      assert.deepEqual(controlDefaults('Indoor', profile.controls), input);
+      assert.equal(JSON.stringify(input), before);
+      assert.deepEqual(controlDefaults('Boulder', profile.controls), { auto });
     }
   }
   assert.deepEqual(controlDefaults('Indoor', Object.create({ leadFalls: true })), {});

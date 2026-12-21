@@ -63,15 +63,6 @@ test('ordinary page has stable dates, compact metrics, and next/back controls', 
   p.buttons[1].fn(); assert.equal(p.view, 'menu');
 });
 
-test('native workout page retains formatted strings and cycles with ordinary pages', () => {
-  const p = page({ nativeWorkout: { duration: '12:34', calories: '45 kcal', altitude: '100 m', total_up_altitude: '25 m' } });
-  p.workoutForeground = true; p.initDataSensors({}); p.dataView();
-  assert.deepEqual(p.fields.filter(f => /^data\d+$/.test(f.key || '')).map(f => f.text), ['Native duration: 12:34', 'Native calories: 45 kcal', 'Native altitude: 100 m', 'Native ascent: 25 m', 'Finish both logs separately']);
-  p.buttons[0].fn(); assert.equal(p.dataState.page, 1);
-  p.dataState.page = 5; assert.equal(p.dataPageFields(Date.now()).length, 5);
-  p.dataState.page = 0; p.dataView(); assert.match(p.fields[p.fields.length - 5].text, /Native duration/);
-});
-
 test('custom final page cycles four selected fields and persists indexes per mode', () => {
   const p = page(); p.initDataSensors({}); p.dataState.page = 5; p.dataView();
   assert.equal(p.fields.length, 1);
@@ -259,7 +250,7 @@ test('zone load is available in data values, custom selection pool and built-in 
   assert.equal(p.dataValues.zoneLoad, '1 AU');
   assert.equal(p.customFieldPool(1000).length, 28);
   assert.equal(p.customFieldPool(1000)[27], 'Zone load: 1 AU');
-  p.dataState.page = p.phonePageCount() + p.nativePageCount() + p.standardPageCount();
+  p.dataState.page = p.phonePageCount() + p.standardPageCount();
   p.customDataFields = [27, 0, 1, 2]; p.fields = []; p.widgets = []; p.dynamic = {}; p.buttons = [];
   p.dataView();
   assert.match(p.buttons[0].text, /Zone load: 1 AU/);
@@ -277,10 +268,10 @@ test('paused data duration freezes and unsupported or invalid zones stay absent'
   resumeSession(s, 10000);
 });
 
-test('native workout strings remain literal, stale altitude is hidden, and outdoor distance sums phases', () => {
-  const s = createSession('Outdoor', 0); s.nativeWorkout = { duration: '12:34', calories: '45 kcal', altitude: '100 m', total_up_altitude: '25 m' };
+test('stale altitude is hidden and outdoor distance sums phases', () => {
+  const s = createSession('Outdoor', 0);
   startAttempt(s, 1000); recordSample(s, { altitude: 10, heartRate: 90 }); recordSample(s, { altitude: 15, heartRate: 110, fallM: 2 });
-  const p = page(s); p.workoutForeground = false; p.lastAltitude = 500; p.altAt = 0;
+  const p = page(s); p.lastAltitude = 500; p.altAt = 0;
   p.initDataSensors({ Workout: class { getStatus() { return { trainingLoad: -1, vo2Max: 42 }; } } }); p.sampleData(100000);
   assert.deepEqual(p.dataState.workout, { trainingLoad: null, vo2Max: 42 });
   p.dataState.page = 2; const view = p.dataPageFields(100000).join(' ');
@@ -329,17 +320,15 @@ test('profile rows keep labels across ticks, auto-scroll only configured pages, 
   assert.equal(p.dataState.page, 2);
 });
 
-test('phone pages precede native pages, effect heading updates, and moveData wraps', () => {
-  const p = page({ nativeWorkout: { distance: '1 km' } }); p.activityProfile = { pages: [['grade']], autoScroll: 0 };
-  p.workoutForeground = true; let draws = 0; p.drawEffect = () => { draws += 1; };
+test('configured pages and standard pages cycle without an injected effect', () => {
+  const p = page(); p.activityProfile = { pages: [['grade']], autoScroll: 0 };
   p.initDataSensors({}); p.dataView();
   assert.equal(p.fields.find(f => f.key === 'dataHeading').text, 'PAGE 1 / 1');
   p.moveData(1); assert.equal(p.dataState.page, 1);
-  assert.match(p.displayedDataFields(Date.now())[0], /Native duration/);
-  p.dataState.page = 3; p.fields = []; p.dynamic = {}; p.dataView(); assert.equal(draws, 1);
-  assert.equal(p.fields.find(f => f.key === 'dataHeading').text, 'ZEPP EFFECT');
-  p.moveData(1); assert.equal(p.dataState.page, 4);
-  p.dataState.page = 9; p.moveData(1); assert.equal(p.dataState.page, 0);
+  assert.equal(p.dataHeading(), 'LIVE STATS');
+  p.dataState.page = p.phonePageCount() + p.standardPageCount();
+  assert.equal(p.dataHeading(), 'TAP TO CHANGE');
+  p.moveData(1); assert.equal(p.dataState.page, 0);
 });
 
 test('elapsed remains wall time, paused phase time freezes, live ascent and fall totals are included', () => {

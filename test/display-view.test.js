@@ -121,24 +121,21 @@ const fullProfile = controls => ({ pages: [['hr', 'grade'], ['time']], autoScrol
 
 test('initial seed applies only present valid mode controls, preserves false and never mutates a current session', () => {
   for (const mode of ['Indoor', 'Boulder', 'Outdoor', 'Hangboard']) {
-    for (const workout of [false, true]) {
-      const { p } = harness();
-      p.isWorkout = workout;
-      p.setup = { mode, grade: '5.9', gpsEnabled: true, livePhone: true, liveMap: true, pressureAlert: true,
-        auto: true, autoLock: true, backClimb: 'Climb' };
-      p.activityMode = mode;
-      p.activityProfile = { controls: { auto: false, ...outdoorControls } };
-      const original = JSON.stringify(p.activityProfile);
-      const expected = { ...p.setup, ...(mode === 'Outdoor' ? { autoPitchStart: true } : {}), ...controlDefaults(mode, p.activityProfile.controls, workout) };
-      p.seedControls();
-      assert.deepEqual(p.setup, expected);
-      assert.equal(JSON.stringify(p.activityProfile), original);
-      p.session = { mode, auto: true, leadFalls: true };
-      const before = JSON.stringify({ setup: p.setup, session: p.session });
-      p.activityProfile.controls = { auto: true, leadFalls: false };
-      p.seedControls();
-      assert.equal(JSON.stringify({ setup: p.setup, session: p.session }), before);
-    }
+    const { p } = harness();
+    p.setup = { mode, grade: '5.9', gpsEnabled: true, livePhone: true, liveMap: true, pressureAlert: true,
+      auto: true, autoLock: true, backClimb: 'Climb' };
+    p.activityMode = mode;
+    p.activityProfile = { controls: { auto: false, ...outdoorControls } };
+    const original = JSON.stringify(p.activityProfile);
+    const expected = { ...p.setup, ...(mode === 'Outdoor' ? { autoPitchStart: true } : {}), ...controlDefaults(mode, p.activityProfile.controls) };
+    p.seedControls();
+    assert.deepEqual(p.setup, expected);
+    assert.equal(JSON.stringify(p.activityProfile), original);
+    p.session = { mode, auto: true, leadFalls: true };
+    const before = JSON.stringify({ setup: p.setup, session: p.session });
+    p.activityProfile.controls = { auto: true, leadFalls: false };
+    p.seedControls();
+    assert.equal(JSON.stringify({ setup: p.setup, session: p.session }), before);
   }
   const { p } = harness();
   p.activityMode = 'Outdoor'; p.activityProfile = { controls: outdoorControls };
@@ -175,7 +172,6 @@ test('explicit phone load clears old relevant setup controls when absent, withou
     assert.equal(p.view, 'display');
   }
   const { p } = harness();
-  p.isWorkout = true;
   p.setup = { mode: 'Outdoor', ...outdoorControls, autoLock: true, backClimb: 'GPS pin' };
   p.openDisplay();
   p.request = async () => ({ profile: fullProfile({ autoPitchFinish: false }) });
@@ -183,35 +179,29 @@ test('explicit phone load clears old relevant setup controls when absent, withou
   assert.equal(p.setup.autoPitchFinish, false);
   assert.equal(p.setup.leadFalls, undefined);
   assert.equal(p.setup.startPhase, undefined);
-  assert.equal(p.setup.autoLock, true);
+  assert.equal(p.setup.autoLock, undefined);
   assert.equal(p.setup.backClimb, 'GPS pin');
 });
 
-test('Defaults save captures current relevant controls and preserves all phone display fields and workout-excluded settings', () => {
-  for (const workout of [false, true]) {
-    const h = harness(), { p, records } = h;
-    const profile = validateActivity(fullProfile({ ...outdoorControls, autoLock: true, backClimb: 'Climb' }));
-    records.set(activityKey('Outdoor'), JSON.stringify(profile));
-    p.isWorkout = workout;
-    p.setup = { mode: 'Outdoor', ...outdoorControls, auto: true, gpsEnabled: true, livePhone: true, pressureAlert: true };
-    p.openDisplay(); h.click('Defaults');
-    assert.equal(p.view, 'defaults');
-    assert.equal(h.click('Save defaults'), true);
-    const saved = readActivity(h.storage, 'Outdoor');
-    const { controls, ...display } = saved;
-    const { controls: oldControls, ...oldDisplay } = profile;
-    assert.deepEqual(display, oldDisplay);
-    assert.deepEqual(controlDefaults('Outdoor', controls, workout), controlDefaults('Outdoor', p.setup, workout));
-    assert.equal(Object.hasOwn(controls, 'gpsEnabled'), false);
-    assert.equal(Object.hasOwn(controls, 'auto'), false);
-    if (workout) {
-      assert.equal(controls.autoLock, oldControls.autoLock);
-    }
-    assert.equal(controls.backClimb, undefined);
-    assert.equal(p.view, 'defaults');
-    assert.ok(h.texts.some(line => line.text.includes('Saved for future starts')));
-    h.click('Back'); assert.equal(p.view, 'display');
-  }
+test('Defaults save captures current relevant controls and preserves all phone display fields', () => {
+  const h = harness(), { p, records } = h;
+  const profile = validateActivity(fullProfile({ ...outdoorControls, autoLock: true, backClimb: 'Climb' }));
+  records.set(activityKey('Outdoor'), JSON.stringify(profile));
+  p.setup = { mode: 'Outdoor', ...outdoorControls, auto: true, gpsEnabled: true, livePhone: true, pressureAlert: true };
+  p.openDisplay(); h.click('Defaults');
+  assert.equal(p.view, 'defaults');
+  assert.equal(h.click('Save defaults'), true);
+  const saved = readActivity(h.storage, 'Outdoor');
+  const { controls, ...display } = saved;
+  const { controls: oldControls, ...oldDisplay } = profile;
+  assert.deepEqual(display, oldDisplay);
+  assert.deepEqual(controlDefaults('Outdoor', controls), controlDefaults('Outdoor', p.setup));
+  assert.equal(Object.hasOwn(controls, 'gpsEnabled'), false);
+  assert.equal(Object.hasOwn(controls, 'auto'), false);
+  assert.equal(controls.backClimb, undefined);
+  assert.equal(p.view, 'defaults');
+  assert.ok(h.texts.some(line => line.text.includes('Saved for future starts')));
+  h.click('Back'); assert.equal(p.view, 'display');
 });
 
 test('save during a session changes only future defaults and clear preserves the session and all display data', async () => {
@@ -332,29 +322,25 @@ test('Defaults navigation invalidates pending phone replies and Load phone remai
 
 test('Display and Defaults fit round 480 with clear feedback and no overlapping rows or buttons', () => {
   for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
-    for (const workout of [false, true]) {
-      const h = harness(), { p } = h;
-      p.setup = { mode, auto: false, ...outdoorControls };
-      p.isWorkout = workout;
-      p.openDisplay();
-      for (const view of ['display', 'defaults']) {
-        p.show(view);
-        for (const button of h.buttons) {
-          assert.ok(button.y >= 0 && button.y + 52 <= 448);
-          assert.ok(button.w >= 150);
-          assert.ok(button.text.length * button.size * 0.54 <= button.w, button.text + ' label fits');
-          for (const line of h.texts) assert.ok(line.y + line.size + 14 <= button.y || line.y >= button.y + 52, line.text + ' overlaps ' + button.text);
-        }
-        for (let i = 0; i < h.texts.length; i++) for (let j = i + 1; j < h.texts.length; j++) {
-          const a = h.texts[i], b = h.texts[j];
-          assert.ok(a.y + a.size + 14 <= b.y || b.y + b.size + 14 <= a.y, a.text + ' overlaps ' + b.text);
-        }
-        if (view === 'defaults') {
-          const text = h.texts.map(line => line.text).join(' ');
-          if (workout) assert.doesNotMatch(text, /Wrist lock|BACK climb|BACK other/);
-          assert.doesNotMatch(text, /BACK climb|BACK other/);
-          assert.equal(h.buttons.some(button => button.text === 'Save defaults'), true);
-        }
+    const h = harness(), { p } = h;
+    p.setup = { mode, auto: false, ...outdoorControls };
+    p.openDisplay();
+    for (const view of ['display', 'defaults']) {
+      p.show(view);
+      for (const button of h.buttons) {
+        assert.ok(button.y >= 0 && button.y + 52 <= 448);
+        assert.ok(button.w >= 150);
+        assert.ok(button.text.length * button.size * 0.54 <= button.w, button.text + ' label fits');
+        for (const line of h.texts) assert.ok(line.y + line.size + 14 <= button.y || line.y >= button.y + 52, line.text + ' overlaps ' + button.text);
+      }
+      for (let i = 0; i < h.texts.length; i++) for (let j = i + 1; j < h.texts.length; j++) {
+        const a = h.texts[i], b = h.texts[j];
+        assert.ok(a.y + a.size + 14 <= b.y || b.y + b.size + 14 <= a.y, a.text + ' overlaps ' + b.text);
+      }
+      if (view === 'defaults') {
+        const text = h.texts.map(line => line.text).join(' ');
+        assert.doesNotMatch(text, /BACK climb|BACK other/);
+        assert.equal(h.buttons.some(button => button.text === 'Save defaults'), true);
       }
     }
   }
@@ -362,53 +348,47 @@ test('Display and Defaults fit round 480 with clear feedback and no overlapping 
 
 test('unset Defaults rows show effective Off, Rest and Normal without filling setup or creating saved controls', () => {
   for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
-    for (const workout of [false, true]) {
-      const h = harness();
-      h.p.setup = { mode, gpsEnabled: true, livePhone: true };
-      const original = JSON.stringify(h.p.setup);
-      h.p.isWorkout = workout;
-      h.p.openDisplay(); h.click('Defaults');
-      const rows = h.texts.filter(line => line.y >= 116 && line.y <= 302).map(line => line.text);
-      assert.ok(rows.length > 0);
-      assert.ok(rows.every(text => /: (Off|Rest|Normal|Follow Auto)$/.test(text)), rows.join(', '));
-      if (mode === 'Indoor') assert.ok(rows.includes('Lead falls: Follow Auto'));
-      if (mode === 'Boulder') assert.ok(!rows.some(text => text.startsWith('Lead falls:')));
-      assert.ok(rows.every(text => !text.includes('Default')));
-      if (mode === 'Outdoor') {
-        assert.ok(rows.includes('Pitch finish: Off'));
-        assert.ok(rows.includes('Lead falls: Off'));
-        assert.ok(!rows.some(text => text.startsWith('Start:')));
-        if (!workout) assert.ok(!rows.some(row => row.includes('BACK climb')));
-      }
-      h.click('Save defaults');
-      assert.equal(h.p.activityProfile.controls, undefined, 'ordinary absent controls keep their sparse save semantics');
-      assert.equal(JSON.stringify(h.p.setup), original);
+    const h = harness();
+    h.p.setup = { mode, gpsEnabled: true, livePhone: true };
+    const original = JSON.stringify(h.p.setup);
+    h.p.openDisplay(); h.click('Defaults');
+    const rows = h.texts.filter(line => line.y >= 116 && line.y <= 302).map(line => line.text);
+    assert.ok(rows.length > 0);
+    assert.ok(rows.every(text => /: (Off|Rest|Normal|Follow Auto)$/.test(text)), rows.join(', '));
+    if (mode === 'Indoor') assert.ok(rows.includes('Lead falls: Follow Auto'));
+    if (mode === 'Boulder') assert.ok(!rows.some(text => text.startsWith('Lead falls:')));
+    assert.ok(rows.every(text => !text.includes('Default')));
+    if (mode === 'Outdoor') {
+      assert.ok(rows.includes('Pitch finish: Off'));
+      assert.ok(rows.includes('Lead falls: Off'));
+      assert.ok(!rows.some(text => text.startsWith('Start:')));
+      assert.ok(!rows.some(row => row.includes('BACK climb')));
     }
+    h.click('Save defaults');
+    assert.equal(h.p.activityProfile.controls, undefined, 'ordinary absent controls keep their sparse save semantics');
+    assert.equal(JSON.stringify(h.p.setup), original);
   }
 });
 
 test('legacy Outdoor behavior is displayed and captured for future starts without overriding explicit false or BACK actions', () => {
-  for (const workout of [false, true]) {
-    for (const running of [false, true]) {
-      const h = harness();
-      h.p.isWorkout = workout;
-      const source = { mode: 'Outdoor', auto: true, autoPitchFinish: false, backShortcut: 'Edit last', backOther: 'Off' };
-      if (running) h.p.session = source;
-      else h.p.setup = source;
-      const original = JSON.stringify(source);
-      h.p.openDisplay(); h.click('Defaults');
-      const text = h.texts.map(line => line.text).join(' ');
-      assert.match(text, /Pitch finish: Off/);
-      assert.match(text, /Lead falls: On/);
-      assert.doesNotMatch(text, /BACK climb|BACK other/);
-      h.click('Save defaults');
-      assert.deepEqual(h.p.activityProfile.controls, { autoPitchFinish: false, leadFalls: true });
+  for (const running of [false, true]) {
+    const h = harness();
+    const source = { mode: 'Outdoor', auto: true, autoPitchFinish: false, backShortcut: 'Edit last', backOther: 'Off' };
+    if (running) h.p.session = source;
+    else h.p.setup = source;
+    const original = JSON.stringify(source);
+    h.p.openDisplay(); h.click('Defaults');
+    const text = h.texts.map(line => line.text).join(' ');
+    assert.match(text, /Pitch finish: Off/);
+    assert.match(text, /Lead falls: On/);
+    assert.doesNotMatch(text, /BACK climb|BACK other/);
+    h.click('Save defaults');
+    assert.deepEqual(h.p.activityProfile.controls, { autoPitchFinish: false, leadFalls: true });
+    assert.equal(JSON.stringify(source), original);
+    if (running) {
+      h.click('Clear defaults');
       assert.equal(JSON.stringify(source), original);
-      if (running) {
-        h.click('Clear defaults');
-        assert.equal(JSON.stringify(source), original);
-        assert.equal(h.p.activityProfile.controls, undefined);
-      }
+      assert.equal(h.p.activityProfile.controls, undefined);
     }
   }
 });
@@ -596,10 +576,9 @@ test('Outdoor alerts keep Voice centered and expose no Mountain controls or page
   assert.ok(h.texts.some(line => line.text === 'Nutrition uses active time · 0 is Off'));
 });
 
-test('Indoor watch seed summary save and clear retain independent lead falls in normal and Workout defaults', () => {
-  for (const workout of [false, true]) for (const [auto, leadFalls] of [[false, true], [true, false], [false, undefined], [true, undefined]]) {
+test('Indoor watch seed summary save and clear retain independent lead falls in standalone defaults', () => {
+  for (const [auto, leadFalls] of [[false, true], [true, false], [false, undefined], [true, undefined]]) {
     const h = harness(), { p } = h;
-    p.isWorkout = workout;
     const controls = { auto, ...(leadFalls === undefined ? {} : { leadFalls }) };
     const original = validateActivity(fullProfile(controls));
     h.records.set(activityKey('Indoor'), JSON.stringify(original));
@@ -625,9 +604,8 @@ test('Indoor watch seed summary save and clear retain independent lead falls in 
 });
 
 test('explicit phone load applies Indoor lead falls or restores missing follow-Auto without altering active sessions', async () => {
-  for (const workout of [false, true]) for (const leadFalls of [undefined, false, true]) {
+  for (const leadFalls of [undefined, false, true]) {
     const h = harness(), { p } = h;
-    p.isWorkout = workout;
     p.setup = { mode: 'Indoor', auto: true, leadFalls: true };
     p.openDisplay();
     const profile = fullProfile({ auto: false, ...(leadFalls === undefined ? {} : { leadFalls }) });

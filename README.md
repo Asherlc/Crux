@@ -17,20 +17,9 @@ rtk proxy npm run preview -- --target "Amazfit T-Rex 3"
 
 Keep preview running and computer/phone on the same Wi-Fi. Enable Zepp developer mode through Profile → Settings → About by tapping the Zepp icon seven times, then scan the preview QR code. See [watch preview instructions](https://docs.zepp.com/docs/guides/quick-start/preview/).
 
-**Normal Crux**, temporary development app ID **1142837**, runs from the watch app list and records its own logbook.
+Crux runs from the watch app list and records its own logbook. Update the watch app and its paired phone component together. Keep exports before replacing an app or clearing local data. Crux history, workouts and areas stay separate from native Zepp activity history; Crux does not retroactively write sessions into it.
 
-**Crux Workout** is an optional, separate install built from `.workout`, with temporary development app ID **1142838**.
-
-```sh
-rtk proxy npm run workout
-rtk proxy npm run preview:workout -- --target "Amazfit T-Rex 3"
-```
-
-It requires **API 3.6+ and compatible firmware offering Workout Extensions**. Install each app separately. On a real watch, add/open the extension inside a supported native climbing Workout. Start the native workout and the Crux session separately. Save/finish Crux and stop/save the native workout separately too. Their clocks and records are independent.
-
-Update the watch app and its paired phone component together. Update Crux Workout separately if you use the extension. Keep exports before replacing an app or clearing local data.
-
-The extension collects Crux samples and reads available native workout fields only while focused. Leaving its page stops Crux collection. Returning starts a new measurement interval. Normal Crux and Crux Workout have independent watch and phone-settings storage, including history, workouts and areas. Configure the app you actually use. Neither can retroactively write a Crux session into native Zepp activity history. See the [official Workout Extension guide](https://docs.zepp.com/docs/guides/workout-extension/quick-start/) for compatibility and focus restrictions.
+The standalone Zepp app uses development ID **1142837**. Zepp Store submissions use registered app ID **1142970**.
 
 ## iPhone and Apple Watch
 
@@ -88,28 +77,28 @@ For a device check, use a provisioned, paired iPhone and Watch with HealthKit en
 
 ## CI and releases
 
-GitHub Actions runs tests and builds the Zepp apps on pull requests, pushes to `main`, and `v*` tag pushes. Main pushes receive a serialized patch version commit and matching tag before the exact resulting commit is built. Successful Zepp builds publish their app files as a GitHub release with generated notes. A matching tag push can also publish a release. PRs and manual runs remain read-only; tag pushes must match `package.json`.
+GitHub Actions runs tests and builds one Zepp app `.zab`. Main pushes automatically receive a serialized patch version commit and matching tag before that exact commit is built. Only pushes to `main` and matching version tags publish GitHub releases with the `.zab` and generated notes. Pull requests and manual runs are read-only.
 
 ## Record a climb
 
-Choose **Climbing**, **Bouldering** or **Logbook** on Home. In standalone Crux, turn the crown or press UP/DOWN to center an activity, then press SELECT.
+Choose **Climbing**, **Bouldering** or **Logbook** on Home. In Crux, turn the crown or press UP/DOWN to center an activity, then press SELECT.
 
 Choose Climbing or Bouldering. In Climbing, tap **Lead** to switch to **Top rope**. Tap again to switch back. Choose the grade scale and grade next. Climbing starts at rest/belay and records climbing and rest. Existing sessions remain available in history and export. Review controls before beginning.
 
-- Record manually with the climb start/end controls. Normal Crux also supports SELECT on the live screen. Bouldering automatic detection is on by default and uses motion and barometer estimates; turn it off for manual fallback. Choose a problem before or after detection, then edit its grade and result during review. You can leave multiple detected attempts pending and review them later; complete reviews before saving. On Apple, use **Review climb → Find problem**. On Zepp, open **Nearby → Problems** at rest or **Review → climb → Problems**. In Bouldering Auto, BACK during a live climb ends it and opens the result. Choose **Not a climb** and confirm to remove a false detection. Climbing detects pitch starts by default for both Lead and Top rope; manual starts remain available. Pitch auto-finish and lead-fall detection are separate options. If readings stop mid-climb, Crux uses the recorded starting elevation when readings return. Lead falls are estimates from rapid altitude changes and supporting motion, not a safety measurement. Slow falls, sensor gaps, lowering and noise can cause missed or false detections. Review detected entries and results.
-- Climbing starts at rest/belay on both the standalone watch app and Crux Workout. The same pitch starts, route tools and linked-pitch controls are available for Lead and Top rope. Automatic pitch starts are on by default; the setting is independent of optional lowering detection, automatic fall detection, pause and manual finish controls. Starts can be made manually, and turning automatic pitch start off preserves manual starts. Next pitch finishes the current pitch and starts a linked entry. Switching route starts a new route. Each linked entry can have its own grade. A grouped entry keeps one overall result and pitch count, with optional individual pitch grades.
+- Record manually with the climb start/end controls. Crux also supports SELECT on the live screen. Bouldering automatic detection is on by default and uses motion and barometer estimates; turn it off for manual fallback. Choose a problem before or after detection, then edit its grade and result during review. You can leave multiple detected attempts pending and review them later; complete reviews before saving. On Apple, use **Review climb → Find problem**. On Zepp, open **Nearby → Problems** at rest or **Review → climb → Problems**. In Bouldering Auto, BACK during a live climb ends it and opens the result. Choose **Not a climb** and confirm to remove a false detection. Climbing detects pitch starts by default for both Lead and Top rope; manual starts remain available. Pitch auto-finish and lead-fall detection are separate options. If readings stop mid-climb, Crux uses the recorded starting elevation when readings return. Lead falls are estimates from rapid altitude changes and supporting motion, not a safety measurement. Slow falls, sensor gaps, lowering and noise can cause missed or false detections. Review detected entries and results.
+- Climbing starts at rest/belay. Pitch starts, route tools and linked-pitch controls are available for Lead and Top rope. Automatic pitch starts are on by default; the setting is independent of optional lowering detection, automatic fall detection, pause and manual finish controls. Starts can be made manually, and turning automatic pitch start off preserves manual starts. Next pitch finishes the current pitch and starts a linked entry. Switching route starts a new route. Each linked entry can have its own grade. A grouped entry keeps one overall result and pitch count, with optional individual pitch grades.
 
-- In **Finish session**, **Keep tracking** returns to your recording. **Discard session** asks you to confirm before removing the current Crux recording. This leaves earlier logs and the separate Zepp workout alone. **Save & finish** stores the session locally and attempts phone sync. Retry Sync from the watch logbook when connected. Sync again after watch edits. Previous-climb editing supports results, grades, height, falls, pitch counts, undo and discard.
+- In **Finish session**, **Keep tracking** returns to your recording. **Discard session** asks you to confirm before removing the current Crux recording. Earlier logs remain. **Save & finish** stores the session locally and attempts phone sync. Retry Sync from the watch logbook when connected. Sync again after watch edits. Previous-climb editing supports results, grades, height, falls, pitch counts, undo and discard.
 
 ### Single pitch or multipitch
 
-In Climbing, enable **Pitch finish** for optional automatic pitch handling in either watch app. A downloaded multipitch guide supplies the next pitch first. Without a guide, or with an overall grade only, end the climb and review it as usual. A steady stop high on the wall can then show **Belay estimate**. Tap **Next pitch** to keep the same route or **New route** to pick another line. A return to base during an eligible single pitch can finish it automatically.
+In Climbing, enable **Pitch finish** for optional automatic pitch handling. A downloaded multipitch guide supplies the next pitch first. Without a guide, or with an overall grade only, end the climb and review it as usual. A steady stop high on the wall can then show **Belay estimate**. Tap **Next pitch** to keep the same route or **New route** to pick another line. A return to base during an eligible single pitch can finish it automatically.
 
 The estimate needs a starting height, at least 6 m of rise and three seconds of stable readings near the high point. A pause, missing or implausible readings, a gap over five seconds or moving more than 3 m from the stop clears the suggestion. Traverses, short pitches and walk-offs may need manual selection. It is a logging aid. It cannot detect whether anyone is on belay.
 
 ### Automatic fall detection
 
-For Lead, open **Controls → Lead falls** before starting, or **Options → Auto / wrist lock → Lead falls** during a session. Crux Workout uses **Tracking controls → Lead falls**. **Auto** follows Auto detection, **On** also detects falls with manual starts and finishes, and **Off** suppresses fall detection while Auto climb detection can continue. Phone **Watch → Climbing → Climbing defaults → Lead falls** offers **Watch default**, **On** or **Off** alongside the **Options** section. Choose **Save Climbing**, then watch **Display → Load phone** before starting. Top rope and Bouldering have no fall detection.
+For Lead, open **Controls → Lead falls** before starting, or **Options → Auto / wrist lock → Lead falls** during a session. **Auto** follows Auto detection, **On** also detects falls with manual starts and finishes, and **Off** suppresses fall detection while Auto climb detection can continue. Phone **Watch → Climbing → Climbing defaults → Lead falls** offers **Watch default**, **On** or **Off** alongside the **Options** section. Choose **Save Climbing**, then watch **Display → Load phone** before starting. Top rope and Bouldering have no fall detection.
 
 Recording requires the foreground and usable sensor readings. Open workout steps and steps awaiting manual confirmation keep their existing detector protections. Sensor gaps, slow drops, lowering and noise can miss or falsely report falls. Lead climbs retain the first twelve estimates per climb, including legacy Indoor lead and Outdoor rock recordings. Fall count and longest-fall totals continue beyond twelve and remain independently editable. Older summaries and manual corrections never backfill estimates.
 
@@ -117,7 +106,7 @@ Phone **Logbook → Review climb** shows automatically detected falls separately
 
 ### Linked pitch grades
 
-In both normal Crux and Crux Workout, open an eligible completed rock-climbing entry’s climb details, tap the field label until **Linked pitches** is selected, then choose **Pitch grades**. This is available for groups of **2–64 pitches** within the entry’s grade system. Use **Previous** and **Next** to select a pitch and **− / +** to adjust its grade. Missing grades must be set explicitly. **Review** shows the hardest grade in that scale, and **Confirm** saves the sequence and updates the entry’s overall grade to that hardest value. **Back** or **Cancel** discards the pitch-grade draft. Sync after saving watch changes.
+Open an eligible completed rock-climbing entry’s climb details, tap the field label until **Linked pitches** is selected, then choose **Pitch grades**. This is available for groups of **2–64 pitches** within the entry’s grade system. Use **Previous** and **Next** to select a pitch and **− / +** to adjust its grade. Missing grades must be set explicitly. **Review** shows the hardest grade in that scale, and **Confirm** saves the sequence and updates the entry’s overall grade to that hardest value. **Back** or **Cancel** discards the pitch-grade draft. Sync after saving watch changes.
 
 A group still has one recorded time, result/style and set of falls. Individual grades do not infer separate sends, times or falls, split the entry or convert between scales. Existing single-grade results and incomplete route references remain unchanged unless you explicitly record a complete sequence.
 
@@ -137,7 +126,7 @@ Review older travel laps under **Stats → Laps** on the watch or **Lap details*
 
 In phone **Watch → Climbing → Options**, set the nutrition interval to any integer from **5–60 minutes**, **90**, or **0** for Off, then **Save** and watch **Display → Load phone**. Before starting, use watch **Display → Alerts → Nutrition** to edit the saved local profile. During recording, open **Options → Climbing controls → Nutrition** to change both the current interval and that saved local profile. **Load phone** can replace it and update the current session’s nutrition setting. Reminders use active session time, skip pauses and give a foreground message/vibration when due. Changing the interval or reopening starts from the current interval position without replaying missed reminders. They provide no intake or health recommendation. [COROS nutrition alerts](https://support.coros.com/hc/en-us/articles/4956724088468-Setting-Up-Nutrition-Alerts) define comparison scope.
 
-Normal Crux offers manual wrist lock and optional auto-lock after ten seconds of live-screen inactivity. To unlock Climbing auto-lock, **hold BACK, then press SELECT within three seconds**. Bouldering auto-lock uses a BACK tap followed by SELECT within three seconds. Manual lock unlocks with BACK. The two-step touch alternative is Unlock, then Confirm within three seconds. The Workout Extension uses touch controls because native workout pages restrict hardware-button handling.
+Crux offers manual wrist lock and optional auto-lock after ten seconds of live-screen inactivity. To unlock Climbing auto-lock, **hold BACK, then press SELECT within three seconds**. Bouldering auto-lock uses a BACK tap followed by SELECT within three seconds. Manual lock unlocks with BACK. The two-step touch alternative is Unlock, then Confirm within three seconds.
 
 Live data pages include clocks, climb/rest times, route counts, current/last/session HR, ascent, falls, altitude and recorded phase distance/gain/loss. Battery, skin temperature, calorie-counter changes and device Load/VO₂ appear when supported. Skin readings describe surface temperature. Missing values remain unavailable. When all climb heights are missing, the watch shows a dash and the phone shows Unavailable. With some heights missing, the watch marks the sum with ≥ and the phone labels it partial. FIT omits unknown heights and sums the rest. See the display guide below for custom pages and alerts.
 
@@ -151,7 +140,7 @@ Climbing pressure alerts are optional and run only during an active, unpaused Cl
 
 In Climbing, open **Options → Breaks → Share pauses**. Sharing starts off each session. Choose **Enable sharing** to send a paused snapshot of session stats to your paired phone. The last snapshot remains after resume until a finished sync, a replacement or a manual clear in Logbook.
 
-In normal Crux, pause and choose **Options → Breaks → Resume later → Save & exit**. Crux verifies the paused save and exits. Reopen Crux to continue the same paused session, then resume deliberately. Overnight breaks remain pauses. Resume later creates no finished log and never finishes a native workout. Crux Workout and the native log still require separate controls. [COROS in-progress activities](https://support.coros.com/hc/en-us/articles/50115465441172-View-Activities-In-Progress) and [Resume Later](https://support.coros.com/hc/en-us/articles/4409363080980-How-to-Use-Resume-Later) define comparison scope.
+Pause and choose **Options → Breaks → Resume later → Save & exit**. Crux verifies the paused save and exits. Reopen Crux to continue the same paused session, then resume deliberately. Overnight breaks remain pauses. Resume later creates no finished log. [COROS in-progress activities](https://support.coros.com/hc/en-us/articles/50115465441172-View-Activities-In-Progress) and [Resume Later](https://support.coros.com/hc/en-us/articles/4409363080980-How-to-Use-Resume-Later) define comparison scope.
 
 ## Observed heart-rate load
 
@@ -167,7 +156,7 @@ Daily averages divide measured totals by seven or 42 calendar days. Their ratio 
 
 ## Live phone
 
-Open the chosen app’s Zepp settings and keep the **Live** tab visible. On watch, use **Options → Auto / wrist lock → Live phone**, or **Tracking controls → Live phone** in Crux Workout, and turn **Live phone** On. Keep Zepp connected and the watch session in the foreground.
+Open Crux’s Zepp settings and keep the **Live** tab visible. On watch, use **Options → Auto / wrist lock → Live phone** and turn **Live phone** On. Keep Zepp connected and the watch session in the foreground.
 
 Live shows the exercise name, stage countdown and available HR. Press **Customize fields** to open **Optional fields** and add, remove or reorder up to ten metrics. Selections are saved per mode. **More fields** reveals additional choices. Paused sessions show a frozen timer and unavailable live sensor readings. Without fresh updates, displayed values expire after six seconds. Reconnect and keep Live open to receive new values.
 
@@ -202,13 +191,13 @@ For optional FIT delivery, configure the trusted host before startup. Under **Wa
 
 ## Watch display and alerts
 
-In standalone Crux, use UP/DOWN or the crown to move focus between buttons. Press SELECT to activate the focused button. BACK clears focus. Touch controls remain available.
+In Crux, use UP/DOWN or the crown to move focus between buttons. Press SELECT to activate the focused button. BACK clears focus. Touch controls remain available.
 
-**Live stats** shows climb time, rest time, attempts, heart rate and ascent while you record. Cycle through configured pages, built-in pages and the final four-field tap-to-customize page using touch, normal Crux’s UP/DOWN page controls or crown rotation. Auto scroll is Off or 3, 5, 10, 15 or 30 seconds and cycles only configured pages. On Live stats, SHORTCUT returns like BACK when the device reports that key. Adjust scrolling and alerts during sessions.
+**Live stats** shows climb time, rest time, attempts, heart rate and ascent while you record. Cycle through configured pages, built-in pages and the final four-field tap-to-customize page using touch, UP/DOWN page controls or crown rotation. Auto scroll is Off or 3, 5, 10, 15 or 30 seconds and cycles only configured pages. On Live stats, SHORTCUT returns like BACK when the device reports that key. Adjust scrolling and alerts during sessions.
 
 Phone alerts accept exact integer thresholds. Zero disables an alert. HR limits are 30–240 bpm with low below high. Time intervals are 1–1440 unpaused minutes. Distance and ascent intervals are 1–100000 metres. Watch edits use presets. HR must stay outside the limits for five seconds of fresh readings and rearms in range. Distance uses measured phase GPS distance. Ascent includes completed and current climbs. Alerts skip pauses and background transitions. They never enable GPS.
 
-For optional spoken alerts in either watch app, open **Display → Alerts → Voice**. Voice defaults Off. Choose **English**, **Français**, **Español**, **Deutsch**, **Mandarin** (Chinese) or **Japanese**, remembered separately in each app. **Try voice** tests playback at the current system volume. Watch hardware, OS support and audio routing determine audibility. Crux provides no volume or routing controls, phone relay or cloud playback. Never rely on hearing a prompt. See [Zepp media support](https://docs.zepp.com/docs/reference/device-app-api/newAPI/media/) and [COROS voice alerts](https://support.coros.com/hc/en-us/articles/38299686686484-Receive-Voice-Alerts-on-COROS-Watches).
+For optional spoken alerts, open **Display → Alerts → Voice**. Voice defaults Off. Choose **English**, **Français**, **Español**, **Deutsch**, **Mandarin** (Chinese) or **Japanese**. **Try voice** tests playback at the current system volume. Watch hardware, OS support and audio routing determine audibility. Crux provides no volume or routing controls, phone relay or cloud playback. Never rely on hearing a prompt. See [Zepp media support](https://docs.zepp.com/docs/reference/device-app-api/newAPI/media/) and [COROS voice alerts](https://support.coros.com/hc/en-us/articles/38299686686484-Receive-Voice-Alerts-on-COROS-Watches).
 
 Spoken prompts accompany foreground activity alerts, including pressure and nutrition reminders.
 
@@ -256,7 +245,7 @@ Effort is optional, 0–10, including zero. Saved watch ratings sync to phone **
 
 ## Journal and local media
 
-On either watch app, open a finished session in any mode. Choose **Rate** or its existing **RPE N**, adjust with **−** / **+**, then **Save rating**. **Clear → Clear rating** returns it to unrated, while **Keep rating** cancels clearing. Changes save locally and attempt sync. Use **Sync** again if disconnected.
+On the watch, open a finished session in any mode. Choose **Rate** or its existing **RPE N**, adjust with **−** / **+**, then **Save rating**. **Clear → Clear rating** returns it to unrated, while **Keep rating** cancels clearing. Changes save locally and attempt sync. Use **Sync** again if disconnected.
 
 Select a session in the phone logbook and choose **Open Journal** to edit beta for individual climbs or add a cover image. The watch original stays unchanged.
 
@@ -264,7 +253,7 @@ Select a session in the phone logbook and choose **Open Journal** to edit beta f
 
 ## Areas and routes
 
-In **Crux** and **Crux Workout**, open the app on the paired watch, then tap **Use watch GPS** once in **Areas** on the phone. Each time you open **Areas**, Crux requests one GPS fix without recording a trail. The closest crags appear first within 1 km. You can switch to 250 m or 5 km, enter **Coordinates** or search by name. Location searches send coordinates rounded to three decimal places to OpenBeta.
+Open Crux on the paired watch, then tap **Use watch GPS** once in **Areas** on the phone. Each time you open **Areas**, Crux requests one GPS fix without recording a trail. The closest crags appear first within 1 km. You can switch to 250 m or 5 km, enter **Coordinates** or search by name. Location searches send coordinates rounded to three decimal places to OpenBeta.
 
 Tap a crag in the list to download it, or tap **Show map**, pick a numbered pin on the north-up diagram and tap **Download selected area**. The phone saves the download and tries to sync it to the open watch app. If the watch is disconnected or a sector needs replacing, use **From phone** on the watch to finish.
 
@@ -294,7 +283,7 @@ Search by area name on your phone to download its climbs and the climbs in its s
 
 Named downloads follow up to 64 area IDs per catalogue and can return up to 24 sectors in total. For a larger tree, search for a smaller subarea. Coverage depends on the source. Coordinate searches stay within the chosen radius. Custom area packs can supply an optional `"path": ["Valley", "West", "Wall"]` from the top area through the pack's own area.
 
-Both Zepp apps use sectors downloaded to the watch; neither ships the catalogue database. Phone saved sectors stay separate from the selected area. Review routes and confirm before replacing a sector or the active region destination.
+Crux uses sectors downloaded to the watch; the app does not ship the catalogue database. Phone saved sectors stay separate from the selected area. Review routes and confirm before replacing a sector or the active region destination.
 
 On the watch, open **Climbing → Routes** before starting or **GPS → Routes** during a session. A route is optional. To record without one, go back to setup and tap **Begin session**.
 
@@ -306,7 +295,7 @@ Filter results by **Name** or **Grade**. Check the name, approximate location an
 
 At a Climbing start or route switch, review nearby choices and explicitly choose **Start route** or **Unlisted**. Downloaded sectors and loaded personal routes take priority. The nearby-route prompt can also open **Nearby** while **Unlisted** remains available. Automatic sector suggestions require fresh GPS. Confirmation checks a new fix within 150 m of the selected point. Movement or a lost fix can require another review. Without an eligible exact local guide, a nearby route selection supplies its single-grade YDS reference for deliberate recording. Check names, grades and location against a current guidebook and conditions before relying on them. Real-watch testing is still required.
 
-The local catalogue includes route data from the prior raw [OpenBeta CC0 snapshot dated 2026-12-13](https://github.com/OpenBeta/parquet-exporter/releases/tag/v2026-12-13), stored at `.tools/openbeta.dat`. The snapshot has 141,192 eligible named US/Canada rock routes. Neither Zepp app includes this snapshot. Invalid records, duplicates and conflicting grades are skipped during generation. Coverage is incomplete and coordinates are shared approximate references. Each route provides one overall YDS grade and unknown pitch count. In the bundled route book, enter **Route or area name**, optionally choose **Overall YDS grade** or **Near entered coordinates**, then **Search routes**. For example, search **Yosemite Snake Dike** with **5.7**. **Select route** adds up to 30 entries to **Your route map** within the 22 KiB limit. Review points, set **Map name**, then **Copy JSON** or **Download .json**. Paste/import into phone Areas, validate and select the map, save the reviewed routes and download them on the paired watch. Only selected routes are exported. The bundled book searches locally without location permission, network requests or coordinate upload.
+The local catalogue includes route data from the prior raw [OpenBeta CC0 snapshot dated 2026-12-13](https://github.com/OpenBeta/parquet-exporter/releases/tag/v2026-12-13), stored at `.tools/openbeta.dat`. The snapshot has 141,192 eligible named US/Canada rock routes. The Zepp package does not include this snapshot. Invalid records, duplicates and conflicting grades are skipped during generation. Coverage is incomplete and coordinates are shared approximate references. Each route provides one overall YDS grade and unknown pitch count. In the bundled route book, enter **Route or area name**, optionally choose **Overall YDS grade** or **Near entered coordinates**, then **Search routes**. For example, search **Yosemite Snake Dike** with **5.7**. **Select route** adds up to 30 entries to **Your route map** within the 22 KiB limit. Review points, set **Map name**, then **Copy JSON** or **Download .json**. Paste/import into phone Areas, validate and select the map, save the reviewed routes and download them on the paired watch. Only selected routes are exported. The bundled book searches locally without location permission, network requests or coordinate upload.
 
 In **Your route map**, open **Pitch guide**, enter **2–64 exact YDS grades**, one per line in **Ordered pitch grades**, and choose **Save guide**. **Cancel** discards the draft. **Clear guide** restores the original overall reference after confirmation. Guides stay in browser memory until exported. To resume an export from the same book edition, use **Reopen route map → Saved route JSON → Open map**. Missing routes, extra map layers, changed single reference grades and duplicate routes are rejected. Map names and valid individual grades can be edited without detection, so review the reopened content.
 
@@ -317,7 +306,7 @@ Watch guide lookup matches the route name and coordinates against loaded persona
 <details>
 <summary>Optional route-book regeneration</summary>
 
-Only the local catalogue uses this snapshot. Zepp apps use downloaded phone sectors instead. To regenerate the catalogue data, use GitHub CLI and stock DuckDB **2.0.1** with the [OpenBeta exporter](https://github.com/OpenBeta/parquet-exporter). In a clean temporary directory, download the fixed release and check its SHA-256.
+Only the local catalogue uses this snapshot. The watch app uses downloaded phone sectors instead. To regenerate the catalogue data, use GitHub CLI and stock DuckDB **2.0.1** with the [OpenBeta exporter](https://github.com/OpenBeta/parquet-exporter). In a clean temporary directory, download the fixed release and check its SHA-256.
 
 ```sh
 rtk proxy gh release download v2026-12-13 -R OpenBeta/parquet-exporter -p openbeta-climbs.parquet
@@ -330,7 +319,7 @@ The expected SHA-256 is `b61e17b4d68e4bf6125f73f87ccbee4af0fdf1310344980bdd3ce8d
 rtk proxy duckdb -c "COPY (SELECT climb_name,grade_yds,country,state_province,region,area,crag,latitude,longitude FROM read_parquet('openbeta-climbs.parquet') WHERE country IN ('USA','Canada') AND (is_sport OR is_trad OR is_top_rope OR is_alpine) ORDER BY climb_id) TO 'routes.json' (FORMAT JSON, ARRAY true)"
 ```
 
-From the Crux repository root, write `.tools/openbeta.dat` using the exported file’s absolute path. The local catalogue reads this snapshot. Neither Zepp package includes it.
+From the Crux repository root, write `.tools/openbeta.dat` using the exported file’s absolute path. The local catalogue reads this snapshot. The Zepp package does not include it.
 
 ```sh
 rtk proxy node .tools/route-book.js /path/to/routes.json
@@ -378,6 +367,8 @@ For bouldering with Auto on, open tracking controls at rest and enable **Low mov
 
 In phone **Logbook**, **Climb sequence** shows five entries at a time. Tap a grade to review the entry. Bar lengths use each grade scale independently. In Crux Journal, **Compare climbs** shows recorded grades, results, times, ascent, falls and average HR. This table stays out of the shared timeline.
 
-## Paired-watch checks
+## Paired checks for Zepp and Apple Watch
 
-Check an offline route and a nearby suggestion on both watches. Confirm the route, record a climb, correct the grade, save and reopen it on the phone. Repeat with location off. Use known recordings to check automatic fall detection. Verify that heart rate stops on pause and resumes with fresh readings. Confirm that Live and FIT uploads omit coordinates.
+For Zepp, check an offline route and nearby suggestion on the watch. Confirm the route, record a climb, correct the grade, save and reopen it on the phone. Repeat with location off. Use known recordings to check automatic fall detection. Verify that heart rate stops on pause and resumes with fresh readings. Confirm that Live and FIT uploads omit coordinates.
+
+For Apple Watch, test on a provisioned paired iPhone and Watch with HealthKit enabled on both targets. Start on the Watch, check phone status, pause and resume, review an automatic attempt, then finish. Check for one Health workout and matching logbook totals. Repeat with the phone disconnected and retry the transfer after reconnecting. Verify wrist-down sampling, sensor accuracy and battery life during a real climb.
