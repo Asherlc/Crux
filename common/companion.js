@@ -1,4 +1,3 @@
-import { bytes } from './areas.js';
 import { gradeRank, gradeIndex } from './grades.js';
 import { readImports } from './import.js';
 import { validDate, localDate } from './workouts.js';
@@ -9,15 +8,6 @@ import { validatePinDetails } from './live-map.js';
 import { cropSession } from './crop.js';
 import { pitchResult } from './pitch-grades.js';
 import { trainingSources, loadDays, matchesMode } from './load.js';
-
-export function bulkJSON(entries) {
-  if (!entries.length || entries.length > 100) throw Error('Select 1 to 100 active activities.');
-  const sessions = entries.map(entry => entry.session);
-  if (sessions.some(session => bytes(JSON.stringify(session)) > 2 * 1024 * 1024)) throw Error('A selected session exceeds the 2 MiB converter limit.');
-  const json = JSON.stringify({ sessions });
-  if (bytes(json) > 16 * 1024 * 1024) throw Error('Selected sessions exceed the 16 MiB converter limit. Choose fewer activities.');
-  return json;
-}
 
 export const historyKey = 'crux.history';
 export const historyLimit = 100;

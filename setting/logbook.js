@@ -1,4 +1,4 @@
-import { bulkJSON, readHistory, validateRange, getTotals, setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity } from '../common/companion.js';
+import { readHistory, validateRange, getTotals, setActivity, deleteActivity, readDeleted, restoreActivity, eraseActivity } from '../common/companion.js';
 import { matchesMode } from '../common/load.js';
 import { localDay } from '../common/analytics.js';
 import { hangProgress } from '../common/hangboard.js';
@@ -40,10 +40,10 @@ function summary(entry) {
   return `${names[s.mode] || s.mode} · ${volume}`;
 }
 
-// Search and selection stay in memory. Requested JSON is derived from each current render.
+// Search stays in memory.
 export function logbookView(storage, history, refresh = () => {}, openSession = () => {}) {
-  if (!history) { if (book?.storage === storage) { book.revision++; book.generated = false; book.confirm = null; } return null; }
-  if (!book || book.storage !== storage) book = { storage, revision: 0, mode: 'all', tag: 'All tags', query: '', from: '', to: '', range: null, page: 0, trashPage: 0, selected: new Set() };
+  if (!history) { if (book?.storage === storage) { book.revision++; book.confirm = null; } return null; }
+  if (!book || book.storage !== storage) book = { storage, revision: 0, mode: 'all', tag: 'All tags', query: '', from: '', to: '', range: null, page: 0, trashPage: 0 };
   const state = book, revision = ++state.revision;
   const selectedAt = JSON.parse(storage.getItem('crux.view') || '{}').selected;
   const act = (action, redraw = true) => {
@@ -54,20 +54,18 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
     } catch (error) { state.error = error.message; redraw = true; }
     state.revision++; if (redraw) refresh();
   };
-  const activeIds = new Set(history.map(entry => entry.session.startedAt));
   const tags = ['All tags', 'Notes', 'Effort'];
   if (history.some(entry => entry.session.plan)) tags.push('Workout plan');
   else if (state.tag === 'Workout plan') state.tag = 'All tags';
   const hasHangboardHistory = history.some(entry => entry.session.mode === 'Hangboard');
   if (state.mode === 'Indoor' || state.mode === 'Outdoor') state.mode = 'Climbing';
-  state.selected = new Set([...state.selected].filter(id => activeIds.has(id)));
   const filter = entries => entries.filter(entry => {
     const s = entry.session, date = localDay(s.startedAt);
     return matchesMode(s.mode, state.mode) && (!state.range || ((!state.range.from || date >= state.range.from) && (!state.range.to || date <= state.range.to)))
       && tagged(entry, state.tag) && searchText(entry).includes(state.query.trim().toLowerCase());
   });
   const filtered = filter(history);
-  const change = changes => act(() => { Object.assign(state, changes); state.page = 0; state.generated = false; });
+  const change = changes => act(() => { Object.assign(state, changes); state.page = 0; });
   const children = [row([
     caption(`${filtered.length} of ${history.length} activities`),
     button(state.filters ? 'Hide filters' : 'Filters', () => act(() => { state.filters = !state.filters; })),
@@ -77,28 +75,10 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
     TextInput({ label: 'Search activities', value: state.query, onChange: query => change({ query: String(query).slice(0, 200) }) }),
     TextInput({ label: 'From date (YYYY-MM-DD)', value: state.from, onChange: from => act(() => { state.from = String(from).slice(0, 10); }) }),
     TextInput({ label: 'To date (YYYY-MM-DD)', value: state.to, onChange: to => act(() => { state.to = String(to).slice(0, 10); }) }),
-    button('Apply date range', () => act(() => { state.range = validateRange({ from: state.from.trim(), to: state.to.trim() }); state.page = 0; state.generated = false; })),
+    button('Apply date range', () => act(() => { state.range = validateRange({ from: state.from.trim(), to: state.to.trim() }); state.page = 0; })),
     row(tags.map(tag => button(`${state.tag === tag ? '✓ ' : ''}${tag}`, () => change({ tag }), state.tag === tag))),
     button('Reset filters', () => change({ mode: 'all', tag: 'All tags', query: '', from: '', to: '', range: null })),
     text('Dates use local time. Search includes activity titles, routes, notes, grades and beta.'));
-  const toggleExport = button(state.bulk ? 'Close bulk export' : 'Bulk export', () => act(() => { state.bulk = !state.bulk; state.generated = false; }));
-  if (state.bulk) children.push(toggleExport,
-    text('Export selected activities as JSON for backup or compatible Crux imports. Includes recorded location, pins, notes, beta and HR when present. Keep the copied JSON private.'),
-    text('Converter limits are 16 MiB total and 2 MiB per session.'),
-    row([button('Select all activities', () => act(() => { state.selected = new Set(history.map(entry => entry.session.startedAt)); state.generated = false; })),
-      button('Select filtered activities', () => act(() => { state.selected = new Set(filtered.map(entry => entry.session.startedAt)); state.generated = false; })),
-      button('Clear export selection', () => act(() => { state.selected.clear(); state.generated = false; }))]),
-    text(`${state.selected.size} selected across all pages`),
-    button('Generate bulk JSON', () => act(() => {
-      if (!state.selected.size) throw Error('Select 1 to 100 active activities.');
-      state.generated = true;
-    })));
-  if (state.bulk && state.generated) {
-    try {
-      const json = bulkJSON(history.filter(entry => state.selected.has(entry.session.startedAt)));
-      children.push(TextInput({ label: 'Bulk session JSON', multiline: true, value: json, onChange: () => {} }));
-    } catch (error) { state.error = error.message; state.generated = false; }
-  }
   state.page = Math.max(0, Math.min(state.page, Math.ceil(filtered.length / 5) - 1));
   const card = content => View({ style: {
     backgroundColor: '#19212a', borderRadius: '14px', padding: '12px 14px', marginBottom: '10px',
@@ -112,10 +92,6 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
       if (!latest || latest.session.finishedAt !== entry.session.finishedAt) throw Error('Activity changed. Choose it from the current list.');
       openSession(entry.session.startedAt);
     }, false)),
-    ...(state.bulk ? [button(state.selected.has(entry.session.startedAt) ? 'Remove from export' : 'Select for export', () => act(() => {
-      if (state.selected.has(entry.session.startedAt)) state.selected.delete(entry.session.startedAt); else state.selected.add(entry.session.startedAt);
-      state.generated = false;
-    }))] : []),
   ])));
   if (filtered.length > 5) children.push(text(`Page ${state.page + 1} of ${Math.ceil(filtered.length / 5)}`), row([
     ...(state.page ? [button('Previous', () => act(() => { state.page--; }))] : []),
@@ -126,7 +102,6 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
     caption('Finish a Crux session on your watch and sync it with Zepp. Stay connected until the watch confirms the save.'),
   ]));
   children.push(row([
-    ...(!state.bulk ? [toggleExport] : []),
     button(state.trash ? 'Close recently deleted' : 'Recently deleted', () => act(() => { state.trash = !state.trash; state.confirm = null; })),
   ]));
   if (state.trash) {
@@ -137,7 +112,7 @@ export function logbookView(storage, history, refresh = () => {}, openSession = 
       deleted.slice(state.trashPage * 5, state.trashPage * 5 + 5).forEach(entry => {
         const id = entry.session.startedAt, at = entry.deletedAt;
         children.push(text([new Date(entry.session.startedAt).toLocaleString(), entry.title, summary(entry)].filter(Boolean).join(' · ')), text(`${Math.max(0, Math.ceil((at + 30 * 86400000 - Date.now()) / 86400000))} days remaining`),
-          button('Restore activity', () => act(() => { restoreActivity(storage, id, at); state.generated = false; })),
+          button('Restore activity', () => act(() => { restoreActivity(storage, id, at); })),
           button('Erase permanently', () => act(() => { state.confirm = { id, at }; })));
         const confirm = state.confirm;
         if (confirm?.id === id && confirm.at === at) children.push(text('Permanently erase this phone activity and its phone edits? The watch copy remains.'),

@@ -230,7 +230,7 @@ Trimming changes summaries and exports while preserving the original recording. 
 
 ### Effort and load
 
-Effort is optional, 0–10, including zero. Saved watch ratings sync to phone **Effort (0–10)** in Climbing and Bouldering. Older Hangboard ratings remain part of their records. A phone rating takes priority. **Clear effort** suppresses the watch rating, and both phone choices survive resync. **Use watch effort** removes that override or suppression, following future watch changes even when no watch rating is currently set. Session load is effort × unpaused session minutes in arbitrary units, including climbing and rest. Unrated sessions are omitted. This follows [session-RPE](https://pmc.ncbi.nlm.nih.gov/articles/PMC8229966/). FIT and bulk session JSON omit perceived-effort ratings.
+Effort is optional, 0–10, including zero. Saved watch ratings sync to phone **Effort (0–10)** in Climbing and Bouldering. Older Hangboard ratings remain part of their records. A phone rating takes priority. **Clear effort** suppresses the watch rating, and both phone choices survive resync. **Use watch effort** removes that override or suppression, following future watch changes even when no watch rating is currently set. Session load is effort × unpaused session minutes in arbitrary units, including climbing and rest. Unrated sessions are omitted. This follows [session-RPE](https://pmc.ncbi.nlm.nih.gov/articles/PMC8229966/). FIT omits perceived-effort ratings.
 
 ## Journal and local media
 
@@ -331,10 +331,6 @@ During active pitches Crux filters large GPS jumps before matching nearby climbs
 ## Export and retention
 
 In phone session detail, copy **Session JSON** to save a recording. For FIT uploads, see [Direct FIT sync](#direct-fit-sync).
-
-For multiple activities, open phone **Logbook → Bulk export**, choose **Select all activities**, **Select filtered activities** or individual **Select for export**, then **Generate bulk JSON**. Copy **Bulk session JSON** for a local backup.
-
-Bulk JSON contains effective session data. Older recordings may include locations and private notes. Review the data before sharing.
 
 Older Hangboard records remain readable and support FIT sync.
 

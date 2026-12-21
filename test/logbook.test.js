@@ -54,7 +54,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...loadComparison, ...recoveryData }, '({sessionPerformance, trainingView})');
   const cropView = load('../setting/crop-view.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...cropData, ...track, formatDistance }, 'cropView');
   const inProgressView = load('../setting/in-progress.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...pauseData, ...outdoor, ...track, attemptView, locatedPauses }, 'inProgressView');
-  const logbook = load('../setting/logbook.js', { ...loadData, ...native, ...companion, ...pitchGrades, ...analytics, ...outdoor, ...hangboard, bytes: areas.bytes }, '({logbookView, activityDetails})');
+  const logbook = load('../setting/logbook.js', { ...loadData, ...native, ...companion, ...pitchGrades, ...analytics, ...outdoor, ...hangboard }, '({logbookView, activityDetails})');
   const { lapsView, motionSummary } = load('../setting/laps.js', { ...native, ...hangboard, ...session, ...mountainData, locatedPauses }, '({lapsView, motionSummary})');
   const inspectorView = load('../setting/inspector.js', { ...native, ...outdoor, locatedPauses }, 'inspectorView');
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
@@ -1159,7 +1159,7 @@ test('matching session summaries open the dated card selected before management 
     const nodes = ui.render();
     const card = nodes.find(node => node.children.some(child => child.type === 'Text' && child.children.includes(new Date(id).toLocaleString())));
     assert.ok(card.children.some(child => child.type === 'Text' && child.children.includes('Project day')));
-    assert.ok(nodes.indexOf(card) < nodes.findIndex(node => node.props.label === 'Bulk export'));
+    assert.ok(nodes.indexOf(card) < nodes.findIndex(node => node.props.label === 'Recently deleted'));
     card.children.find(child => child.props.label === 'Climbing · 1 attempt').props.onClick();
     assert.equal(JSON.parse(store.getItem('crux.view')).selected, id);
     ui.click('Back to logbook');
@@ -1212,15 +1212,14 @@ test('filters search local dates, title/route/grade/beta and tags without writin
   assert.ok(texts(ui).includes('3 of 3 activities'));
   ui.input('From date (YYYY-MM-DD)', '2025-01-03'); ui.input('To date (YYYY-MM-DD)', '2025-01-03'); ui.click('Apply date range');
   assert.ok(texts(ui).includes('1 of 3 activities')); assert.ok(activityButtons(ui)[0].props.label.includes('Climbing'));
-  ui.click('Bulk export'); ui.click('Select filtered activities');
   activityButtons(ui)[0].props.onClick(); ui.click('Back to logbook');
-  assert.ok(texts(ui).includes('1 of 3 activities')); assert.ok(texts(ui).includes('1 selected across all pages'));
+  assert.ok(texts(ui).includes('1 of 3 activities'));
   assert.equal(store.getItem(companion.historyKey), before);
   const view = store.getItem('crux.view');
   for (const privateText of ['footwork', '2025-01-03', 'high left', 'Secret ledge', '-122']) assert.ok(!view.includes(privateText));
 });
 
-test('all 100 retained activities paginate and export all, filtered and explicit subsets only on demand', () => {
+test('all 100 retained activities paginate and filters remain available without bulk export', () => {
   const store = storage(); const start = new Date(2025, 0, 1, 12).getTime();
   const modes = ['Indoor', 'Outdoor', 'Boulder', 'Hangboard'];
   for (let i = 0; i < 100; i++) companion.saveClimb(store, smallActivity(start + i * 86400000, modes[i % 4]));
@@ -1230,35 +1229,13 @@ test('all 100 retained activities paginate and export all, filtered and explicit
     if (pageIndex < 19) ui.click('Next');
   }
   for (let i = 0; i < 100; i++) assert.ok(seen.has(new Date(start + i * 86400000).toLocaleString()));
-  ui.click('Bulk export'); ui.click('Select all activities');
-  assert.ok(!ui.render().some(node => node.props.label === 'Bulk session JSON'));
-  ui.click('Generate bulk JSON');
-  const payload = () => JSON.parse(ui.render().find(node => node.props.label === 'Bulk session JSON').props.value);
-  assert.deepEqual(Object.keys(payload()), ['sessions']); assert.equal(payload().sessions.length, 100);
-  assert.deepEqual(payload().sessions, companion.readHistory(store).map(entry => entry.session));
-  ui.click('Clear export selection'); ui.click('Generate bulk JSON'); assert.ok(!ui.render().some(node => node.props.label === 'Bulk session JSON'));
-  ui.click('Select for export'); ui.click('Select for export'); ui.click('Previous');
-  assert.ok(texts(ui).includes('2 selected across all pages')); ui.click('Generate bulk JSON'); assert.equal(payload().sessions.length, 2);
+  assert.ok(!ui.render().some(node => /bulk|select for export/i.test(String(node.props.label || ''))));
   ui.click('Filters');
   assert.equal(ui.render().filter(node => node.type === 'Button' && node.props.label.replace(/^✓ /, '') === 'Climbing').length, 1);
   assert.equal(ui.render().some(node => ['Training', 'Outdoor climbing'].includes(String(node.props.label || '').replace(/^✓ /, ''))), false);
   ui.click('Climbing'); assert.ok(texts(ui).includes('50 of 100 activities'));
-  ui.click('Select filtered activities'); ui.click('Generate bulk JSON'); assert.equal(payload().sessions.length, 50);
-  assert.deepEqual(new Set(payload().sessions.map(s => s.mode)), new Set(['Indoor', 'Outdoor'])); assert.equal(store.getItem(companion.historyKey), original);
+  assert.equal(store.getItem(companion.historyKey), original);
   assert.ok(!store.getItem('crux.view').includes('"sessions"'));
-});
-
-test('bulk JSON contains only effective session objects after crop and phone attempt edits', () => {
-  const store = storage(); const climb = trimmableSession(); companion.saveClimb(store, climb);
-  companion.editAttempt(store, climb.startedAt, companion.attemptKey(climb, 0), { beta: 'Hidden beta', excluded: true });
-  companion.setActivity(store, climb.startedAt, { title: 'Private title', trainingExcluded: true });
-  companion.cropEntry(store, climb.startedAt, climb.finishedAt, 12500);
-  const ui = page(store); ui.click('Bulk export'); ui.click('Select all activities'); ui.click('Generate bulk JSON');
-  const value = ui.render().find(node => node.props.label === 'Bulk session JSON').props.value; const payload = JSON.parse(value);
-  assert.deepEqual(payload, { sessions: [companion.readHistory(store)[0].session] });
-  assert.equal(payload.sessions[0].finishedAt, 12500); assert.equal(payload.sessions[0].attempts.length, 0);
-  for (const privateText of ['Hidden beta', 'Private title', 'Unexported entry note', '"edits"', '"excluded"']) assert.ok(!value.includes(privateText));
-  assert.ok(texts(ui).some(text => typeof text === 'string' && text.includes('location, pins, notes, beta and HR')));
 });
 
 test('activity/trash callbacks reject stale navigation, end changes, cancellation and changed deletion timestamps', () => {
@@ -1296,49 +1273,6 @@ test('Recently deleted pages five entries, shows expiry and keeps full-capacity 
   const full = page(capacity); full.click('Recently deleted'); const original = capacity.getItem(companion.historyKey); full.click('Restore activity');
   assert.equal(capacity.getItem(companion.historyKey), original); assert.equal(companion.readHistory(capacity).length, 100); assert.equal(companion.readDeleted(capacity).length, 1);
   assert.ok(texts(full).some(text => typeof text === 'string' && text.includes('History holds 100')));
-});
-
-test('visible bulk JSON follows same-tab resync, phone edits and deletes instead of retaining prior data', () => {
-  const store = storage(); const first = smallActivity(1000), second = smallActivity(10000);
-  companion.saveClimb(store, first); companion.saveClimb(store, second); const ui = page(store);
-  ui.click('Bulk export'); ui.click('Select all activities'); ui.click('Generate bulk JSON');
-  const copy = () => JSON.parse(ui.render().find(node => node.props.label === 'Bulk session JSON').props.value);
-  assert.equal(copy().sessions.length, 2);
-  second.attempts[0].style = 'Redpoint'; companion.saveClimb(store, second);
-  assert.equal(copy().sessions.find(s => s.startedAt === 10000).attempts[0].style, 'Redpoint');
-  companion.editAttempt(store, 1000, companion.attemptKey(first, 0), { beta: 'New phone beta' });
-  assert.equal(copy().sessions.find(s => s.startedAt === 1000).attempts[0].beta, 'New phone beta');
-  companion.deleteActivity(store, 10000, second.finishedAt); assert.deepEqual(copy().sessions.map(s => s.startedAt), [1000]);
-  companion.deleteActivity(store, 1000, first.finishedAt);
-  assert.ok(!ui.render().some(node => node.props.label === 'Bulk session JSON'));
-  assert.ok(!store.getItem('crux.view').includes('New phone beta'));
-});
-
-function paddedActivity(startedAt, byteLength) {
-  const climb = smallActivity(startedAt); climb.padding = '';
-  climb.padding = 'x'.repeat(byteLength - Buffer.byteLength(JSON.stringify(climb)));
-  return climb;
-}
-
-test('bulk converter limits use UTF-8 bytes and show clear per-session and total errors without stale JSON', () => {
-  const store = storage(); const maximum = paddedActivity(1000, 2 * 1024 * 1024); companion.saveClimb(store, maximum);
-  const ui = page(store); ui.click('Bulk export'); ui.click('Select all activities'); ui.click('Generate bulk JSON');
-  assert.ok(ui.render().some(node => node.props.label === 'Bulk session JSON'));
-  maximum.padding += 'é'; companion.saveClimb(store, maximum);
-  assert.ok(!ui.render().some(node => node.props.label === 'Bulk session JSON'));
-  assert.ok(texts(ui).includes('A selected session exceeds the 2 MiB converter limit.'));
-  maximum.padding = 'é'.repeat(1024 * 1024); assert.ok(JSON.stringify(maximum).length < 2 * 1024 * 1024);
-  companion.saveClimb(store, maximum); ui.click('Generate bulk JSON');
-  assert.ok(!ui.render().some(node => node.props.label === 'Bulk session JSON'));
-  assert.ok(texts(ui).includes('A selected session exceeds the 2 MiB converter limit.'));
-  const total = storage();
-  for (let i = 0; i < 8; i++) companion.saveClimb(total, paddedActivity(1000 + i * 10000, 2 * 1024 * 1024));
-  const many = page(total); many.click('Bulk export'); many.click('Select all activities'); many.click('Generate bulk JSON');
-  assert.ok(!many.render().some(node => node.props.label === 'Bulk session JSON'));
-  assert.ok(texts(many).includes('Selected sessions exceed the 16 MiB converter limit. Choose fewer activities.'));
-  many.click('Clear export selection'); many.click('Select for export'); many.click('Generate bulk JSON');
-  assert.ok(many.render().some(node => node.props.label === 'Bulk session JSON'));
-  assert.ok(!total.getItem('crux.view').includes('padding'));
 });
 
 test('full trash rejects soft delete in place and duplicate confirmations cannot mutate restored or erased activities', () => {
@@ -1845,7 +1779,7 @@ test('imported activities retain phone ratings without any watch reset choice', 
   assert.ok(!ui.render().some(node => node.props.label === 'Use watch effort'));
 });
 
-test('explicit Journal JSON exports only valid effective effort, while FIT and bulk session shapes stay clean', () => {
+test('explicit Journal JSON exports only valid effective effort, while FIT and Session JSON stay clean', () => {
   for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
     const store = storage(), climb = smallActivity(1000, mode);
     climb.rpe = 0; companion.saveClimb(store, climb);
@@ -1869,10 +1803,9 @@ test('explicit Journal JSON exports only valid effective effort, while FIT and b
       for (const label of ['Edit beta 1', 'Edit pin 1', 'Import cover JSON']) assert.ok(!labels.includes(label));
       assert.ok(!texts(ui).some(value => value.startsWith('Journal climbs page') || value.startsWith('Journal pins page')));
     }
-    ui.click('Back to logbook'); ui.click('Bulk export'); ui.click('Select all activities'); ui.click('Generate bulk JSON');
-    const bulk = JSON.parse(ui.render().find(node => node.props.label === 'Bulk session JSON').props.value);
-    assert.equal(bulk.sessions.length, 1);
-    for (const key of ['rpe', 'effort', 'watchEffort', 'effortSource', 'journal']) assert.equal(Object.hasOwn(bulk.sessions[0], key), false);
+    ui.click('Back to logbook');
+    const labels = ui.render().filter(node => node.type === 'Button').map(node => node.props.label);
+    assert.ok(!labels.some(label => /bulk|select for export|generate bulk/i.test(label)));
   }
 });
 
