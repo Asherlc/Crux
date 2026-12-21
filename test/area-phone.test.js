@@ -22,7 +22,6 @@ import { compareView } from '../setting/compare.js';
 import { lapsView } from '../setting/laps.js';
 import { inspectorView } from '../setting/inspector.js';
 import { hangProgress } from '../common/hangboard.js';
-import { periodsView } from '../setting/periods.js';
 
 const pack = { name: 'Test crag', source: 'Test pack, approximate', routes: [{ name: 'Corner', point: { lat: 37, lon: -122 }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.9' }] }] };
 function storage() {
@@ -198,9 +197,7 @@ function nativePage(store) {
   const bookDependencies = { matchesMode, pitchLabels, pitchRanges, pitchResult, ...companion, ...analytics, validFix, hangProgress, bytes: areas.bytes, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const pitchGradesView = new Function(...Object.keys(bookDependencies), source('../setting/pitch-grades.js').replace(/^export /gm, '') + '\nreturn pitchGradesView;')(...Object.values(bookDependencies));
   const logbook = new Function(...Object.keys(bookDependencies), source('../setting/logbook.js').replace(/^export /gm, '') + '\nreturn {logbookView, activityDetails};')(...Object.values(bookDependencies));
-  const importDependencies = { historyMode, ...companion, readImports, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
-  const importView = new Function(...Object.keys(importDependencies), source('../setting/import.js').replace(/^export /gm, '') + '\nreturn importView;')(...Object.values(importDependencies));
-  const dependencies = { pitchLabels, pitchRanges, pitchGradesView, importView, ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...logbook, compareView, lapsView, inspectorView, journalView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView,
+  const dependencies = { pitchLabels, pitchRanges, pitchGradesView, ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...logbook, compareView, lapsView, inspectorView, journalView, routeEditor, sessionPerformance, trainingView, cropView, inProgressView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {

@@ -1,23 +1,21 @@
 import { fitUploadView } from './fit-upload.js';
 import { connectionsView } from './connections.js';
-import { recordedMetrics, zoneDistributionView } from './zones.js';
+import { recordedMetrics } from './zones.js';
 import { pitchLabels, pitchRanges } from '../common/pitch-grades.js';
 import { pitchGradesView } from './pitch-grades.js';
-import { importView } from './import.js';
 import { grades, boulderGrades, outdoorGrades } from '../common/grades.js';
-import { heartBuckets, analyze, localDay, phaseSections, difficultyRows, travelDistanceSummary } from '../common/analytics.js';
+import { heartBuckets, phaseSections, difficultyRows, travelDistanceSummary } from '../common/analytics.js';
 import { attemptKeys, editAttempt, resetAttempt } from '../common/companion.js';
 import { styles } from '../common/session.js';
 import { trackPhases, effortProfile } from './track.js';
 import { effortView } from './effort.js';
 import { gradeBreakdown } from '../common/breakdown.js';
-import { periodsView } from './periods.js';
 import { attemptView } from './attempt.js';
 import { activityView } from './activity.js';
 import { liveView } from './live.js';
 import { journalView } from './journal.js';
 import { routeEditor } from './route-editor.js';
-import { sessionPerformance, trainingView } from './performance.js';
+import { sessionPerformance } from './performance.js';
 import { cropView } from './crop-view.js';
 import { inProgressView } from './in-progress.js';
 import { logbookView, activityDetails } from './logbook.js';
@@ -26,10 +24,9 @@ import { lapsView, motionSummary } from './laps.js';
 import { inspectorView } from './inspector.js';
 import { pitchProfile } from './pitch-profile.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
-import { validateRange } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
 import { nearbyQueryKey, nearbyResultKey, readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors, readDestination, saveDestination, removeDestination, setDestinationAutoRefresh, regionDownloadedAtKey } from './areas.js';
-import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, getTotals } from '../common/companion.js';
+import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, getTotals } from '../common/companion.js';
 
 const viewKey = 'crux.view';
 const messageKey = 'crux.message';
@@ -42,7 +39,7 @@ function resetDetailTools(storage) {
   activityDetails(storage, null);
   detailTools = null;
 }
-const names = { all: 'All', week: 'This week', month: 'This month', year: 'This year', lead: 'Lead', 'top-rope': 'Top rope', boulder: 'Bouldering', Climbing: 'Climbing', Indoor: 'Climbing', Boulder: 'Bouldering', Outdoor: 'Climbing', Hangboard: 'Hangboard' };
+const names = { all: 'All', week: 'This week', month: 'This month', year: 'This year', lead: 'Lead', 'top-rope': 'Top rope', boulder: 'Bouldering', Climbing: 'Climbing', Indoor: 'Climbing', Boulder: 'Bouldering', Outdoor: 'Climbing', Hangboard: 'Hangboard', Watch: 'Settings' };
 const human = value => names[value] || value;
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
 const heading = value => Text({ style: { color: '#f6f8fb', fontSize: '20px', fontWeight: 'bold', marginBottom: '12px' } }, [value]);
@@ -54,18 +51,6 @@ const duration = ms => {
 };
 const measure = (value, unit) => Number.isFinite(value) ? `${Math.round(value)} ${unit}` : 'Unavailable';
 const ascent = (value, count = 0, attempts = 0) => attempts > 0 && count === 0 ? 'Unavailable' : measure(value, 'm') + (count < attempts ? ' (partial)' : '');
-const trendMode = mode => ['Indoor', 'Outdoor'].includes(mode) ? 'Climbing' : mode || 'all';
-const volume = stats => `${stats.attempts} climb entries · ${stats.outdoorPitches} pitches`;
-const sendRate = stats => stats.attempts ? `${Math.round(stats.sends / stats.attempts * 100)}%` : '—';
-const hangTotals = entries => entries.reduce((total, { session }) => {
-  if (session.mode !== 'Hangboard') return total;
-  const progress = hangProgress(session, session.finishedAt ?? Date.now());
-  total.sessions++;
-  if (progress) { total.holds += progress.done; total.hangMs += progress.hangMs; }
-  else total.unavailable++;
-  return total;
-}, { sessions: 0, holds: 0, hangMs: 0, unavailable: 0 });
-const hangLabel = total => total.sessions && total.sessions === total.unavailable ? 'Hangboard timing unavailable' : `${total.holds} completed timed holds · ${duration(total.hangMs)} hanging${total.unavailable ? ` · ${total.unavailable} sessions unavailable` : ''}`;
 const coordinates = point => point && Number.isFinite(point.lat) && Number.isFinite(point.lon) ? `${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}` : null;
 const loadExplanation = 'Session load = effort × active minutes. Active minutes include climbing and rest, plus any travel and preparation in older sessions. Pauses are excluded. Measured in arbitrary units (AU). Unrated sessions are omitted.';
 const loadText = value => value === null ? 'Not rated' : `${Math.round(value * 10) / 10} AU`;
@@ -176,8 +161,9 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
-      if (view.tab && !['Logbook', 'Trends', 'Areas', 'Watch', 'Live'].includes(view.tab)) {
+      if (view.tab && !['Logbook', 'Areas', 'Watch', 'Live'].includes(view.tab)) {
         view.tab = 'Logbook';
+        view.selected = null;
         storage.setItem(viewKey, JSON.stringify(view));
       }
       if (view.tab === 'Areas' && !areasOpen) {
@@ -188,8 +174,6 @@ AppSettingsPage({
         storage.setItem(nearbyQueryKey, '');
         storage.setItem(nearbyResultKey, '');
       }
-      if ((view.tab && view.tab !== 'Logbook') || view.selected != null) importView(storage, null);
-      if (view.tab !== 'Trends' || !view.periods) periodsView(storage, null);
       if (view.tab !== 'Areas') routeEditor(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) resetDetailTools(storage);
       if ((view.tab && view.tab !== 'Logbook')) logbookView(storage, null);
@@ -224,7 +208,7 @@ AppSettingsPage({
           ...((page + 1) * 5 < items.length ? [button('Next', () => setView({ [key]: page + 1 }))] : []),
         ]) };
       };
-      const tabs = ['Logbook', 'Trends', 'Areas', 'Watch', 'Live'];
+      const tabs = ['Logbook', 'Areas', 'Watch', 'Live'];
       const screen = content => Section({ style: { backgroundColor: '#0e1319', padding: '12px' } }, [
         Text({ style: { color: '#b9f36b', fontSize: '16px', fontWeight: 'bold', letterSpacing: '3px', marginBottom: '10px' } }, ['CRUX']),
         chips(tabs, view.tab || 'Logbook', tab => setView({ tab, selected: null })),
@@ -461,122 +445,6 @@ AppSettingsPage({
           text('Route edits update the selected area only. Saved sectors keep their existing copies. After editing, save the reviewed routes and download the sector again on the watch.'),
           routesEditor,
         ])] : []), sectorPanel]);
-      } else if (view.tab === 'Trends') {
-        const mode = trendMode(view.mode);
-        const changeTrend = changes => {
-          const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-          if (latest.tab !== 'Trends' || trendMode(latest.mode) !== mode || Boolean(latest.periods) !== Boolean(view.periods) || Boolean(latest.rollingTraining) !== Boolean(view.rollingTraining)) return;
-          storage.setItem(viewKey, JSON.stringify({ ...latest, ...changes }));
-        };
-        const changeZones = changes => {
-          try {
-            const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-            if (latest.tab !== 'Trends' || trendMode(latest.mode) !== mode || (latest.period || 'all') !== (view.period || 'all') ||
-                JSON.stringify(latest.dateRange || null) !== JSON.stringify(view.dateRange || null) || latest.periods || latest.rollingTraining ||
-                Boolean(latest.hrZonesOpen) !== Boolean(view.hrZonesOpen) || latest.zoneSet !== view.zoneSet || latest.selected !== view.selected) return;
-            storage.setItem(viewKey, JSON.stringify({ ...latest, ...changes }));
-          } catch (_) {}
-        };
-        const trendControls = [
-          heading('Trends'),
-          text('Excluded activities still count toward activity totals. Their load and effort are omitted.'),
-          chips(['all', 'Climbing', 'Boulder', ...(history.some(entry => entry.session.mode === 'Hangboard') ? ['Hangboard'] : [])], mode, mode => changeTrend({ mode, trendPage: 0, zoneSet: -1 })),
-          ...(view.periods || view.rollingTraining ? [button('Back to activity trends', () => changeTrend({ periods: false, rollingTraining: false }))] : []),
-          ...(!view.periods ? [button('Compare periods', () => changeTrend({ periods: true, rollingTraining: false }))] : []),
-          ...(!view.rollingTraining ? [button('Show rolling load', () => changeTrend({ periods: false, rollingTraining: true }))] : []),
-        ];
-        if (view.periods) {
-          const comparison = periodsView(storage, history, mode, () => {
-            changeTrend({ periodsRedraw: !JSON.parse(storage.getItem(viewKey) || '{}').periodsRedraw });
-          });
-          content = card([...trendControls, ...(comparison ? [comparison] : [])]);
-        } else if (view.rollingTraining) {
-          const rolling = trainingView(history, mode, Date.now());
-          content = card([
-            ...trendControls,
-            text('Rolling load · 7 and 42 days ending today, scoped to the selected mode. Calendar periods and custom date ranges do not apply. Separate from effort × time session load (sRPE).'),
-            ...(rolling ? [rolling] : []),
-          ]);
-        } else {
-          let range = null;
-          let rangeError = '';
-          try { range = validateRange(view.dateRange); } catch (error) { rangeError = error.message; }
-          const now = Date.now();
-          const stats = aggregate(history, view.period || 'all', mode, now, range);
-          const hanging = hangTotals(stats.entries);
-          const hangOnly = view.mode === 'Hangboard';
-          const days = paginate(Object.keys(stats.trend).sort().reverse(), 'trendPage');
-          const analysis = analyze(stats.entries);
-          const systems = Object.keys(analysis.pyramids);
-          const scale = systems.includes(view.analysisScale) ? view.analysisScale : systems[0];
-          const pyramid = paginate(analysis.pyramids[scale] || [], 'pyramidPage');
-          const progression = paginate(analysis.progression[scale] || [], 'progressPage');
-          const progressionLadder = (scale === 'YDS' ? outdoorGrades : boulderGrades)[scale] || [];
-          const pyramidCounts = {};
-          (analysis.pyramids[scale] || []).forEach(item => { pyramidCounts[item.grade] = item.count; });
-          const record = (label, value, unit) => text(value ? `${label}: ${unit === 'time' ? duration(value.value) : `${value.value} ${unit}`} · ${value.day || localDay(value.at)}` : `${label}: No data`);
-          content = card([
-            ...trendControls,
-            chips(['week', 'month', 'year', 'all'], view.period || 'all', period => setView({ period, trendPage: 0, zoneSet: -1 })),
-            TextInput({ label: 'From local date (YYYY-MM-DD, optional)', value: view.rangeFrom || '', onChange: rangeFrom => setView({ rangeFrom }) }),
-            TextInput({ label: 'To local date (YYYY-MM-DD, optional)', value: view.rangeTo || '', onChange: rangeTo => setView({ rangeTo }) }),
-            row([
-              button('Apply date range', () => act(() => setView({ dateRange: validateRange({ from: (view.rangeFrom || '').trim(), to: (view.rangeTo || '').trim() }), trendPage: 0, pyramidPage: 0, progressPage: 0, zoneSet: -1 }))),
-              button('Clear date range', () => setView({ dateRange: null, rangeFrom: '', rangeTo: '', trendPage: 0, pyramidPage: 0, progressPage: 0, zoneSet: -1 })),
-            ]),
-            text(rangeError ? `Invalid saved date range ignored: ${rangeError}. Clear or reapply it.` : range ? `Inclusive local range: ${range.from || 'earliest'} through ${range.to || 'latest'}, intersected with the selected calendar period.` : 'No custom date range. Blank bounds are unlimited.'),
-            button(view.hrZonesOpen ? 'Hide HR zones' : 'Show HR zones', () => changeZones({ hrZonesOpen: !view.hrZonesOpen, zoneSet: -1 })),
-            ...(view.hrZonesOpen ? [zoneDistributionView(zoneDistribution(history, view.period || 'all', mode, now, range), view.zoneSet,
-              group => changeZones({ zoneSet: group }))] : []),
-            text(hangOnly ? `${stats.entries.length} Hangboard sessions` : `${stats.entries.length} sessions · ${stats.sends} sends · ${sendRate(stats)} send rate`),
-            ...(!hangOnly ? [text(volume(stats)), text(`${duration(stats.climbMs)} climbing · ${ascent(stats.ascentM, stats.ascentCount, stats.attempts)} ascent`)] : []),
-            ...(hanging.sessions || hangOnly ? [text(hangLabel(hanging)), text('Counts and hanging time follow each saved plan’s fixed timeline, excluding pauses and including partial holds in hanging time.')] : []),
-            text(`Session load: ${loadText(stats.sessionLoad)} · ${stats.ratedSessions} rated sessions`),
-            text(loadExplanation),
-            ...(!hangOnly ? [
-            text('Send rate is sends per recorded attempt or pitch entry. Weeks begin Monday; dates use local time.'),
-            text(`Onsights: ${analysis.attempts ? Math.round(analysis.onsights / analysis.attempts * 100) + '%' : '—'} · ${analysis.onsights} of ${analysis.attempts} recorded attempts/pitch entries`),
-            text('Records and pyramids cover retained sessions within the selected period and mode. Each recorded entry counts once, including a linked-pitch entry.'),
-            heading('Send-only grade pyramid'),
-            chips(systems, scale, analysisScale => setView({ analysisScale, pyramidPage: 0, progressPage: 0 })),
-            text(scale || 'No graded sends in this selection.'),
-            text(analysis.mostSent[scale] ? `Most sent (${scale}): ${analysis.mostSent[scale].map(item => `${item.grade} · ${item.count}`).join(' / ')}` : 'No most-sent grade.'),
-            ...bars(pyramidCounts, pyramid.items.map(item => item.grade)), pyramid.controls,
-            heading('Redpoint personal bests'),
-            text('Chronological improvements within this period, mode and scale. Bar position follows the recorded grade ladder.'),
-            ...progression.items.map(item => {
-              const rank = progressionLadder.indexOf(item.grade);
-              return View({ style: { margin: '3px 0', padding: '5px 7px', borderRadius: '6px', backgroundColor: '#172330' } }, [
-                text(`${localDay(item.at)} · ${scale} ${item.grade}`, '#dce5ef'),
-                ...(rank < 0 ? [text('Grade position unavailable')] : [View({ style: { height: '6px', borderRadius: '3px', backgroundColor: '#304253' } }, [
-                  View({ style: { height: '6px', borderRadius: '3px', width: `${100 * (rank + 1) / progressionLadder.length}%`, backgroundColor: '#c7f06b' } }, []),
-                ])]),
-              ]);
-            }),
-            ...(!progression.items.length ? [text('No Redpoints in this scale.')] : []), progression.controls,
-            heading('Personal records · selected scope'),
-            record('Most sends in a local day', analysis.maxDailySends, 'sends'),
-            record('Longest climb', analysis.longestClimb, 'time'),
-            record('Greatest single-entry ascent', analysis.greatestAscent, 'm'),
-            text(analysis.hardestFlash[scale] ? `Hardest Flash: ${scale} ${analysis.hardestFlash[scale].grade} · ${localDay(analysis.hardestFlash[scale].at)}` : 'No Flash in this scale.'),
-            text(analysis.hardestOnsight[scale] ? `Hardest Onsight: ${scale} ${analysis.hardestOnsight[scale].grade} · ${localDay(analysis.hardestOnsight[scale].at)}` : 'No Onsight in this scale.'),
-            heading('Hardest sent'),
-            ...(Object.keys(stats.hardest).length ? Object.keys(stats.hardest).map(system => text(`${system} ${stats.hardest[system]}`)) : [text('No sends in this period.')]),
-            heading('Grades · all attempts'), ...bars(stats.grades),
-            heading('Styles'), ...bars(stats.styles),
-            ] : []),
-            heading('Daily activity'),
-            ...days.items.map(day => {
-              const daily = stats.trend[day];
-              const dailyHang = hangTotals(stats.entries.filter(({ session }) => localDay(session.startedAt) === day));
-              return View({ style: { marginBottom: '12px' } }, [text(day),
-                ...(!hangOnly ? [text(`${volume(daily)} · ${daily.sends} sends · ${sendRate(daily)}`), text(`${duration(daily.climbMs)} climbing · ${ascent(daily.ascentM, daily.ascentCount, daily.attempts)} ascent`)] : []),
-                ...(dailyHang.sessions ? [text(hangLabel(dailyHang))] : []),
-              ]);
-            }),
-            days.controls,
-          ]);
-        }
       } else {
         const selected = history.find(entry => entry.session.startedAt === view.selected);
         if (selected) {
@@ -775,7 +643,7 @@ AppSettingsPage({
               row([...(breakdownPage ? [button('Previous grades', () => changeDetail({ breakdownPage: breakdownPage - 1 }))] : []),
                 ...((breakdownPage + 1) * 5 < breakdown.length ? [button('Next grades', () => changeDetail({ breakdownPage: breakdownPage + 1 }))] : [])]),
             ] : []),
-            text('Pitch edits here are phone-only. They update this logbook, trends, route suggestions and exported JSON. Watch originals are preserved. Reset to watch version removes an entry’s phone edits.'),
+            text('Pitch edits here are phone-only. They update this logbook, route suggestions and exported JSON. Watch originals are preserved. Reset to watch version removes an entry’s phone edits.'),
             text('Not a climb hides an entry from phone totals and exported attempts. The raw trace, watch data and route notes are kept. Restore it below to retain its prior phone edits.'),
             ...(['Outdoor', 'Boulder'].includes(session.mode) ? [
               ...(session.mode === 'Outdoor' ? [text('Naming a route with GPS makes it available for nearby matching on the watch.')] : []),
@@ -892,7 +760,6 @@ AppSettingsPage({
             heading('Logbook'),
             ...(paused ? [paused] : []),
             logbookView(storage, history, refreshLogbook(view.selected ?? null), startedAt => setView({ selected: startedAt, attemptPage: 0, holdPage: 0, excludedPage: 0, routePage: 0, editAttemptKey: null, editRoute: null })),
-            importView(storage, refreshLogbook(null)),
           ]);
         }
       }

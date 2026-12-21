@@ -136,7 +136,7 @@ import { readFileSync } from 'node:fs';
 import { heartBuckets, analyze, localDay } from '../common/analytics.js';
 import { aggregate } from '../common/companion.js';
 
-test('native pyramid bars use all-scale counts across pages and HR ticks span axis', () => {
+test('native grade bars retain their width and HR ticks span the axis', () => {
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8');
   const View = (props, children) => ({ props, children });
   const helpers = new Function('View', 'text', 'heading', 'heartBuckets', 'duration',
@@ -145,7 +145,6 @@ test('native pyramid bars use all-scale counts across pages and HR ticks span ax
   assert.equal(nodes[0].children[1].children[0].props.style.width, '20%');
   const graph = helpers.heartGraph({ startedAt: 0, finishedAt: 60000, trace: [[0, 100]] });
   assert.equal(graph.children[3].props.style.justifyContent, 'space-between');
-  assert.match(source, /\(analysis\.pyramids\[scale\] \|\| \[\]\)\.forEach/);
 });
 
 test('heart graph has fixed time buckets, gaps, means, range and rejects invalid samples', () => {
