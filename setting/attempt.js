@@ -1,3 +1,6 @@
+import { tickControls } from './openbeta.js';
+import { catalogueIdentity } from '../common/catalogue-id.js';
+import { localDate } from '../common/workouts.js';
 import { detectedFalls } from '../common/session.js';
 
 const C = { ink: '#dce5ef', muted: '#9aaaba', lime: '#b9f36b', cyan: '#72dce8', card: '#172330', plot: '#101a25', estimate: '#f6a28c' };
@@ -71,7 +74,7 @@ function chart(series, name, unit, color, wallMs, estimates = []) {
   return View({}, children);
 }
 
-export function attemptView(session, index) {
+export function attemptView(session, index, storage) {
   const model = attemptModel(session, index);
   if (!model) return null;
   const a = model.attempt;
@@ -82,6 +85,17 @@ export function attemptView(session, index) {
   const children = [text(`Climb ${index + 1} · ${grade}`, C.lime, { fontSize: '17px', fontWeight: 'bold' }),
     text(style), text(`Recorded duration · ${duration(a.duration)}`),
     text(`Recorded gain ${measure(a.ascentM)} · loss ${measure(a.lossM)}`), text(`Falls ${falls} · longest fall ${measure(a.maxFallM)}`)];
+  if (a.catalogue && !a.unreviewed && model.timed && session.finishedAt != null) {
+    const ids = catalogueIdentity(a.catalogue);
+    if (ids) {
+      const summary = [localDate(a.startedAt), a.routeName, a.grade, a.discipline, a.style].filter(Boolean).join(' · ');
+      children.push(text('Log a tick', C.lime),
+        TextInput({ label: 'Copy tick summary', multiline: true, value: summary, onChange: () => {} }));
+      if (ids.mountainProject) children.push(Link({ source: 'https://www.mountainproject.com/route/' + ids.mountainProject }, [text('Open Mountain Project', C.cyan)]));
+      if (ids.openbeta) children.push(Link({ source: 'https://openbeta.io/climb/' + ids.openbeta }, [text('Open OpenBeta', C.cyan)]));
+      if (storage && ids.openbeta) children.push(...tickControls(storage, session, a, text));
+    }
+  }
   if (heartRate(a.avgHeartRate) || heartRate(a.maxHeartRate)) children.push(text(
     `Recorded HR avg ${heartRate(a.avgHeartRate) ? number(a.avgHeartRate) + ' bpm' : 'Unavailable'} · max ${heartRate(a.maxHeartRate) ? number(a.maxHeartRate) + ' bpm' : 'Unavailable'}`));
   if (!model.timed) children.push(text('Climb timestamps unavailable. Recorded summary only.', C.muted));

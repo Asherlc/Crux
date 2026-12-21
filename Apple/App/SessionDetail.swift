@@ -123,6 +123,11 @@ struct SessionDetail: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
+                        #if os(iOS)
+                        if let tick = ClimbTick(shown, index: index) {
+                            NavigationLink("Log tick") { TickReview(tick: tick, sync: book.ticks) }
+                        }
+                        #endif
                         Button("Edit climb \(index + 1)") { editingIndex = index }
                             .font(.caption)
                     }

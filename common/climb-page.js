@@ -1323,7 +1323,7 @@ return BasePage({
     const system = pitches[0].system;
     if (!pitches.every(pitch => pitch.discipline === 'rock' && pitch.system === system) ||
         (system !== 'YDS' && !(pitches.length >= 2 && ['French', 'UIAA'].includes(system)))) return false;
-    const selected = { name: route.name.trim(), point: { lat: route.point.lat, lon: route.point.lon },
+    const selected = { ...(route.catalogue && { catalogue: route.catalogue }), name: route.name.trim(), point: { lat: route.point.lat, lon: route.point.lon },
       pitches: route.pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade })) };
     Object.assign(this.setup, { system, grade: pitches[0].grade });
     delete this.setup.plan;
@@ -1648,7 +1648,7 @@ return BasePage({
     if (s.current) { finishAttempt(s, now); s.attempts[s.attempts.length - 1].unreviewed = true; }
     if (switching) s.selectedRoute = null;
     if (route) {
-      const selected = { name: route.name, point: { lat: route.point.lat, lon: route.point.lon },
+      const selected = { ...(route.catalogue && { catalogue: route.catalogue }), name: route.name, point: { lat: route.point.lat, lon: route.point.lon },
         pitches: route.pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade })) };
       s.selectedRoute = { route: selected, routeIndex: null };
       Object.assign(s, nextRoutePitch(s));
@@ -2302,11 +2302,11 @@ return BasePage({
       this.routeNotice = 'Route needs a live nearby fix';
       this.render(); return;
     }
-    const selected = { name: route.name.trim().slice(0, 120), point: { ...route.point },
+    const selected = { ...(route.catalogue && { catalogue: route.catalogue }), name: route.name.trim().slice(0, 120), point: { ...route.point },
       pitches: route.pitches.map(({ discipline, system, grade }) => ({ discipline, system, grade })) };
     if (boulder) {
       const { system, grade } = selected.pitches[0];
-      Object.assign(this.session, { selectedProblem: { name: selected.name, system, grade }, system, grade });
+      Object.assign(this.session, { selectedProblem: { name: selected.name, system, grade, ...(selected.catalogue && { catalogue: selected.catalogue }) }, system, grade });
       this.setup = { ...this.setup, mode: 'Boulder', discipline: 'boulder', system, grade };
       this.persist(); this.show('live'); return;
     }
@@ -2328,6 +2328,7 @@ return BasePage({
     }
     selected.routeIndex = attempt.routeIndex;
     attempt.routeName = selected.route.name;
+    if (selected.route.catalogue) attempt.catalogue = selected.route.catalogue;
   },
   hasHistorySpace() {
     const index = loadIndex(null);
@@ -2586,6 +2587,7 @@ return BasePage({
       button(row.name.slice(0, 23), 92 + i * 80, () => {
         if (!state.rows.includes(row)) return;
         const a = state.attempt;
+        if (row.catalogue) a.catalogue = row.catalogue; else delete a.catalogue;
         a.routeName = row.name; a.system = row.pitches[0].system; a.grade = row.pitches[0].grade;
         this.persist(true); this.show('edit');
       });

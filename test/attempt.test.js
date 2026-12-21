@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { catalogueIdentity } from '../common/catalogue-id.js';
+import { localDate } from '../common/workouts.js';
 import * as session from '../common/session.js';
 
 const source = readFileSync(new URL('../setting/attempt.js', import.meta.url), 'utf8');
-const { attemptModel, attemptView } = new Function('View', 'Text', 'detectedFalls', source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn { attemptModel, attemptView };')(
+const { attemptModel, attemptView } = new Function('catalogueIdentity', 'localDate', 'TextInput', 'Link', 'View', 'Text', 'detectedFalls', source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn { attemptModel, attemptView };')(
+  catalogueIdentity, localDate, props => ({ type: 'TextInput', props }), (props, children) => ({ type: 'Link', props, children }),
   (props, children) => ({ type:'View', props, children }), (props, children) => ({ type:'Text', props, children }), session.detectedFalls);
 const base = () => ({ mode:'Outdoor', startedAt:100000, finishedAt:200000, traceInterval:5,
   attempts:[
@@ -191,4 +194,19 @@ test('tiny positive estimates stay distinct from zero and invalid timing never d
   const tree = attemptView(s, 0);
   assert.ok(!texts(tree).some(label => label.includes('Only the first 12')));
   assert.ok(!nodes(tree).some(node => node.props.style?.width === '1px'));
+});
+
+test('review links only the recorded IDs and omits private data from the tick summary', () => {
+  const record = base();
+  const climb = record.attempts[0];
+  const id = '6cc9b5d5-02d5-555a-948b-e2fffc9bd82c';
+  Object.assign(climb, { routeName: 'Corner', discipline: 'lead', beta: 'private', catalogue: { openbeta: id, mountainProject: '105736399' } });
+  const shown = nodes(attemptView(record, 0));
+  assert.deepEqual(shown.filter(n => n.type === 'Link').map(n => n.props.source),
+    ['https://www.mountainproject.com/route/105736399', 'https://openbeta.io/climb/' + id]);
+  assert.equal(shown.find(n => n.type === 'TextInput').props.value, localDate(climb.startedAt) + ' · Corner · 5.10a/b · lead · Redpoint');
+  climb.unreviewed = true;
+  assert.ok(!nodes(attemptView(record, 0)).some(n => n.type === 'Link'));
+  Object.assign(climb, { unreviewed: false, catalogue: { mountainProject: '9/bad' } });
+  assert.ok(!nodes(attemptView(record, 0)).some(n => n.type === 'Link'));
 });

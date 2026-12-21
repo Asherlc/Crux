@@ -8,7 +8,8 @@ import { readActivity } from '../common/activity.js';
 import { saveClimb, readHistory, saveMemo } from '../common/companion.js';
 import { routeCatalog, validFix } from '../common/outdoor.js';
 import { validateArea } from '../common/areas.js';
-import { downloadAreas, findProblems } from './catalogue.js';
+import { sendTicks } from './openbeta.js';
+import { downloadAreas, findProblems, submitTick } from './catalogue.js';
 import { readArea, readSectors, readSector, readDestination, writeDestination, destinationKey, regionDownloadedAtKey, requestKey, resultsKey, statusKey } from '../setting/areas.js';
 
 // The watch reply is final even if the optional bridge or settings storage fails.
@@ -104,6 +105,10 @@ AppSideService(BaseSideService({
       reply(null, data);
       if (req.method === 'saveClimb') {
         syncFit(this, req.session);
+        if (req.session.attempts?.some(attempt => attempt.catalogue?.openbeta)) {
+          sendTicks(this.settings, submitTick, fetch, req.session.startedAt)
+            .catch(() => console.warn('Could not read OpenBeta sync settings.'));
+        }
         connected(this, 'save', req.session);
       }
     } catch (error) {
@@ -113,6 +118,11 @@ AppSideService(BaseSideService({
   },
   onDestroy() { this.liveDestroyed = true; clearLive(this); },
   async onSettingsChange({ key, newValue }) {
+    if (key === 'crux.openbeta.request' && newValue && this.settings.getItem(key) === newValue) {
+      this.settings.removeItem(key);
+      const request = JSON.parse(newValue);
+      return sendTicks(this.settings, submitTick, fetch, request.session, request);
+    }
     if (key === 'crux.fit.retry' && newValue && this.settings.getItem(key) === newValue) return syncFit(this);
     if (key === 'crux.connection.request' && newValue && this.settings.getItem(key) === newValue) {
       try {

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "bundle:catalogue": "esbuild .tools/area-download.js --bundle --platform=browser --target=es2020 --minify --format=esm --outfile=app-side/catalogue.js",
+    "bundle:catalogue": "esbuild .tools/phone-catalogue.js --bundle --platform=browser --target=es2020 --minify --format=esm --outfile=app-side/catalogue.js",
     "prebuild": "npm run bundle:catalogue",
     "prepreview": "npm run bundle:catalogue",
     "build": "zeus build",
@@ -18,7 +18,7 @@
     "connect": "node .tools/connect.js"
   },
   "devDependencies": {
-    "@dofek/climbing-catalogue": "file:.tools/vendor/dofek-climbing-catalogue-27a8bcc35.tgz",
+    "@dofek/climbing-catalogue": "file:.tools/vendor/dofek-climbing-catalogue-8eac8e210.tgz",
     "@garmin/fitsdk": "21.223.0",
     "@zeppos/zeus-cli": "1.10.3",
     "core-js": "3.52.0",

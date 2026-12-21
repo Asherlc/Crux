@@ -128,7 +128,9 @@ export function routeMatches(routes, point, mode = 'Outdoor') {
 }
 
 export function routeKey(route) {
-  return JSON.stringify([route.name, route.point.lat, route.point.lon]);
+  const key = [route.name, route.point.lat, route.point.lon];
+  if (route.catalogue) key.push(route.catalogue.openbeta, route.catalogue.mountainProject);
+  return JSON.stringify(key);
 }
 
 export function routeSignature(route) {

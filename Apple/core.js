@@ -1,3 +1,4 @@
+import { catalogueIdentity } from '../common/catalogue-id.js';
 // QuickJS receives strings only. Keep the full Crux record across edits, including
 // fields the native logbook doesn't display.
 import * as session from '../common/session.js';
@@ -114,6 +115,8 @@ function begin(record, now, grade, linked, point = null, sampledAt = now) {
   if (pitch) {
     selected.routeIndex = current.routeIndex;
     current.routeName = selected.route.name;
+    const catalogue = catalogueIdentity(selected.route.catalogue);
+    if (catalogue) current.catalogue = catalogue;
   } else delete record.selectedRoute;
   if (['Outdoor', 'Boulder'].includes(record.mode) && validFix(point)) {
     current.point = { lat: point.lat, lon: point.lon };
@@ -249,7 +252,8 @@ function problemDetails(json) {
   const route = JSON.parse(json);
   if (!usableProblem(route)) throw new Error('Invalid problem');
   const { system, grade } = route.pitches[0];
-  return { name: route.name, system, grade };
+  const catalogue = catalogueIdentity(route.catalogue);
+  return { name: route.name, system, grade, ...(catalogue && { catalogue }) };
 }
 
 export function review(json, index, style, grade = '', problem = '') {
@@ -261,6 +265,7 @@ export function review(json, index, style, grade = '', problem = '') {
     if (problem) {
       if (record.mode !== 'Boulder') throw new Error('Only bouldering attempts can use problems');
       const selected = problemDetails(problem);
+      if (selected.catalogue) attempt.catalogue = selected.catalogue; else delete attempt.catalogue;
       attempt.routeName = selected.name;
       attempt.system = selected.system;
       grade = grade || selected.grade;

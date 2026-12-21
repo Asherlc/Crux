@@ -1,5 +1,11 @@
 name: Crux
 packages:
+  Auth0:
+    url: https://github.com/auth0/Auth0.swift.git
+    exactVersion: 3.3.1
+  JWTDecode:
+    url: https://github.com/auth0/JWTDecode.swift.git
+    exactVersion: 4.0.0
   CruxCore:
     path: CruxCore
 settings:
@@ -21,12 +27,18 @@ targets:
     info:
       path: Phone-Info.plist
       properties:
+        OpenBetaClientID: "$(OPENBETA_CLIENT_ID)"
+        OpenBetaDomain: "$(OPENBETA_DOMAIN)"
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: ["$(PRODUCT_BUNDLE_IDENTIFIER)"]
         ITSAppUsesNonExemptEncryption: false
         NSBluetoothAlwaysUsageDescription: Crux connects to a heart rate strap when you choose one.
         NSMicrophoneUsageDescription: Crux records a short audio memo only when you tap Record.
     deploymentTarget: "17.0"
     sources: [App, {path: catalogue.js, buildPhase: resources}]
     dependencies:
+      - package: Auth0
+      - package: JWTDecode
       - package: CruxCore
       - target: CruxWatch
         embed: true

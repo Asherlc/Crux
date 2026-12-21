@@ -1,5 +1,6 @@
 import { validFix } from './outdoor.js';
 import { usableRoute } from './watch-gps.js';
+import { catalogueIdentity } from './catalogue-id.js';
 
 export const MAX_BYTES = 22 * 1024;
 export const placeKinds = ['Crag', 'Trailhead', 'Parking', 'Water', 'Toilets', 'Camp', 'Hut', 'View', 'Peak', 'Other'];
@@ -58,6 +59,12 @@ function coordinate(value, elevation) {
   return elevation ? [value[0], value[1], value.length === 3 ? value[2] : null] : [value[0], value[1]];
 }
 
+function withCatalogue(route, value) {
+  const catalogue = catalogueIdentity(value);
+  if (catalogue) route.catalogue = catalogue;
+  return route;
+}
+
 function fromGeoJSON(value) {
   // 43 keeps the existing route/approach/context allowance; places add up to 24.
   if (!Array.isArray(value.features) || value.features.length > 43 + 24) fail('Invalid GeoJSON features');
@@ -72,7 +79,7 @@ function fromGeoJSON(value) {
       const located = { lon: point[0], lat: point[1] };
       if (properties.pitches === undefined && placeKinds.includes(properties.kind)) {
         result.places.push({ name: properties.name, kind: properties.kind, point: located });
-      } else result.routes.push({ name: properties.name, point: located, pitches: properties.pitches });
+      } else result.routes.push(withCatalogue({ name: properties.name, point: located, pitches: properties.pitches }, properties.catalogue));
     } else if (geometry.type === 'LineString') {
       if (!Array.isArray(geometry.coordinates) || geometry.coordinates.length < 2) fail('Invalid LineString');
       if (properties.kind === 'approach') {
@@ -121,8 +128,8 @@ export function validateArea(value) {
     !Array.isArray(lines) || lines.length > 12) fail('Area limits exceeded');
   for (const route of routes) {
     if (!record(route) || !record(route.point) || !usableRoute(route, true)) fail('Invalid route');
-    area.routes.push({ name: label(route.name, 120), point: { lat: route.point.lat, lon: route.point.lon },
-      pitches: route.pitches.map(pitch => ({ discipline: pitch.discipline, system: pitch.system, grade: pitch.grade })) });
+    area.routes.push(withCatalogue({ name: label(route.name, 120), point: { lat: route.point.lat, lon: route.point.lon },
+      pitches: route.pitches.map(pitch => ({ discipline: pitch.discipline, system: pitch.system, grade: pitch.grade })) }, route.catalogue));
   }
   area.approach = approach.map(point => coordinate(point, true));
   let total = 0;

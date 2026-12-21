@@ -17,7 +17,7 @@ export function nearbyBook(point, matches) {
     const hardest = route.pitches.reduce((a, b) => gradeRank(system, b.grade, 'rock') > gradeRank(system, a.grade, 'rock') ? b : a);
     const range = rangeTo(point, route.point);
     if (!range || range.metres > 150) continue;
-    rows.push({ name: route.name, grade: hardest.grade, ...(system === 'YDS' ? {} : { system }), point: { lat: route.point.lat, lon: route.point.lon },
+    rows.push({ ...(route.catalogue && { catalogue: route.catalogue }), name: route.name, grade: hardest.grade, ...(system === 'YDS' ? {} : { system }), point: { lat: route.point.lat, lon: route.point.lon },
       location: route.location, metres: range.metres });
   }
   return rows;

@@ -1,3 +1,4 @@
+import { tickSettings } from './openbeta.js';
 import { fitUploadView } from './fit-upload.js';
 import { connectionsView } from './connections.js';
 import { recordedMetrics, zoneDistributionView } from './zones.js';
@@ -202,6 +203,7 @@ AppSettingsPage({
       let content;
       if (view.tab === 'Watch') {
         content = card([activityView(storage),
+          ...tickSettings(storage, button, text),
           button(view.fitUpload ? 'Hide FIT sync' : 'FIT sync', () => setView({ fitUpload: !view.fitUpload })),
           ...(view.fitUpload ? [fitUploadView(storage)] : []),
           button(view.connections ? 'Hide Field room' : 'Field room', () => setView({ connections: !view.connections })),
@@ -829,7 +831,7 @@ AppSettingsPage({
                 const absoluteIndex = attempts.offset + index;
                 const reviewKey = reviewKeys[index];
                 const open = view.reviewAttemptKey === reviewKey;
-                const review = open ? attemptView(session, absoluteIndex) : null;
+                const review = open ? attemptView(session, absoluteIndex, storage) : null;
                 return [button(open ? 'Close review' : 'Review climb', () => setView({ reviewAttemptKey: open ? null : reviewKey, editAttemptKey: null, editRoute: null })), ...(review ? [review] : [])];
               })(),
               ...(() => {

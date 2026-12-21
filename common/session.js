@@ -1,5 +1,6 @@
 import { gradeRank } from './grades.js';
 import { rangeTo, outdoorDisciplines } from './outdoor.js';
+import { catalogueIdentity } from './catalogue-id.js';
 
 const SECTION_PHASES = ['approach', 'prep', 'rest', 'climb', 'descent'];
 function phaseStat(session, phase = session.phase) {
@@ -205,6 +206,8 @@ export function startAttempt(session, now, options = {}) {
     hrSum: 0, hrCount: 0, hrMax: null, ascentM: null, falls: 0, maxFallM: null };
   if (session.mode === 'Boulder' && session.selectedProblem && session.selectedProblem.system === session.current.system) {
     session.current.routeName = session.selectedProblem.name;
+    const catalogue = catalogueIdentity(session.selectedProblem.catalogue);
+    if (catalogue) session.current.catalogue = catalogue;
   }
   session.discipline = discipline;
   session.system = session.current.system;

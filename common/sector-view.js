@@ -140,6 +140,7 @@ export const sectorViews = {
     if (this.session?.mode !== 'Boulder' || this.session.phase !== 'rest' || !usableProblem(route)) return;
     if (this.sectorsOrigin === 'edit') {
       if (!attempt || this.attempt() !== attempt) return;
+      if (route.catalogue) attempt.catalogue = route.catalogue; else delete attempt.catalogue;
       attempt.routeName = route.name; attempt.system = route.pitches[0].system; attempt.grade = route.pitches[0].grade;
       this.persist(true); this.show('edit'); return;
     }

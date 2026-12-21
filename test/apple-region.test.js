@@ -24,6 +24,8 @@ function fixture({ url, body }) {
 test('phone download uses both catalogue adapters and retains distinct attributed packs', async () => {
   const packs = await downloadAreas('Garden', fixture);
   assert.equal(packs.length, 2);
+  assert.deepEqual(packs.find(p => p.name.includes('[mountain-project]')).routes[0].catalogue, { mountainProject: '2' });
+  assert.deepEqual(packs.find(p => p.name.includes('[openbeta]')).routes[0].catalogue, { openbeta: climb.uuid });
   assert.deepEqual(packs.find(p => p.name.includes('[mountain-project]')).routes[0].pitches,
     [{ discipline: 'boulder', system: 'V', grade: 'V4' }]);
   assert.deepEqual(packs.find(p => p.name.includes('[openbeta]')).routes[0].pitches,

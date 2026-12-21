@@ -1,3 +1,4 @@
+import { tickSettings } from '../setting/openbeta.js';
 import { historyMode } from '../common/load.js';
 import { uploadSavedFit } from '../app-side/fit-upload.js';
 import { pitchLabels, pitchRanges, pitchResult } from '../common/pitch-grades.js';
@@ -44,7 +45,7 @@ function nativePage(store, root = false) {
     const connectionDeps = native;
     const connectionsView = new Function(...Object.keys(connectionDeps), source('../setting/connections.js') + '\nreturn connectionsView;')(...Object.values(connectionDeps));
     const fitUploadView = new Function(...Object.keys(native), source('../setting/fit-upload.js') + '\nreturn fitUploadView;')(...Object.values(native));
-    const imports = { fitUploadView, connectionsView, pitchLabels, pitchRanges, pitchGradesView, importView, ...native, ...companion, activityView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, AppSettingsPage: value => { definition = value; } };
+    const imports = { tickSettings, fitUploadView, connectionsView, pitchLabels, pitchRanges, pitchGradesView, importView, ...native, ...companion, activityView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {

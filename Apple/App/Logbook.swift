@@ -12,6 +12,8 @@ struct Session: Decodable {
         let startedAt: Int64?
         let style: String
         let routeName, beta: String?
+        struct Catalogue: Decodable { let mountainProject, openbeta: String? }
+        let catalogue: Catalogue?
         let duration: Int64
         let unreviewed: Bool?
         let falls: Int?
@@ -127,6 +129,7 @@ final class Logbook {
     let companion = Companion()
     #if os(iOS)
     let fitTransfer: FITTransfer
+    let ticks = TickSync()
     #endif
     private var lastWrite: Int64 = 0
     private(set) var starting = false
@@ -637,6 +640,7 @@ final class Logbook {
                 companion.send(url(entry.id))
                 #if os(iOS)
                 fitTransfer.enqueue(id: entry.id)
+                ticks.finished(entry)
                 #endif
             } else {
                 active = entry
@@ -732,6 +736,7 @@ final class Logbook {
         history.sort { $0.id > $1.id }
         #if os(iOS)
         fitTransfer.enqueue(id: entry.id)
+        ticks.finished(entry)
         #endif
     }
 }

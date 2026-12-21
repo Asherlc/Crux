@@ -4,6 +4,7 @@ import { catalogueBranch, catalogueSearch } from './catalogue-search.js';
 import { validFix, maxRoutePitches, rangeTo } from '../common/outdoor.js';
 import { usableRoute, usableProblem, countLabel } from '../common/watch-gps.js';
 import { MAX_BYTES, bytes, validateArea } from '../common/areas.js';
+import { catalogueIdentity } from '../common/catalogue-id.js';
 
 function fail(message) { throw new Error(message); }
 const position = coords => coords && { lat: coords.latitude, lon: coords.longitude };
@@ -38,6 +39,8 @@ function boulder(climb, name, point) {
   const grade = climb.grade?.trim().toUpperCase();
   const system = grade?.startsWith('V') ? 'V' : 'Font';
   const route = { name, point, pitches: [{ discipline: 'boulder', system, grade }] };
+  const catalogue = catalogueIdentity(climb);
+  if (catalogue) route.catalogue = catalogue;
   if (!(climb.pitches?.length > 1) && usableProblem(route)) return route;
 }
 
@@ -65,6 +68,8 @@ function sectors(result, sectorLimit, oversized, radiusM) {
             const candidate = { name, point, pitches: values.map(p => ({
               discipline: 'rock', system, grade: p.grades[system.toLowerCase()]
             })) };
+            const catalogue = catalogueIdentity(climb);
+            if (catalogue) candidate.catalogue = catalogue;
             if (usableRoute(candidate)) { route = candidate; break; }
           }
         }
@@ -147,7 +152,7 @@ export async function findProblems({ name, center }, fetchFn) {
       position(area?.coordinates) || position(local?.coordinates);
     const route = boulder(climb, climb.name?.trim().slice(0, 120), point);
     if (!route || (center && distance(point) > 150)) return;
-    const key = JSON.stringify([route.name.toLowerCase(), point.lat, point.lon, route.pitches[0].grade]);
+    const key = JSON.stringify([route.name.toLowerCase(), point.lat, point.lon, route.pitches[0].grade, route.catalogue]);
     if (!problems.has(key)) problems.set(key, { ...route, area: (area?.name || local?.name || '').slice(0, 120), source });
   }
 

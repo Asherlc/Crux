@@ -19,12 +19,12 @@ function areaRows(page, items, boulder) {
     if (boulder) return area.routes.filter(usableProblem).map(route => ({
       name: route.name, location: item.name, grade: route.pitches[0].grade, system: route.pitches[0].system, route
     }));
-    return page.rockRoutes(area.routes).flatMap(({ name, point, pitches }) => {
+    return page.rockRoutes(area.routes).flatMap(({ name, point, pitches, catalogue }) => {
       const system = pitches[0].system;
       if (system !== 'YDS' && (pitches.length < 2 || !['UIAA', 'French'].includes(system))) return [];
       if (pitches.some(p => p.system !== system)) return [];
       const hardest = pitches.reduce((a, b) => gradeRank(system, a.grade, 'rock') > gradeRank(system, b.grade, 'rock') ? a : b);
-      return [{ name, point, location: item.name, grade: hardest.grade, ...(system === 'YDS' ? {} : { system }) }];
+      return [{ name, point, ...(catalogue && { catalogue }), location: item.name, grade: hardest.grade, ...(system === 'YDS' ? {} : { system }) }];
     });
   });
 }
@@ -96,7 +96,7 @@ function copyRows(rows, point) {
     if (!row || typeof row.name !== 'string' || !row.name.trim() || !validFix(row.point) ||
         !['YDS', 'French', 'UIAA'].includes(system) || gradeRank(system, row.grade, 'rock') < 0) return [];
     const metres = rangeTo(point, row.point).metres;
-    return metres <= 150 ? [{ name: row.name, grade: row.grade, ...(system === 'YDS' ? {} : { system }), point: { lat: row.point.lat, lon: row.point.lon },
+    return metres <= 150 ? [{ ...(row.catalogue && { catalogue: row.catalogue }), name: row.name, grade: row.grade, ...(system === 'YDS' ? {} : { system }), point: { lat: row.point.lat, lon: row.point.lon },
       location: typeof row.location === 'string' ? row.location : '', metres }] : [];
   });
 }
@@ -154,7 +154,7 @@ function choose(page, state, row) {
       reviewGuide(state, guide); state.notice = 'Local guide changed · review again'; page.render(); return;
     }
   }
-  const route = row ? { name: row.name, point: { ...row.point },
+  const route = row ? { ...(row.catalogue && { catalogue: row.catalogue }), name: row.name, point: { ...row.point },
       pitches: state.guide ? state.guide.pitches : [{ discipline: 'rock', system: row.system || 'YDS', grade: row.grade }] } : null;
   const result = state.auto ? page.commitRouteStart(route, state.switching) : page.session ? page.chooseRoute(route, true) : page.prepareRoute(route);
   if (result === false) {

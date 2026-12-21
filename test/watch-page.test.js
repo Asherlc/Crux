@@ -4277,9 +4277,9 @@ test('nested browsing searches direct and descendant climbs and returns to the s
     ['Valley'], ['Valley', 'West', 'Wall'], ['Valley', 'East', 'Wall'], ['Elsewhere', 'Wall']
   ].map((path, i) => {
     const name = ['Base', 'Arch', 'Ramp', 'Other'][i];
-    const route = bookRoute(bookRow(name));
+    const route = { ...bookRoute(bookRow(name)), catalogue: { mountainProject: String(100 + i) } };
     return validateArea({ name, path, source: 'Catalogue', routes: [route, {
-      name: name + ' block', point: route.point, pitches: [{ discipline: 'boulder', system: 'V', grade: 'V' + (i + 2) }]
+      name: name + ' block', catalogue: { mountainProject: String(200 + i) }, point: route.point, pitches: [{ discipline: 'boulder', system: 'V', grade: 'V' + (i + 2) }]
     }] });
   });
   for (const extension of [false, true]) {
@@ -4295,6 +4295,7 @@ test('nested browsing searches direct and descendant climbs and returns to the s
     assert.ok(!p.widgets.some(w => w.spec.text?.startsWith('Base ·')));
     click(p, 'Arch · 5.10b/c'); click(p, 'Prepare route');
     assert.equal(p.preparedRoute.route.name, 'Arch');
+    assert.deepEqual(p.preparedRoute.route.catalogue, { mountainProject: '101' });
     p.onDestroy();
   }
   const { p } = inputDevice({ realSectors: true, realMaps: true,
@@ -4316,6 +4317,8 @@ test('nested browsing searches direct and descendant climbs and returns to the s
   browse(); click(p, 'Ramp block · V4'); click(p, 'Use problem');
   assert.equal(p.view, 'edit');
   assert.equal(p.session.attempts[0].routeName, 'Ramp block');
+  assert.deepEqual(p.session.attempts[0].catalogue, { mountainProject: '202' });
+  assert.deepEqual(p.session.selectedProblem.catalogue, { mountainProject: '201' });
   assert.equal(p.session.selectedProblem.name, 'Arch block');
   p.onDestroy();
 });

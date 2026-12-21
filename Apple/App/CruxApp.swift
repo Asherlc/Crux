@@ -162,6 +162,7 @@ struct Recorder: View {
             if let pulse = book.pulse { Label("\(Int(pulse)) bpm · \(book.pulseSource)", systemImage: "heart.fill").foregroundStyle(.pink) }
             NavigationLink("Metrics") { MetricsSettings(fields: (try? book.core.metricFields()) ?? []) }
             #if os(iOS)
+            NavigationLink("Climbing ticks") { TickSettings(sync: book.ticks) }
             NavigationLink("Download regional routes") { AreaDownloadView(book: book) }
             Button("Import area pack") { importingArea = true }
                 .fileImporter(isPresented: $importingArea, allowedContentTypes: [.json]) { result in
