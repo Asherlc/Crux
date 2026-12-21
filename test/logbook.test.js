@@ -49,7 +49,6 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const effortView = extensions.effortView || load('../setting/effort.js', { ...native, ...track }, 'effortView');
   const liveView = load('../setting/live.js', { profileNames, daylight, ...native, ...outdoor, ...areaSettings }, 'liveView');
   const { journalView } = load('../setting/journal.js', { ...native, ...companion, ...pitchGrades, ...outdoor, ...areaSettings, ...areas, toByteArray, fromByteArray, ...extensions }, '({journalView})');
-  const routeEditor = load('../setting/route-editor.js', { ...native, ...areaSettings, ...areas, ...grades, ...session, ...outdoor }, 'routeEditor');
   const zones = load('../setting/zones.js', { ...native, ...loadData }, '({recordedMetrics, zoneDistributionView})');
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...loadComparison, ...recoveryData }, '({sessionPerformance, trainingView})');
   const cropView = load('../setting/crop-view.js', { ...native, ...companion, ...session, ...analytics, ...loadData, ...cropData, ...track, formatDistance }, 'cropView');
@@ -59,7 +58,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const inspectorView = load('../setting/inspector.js', { ...native, ...outdoor, locatedPauses }, 'inspectorView');
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
   const pitchGradesView = load('../setting/pitch-grades.js', { ...native, ...companion, ...pitchGrades, ...outdoor }, 'pitchGradesView');
-  const dependencies = { ...zones, effortView, effortProfile: track.effortProfile, pitchGradesView, ...pitchGrades, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...hangboard, ...performance, ...logbook, ...breakdownData, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, trackView, attemptView, liveView, journalView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
+  const dependencies = { ...zones, effortView, effortProfile: track.effortProfile, pitchGradesView, ...pitchGrades, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...hangboard, ...performance, ...logbook, ...breakdownData, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, trackView, attemptView, liveView, journalView, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));

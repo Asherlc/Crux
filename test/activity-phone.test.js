@@ -14,7 +14,6 @@ import { logbookView, activityDetails } from '../setting/logbook.js';
 import { compareView } from '../setting/compare.js';
 import { lapsView } from '../setting/laps.js';
 import { inspectorView } from '../setting/inspector.js';
-import { routeEditor } from '../setting/route-editor.js';
 
 function storage() {
   const data = new Map();
@@ -39,7 +38,7 @@ function nativePage(store, root = false) {
     const connectionDeps = native;
     const connectionsView = new Function(...Object.keys(connectionDeps), source('../setting/connections.js') + '\nreturn connectionsView;')(...Object.values(connectionDeps));
     const fitUploadView = new Function(...Object.keys(native), source('../setting/fit-upload.js') + '\nreturn fitUploadView;')(...Object.values(native));
-    const imports = { fitUploadView, connectionsView, pitchLabels, pitchRanges, pitchGradesView, ...native, ...companion, activityView, journalView, routeEditor, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, AppSettingsPage: value => { definition = value; } };
+    const imports = { fitUploadView, connectionsView, pitchLabels, pitchRanges, pitchGradesView, ...native, ...companion, activityView, journalView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {

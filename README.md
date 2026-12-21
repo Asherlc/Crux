@@ -242,13 +242,13 @@ Select a session in the phone logbook and choose **Open Journal** to edit beta f
 
 ## Areas and routes
 
-Open Crux on the paired watch, then tap **Use watch GPS** once in **Areas** on the phone. Each time you open **Areas**, Crux requests one GPS fix without recording a trail. The closest crags appear first within 1 km. You can switch to 250 m or 5 km, enter **Coordinates** or search by name. Location searches send coordinates rounded to three decimal places to OpenBeta.
+In Zepp, open **Areas** and search by name, or choose **Use watch GPS**. While that option is on, opening Areas requests a fix from the open watch app. The phone sends coordinates rounded to three decimal places to the nearby catalogue search. No trail is recorded. The default radius is 1 km. Choose 250 m or 5 km to change it.
 
 Tap a crag in the list to download it, or tap **Show map**, pick a numbered pin on the north-up diagram and tap **Download selected area**. The phone saves the download and tries to sync it to the open watch app. If the watch is disconnected or a sector needs replacing, use **From phone** on the watch to finish.
 
-The phone shows catalogue results, pitch grades and saved sectors below the nearby crags. It also keeps one active region destination separately from manually saved sectors. Opt in to **Auto refresh** for watch initiated updates. App and phone area discovery uses `@dofek/climbing-catalogue` for both climbing and bouldering, with Mountain Project and OpenBeta adapters. Name searches use both; coordinate searches use adapters that support them, currently OpenBeta. Packs contain both climbing routes and bouldering problems, including V and Font grades. Re-download older areas for bouldering problems. Synced route guides can retain complete multi-pitch sequences in their published YDS, French or UIAA scale. Personal saved history retains its recorded scale; grades are not converted or guessed.
+The phone keeps one active region destination separately from downloaded sectors. Opt in to **Auto refresh** for watch-initiated updates. App and phone area discovery uses `@dofek/climbing-catalogue` for both climbing and bouldering, with Mountain Project and OpenBeta adapters. Name searches use both. Nearby searches use adapters that support them, currently OpenBeta. Packs contain both climbing routes and bouldering problems, including V and Font grades. Re-download older areas for bouldering problems. Synced route guides can retain complete multi-pitch sequences in their published YDS, French or UIAA scale. Personal saved history retains its recorded scale. Grades are not converted or guessed.
 
-Search by area name, download a pack over HTTPS or paste a pack in **Areas**. Save the reviewed routes for transfer to the watch. You can keep up to 24 sectors, each with up to 30 routes.
+For name searches, use **Details** to review routes and pitch grades. Choose **Download to phone** for one result or **Add all results** for the batch. **Downloaded to phone** holds up to 24 sectors with up to 30 routes each. Choose **Delete from phone** on a sector and confirm to free its slot. Copies already on the watch stay there.
 
 At a climbing start with several nearby matches, choose a sector or **History**. Check the route name and first grade, especially when several routes share coordinates.
 
@@ -318,7 +318,7 @@ rtk proxy node .tools/route-book.js /path/to/routes.json
 
 ### Long routes and pitch guides
 
-Phone **Areas** can edit personal routes in the selected map or **Create personal routes**. Set the route name and coordinates, choose grade scale, then enter **Pitch grades · one per line or comma separated** in pitch order. Use **Review route → Confirm selected area**, then **Save reviewed routes** and download the sector on the watch. Saved sectors remain separate copies and need explicit replacement/download when changed. Each line allows 64 known pitches within the pack’s 22 KiB budget. Split labels such as 5.10a/b remain unchanged.
+Phone **Areas** searches climbing catalogues by area name and shows paginated route and pitch details with source attribution. Use **Download to phone** on one result, or **Add all results** for the batch, to add sectors to the local library; replacing an existing phone sector requires confirmation. The watch reads sectors from that phone library through **Settings → Offline areas → From phone**. The selected area and its results remain available for review. Each route allows up to 64 known pitches within the pack’s 22 KiB budget. Split labels such as 5.10a/b remain unchanged.
 
 Before starting, open **Climbing → Routes** and choose a route from a downloaded area. Check the pitch order and grades before confirming.
 

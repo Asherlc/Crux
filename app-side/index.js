@@ -191,7 +191,7 @@ AppSideService(BaseSideService({
           this.settings.setItem(statusKey, 'Downloaded for review. ' + error.message);
           return;
         }
-        this.settings.setItem(statusKey, 'Saved on phone. Syncing to watch…');
+        this.settings.setItem(statusKey, 'Downloaded to phone. On watch, open Settings → Offline areas → From phone.');
         let saved = 0;
         for (const area of areas) {
           if (this.liveDestroyed || this.settings.getItem(requestKey) !== newValue) return;
@@ -202,10 +202,11 @@ AppSideService(BaseSideService({
           } catch (_) { break; }
         }
         if (this.settings.getItem(requestKey) === newValue) this.settings.setItem(statusKey, saved === areas.length
-          ? 'Saved on phone and watch.' : 'Saved on phone. Choose From phone on the watch to finish syncing or review replacements.');
+          ? 'Downloaded to phone. On watch, open Settings → Offline areas → From phone to check the sector.'
+          : 'Downloaded to phone. On watch, open Settings → Offline areas → From phone to download or retry the sector.');
         return;
       }
-      this.settings.setItem(statusKey, 'Download complete. Select an area for the watch.' + (request.center ? ' Coverage may be partial; nearest matching crags were included first.' : ''));
+      this.settings.setItem(statusKey, 'Download complete. Review results and choose Download to phone to add a sector to the phone library.' + (request.center ? ' Coverage may be partial; nearest matching crags were included first.' : ''));
     } catch (error) {
       if (this.settings.getItem(requestKey) === newValue) this.settings.setItem(statusKey, 'Download failed: ' + (error.message || String(error)));
     }

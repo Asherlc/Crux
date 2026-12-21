@@ -12,7 +12,7 @@ import * as workouts from '../common/workouts.js';
 import * as analytics from '../common/analytics.js';
 import { locatedPauses } from '../common/navigation.js';
 import * as gradeData from '../common/grades.js';
-import { routeCatalog, validFix, rangeTo, maxRoutePitches } from '../common/outdoor.js';
+import { routeCatalog, validFix, rangeTo } from '../common/outdoor.js';
 import { journalView } from '../setting/journal.js';
 import * as sessionData from '../common/session.js';
 import { sessionPerformance, trainingView } from '../setting/performance.js';
@@ -192,12 +192,10 @@ test('offline import validates before replacement and selection survives invalid
 function nativePage(store) {
   let definition;
   const node = type => (props, children = []) => ({ type, props, children });
-  const routeDependencies = { ...areaActions, ...areas, ...gradeData, ...sessionData, maxRoutePitches, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
-  const routeEditor = new Function(...Object.keys(routeDependencies), source('../setting/route-editor.js').replace(/^export /gm, '') + '\nreturn routeEditor;')(...Object.values(routeDependencies));
   const bookDependencies = { matchesMode, pitchLabels, pitchRanges, pitchResult, ...companion, ...analytics, validFix, hangProgress, bytes: areas.bytes, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const pitchGradesView = new Function(...Object.keys(bookDependencies), source('../setting/pitch-grades.js').replace(/^export /gm, '') + '\nreturn pitchGradesView;')(...Object.values(bookDependencies));
   const logbook = new Function(...Object.keys(bookDependencies), source('../setting/logbook.js').replace(/^export /gm, '') + '\nreturn {logbookView, activityDetails};')(...Object.values(bookDependencies));
-  const dependencies = { pitchLabels, pitchRanges, pitchGradesView, ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...logbook, compareView, lapsView, inspectorView, journalView, routeEditor, sessionPerformance, trainingView, cropView, inProgressView,
+  const dependencies = { pitchLabels, pitchRanges, pitchGradesView, ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...logbook, compareView, lapsView, inspectorView, journalView, sessionPerformance, trainingView, cropView, inProgressView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
@@ -220,117 +218,16 @@ function courseUI(store) {
 const coursePack = name => ({ ...pack, name, approach: [[-122, 37, 100], [-122, 37.001, 110]],
   contours: [{ elevation: 100, points: [[-122, 37], [-122, 37.001]] }], waypoints: [{ index: 1, name: 'Summit', alert: true }] });
 
-test('selected route editor saves edited imported grades to reviewed sectors while preserving the original result and map context', () => {
-  const store = storage(); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  const imported = areas.validateArea(coursePack('Imported'));
-  areaActions.importArea(store, JSON.stringify(imported));
-  const ui = courseUI(store);
-  ui.click('Select for watch'); ui.click('Details');
-  assert.ok(ui.render().some(node => node.props.label === 'Review selected area'));
-  const resultsBefore = store.getItem(areaActions.resultsKey);
-  ui.click('Edit selected routes');
-  ui.input('Pitch grades · one per line or comma separated', '5.10a/b, rock UK Trad HVS');
-  ui.click('Review route');
-  assert.deepEqual(areaActions.readArea(store), imported);
-  ui.click('Confirm selected area');
-  const edited = areaActions.readArea(store);
-  assert.equal(edited.name, imported.name); assert.equal(edited.source, imported.source);
-  assert.deepEqual(edited.routes[0].pitches, [
-    { discipline: 'rock', system: 'YDS', grade: '5.10a/b' }, { discipline: 'rock', system: 'UK Trad', grade: 'HVS' },
-  ]);
-  for (const key of ['approach', 'contours', 'waypoints', 'lines']) assert.deepEqual(edited[key], imported[key]);
-  assert.equal(store.getItem(areaActions.resultsKey), resultsBefore);
-  assert.ok(ui.text().some(label => label.includes('Corner · pitch 1 · rock · YDS 5.10a/b')));
-  ui.click('Save reviewed routes');
-  assert.deepEqual(areaActions.readSector(store, imported.name).routes, edited.routes);
-  ui.click('Details');
-  assert.ok(ui.text().some(label => label.includes('Corner · pitch 1 · rock · YDS 5.9')));
-  ui.click('Save reviewed routes');
-  const originalConfirm = ui.callback('Confirm sector replacement');
-  ui.click('Review selected area');
-  originalConfirm();
-  assert.ok(!ui.render().some(node => node.props.label === 'Confirm sector replacement'));
-  assert.deepEqual(areaActions.readSector(store, imported.name).routes, edited.routes);
-  assert.ok(ui.text().some(label => label.includes('Corner · pitch 1 · rock · YDS 5.10a/b')));
-  ui.click('Save reviewed routes');
-  const selectedConfirm = ui.callback('Confirm sector replacement');
-  ui.click('Details'); selectedConfirm();
-  assert.ok(!ui.render().some(node => node.props.label === 'Confirm sector replacement'));
-  assert.deepEqual(areaActions.readSector(store, imported.name).routes, edited.routes);
-  assert.equal(store.getItem(areaActions.resultsKey), resultsBefore);
-});
-
-test('route editor creates explicit personal packs with 64 grades and resets ephemeral drafts on tab exit', () => {
-  const store = storage(); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  const ui = courseUI(store);
-  ui.click('Create personal routes'); ui.input('Area name', 'Local wall'); ui.input('Route name', 'Long route');
-  ui.input('Latitude · −90 to 90', '37'); ui.input('Longitude · −180 to 180', '-122');
-  ui.input('Pitch grades · one per line or comma separated', Array(64).fill('5.9').join(','));
-  ui.click('Review route');
-  assert.equal(areaActions.readArea(store), null);
-  ui.click('Confirm selected area');
-  const selected = areaActions.readArea(store);
-  assert.equal(selected.source, 'Personal routes'); assert.equal(selected.routes[0].pitches.length, 64);
-  assert.deepEqual(areaActions.readSectors(store), []);
-  assert.ok(ui.text().some(label => label.includes('64 pitch entries per route')));
-  ui.click('Edit selected routes'); ui.input('Route name', 'Unsaved'); ui.click('Review route');
-  const confirm = ui.callback('Confirm selected area');
-  ui.click('Logbook'); ui.render(); confirm();
-  assert.equal(areaActions.readArea(store).routes[0].name, 'Long route');
-  ui.click('Areas');
-  assert.ok(!ui.render().some(node => node.props.label === 'Route name'));
-  assert.ok(!store.getItem('crux.view').includes('Unsaved'));
-});
-
-test('route editor stale review cannot replace a different selected area and invalid removal leaves selection intact', () => {
-  const store = storage(); areaActions.selectArea(store, pack);
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  const ui = courseUI(store);
-  ui.click('Edit selected routes'); ui.input('Route name', 'Changed'); ui.click('Review route');
-  const confirm = ui.callback('Confirm selected area');
-  const replacement = { ...pack, name: 'Replacement' }; areaActions.selectArea(store, replacement);
-  confirm(); assert.equal(areaActions.readArea(store).name, 'Replacement');
-  assert.equal(areaActions.readArea(store).routes[0].name, 'Corner');
-  ui.click('Edit selected routes'); ui.click('Review removal');
-  assert.ok(!ui.render().some(node => node.props.label === 'Confirm selected area'));
-  assert.equal(areaActions.readArea(store).routes.length, 1);
-});
-
-test('native Areas controls keep typing and validation offline and expose explicit selection', () => {
-  const store = storage();
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  const render = nativePage(store);
-  let nodes = render();
-  nodes.find(n => n.props.label === 'Area name or HTTPS pack URL').props.onChange('Aggro Gully');
-  assert.equal(store.getItem(areaActions.requestKey), 'null');
-  nodes = render();
-  nodes.find(n => n.props.label === 'Download').props.onClick();
-  assert.equal(JSON.parse(store.getItem(areaActions.requestKey)).input, 'Aggro Gully');
-  nodes.find(n => n.props.label === 'Paste area pack JSON (offline)').props.onChange(JSON.stringify(pack));
-  nodes = render();
-  nodes.find(n => n.props.label === 'Validate pasted pack').props.onClick();
-  assert.equal(store.getItem(areaActions.requestKey), 'null');
-  nodes = render();
-  nodes.find(n => n.props.label === 'Select for watch').props.onClick();
-  assert.equal(areaActions.readArea(store).name, pack.name);
-  nodes = render();
-  assert.ok(nodes.some(n => n.type === 'Text' && n.children.some(value => typeof value === 'string' && value.includes('YDS 5.9'))));
-  nodes.find(n => n.props.label === 'Clear stored areas').props.onClick();
-  assert.equal(areaActions.readArea(store), null);
-});
-
-test('Clear erases private inputs and area navigation while retaining unrelated data', () => {
+test('area data reset clears search and selection while retaining unrelated data and phone sectors', () => {
   const store = storage();
   store.setItem('crux.history', '[]');
   store.setItem('crux.plan', JSON.stringify({ discipline: 'lead', system: 'YDS', grade: '5.9', reps: 5, restSeconds: 10 }));
   const plan = store.getItem('crux.plan');
   store.setItem(areaActions.inputKey, 'https://private.example/secret-pack');
-  store.setItem(areaActions.pasteKey, JSON.stringify(pack));
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas', logPage: 3, areaName: 'Private', areaSource: 'Private URL', areaResultsPage: 1, areaRoutePage: 4, areaPitchPage: 3 }));
   areaActions.selectArea(store, pack);
   areaActions.clearAreas(store);
   assert.equal(store.getItem(areaActions.inputKey), '');
-  assert.equal(store.getItem(areaActions.pasteKey), '');
   assert.equal(store.getItem(areaActions.requestKey), 'null');
   assert.equal(store.getItem('crux.history'), '[]');
   assert.equal(store.getItem('crux.plan'), plan);
@@ -341,7 +238,19 @@ test('Clear erases private inputs and area navigation while retaining unrelated 
   for (const key of ['areaResultsPage', 'areaRoutePage', 'areaPitchPage']) assert.equal(view[key], 0);
 });
 
-test('download, paste and selection start area pages at the beginning', () => {
+test('malformed Areas data reports read errors without any recovery deletion controls', () => {
+  for (const [key, value] of [[areaActions.areaKey, '{bad'], [areaActions.resultsKey, '{bad'], [areaActions.sectorsKey, '[{}]']]) {
+    const store = storage();
+    store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+    store.setItem(key, value);
+    const nodes = nativePage(store)();
+    assert.ok(nodes.some(node => node.type === 'Text' && node.children.some(child => String(child).includes('could not be read'))));
+    assert.ok(!nodes.some(node => /Clear|Remove|Delete/.test(String(node.props.label || ''))));
+    assert.ok(!nodes.some(node => node.props.label === 'More tools'));
+  }
+});
+
+test('search, import and selection start area pages at the beginning', () => {
   const store = storage();
   const dirtyView = () => store.setItem('crux.view', JSON.stringify({ tab: 'Areas', areaName: 'Old', areaSource: 'Old', areaResultsPage: 1, areaRoutePage: 2, areaPitchPage: 3 }));
   for (const action of [() => areaActions.requestArea(store, 'Aggro Gully'), () => areaActions.importArea(store, JSON.stringify(pack)), () => areaActions.selectArea(store, pack)]) {
@@ -352,31 +261,146 @@ test('download, paste and selection start area pages at the beginning', () => {
   }
 });
 
-test('malformed area caches retain inline Clear and other tabs without stale save message', () => {
-  for (const [key, value] of [[areaActions.areaKey, '{bad'], [areaActions.areaKey, '{}'], [areaActions.resultsKey, '{bad'], [areaActions.resultsKey, 'null'], [areaActions.resultsKey, '[{}]']]) {
-    const store = storage();
-    store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-    store.setItem('crux.message', 'Saved on this phone.');
-    store.setItem(key, value);
-    store.setItem(areaActions.inputKey, 'Private input');
-    store.setItem(areaActions.pasteKey, 'Private paste');
-    const render = nativePage(store);
-    let nodes = render();
-    assert.ok(nodes.some(n => n.props.label === 'Clear stored areas'));
-    assert.ok(nodes.some(n => n.props.label === 'Logbook'));
-    assert.ok(!nodes.some(n => n.children.includes('Saved on this phone.')));
-    nodes.find(n => n.props.label === 'Logbook').props.onClick();
-    nodes = render();
-    assert.ok(nodes.some(n => n.type === 'Text' && n.children.includes('Logbook')));
-    nodes.find(n => n.props.label === 'Areas').props.onClick();
-    nodes = render();
-    nodes.find(n => n.props.label === 'Clear stored areas').props.onClick();
-    nodes = render();
-    assert.ok(nodes.some(n => n.props.label === 'Download'));
-    assert.equal(store.getItem(areaActions.inputKey), '');
-    assert.equal(store.getItem(areaActions.pasteKey), '');
-    assert.equal(areaActions.readArea(store), null);
-  }
+test('Areas is search first, rejects legacy URL drafts and ignores stale More tools state', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas', moreAreaTools: true }));
+  store.setItem(areaActions.inputKey, 'https://private.example/secret-pack');
+  const render = nativePage(store);
+  let nodes = render();
+  const labels = nodes.map(node => node.props.label).filter(Boolean);
+  const texts = nodes.filter(node => node.type === 'Text').flatMap(node => node.children);
+  assert.ok(texts.includes('Areas'));
+  assert.ok(texts.includes('Find a climbing area'));
+  assert.ok(labels.indexOf('Area name') < labels.indexOf('Search'));
+  assert.ok(labels.indexOf('Search') < labels.indexOf('Use watch GPS'));
+  assert.equal(labels.indexOf('Use watch GPS'), labels.indexOf('Search') + 1);
+  const indexOfText = value => nodes.findIndex(node => node.type === 'Text' && node.children.includes(value));
+  assert.ok(nodes.findIndex(node => node.props.label === 'Use watch GPS') < indexOfText('Search shares the area name with climbing catalogues.'));
+  assert.ok(indexOfText('Areas') < indexOfText('Find a climbing area'));
+  assert.ok(indexOfText('Find a climbing area') < indexOfText('Downloaded to phone'));
+  assert.ok(indexOfText('Downloaded to phone') < indexOfText('Download to watch'));
+  assert.equal(nodes.find(node => node.props.label === 'Area name').props.value, '');
+  assert.equal(nodes.find(node => node.props.label === 'Search').props.color, 'primary');
+  assert.ok(!labels.includes('More tools'));
+  assert.ok(!labels.includes('Area pack HTTPS URL'));
+  assert.ok(!labels.includes('Paste area pack JSON (offline)'));
+  assert.ok(!labels.includes('Edit selected routes'));
+  assert.ok(!labels.includes('Create personal routes'));
+  assert.ok(!labels.includes('Clear stored areas'));
+  assert.ok(!labels.includes('Clear saved sectors'));
+  assert.ok(!labels.includes('Remove destination'));
+  assert.ok(!nodes.some(node => node.type === 'Text' && node.children.some(value => String(value).includes('Page 1 of 1'))));
+  assert.ok(!nodes.some(node => node.props.label === 'Results'));
+  nodes.find(node => node.props.label === 'Search').props.onClick();
+  assert.equal(store.getItem(areaActions.requestKey), undefined);
+  assert.match(store.getItem(areaActions.statusKey), /area name, not a URL/);
+  assert.ok(nodes.some(node => node.type === 'Text' && node.children.includes('Search shares the area name with climbing catalogues.')));
+  assert.ok(nodes.some(node => node.type === 'Text' && node.children.includes('With watch GPS on, opening Areas shares a rounded location with nearby search. No trail is recorded.')));
+});
+
+test('result Details reviews the clicked result instead of a different selected area', () => {
+  const store = storage();
+  areaActions.selectArea(store, { ...pack, name: 'Selected area' });
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  store.setItem(areaActions.resultsKey, JSON.stringify([{ ...pack, name: 'Result area' }]));
+  const render = nativePage(store);
+  render().find(node => node.props.label === 'Details').props.onClick();
+  const texts = render().filter(node => node.type === 'Text').flatMap(node => node.children);
+  assert.ok(texts.some(value => String(value).includes('Reviewing Result area ·')));
+  assert.ok(!texts.some(value => String(value).includes('Reviewing Selected area ·')));
+  assert.equal(areaActions.readArea(store).name, 'Selected area');
+});
+
+test('result downloads add sectors to the phone and confirm replacements against current results', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  store.setItem(areaActions.resultsKey, JSON.stringify([pack]));
+  const render = nativePage(store);
+  const click = label => {
+    const node = render().find(item => item.props.label === label);
+    assert.ok(node, label);
+    node.props.onClick();
+  };
+  const staleInitialDownload = render().find(node => node.props.label === 'Download to phone').props.onClick;
+  store.setItem(areaActions.resultsKey, JSON.stringify([{ ...pack, name: 'Changed before tap' }]));
+  const beforeStaleTap = store.getItem('crux.view');
+  staleInitialDownload();
+  assert.deepEqual(areaActions.readSectors(store), []);
+  assert.equal(store.getItem('crux.view'), beforeStaleTap);
+  store.setItem(areaActions.resultsKey, JSON.stringify([pack]));
+  click('Download to phone');
+  assert.equal(areaActions.readSectors(store)[0].name, pack.name);
+  const replacement = { ...pack, source: 'Updated source', routes: [{ ...pack.routes[0], name: 'Updated route' }] };
+  store.setItem(areaActions.resultsKey, JSON.stringify([replacement]));
+  click('Download to phone');
+  assert.ok(render().some(node => node.type === 'Text' && node.children.includes(`Replace the downloaded phone sector ${pack.name}?`)));
+  const confirmationView = JSON.stringify(JSON.parse(store.getItem('crux.view')));
+  assert.ok(!confirmationView.includes('Corner'));
+  assert.ok(!confirmationView.includes('"lat"') && !confirmationView.includes('"lon"'));
+  click('Cancel');
+  assert.equal(areaActions.readSector(store, pack.name).routes[0].name, pack.routes[0].name);
+  click('Download to phone');
+  const staleConfirm = render().find(node => node.props.label === 'Confirm replacement').props.onClick;
+  store.setItem(areaActions.resultsKey, JSON.stringify([{ ...replacement, name: 'Changed result' }]));
+  const staleView = store.getItem('crux.view');
+  const staleStatus = store.getItem(areaActions.statusKey);
+  staleConfirm();
+  assert.equal(areaActions.readSector(store, pack.name).routes[0].name, pack.routes[0].name);
+  assert.equal(store.getItem('crux.view'), staleView);
+  assert.equal(store.getItem(areaActions.statusKey), staleStatus);
+});
+
+test('Add all results saves the batch and both result and phone sector pages remain reachable', async () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const packs = Array.from({ length: 24 }, (_, index) => ({ ...pack, name: `Sector ${index}` }));
+  const service = side(store, async () => packs);
+  areaActions.requestArea(store, 'Aggro Gully');
+  await service.onSettingsChange({ key: areaActions.requestKey, newValue: store.getItem(areaActions.requestKey) });
+  const render = nativePage(store);
+  assert.deepEqual(areaActions.readSectors(store), []);
+  const staleAddAll = render().find(node => node.props.label === 'Add all results').props.onClick;
+  const originalResults = store.getItem(areaActions.resultsKey);
+  store.setItem(areaActions.resultsKey, JSON.stringify([{ ...packs[0], name: 'Changed results' }]));
+  const beforeStaleAdd = store.getItem('crux.view');
+  staleAddAll();
+  assert.deepEqual(areaActions.readSectors(store), []);
+  assert.equal(store.getItem('crux.view'), beforeStaleAdd);
+  store.setItem(areaActions.resultsKey, originalResults);
+  render().find(node => node.props.label === 'Add all results').props.onClick();
+  assert.equal(areaActions.readSectors(store).length, 24);
+  let next = render().filter(node => node.props.label === 'Next');
+  assert.equal(next.length, 2);
+  next[0].props.onClick();
+  assert.ok(render().some(node => node.type === 'Text' && node.children.includes('Sector 5')));
+  next = render().filter(node => node.props.label === 'Next');
+  assert.equal(next.length, 2);
+  next[1].props.onClick();
+  assert.ok(render().some(node => node.type === 'Text' && node.children.includes('Sector 5 · 1 route')));
+});
+
+test('Details paginates route and pitch lists and closes review explicitly', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const details = {
+    ...pack,
+    routes: Array.from({ length: 6 }, (_, routeIndex) => ({
+      name: `Route ${routeIndex}`,
+      point: { lat: 37 + routeIndex / 100, lon: -122 },
+      pitches: Array.from({ length: 6 }, (_, pitchIndex) => ({ discipline: 'rock', system: 'YDS', grade: `5.${pitchIndex + 1}` })),
+    })),
+  };
+  store.setItem(areaActions.resultsKey, JSON.stringify([details]));
+  const render = nativePage(store);
+  render().find(node => node.props.label === 'Details').props.onClick();
+  assert.ok(render().some(node => node.type === 'Text' && node.children.includes('Route 0 · approximately 37.00000, -122.00000 · 6 pitch entries')));
+  assert.ok(render().some(node => node.type === 'Text' && node.children.includes('Route 0 · pitch 1 · rock · YDS 5.1')));
+  const next = render().filter(node => node.props.label === 'Next');
+  assert.ok(next.length >= 2);
+  next[0].props.onClick();
+  assert.ok(render().some(node => node.type === 'Text' && node.children.includes('Route 5 · approximately 37.05000, -122.00000 · 6 pitch entries')));
+  render().find(node => node.props.label === 'Close details').props.onClick();
+  assert.equal(JSON.parse(store.getItem('crux.view')).areaReviewResult, false);
 });
 
 test('saved sectors are canonical route-only records independent of selected navigation and inputs', () => {
@@ -534,6 +558,7 @@ test('destination replacement confirmation is one stage, ephemeral and stale res
   store.setItem('crux.areaRegionNonce', '72');
   store.setItem(areaActions.regionDownloadedAtKey, String(Date.now()));
   const render = nativePage(store);
+  render().find(n => n.props.label === 'Details').props.onClick();
   const click = label => { const node = render().find(n => n.props.label === label); assert.ok(node, label); node.props.onClick(); };
   click('Replace destination');
   assert.equal(render().some(n => n.props.label === 'Replace destination'), false);
@@ -564,53 +589,106 @@ test('stale Auto refresh callbacks cannot change consent after the saved record 
   assert.ok(areaActions.readDestination(store).revision > saved.revision);
 });
 
-test('native reviewed save confirms replacements and rejects stale result callbacks', () => {
+test('phone sector deletion confirms exact area, preserves other data, and Cancel keeps it', () => {
   const store = storage();
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  areaActions.importArea(store, JSON.stringify(pack));
+  store.setItem('crux.history', '[]');
+  areaActions.selectArea(store, pack);
+  const selected = store.getItem(areaActions.areaKey);
+  const history = store.getItem('crux.history');
+  const watch = JSON.stringify([{ name: pack.name, routes: ['watch copy'] }]);
+  store.setItem('crux.watchSectors', watch);
+  areaActions.saveSectors(store, [pack]);
   const render = nativePage(store);
-  const click = label => { const node = render().find(n => n.props.label === label); assert.ok(node, label); node.props.onClick(); };
-  click('Save reviewed routes');
+  const click = label => {
+    const node = render().find(item => item.props.label === label);
+    assert.ok(node, `${label}: ${render().map(item => item.props.label || item.children?.join(' ')).filter(Boolean).join(' | ')}`);
+    node.props.onClick();
+  };
+  click('Delete from phone');
+  assert.ok(render().some(node => node.type === 'Text' && node.children.includes(`Delete ${pack.name} from phone? The downloaded watch copy stays.`)));
+  const savedView = JSON.stringify(JSON.parse(store.getItem('crux.view')));
+  assert.ok(!savedView.includes('Corner'));
+  assert.ok(!savedView.includes('"lat"') && !savedView.includes('"lon"'));
+  assert.ok(!savedView.includes('37'));
+  const cancelledConfirm = render().find(node => node.props.label === 'Confirm delete').props.onClick;
+  click('Cancel');
   assert.equal(areaActions.readSectors(store).length, 1);
-  areaActions.importArea(store, JSON.stringify({ ...pack, source: 'New source' }));
-  click('Save reviewed routes');
-  assert.equal(areaActions.readSector(store, pack.name).source, pack.source);
-  click('Keep saved sector');
-  click('Save reviewed routes'); click('Confirm sector replacement');
-  assert.equal(areaActions.readSector(store, pack.name).source, 'New source');
-  const stale = render().find(n => n.props.label === 'Save reviewed routes').props.onClick;
-  areaActions.importArea(store, JSON.stringify({ ...pack, name: 'Changed' }));
-  stale();
-  assert.match(store.getItem(areaActions.statusKey), /changed/);
+  click('Delete from phone');
+  cancelledConfirm();
   assert.equal(areaActions.readSectors(store).length, 1);
-  click('Clear stored areas');
-  assert.equal(areaActions.readSectors(store).length, 1);
-  click('Remove sector ' + pack.name);
+  click('Cancel');
+  click('Delete from phone'); click('Confirm delete');
   assert.deepEqual(areaActions.readSectors(store), []);
+  assert.equal(store.getItem(areaActions.areaKey), selected);
+  assert.equal(store.getItem('crux.history'), history);
+  assert.equal(store.getItem('crux.watchSectors'), watch);
+  assert.match(store.getItem(areaActions.statusKey), /deleted from phone.*watch copy stays/i);
 });
 
-test('24 downloaded results save only through explicit Add all and paginate the sector list', async () => {
+test('stale phone deletion cannot remove a replaced same-name sector or survive navigation', () => {
   const store = storage();
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  const packs = Array.from({ length: 24 }, (_, i) => ({ ...pack, name: 'Sector ' + i }));
-  const service = side(store, async () => packs);
-  areaActions.requestArea(store, 'Aggro Gully');
-  await service.onSettingsChange({ key: areaActions.requestKey, newValue: store.getItem(areaActions.requestKey) });
-  assert.equal(JSON.parse(store.getItem(areaActions.resultsKey)).length, 24);
-  assert.deepEqual(areaActions.readSectors(store), []);
+  areaActions.saveSectors(store, [pack]);
   const render = nativePage(store);
-  render().find(n => n.props.label === 'Add all results').props.onClick();
+  const click = label => {
+    const node = render().find(item => item.props.label === label);
+    assert.ok(node, label);
+    node.props.onClick();
+  };
+  click('Delete from phone');
+  const staleReplacement = render().find(node => node.props.label === 'Confirm delete').props.onClick;
+  areaActions.removeSector(store, pack.name);
+  areaActions.saveSectors(store, [{ ...pack, routes: [{ ...pack.routes[0], name: 'Replacement route' }] }]);
+  const staleStatus = store.getItem(areaActions.statusKey);
+  const staleView = store.getItem('crux.view');
+  staleReplacement();
+  assert.equal(areaActions.readSectors(store)[0].routes[0].name, 'Replacement route');
+  assert.equal(store.getItem(areaActions.statusKey), staleStatus);
+  assert.equal(store.getItem('crux.view'), staleView);
+  click('Delete from phone');
+  const staleNavigation = render().find(node => node.props.label === 'Confirm delete').props.onClick;
+  click('Logbook');
+  click('Areas');
+  const afterNavigationView = store.getItem('crux.view');
+  const afterNavigationStatus = store.getItem(areaActions.statusKey);
+  staleNavigation();
+  assert.equal(areaActions.readSectors(store)[0].routes[0].name, 'Replacement route');
+  assert.equal(store.getItem('crux.view'), afterNavigationView);
+  assert.equal(store.getItem(areaActions.statusKey), afterNavigationStatus);
+});
+
+test('phone sector deletion clamps pagination after the last row is removed', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  areaActions.saveSectors(store, Array.from({ length: 6 }, (_, index) => ({ ...pack, name: `Sector ${index}` })));
+  const render = nativePage(store);
+  let nodes = render();
+  nodes.filter(node => node.props.label === 'Next')[0].props.onClick();
+  nodes = render();
+  assert.ok(nodes.some(node => node.type === 'Text' && node.children.includes('Sector 5 · 1 route')));
+  const deleteLast = nodes.find(node => node.props.label === 'Delete from phone');
+  deleteLast.props.onClick();
+  render().find(node => node.props.label === 'Confirm delete').props.onClick();
+  nodes = render();
+  assert.equal(areaActions.readSectors(store).length, 5);
+  assert.equal(JSON.parse(store.getItem('crux.view')).sectorPage, 0);
+  assert.ok(!nodes.some(node => node.children?.some(child => String(child).includes('Page 1 of 1'))));
+});
+
+test('deleting a phone sector releases a library slot without a stale confirmation reaching its replacement', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  areaActions.saveSectors(store, Array.from({ length: 24 }, (_, index) => ({ ...pack, name: `Sector ${index}` })));
+  const render = nativePage(store);
+  const firstDelete = render().find(node => node.props.label === 'Delete from phone');
+  firstDelete.props.onClick();
+  const oldConfirm = render().find(node => node.props.label === 'Confirm delete').props.onClick;
+  render().find(node => node.props.label === 'Confirm delete').props.onClick();
+  areaActions.saveSectors(store, [{ ...pack, name: 'Fresh sector' }]);
+  oldConfirm();
   assert.equal(areaActions.readSectors(store).length, 24);
-  assert.equal(render().filter(n => String(n.props.label || '').startsWith('Remove sector ')).length, 5);
-  const original = store.getItem(areaActions.sectorsKey);
-  render().find(n => n.props.label === 'Add all results').props.onClick();
-  assert.equal(store.getItem(areaActions.sectorsKey), original);
-  assert.match(store.getItem(areaActions.statusKey), /already exists/);
-  const badService = side(store, async () => [...packs, pack]);
-  areaActions.requestArea(store, 'Too many');
-  await badService.onSettingsChange({ key: areaActions.requestKey, newValue: store.getItem(areaActions.requestKey) });
-  assert.equal(JSON.parse(store.getItem(areaActions.resultsKey)).length, 24);
-  assert.equal(store.getItem(areaActions.sectorsKey), original);
+  assert.ok(areaActions.readSectors(store).some(area => area.name === 'Fresh sector'));
 });
 
 test('catalogue result offers explicit region download and rejects stale result callbacks', () => {
@@ -633,11 +711,11 @@ test('catalogue result offers explicit region download and rejects stale result 
   render().find(node => node.props.label === 'Details').props.onClick();
   const texts = render().filter(node => node.type === 'Text').flatMap(node => node.children);
   assert.ok(texts.includes('Choose a public crag point and radius to discover nearby areas. Catalogue coverage may be incomplete.'));
-  assert.ok(texts.includes('Name searches send the name to Mountain Project and OpenBeta. HTTPS pack downloads contact the URL you provide.'));
-  assert.ok(texts.includes('Approximate coordinates and grades require review. Catalogue results may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. Bouldering problems support V and Font grades.'));
+  assert.ok(texts.includes('Search shares the area name with climbing catalogues.'));
+  assert.ok(texts.some(value => String(value).includes('Reviewing ')));
 });
 
-test('pasted and HTTPS results cannot spoof OpenBeta provenance', () => {
+test('unverified imports and URL-tagged results cannot spoof catalogue provenance', () => {
   const store = storage(); store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   const fake = { ...pack, source: 'OpenBeta approximate. Spoofed.' };
   areaActions.importArea(store, JSON.stringify(fake));
@@ -646,61 +724,6 @@ test('pasted and HTTPS results cannot spoof OpenBeta provenance', () => {
   store.setItem('crux.areaRegionNonce', '51');
   store.setItem(areaActions.resultsKey, JSON.stringify([fake]));
   assert.ok(!nativePage(store)().some(node => node.props.label === 'Download region'));
-});
-
-test('malformed sector library has a scoped Clear even with malformed selected area and results', () => {
-  for (const saved of ['{bad', '{}', '[{}]', JSON.stringify([pack, pack])]) {
-    const store = storage();
-    store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-    store.setItem(areaActions.sectorsKey, saved);
-    store.setItem(areaActions.areaKey, '{bad');
-    store.setItem(areaActions.resultsKey, '{bad');
-    assert.throws(() => areaActions.readSectors(store));
-    assert.throws(() => areaActions.saveSectors(store, [pack]));
-    assert.equal(store.getItem(areaActions.sectorsKey), saved);
-    const render = nativePage(store);
-    render().find(n => n.props.label === 'Clear saved sectors').props.onClick();
-    assert.equal(store.getItem(areaActions.sectorsKey), saved);
-    render().find(n => n.props.label === 'Cancel clear saved sectors').props.onClick();
-    assert.equal(store.getItem(areaActions.sectorsKey), saved);
-    render().find(n => n.props.label === 'Clear saved sectors').props.onClick();
-    render().find(n => n.props.label === 'Confirm clear saved sectors').props.onClick();
-    assert.deepEqual(areaActions.readSectors(store), []);
-    assert.equal(store.getItem(areaActions.areaKey), '{bad');
-    assert.equal(store.getItem(areaActions.resultsKey), '{bad');
-  }
-});
-
-test('saved sectors use singular route labels, short removal labels, and confirmed Clear', () => {
-  const store = storage();
-  const name = 'A long sector name with much more than twenty four characters';
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  areaActions.saveSectors(store, [{ ...pack, name }]);
-  areaActions.selectArea(store, pack);
-  const selected = store.getItem(areaActions.areaKey);
-  const render = nativePage(store);
-  const click = label => render().find(n => n.props.label === label).props.onClick();
-  assert.ok(render().some(n => n.children.includes(`${name} · 1 route`)));
-  const remove = render().find(n => String(n.props.label || '').startsWith('Remove sector '));
-  assert.equal(remove.props.label, 'Remove sector ' + name.slice(0, 23) + '…');
-  click('Clear saved sectors');
-  assert.equal(areaActions.readSectors(store).length, 1);
-  click('Cancel clear saved sectors');
-  assert.equal(areaActions.readSectors(store).length, 1);
-  click('Clear saved sectors'); click('Confirm clear saved sectors');
-  assert.deepEqual(areaActions.readSectors(store), []);
-  assert.equal(store.getItem(areaActions.areaKey), selected);
-});
-
-test('Areas keeps climbing routes visible without navigation controls', () => {
-  const store = storage();
-  areaActions.selectArea(store, coursePack('Trail'));
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  const ui = courseUI(store);
-  const labels = () => ui.render().map(node => node.props.label);
-  assert.ok(labels().includes('Edit selected routes'));
-  assert.ok(!labels().includes('Save selected area as course'));
-  assert.ok(!labels().includes('Course name'));
 });
 
 test('Areas remembers GPS opt-in, previews once and selects the exact map pin for offline sync', async () => {
@@ -748,7 +771,7 @@ test('Areas remembers GPS opt-in, previews once and selects the exact map pin fo
   await change(areaActions.requestKey);
   assert.deepEqual(downloads, [choices[1]]);
   assert.deepEqual(transfers, [pack]);
-  assert.ok(ui.text().includes('Saved on phone and watch.'));
+  assert.ok(ui.text().some(value => String(value).includes('Downloaded to phone. On watch, open Settings → Offline areas → From phone')));
   ui.click('Download selected area');
   await change(areaActions.requestKey);
   assert.match(store.getItem(areaActions.statusKey), /already exists/);
@@ -766,7 +789,7 @@ test('Areas remembers GPS opt-in, previews once and selects the exact map pin fo
   assert.equal(store.getItem(areaActions.nearbyResultKey), '');
 });
 
-test('nearby handles disconnected watches, typed coordinates and late GPS responses', async () => {
+test('nearby handles disconnected watches and ignores a superseded GPS fix', async () => {
   const store = storage(), ui = courseUI(store), calls = [];
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   const service = side(store, undefined, { discoverNearbyAreas: async query => { calls.push(query); return []; } });
@@ -774,20 +797,19 @@ test('nearby handles disconnected watches, typed coordinates and late GPS respon
   ui.click('Use watch GPS');
   await change();
   assert.match(ui.text().join(' '), /Open Crux on your watch and retry/);
-  let finish;
+  const finishes = [];
   const cancelled = [];
   service.call = req => cancelled.push(req.method);
-  service.request = () => new Promise(resolve => { finish = resolve; });
+  service.request = () => new Promise(resolve => finishes.push(resolve));
   ui.click('Refresh GPS');
-  const pending = change();
-  ui.click('Coordinates');
-  ui.input('Latitude, longitude', '37.2, -122.03');
-  ui.click('Search coordinates');
-  await change();
+  const staleFix = change();
+  ui.click('Refresh GPS');
+  const currentFix = change();
   assert.deepEqual(cancelled, ['climbCancelAreaFix']);
-  finish({ point: { lat: 1, lon: 2 } });
-  await pending;
+  finishes[0]({ point: { lat: 1, lon: 2 } });
+  finishes[1]({ point: { lat: 37.2, lon: -122.03 } });
+  await Promise.all([staleFix, currentFix]);
   assert.deepEqual(calls, [{ center: { lat: 37.2, lon: -122.03 }, radiusM: 1000 }]);
   assert.match(ui.text().join(' '), /No nearby crags/);
-  assert.ok(ui.callback('Download'));
+  assert.ok(!ui.render().some(node => node.props.label === 'Download'));
 });
