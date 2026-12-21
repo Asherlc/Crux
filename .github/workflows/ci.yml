@@ -241,7 +241,7 @@ jobs:
       contents: read
     concurrency:
       group: crux-zepp-publish
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/download-artifact@v8
         with:
