@@ -59,6 +59,12 @@ struct Recorder: View {
     @State private var requestingHealth = false
     @State private var healthError: String?
     @State private var showingLowMovesHelp = false
+    #if os(iOS)
+    @State private var phoneTab = "Logbook"
+    @State private var logbookFilter = "All"
+    @State private var logbookQuery = ""
+    private let phoneTabs = ["Logbook", "Areas", "Settings", "Live"]
+    #endif
     @AppStorage("automaticClimbs") private var automatic = true
     @AppStorage("healthWorkouts") private var health = false
     @AppStorage("lowMoves") private var lowMoves = false
@@ -71,6 +77,29 @@ struct Recorder: View {
     }
 
     var body: some View {
+        Group {
+            #if os(iOS)
+            if book.recorderEntry != nil {
+                recorderScroll
+            } else {
+                phoneHome
+            }
+            #else
+            recorderScroll
+            #endif
+        }
+        .sensoryFeedback(.warning, trigger: book.metricAlert) { _, new in new != nil }
+        .sensoryFeedback(.selection, trigger: book.recorderEntry?.session.applePossibleBelayAt) { _, new in new != nil }
+        .onChange(of: lowMoves) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
+        .onChange(of: leadFalls) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
+        .onChange(of: pitchAutoFinish) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
+        .onChange(of: autoPitchStart) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: autoPitchStart, lowMoves: lowMoves) }
+        .alert("Crux", isPresented: Binding(get: { book.error != nil }, set: { if !$0 { book.error = nil } })) {
+            Button("OK") { book.error = nil }
+        } message: { Text(book.error ?? "") }
+    }
+
+    private var recorderScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 if book.starting || book.workout.busy { ProgressView() }
@@ -88,21 +117,80 @@ struct Recorder: View {
         .id(book.recorderEntry?.session.phase)
         .background(Color(red: 0.035, green: 0.05, blue: 0.063).ignoresSafeArea())
         .navigationTitle(book.recorderEntry?.title ?? "Crux")
-        .sensoryFeedback(.warning, trigger: book.metricAlert) { _, new in new != nil }
-        .sensoryFeedback(.selection, trigger: book.recorderEntry?.session.applePossibleBelayAt) { _, new in new != nil }
-        .onChange(of: lowMoves) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
-        .onChange(of: leadFalls) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
-        .onChange(of: pitchAutoFinish) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
-        .onChange(of: autoPitchStart) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: autoPitchStart, lowMoves: lowMoves) }
         #if os(watchOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .alert("Crux", isPresented: Binding(get: { book.error != nil }, set: { if !$0 { book.error = nil } })) {
-            Button("OK") { book.error = nil }
-        } message: {
-            Text(book.error ?? "")
+    }
+
+    #if os(iOS)
+    private var phoneHome: some View {
+        VStack(spacing: 0) {
+            Text("CRUX").font(.system(size: 15, weight: .bold, design: .rounded)).tracking(3).foregroundStyle(lime).padding(.top, 10)
+            HStack(spacing: 4) {
+                ForEach(phoneTabs, id: \.self) { tab in
+                    Button { phoneTab = tab } label: {
+                        Text(tab).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .foregroundStyle(phoneTab == tab ? Color.black : Color.secondary)
+                            .background(phoneTab == tab ? lime : Color.clear, in: Capsule())
+                    }.buttonStyle(.plain)
+                }
+            }.padding(.horizontal, 12).padding(.vertical, 8)
+            Text(phoneTab).font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
+            switch phoneTab {
+            case "Areas": AreaDownloadView(book: book)
+            case "Settings": settings
+            case "Live": liveTab
+            default: logbookTab
+            }
+        }
+        .background(Color(red: 0.035, green: 0.05, blue: 0.063).ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private var liveTab: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                if let status = book.companion.status { Text(status).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
+                if let live = book.companion.remote {
+                    TimelineView(.periodic(from: .now, by: 5)) { context in RemoteLivePanel(live: live, now: context.date) }
+                } else {
+                    Text("No active session from your paired watch.").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Text("Start a session on this phone").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                action("Bouldering", "figure.climbing", primary: true) { Task { await book.start("Boulder", automatic: automatic, health: health, settings: sessionSettings) } }
+                action("Climbing", "mountain.2.fill") { Task { await book.start("Outdoor", automatic: false, health: health, settings: sessionSettings) } }
+            }.padding(20)
         }
     }
+
+    private var logbookTab: some View {
+        List {
+            Section { Text("\(book.history.count) activities").font(.headline) }
+            Section {
+                DisclosureGroup("Filters") {
+                    Picker("Type", selection: $logbookFilter) { ForEach(["All", "Climbing", "Bouldering", "Hangboard"], id: \.self) { Text($0).tag($0) } }
+                    TextField("Filter activities", text: $logbookQuery)
+                }
+            }
+            Section {
+                let entries = book.history.filter { entry in
+                    (logbookFilter == "All" || entry.title == logbookFilter) && (logbookQuery.isEmpty || entry.title.localizedCaseInsensitiveContains(logbookQuery) || entry.date.formatted().localizedCaseInsensitiveContains(logbookQuery))
+                }
+                if entries.isEmpty { Text(book.history.isEmpty ? "No sessions yet" : "No activities match these filters.").foregroundStyle(.secondary) }
+                ForEach(entries) { entry in
+                    NavigationLink { SessionDetail(entry: entry, book: book) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(entry.title).bold()
+                            Text(entry.date, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
+                            Text(entry.session.mode == "Hangboard" ? Duration.milliseconds(entry.totals.totalDuration).formatted() : "\(entry.totals.sends) of \(entry.session.attempts.count) sent")
+                                .font(.subheadline).foregroundStyle(lime)
+                        }
+                    }
+                }
+            }
+        }.scrollContentBackground(.hidden)
+    }
+    #endif
 
     @ViewBuilder private var home: some View {
         if let live = book.companion.remote {
@@ -110,20 +198,15 @@ struct Recorder: View {
                 RemoteLivePanel(live: live, now: context.date)
             }
         }
-        #if os(iOS)
-        Image(systemName: "mountain.2.fill")
-            .resizable().scaledToFit().frame(height: 72)
-            .foregroundStyle(lime)
-            .padding(.vertical, 20)
-        Text("Start a session").font(.title2.bold())
-        #endif
         action("Bouldering", "figure.climbing", primary: true) {
             Task { await book.start("Boulder", automatic: automatic, health: health, settings: sessionSettings) }
         }
         action("Climbing", "mountain.2.fill") {
             Task { await book.start("Outdoor", automatic: false, health: health, settings: sessionSettings) }
         }
+        #if os(watchOS)
         NavigationLink { settings } label: { Label("Settings", systemImage: "gearshape") }
+        #endif
         Text("Logbook").font(.headline).padding(.top, 12)
         if let status = book.companion.status { Text(status).font(.caption).foregroundStyle(.secondary) }
         if book.history.isEmpty {
@@ -180,8 +263,6 @@ struct Recorder: View {
             NavigationLink("Alerts and zones") { MetricsSettings() }
             #if os(iOS)
             NavigationLink("FIT sync") { FITSettings(transfer: book.fitTransfer) }
-            NavigationLink("Download regional routes") { AreaDownloadView(book: book) }
-            if !book.areaNames.isEmpty { Text("Saved areas: " + book.areaNames.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary) }
             #endif
             Text("Roped climbing detects pitch starts by default. Turn pitch auto-start off to start manually.")
                 .font(.footnote).foregroundStyle(.secondary)
@@ -212,6 +293,7 @@ struct Recorder: View {
                 #endif
             }
         }
+        .scrollContentBackground(.hidden)
         .navigationTitle("Settings")
     }
 

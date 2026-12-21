@@ -7,12 +7,17 @@ import Observation
 private struct AreaPack {
     let json, name: String
     let path: [String]
+    let file: URL
+    let routes: Int
 
-    init(_ json: String) throws {
-        struct Metadata: Decodable { let name: String; let path: [String]? }
+    init(_ json: String, file: URL) throws {
+        struct Route: Decodable {}
+        struct Metadata: Decodable { let name: String; let path: [String]?; let routes: [Route]? }
         let metadata = try JSONDecoder().decode(Metadata.self, from: Data(json.utf8))
         let parts = metadata.path?.filter { !$0.isEmpty } ?? []
         self.json = json
+        self.file = file
+        routes = metadata.routes?.count ?? 0
         name = metadata.name
         path = parts.isEmpty ? [metadata.name] : parts
     }
@@ -188,7 +193,7 @@ final class Logbook {
         try files.createDirectory(at: areaDirectory, withIntermediateDirectories: true)
         for file in try files.contentsOfDirectory(at: areaDirectory, includingPropertiesForKeys: nil) where file.pathExtension == "json" {
             if let raw = try? String(contentsOf: file, encoding: .utf8),
-               let pack = try? AreaPack(core.validateArea(raw)) { areas.append(pack) }
+               let pack = try? AreaPack(core.validateArea(raw), file: file) { areas.append(pack) }
         }
         let urls = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         for url in urls where url.pathExtension == "json" {
@@ -454,26 +459,31 @@ final class Logbook {
     func importAreaData(_ raw: String, transfer: Bool = false) throws {
         let checked = try core.validateArea(raw)
         guard !areas.contains(where: { $0.json == checked }) else { return }
-        let pack = try AreaPack(checked)
         let target = areaDirectory.appending(path: UUID().uuidString + ".json")
+        let pack = try AreaPack(checked, file: target)
         try checked.write(to: target, atomically: true, encoding: .utf8)
         areas.append(pack)
         if transfer { companion.sendArea(target) }
     }
 
     #if os(iOS)
-    func downloadRegion(latitude: Double, longitude: Double, radius: Int) async throws -> Int {
-        try await saveDownloads(CatalogueDownload.search(name: "", center: ["lat": latitude, "lon": longitude], radius: radius))
-    }
-
-    func downloadAreaName(_ name: String) async throws -> Int {
-        try await saveDownloads(CatalogueDownload.search(name: name))
-    }
-
     func saveDownloads(_ packs: [String]) throws -> Int {
         let savedBefore = areas.count
         for pack in packs { try importAreaData(pack, transfer: true) }
         return areas.count - savedBefore
+    }
+
+    var downloadedAreas: [(file: URL, name: String, path: String, routes: Int)] {
+        areas.map { ($0.file, $0.name, $0.path.joined(separator: " › "), $0.routes) }
+    }
+
+    func deleteArea(file: URL) throws {
+        guard let index = areas.firstIndex(where: { $0.file.standardizedFileURL == file.standardizedFileURL }) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        try FileManager.default.removeItem(at: areas[index].file)
+        companion.cancelArea(areas[index].file)
+        areas.remove(at: index)
     }
     #endif
 

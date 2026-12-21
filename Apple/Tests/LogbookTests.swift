@@ -7,6 +7,50 @@ import XCTest
 #endif
 
 final class LogbookTests: XCTestCase {
+    #if os(iOS)
+    private let areaFixture = #"{"name":"Wall","source":"test","routes":[{"name":"Line","point":{"lat":37.7,"lon":-119.6},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"}]}],"approach":[],"lines":[]}"#
+
+    @MainActor
+    func testAreasWithSameLeafNameKeepDistinctFileIdentity() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        try book.importAreaData(areaFixture.replacingOccurrences(of: "\"Wall\"", with: "\"Wall\",\"path\":[\"North\",\"Wall\"]"))
+        try book.importAreaData(areaFixture.replacingOccurrences(of: "\"Wall\"", with: "\"Wall\",\"path\":[\"South\",\"Wall\"]"))
+        XCTAssertEqual(Set(book.downloadedAreas.map(\.file)).count, 2)
+        XCTAssertEqual(Set(book.downloadedAreas.map(\.path)), ["North › Wall", "South › Wall"])
+        XCTAssertEqual(Set(book.downloadedAreas.map(\.routes)), [1])
+    }
+
+    @MainActor
+    func testAreaDeletionPersistsAfterReloadAndStaleIdentityFails() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        try book.importAreaData(areaFixture.replacingOccurrences(of: "\"Wall\"", with: "\"Wall\",\"path\":[\"North\",\"Wall\"]"))
+        try book.importAreaData(areaFixture.replacingOccurrences(of: "\"Wall\"", with: "\"Wall\",\"path\":[\"South\",\"Wall\"]"))
+        let file = try XCTUnwrap(book.downloadedAreas.first(where: { $0.path == "North › Wall" })?.file)
+        XCTAssertEqual(book.downloadedAreas.count, 2)
+        try book.deleteArea(file: file)
+        XCTAssertThrowsError(try book.deleteArea(file: file))
+        let reloaded = try Logbook(directory: root)
+        XCTAssertEqual(reloaded.downloadedAreas.map(\.path), ["South › Wall"])
+        XCTAssertEqual(reloaded.downloadedAreas.map(\.routes), [1])
+    }
+
+    @MainActor
+    func testAreaDeletionFailureLeavesInMemoryPack() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        try book.importAreaData(areaFixture)
+        let file = try XCTUnwrap(book.downloadedAreas.first?.file)
+        try FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        XCTAssertThrowsError(try book.deleteArea(file: file))
+        XCTAssertEqual(book.downloadedAreas.count, 1)
+    }
+    #endif
+
     @MainActor
     func testNestedAreasAfterReload() throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
