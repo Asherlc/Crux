@@ -74,7 +74,7 @@ test('manual setup lookup is explicit offline work and prepares only a confirmed
   assert.equal(h.p.openBook(), true);
   assert.equal(h.p.view, 'book'); assert.equal(h.calls.cache, 0); assert.equal(h.calls.opens, 0);
   layout(h.p);
-  h.click('Use GPS');
+  h.click('Nearby climbs');
   assert.equal(h.calls.opens, 1);
   assert.match(h.text(), /GPS/);
   assert.deepEqual(h.calls.prepared, []);
@@ -90,10 +90,10 @@ test('manual setup lookup is explicit offline work and prepares only a confirmed
 
 test('manual live GPS is refreshed on selection, only the current fix is used', () => {
   const h = harness(); h.p.session = { mode: 'Outdoor', phase: 'rest', current: null }; h.p.gpsEnabled = true; h.p.fix = { ...origin };
-  h.p.openBook(); h.p.fix = null; h.click('Use GPS');
+  h.p.openBook(); h.p.fix = null; h.click('Nearby climbs');
   assert.match(h.text(), /Waiting for GPS/);
   assert.equal(h.calls.opens, 0);
-  h.p.fix = { ...origin }; h.click('Use GPS');
+  h.p.fix = { ...origin }; h.click('Nearby climbs');
   assert.match(h.text(), /Live GPS · opening fix/);
   h.click('Back');
   assert.equal(h.calls.lookups.length, 1);
@@ -104,7 +104,7 @@ test('manual Outdoor rest uses chooseRoute while other session phases stay read-
     const h = harness();
     h.p.session = { mode: 'Outdoor', phase, current: phase === 'climb' ? {} : null, gps: { pins: [] }, selectedRoute: { keep: true } };
     const before = JSON.stringify(h.p.session);
-    h.p.openBook(); h.click('Use GPS'); h.pick(); layout(h.p);
+    h.p.openBook(); h.click('Nearby climbs'); h.pick(); layout(h.p);
     if (phase === 'rest') {
       h.click('Use route'); assert.deepEqual(h.calls.chosen, [{ route: summary(reference()), manual: true }]);
     } else {
@@ -172,7 +172,7 @@ test('Back returns to the captured prompt, live or setup and close has no render
     assert.equal(h.p.view, prompt ? 'routePrompt' : 'live');
     assert.equal(h.p.routePrompt, ownerPrompt); assert.equal(h.p.bookPicker, null);
   }
-  const h = harness(); h.p.openBook(); h.click('Use GPS'); h.click('Back');
+  const h = harness(); h.p.openBook(); h.click('Nearby climbs'); h.click('Back');
   assert.equal(h.p.bookPicker.level, 'origin');
   h.click('Back'); assert.equal(h.p.view, 'setup');
   h.p.openBook(); const renders = h.p.renders; h.p.closeBook();
@@ -181,7 +181,7 @@ test('Back returns to the captured prompt, live or setup and close has no render
 
 test('rows remain hardest-first and all dense results are reachable three at a time', () => {
   const rows = Array.from({ length: 40 }, (_, i) => reference('Route ' + i, i % 2 ? '5.10a' : '5.8'));
-  const h = harness(rows); h.p.openBook(); h.click('Use GPS');
+  const h = harness(rows); h.p.openBook(); h.click('Nearby climbs');
   assert.equal(h.p.bookPicker.rows[0].grade, '5.10a');
   const names = new Set();
   for (let page = 0; page < 14; page++) {
@@ -194,7 +194,7 @@ test('rows remain hardest-first and all dense results are reachable three at a t
 
 test('native name prefix and exact grade filters combine and reset without new sector reads', () => {
   const h = harness([reference('Alpine route', '5.10a'), reference('Another route', '5.8'), reference('Beta route', '5.10a')]);
-  h.p.openBook(); h.click('Use GPS'); h.click('Name'); layout(h.p);
+  h.p.openBook(); h.click('Nearby climbs'); h.click('Name'); layout(h.p);
   h.click('ABCDEF'); layout(h.p); h.click('A'); h.click('Done');
   assert.equal(h.p.bookPicker.filter, 'A');
   h.click('Grade'); layout(h.p); h.click('5.10a');
@@ -222,11 +222,11 @@ test('missing locations empty matches and sector errors keep clear paths back wi
   const h = harness([], { mapArea: null });
   h.p.session = { mode: 'Outdoor', phase: 'rest', current: null }; h.p.gpsEnabled = true;
   h.p.openBook(); layout(h.p); assert.match(h.text(), /Search within 150 m/);
-  h.click('Use GPS'); assert.equal(h.calls.opens, 0);
-  h.p.gpsEnabled = true; h.p.fix = { ...origin }; h.click('Use GPS');
+  h.click('Nearby climbs'); assert.equal(h.calls.opens, 0);
+  h.p.gpsEnabled = true; h.p.fix = { ...origin }; h.click('Nearby climbs');
   assert.match(h.text(), /No routes within 150 m/); layout(h.p); h.click('Back'); h.click('Back');
   assert.equal(h.p.view, 'gps');
-  const broken = harness(); broken.damage(); broken.p.openBook(); broken.click('Use GPS');
+  const broken = harness(); broken.damage(); broken.p.openBook(); broken.click('Nearby climbs');
   assert.match(broken.text(), /Routes unavailable/); layout(broken.p);
   assert.equal(broken.calls.prepared.length, 0);
 });
@@ -255,7 +255,7 @@ test('stale automatic actions reject changed owner phase current prompt focus vi
 
 test('stale manual setup phase and Back callbacks cannot affect a replacement owner', () => {
   for (const change of ['setup', 'session', 'mode']) {
-    const h = harness(); h.p.openBook(); h.click('Use GPS'); h.pick();
+    const h = harness(); h.p.openBook(); h.click('Nearby climbs'); h.pick();
     const old = h.p.buttons.find(button => button.label === 'Prepare route').action;
     const back = h.p.buttons.find(button => button.label === 'Back').action;
     if (change === 'setup') h.p.setup = { mode: 'Outdoor' };
@@ -268,7 +268,7 @@ test('stale manual setup phase and Back callbacks cannot affect a replacement ow
 
 test('book actions never reuse previous callbacks after reopening and refuse wrong manual entry', () => {
   const h = harness(); h.p.openBook();
-  const old = h.p.buttons.find(button => button.label === 'Use GPS').action;
+  const old = h.p.buttons.find(button => button.label === 'Nearby climbs').action;
   h.p.backBook(); h.p.openBook(); const renders = h.p.renders; old();
   assert.equal(h.p.renders, renders); assert.equal(h.calls.lookups.length, 0);
   h.p.backBook(); h.p.view = 'home'; assert.equal(h.p.openBook(), false);
@@ -287,7 +287,7 @@ test('long reference names remain complete and every control fits the round disp
 test('list and grade footer distinguish singular from plural', () => {
   for (const count of [1, 2]) {
     const h = harness(Array.from({ length: count }, (_, i) => reference('Route ' + i, i ? '5.10a' : '5.9')));
-    h.p.openBook(); h.click('Use GPS');
+    h.p.openBook(); h.click('Nearby climbs');
     assert.ok(h.p.texts.some(text => text.value === count + (count === 1 ? ' route' : ' routes')));
     layout(h.p); h.click('Grade');
     assert.ok(h.p.texts.some(text => text.value === count + (count === 1 ? ' grade' : ' grades') + ' · 1/1'));
@@ -301,13 +301,13 @@ test('the roped finder excludes Boulder and fits the Prepare route button', () =
     assert.equal(h.p.openBook(), false);
     assert.equal(h.calls.lookups.length, 0);
   }
-  const h = harness(); h.p.openBook(); h.click('Use GPS'); h.pick();
+  const h = harness(); h.p.openBook(); h.click('Nearby climbs'); h.pick();
   assert.equal(h.p.buttons.find(button => button.label === 'Prepare route').size, 20);
 });
 
 test('same-named references show different cached distances beside their grades', () => {
   const rows = [reference('Sun Wall', '5.9'), reference('Sun Wall', '5.9', -105.001)];
-  const h = harness(rows); h.p.openBook(); h.click('Use GPS');
+  const h = harness(rows); h.p.openBook(); h.click('Nearby climbs');
   assert.equal(h.calls.ranges, 2);
   h.pick();
   const first = h.p.texts.find(text => text.y === 224).value;
@@ -341,7 +341,7 @@ test('the route finder offers GPS and offline areas without starting a sensor on
     const h = harness([], { mapArea, openMaps() { this.show('maps'); }, openSectors() { this.show('sectors'); } });
     h.p.openBook(); layout(h.p);
     assert.match(h.text(), /FIND A ROUTE/);
-    assert.ok(h.p.buttons.some(b => b.label === 'Use GPS' && b.primary));
+    assert.ok(h.p.buttons.some(b => b.label === 'Nearby climbs' && b.primary));
     assert.equal(h.p.buttons.some(b => b.label === 'Map · Saved crag'), false);
     assert.equal(h.calls.opens, 0);
     h.p.openBook(); h.click('Manage offline areas'); assert.equal(h.p.view, 'sectors');
@@ -353,7 +353,7 @@ test('an empty watch offers phone downloads directly without a pointless locatio
     openSectors(fromPhone) { assert.equal(fromPhone, true); this.show('sectors'); } });
   h.p.openBook(); layout(h.p);
   assert.match(h.text(), /No areas on watch/);
-  assert.equal(h.p.buttons.some(b => b.label === 'Use GPS'), false);
+  assert.equal(h.p.buttons.some(b => b.label === 'Nearby climbs'), false);
   h.click('Get areas from phone'); assert.equal(h.p.view, 'sectors');
 });
 
@@ -371,7 +371,9 @@ test('one-time GPS cleans up on fix, Back, timeout and focus loss without enabli
       stop() { stopped++; }
     } });
     h.p.openBook(); assert.equal(read, undefined);
-    h.click('Use GPS'); assert.match(h.text(), /Finding GPS/);
+    h.click('Nearby climbs'); assert.match(h.text(), /Finding GPS/);
+    assert.equal(h.p.buttons.some(button => button.label === 'Nearby climbs'), false);
+    assert.ok(h.p.texts.some(text => text.value === 'Finding GPS signal…' && text.y === 107));
     if (exit === 'fix') read();
     if (exit === 'back') h.click('Back');
     if (exit === 'focus') { h.p.focusLost = true; h.p.closeBook(); }
@@ -446,7 +448,7 @@ test('manual setup, Outdoor rest and automatic selection confirm real local pitc
     if (auto) h.auto(true, entry === 'switch');
     else {
       if (entry === 'rest') h.p.session = { mode: 'Outdoor', phase: 'rest', current: null, startedAt: 1 };
-      h.p.openBook(); h.click('Use GPS');
+      h.p.openBook(); h.click('Nearby climbs');
     }
     const owner = JSON.stringify(h.p.session || h.p.setup);
     assert.equal(h.calls.guides.length, 0);
@@ -626,7 +628,7 @@ test('preview-only guide details do not expose selection or mutate owner', () =>
     const h = guided();
     h.p.session = { mode: 'Outdoor', phase, current: null };
     const original = JSON.stringify(h.p.session);
-    h.p.openBook(); h.click('Use GPS'); h.pick();
+    h.p.openBook(); h.click('Nearby climbs'); h.pick();
     assert.match(h.text(), /LOCAL GUIDE[\s\S]*Preview only/);
     assert.ok(!h.p.buttons.some(button => ['Start route', 'Use route', 'Prepare route'].includes(button.label)));
     pitchButton(h).action(); layout(h.p);

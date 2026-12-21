@@ -237,6 +237,7 @@ export const bookViews = {
     }
     this.show('book');
     if (options.location && !state.empty) lookup(this, state, options.location.point, options.location.name);
+    else if (options.nearby && !state.empty) locate(this, state);
     return true;
   },
   closeBook() {
@@ -288,8 +289,9 @@ export const bookViews = {
         button('Back', 325, () => this.backBook(), false, 140, 200);
         return;
       }
-      this.text(state.notice || (state.locating ? 'Finding GPS signal…' : 'Search within 150 m'), 73, 18);
-      button('Use GPS', 110, () => { if (!state.locating) locate(this, state); }, true);
+      this.text(state.notice || (state.locating ? 'Finding GPS signal…' : 'Search within 150 m'),
+        state.locating ? 107 : 73, state.locating ? 26 : 18);
+      if (!state.locating) button('Nearby climbs', 110, () => locate(this, state), true);
       button('Browse areas', 167, () => this.openPlaces('sectors'));
       const manageY = 235;
       button('Manage offline areas', manageY, () => this.openSectors(), false, 78, 324, 22);

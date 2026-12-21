@@ -50,7 +50,7 @@ function ascentText(totals, count) {
   return `${partial ? '≥' : ''}${partial ? Math.floor(totals.ascentM) : Math.round(totals.ascentM)}`;
 }
 const homeItems = ['Climbing', 'Bouldering', 'Logbook'];
-const preferenceKeys = ['auto', 'autoPitchStart', 'autoPitchFinish', 'leadFalls', 'gpsEnabled', 'autoLock', 'pressureAlert'];
+const preferenceKeys = ['auto', 'autoPitchStart', 'autoPitchFinish', 'leadFalls', 'autoLock', 'pressureAlert'];
 function title(value) { return value.replace(/(^|[- ])\w/g, letter => letter.toUpperCase()); }
 // One small vector pictogram per screen, independent of the watch font.
 function sportIcon(canvas, sport) {
@@ -138,7 +138,8 @@ return BasePage({
     this.dataStorage = storage;
     this.loadVoice();
     this.initDataSensors({ Battery, BodyTemperature, Calorie, Workout });
-    this.gpsEnabled = Boolean(this.session && this.session.gpsEnabled);
+    this.gpsEnabled = Boolean(this.session && ['Outdoor', 'Boulder'].includes(this.session.mode));
+    if (this.session) delete this.session.gpsEnabled;
     if (!this.session || this.session.phase !== 'finished') {
       if (this.session && this.session.mode === 'Hangboard') this.recoverHang();
       else this.recoverBackground();
@@ -1143,23 +1144,27 @@ return BasePage({
       this.setup.discipline = cycle(recordingDisciplines[this.setup.mode], this.setup.discipline);
       this.setup.system = systemsByDiscipline[this.setup.discipline][0];
       this.defaultGrade(); this.render();
-    });
-    this.button(this.setup.system, 152, () => {
+    }, false, 78, this.setup.mode === 'Outdoor' ? 150 : 324);
+    this.button(this.setup.system, this.setup.mode === 'Outdoor' ? 92 : 152, () => {
       this.preparedRoute = null;
       delete this.setup.plan;
       this.setup.system = cycle(systemsByDiscipline[this.setup.discipline], this.setup.system);
       this.defaultGrade(); this.render();
-    });
-    this.gradeControls(this.setup, 212);
-    this.button(this.session ? 'Save setup' : 'Begin session', 274, () => this.saveSetup(), true, 78, this.session ? 324 : 194);
-    if (!this.session) this.button('Signals', 274, () => this.openReady(), false, 282, 120);
+    }, false, this.setup.mode === 'Outdoor' ? 245 : 78, this.setup.mode === 'Outdoor' ? 150 : 324);
+    this.gradeControls(this.setup, this.setup.mode === 'Outdoor' ? 152 : 212);
+    if (this.setup.mode === 'Outdoor') {
+      this.button('Nearby climbs', 212, () => this.openBook({ nearby: true }), false, 78, 194, 21);
+      this.button('Routes', 212, () => this.openBook(), false, 282, 120);
+    }
+    this.button(this.session ? 'Save setup' : 'Begin session', 274, () => this.saveSetup(), true, 78, 324);
+    if (!this.session) this.button('Signals', 335, () => this.openReady(), false, 78, 150);
     this.button('Controls', 335, () => {
       preferenceKeys.forEach(key => {
         if (!Object.prototype.hasOwnProperty.call(this.setup, key) && this.session && this.session[key] !== undefined) this.setup[key] = this.session[key];
       });
       this.show('setupControls');
-    }, false, this.setup.mode === 'Outdoor' ? 80 : 78, this.setup.mode === 'Outdoor' ? 150 : 324);
-    if (this.setup.mode === 'Outdoor') this.button('Routes', 335, () => this.openBook(), false, 245, 155);
+    }, false, this.session ? 78 : 245,
+      this.session ? 324 : 150);
     this.button('Display', 398, () => this.openDisplay(), false, 125, 110);
     this.button('Back', 398, () => this.back(), false, 245, 110);
   },
@@ -1187,10 +1192,11 @@ return BasePage({
     this.session.grade = this.setup.grade;
     preferenceKeys.forEach(key => { if (this.setup[key] !== undefined) this.session[key] = this.setup[key]; });
     if (this.setup.mode === 'Indoor' && Object.prototype.hasOwnProperty.call(this.setup, 'leadFalls') && this.setup.leadFalls === undefined) delete this.session.leadFalls;
-    this.gpsEnabled = Boolean(this.session.gpsEnabled);
+    this.gpsEnabled = ['Outdoor', 'Boulder'].includes(this.session.mode);
+    delete this.session.gpsEnabled;
     if (creating && seed) {
       const now = Date.now();
-      if (this.gpsEnabled && ['Outdoor', 'Boulder'].includes(this.session.mode) && freshFix(seed.point, seed.fixAt, now)) {
+      if (['Outdoor', 'Boulder'].includes(this.session.mode) && freshFix(seed.point, seed.fixAt, now)) {
         this.position = { ...seed.point }; this.fixAt = seed.fixAt;
       }
       if (Number.isFinite(seed.altitude) && seed.altitude >= -500 && seed.altitude <= 9000 && Number.isFinite(seed.altAt) && now >= seed.altAt && now - seed.altAt <= 5000) {
@@ -1225,7 +1231,7 @@ return BasePage({
       this.button(`Lead falls: ${(s.leadFalls === undefined ? s.auto : s.leadFalls) ? 'On' : 'Off'}`, 167, () => { s.leadFalls = !(s.leadFalls === undefined ? s.auto : s.leadFalls); this.render(); });
     } else this.button(`Auto: ${s.auto ? 'On' : 'Off'}`, 105, () => { s.auto = !s.auto; this.render(); });
     if (s.mode === 'Indoor') this.button(`Lead falls: ${s.leadFalls === undefined ? 'Auto' : s.leadFalls ? 'On' : 'Off'}`, 229, () => this.cycleLeadFalls(s));
-    if (s.mode !== 'Indoor') this.button(`Nearby GPS: ${s.gpsEnabled ? 'On' : 'Off'}`, 229, () => { s.gpsEnabled = !s.gpsEnabled; this.render(); }, false, 78, 324);
+    // Location is automatic for active outdoor and bouldering sessions.
     this.button('More', 291, () => this.show('setupExtra'), false, 78, 324);
     this.button('Back', 365, () => this.show('setup'), false, 140, 200);
   },
@@ -1802,7 +1808,7 @@ return BasePage({
   },
   syncGps() {
     const s = this.session;
-    const active = this.foreground() && this.alive && this.gpsEnabled && s && ['Outdoor', 'Boulder'].includes(s.mode) &&
+    const active = this.foreground() && this.alive && s && ['Outdoor', 'Boulder'].includes(s.mode) &&
       !['paused', 'finished'].includes(s.phase);
     if (!active) {
       this.stopGps();
@@ -1836,7 +1842,7 @@ return BasePage({
     try { this.geolocation.stop(); } catch (_) {}
   },
   receiveFix() {
-    if (!this.foreground() || !this.gpsRunning || !this.gpsEnabled || !this.alive || !this.session ||
+    if (!this.foreground() || !this.gpsRunning || !this.alive || !this.session ||
         !['Outdoor', 'Boulder'].includes(this.session.mode) || ['paused', 'finished'].includes(this.session.phase)) return;
     try {
       if (this.geolocation.getStatus() !== 'A') throw new Error('No fix');
@@ -1854,7 +1860,7 @@ return BasePage({
     if (this.view === 'gps') this.updateGps();
   },
   liveFix() {
-    if (!this.gpsRunning || !this.gpsEnabled || !this.session || !['Outdoor', 'Boulder'].includes(this.session.mode) ||
+    if (!this.gpsRunning || !this.session || !['Outdoor', 'Boulder'].includes(this.session.mode) ||
         ['paused', 'finished'].includes(this.session.phase)) {
       this.position = null;
       return null;
@@ -1876,13 +1882,8 @@ return BasePage({
     const title = this.session.mode === 'Boulder' ? 'BOULDER GPS' : 'CLIMBING GPS';
     this.text(setting ? 'Watch GPS · ' + setting : title, 47, setting ? 20 : 24, C.cyan);
     this.text('', 91, 20, C.muted, 'gpsStatus');
-    this.button(this.gpsEnabled ? 'GPS: On' : 'Enable GPS', 201, () => {
-      this.gpsEnabled = !this.gpsEnabled;
-      if (!this.gpsEnabled) this.suggestOnline = false;
-      this.session.gpsEnabled = this.gpsEnabled;
-      this.persist();
-      this.render();
-    }, !this.gpsEnabled, 80, 150);
+    const retry = !this.gpsRunning;
+    if (retry) this.button('Retry GPS', 201, () => this.syncGps(), false, 80, 150);
     const boulder = this.session.mode === 'Boulder';
     if (boulder && this.session.selectedProblem && this.session.phase === 'rest') {
       this.button('Clear problem', 201, () => {
@@ -1890,7 +1891,8 @@ return BasePage({
         delete this.session.selectedProblem;
         this.persist(); this.render();
       }, false, 245, 155, 18);
-    } else this.button(boulder ? 'Problems' : 'Routes', 201, () => boulder ? this.openSectors() : this.openBook(), false, 245, 155);
+    } else this.button(boulder ? 'Problems' : 'Routes', 201, () => boulder ? this.openSectors() : this.openBook(), false,
+      retry ? 245 : 140, retry ? 155 : 200);
     this.button('Nearby', 277, () => { this.nearbyPage = 0; this.show('nearby'); }, false, 78, 324);
     this.button('Back', 353, () => this.back(), false, 140, 200);
     this.updateGps();

@@ -201,8 +201,8 @@ test('real book guide confirmation seeds P1 and continues P2 before start, at re
       // The local guide becomes available after the opening book snapshot.
       assert.equal(p.openBook({ rows: [row], switching: false, prompt: null }), true);
     } else {
-      if (p.session) p.show('gps');
-      click(p, 'Routes'); click(p, 'Use GPS');
+      if (p.session) { p.liveFix = () => row.point; p.show('gps'); }
+      click(p, 'Routes'); click(p, 'Nearby climbs');
     }
     p.routeChoices = [guide];
     const local = p.localBookGuide;
@@ -223,7 +223,7 @@ test('real book guide confirmation seeds P1 and continues P2 before start, at re
       assert.deepEqual(p.checkpoints[0].selectedRoute.route.pitches, guide.pitches);
     }
     if (flow !== 'auto') {
-      assert.equal(p.gpsEnabled, false); assert.equal(p.session.current, null); p.toggleClimb();
+      assert.equal(p.gpsEnabled, true); assert.equal(p.session.current, null); p.toggleClimb();
     }
     assert.equal(p.session.current.grade, '5.8');
     assert.equal(p.session.current.linkedPitch, false);
@@ -238,7 +238,7 @@ test('book guide changes require review again and stale owner confirmation canno
     { discipline: 'rock', system: 'YDS', grade: '5.8' }, { discipline: 'rock', system: 'YDS', grade: '5.11a' }] };
   const { p } = inputDevice({ realSectors: true, nearbyBook: () => [row] });
   click(p, 'Climbing'); p.routeChoices = [guide];
-  click(p, 'Routes'); click(p, 'Use GPS'); click(p, 'Book route · 5.10b/c');
+  click(p, 'Routes'); click(p, 'Nearby climbs'); click(p, 'Book route · 5.10b/c');
   guide.pitches[0].grade = '5.9';
   click(p, 'Prepare route'); assert.equal(p.view, 'book'); assert.equal(p.preparedRoute || null, null);
   assert.match(p.bookPicker.notice, /changed/);
@@ -616,14 +616,16 @@ test('book lookup failures and ineligible starts preserve manual and selected-ro
   }
 });
 
-test('manual book preparation uses a one-time lookup and survives approach before the first checkpoint', () => {
+test('setup Nearby climbs starts lookup directly while Routes stays offline, then preparation survives approach', () => {
   let reads = 0;
   const { p } = inputDevice({ realSectors: true, nearbyBook() { reads++; return [bookRow()]; } });
   click(p, 'Climbing'); click(p, 'Routes');
   assert.equal(p.view, 'book'); assert.equal(reads, 0); assert.equal(p.session, null);
   assert.equal(p.gpsEnabled, false);
-  p.back(); click(p, 'Routes');
-  click(p, 'Use GPS'); click(p, 'Book route · 5.10b/c'); click(p, 'Prepare route');
+  p.back(); click(p, 'Nearby climbs');
+  assert.equal(p.view, 'book'); assert.equal(reads, 1);
+  assert.ok(p.widgets.some(w => w.spec.text === 'Book route · 5.10b/c'));
+  click(p, 'Book route · 5.10b/c'); click(p, 'Prepare route');
   assert.equal(p.view, 'setup'); assert.equal(p.session, null); assert.equal(p.checkpoints.length, 0);
   assert.equal(p.setup.grade, '5.10b/c'); assert.equal(p.gpsEnabled, false);
   assert.ok(p.widgets.some(w => w.spec.text === 'Book route · Clear'));
@@ -675,16 +677,17 @@ test('manual route previews do not mutate active pitches, and rest selects witho
   for (const climbing of [false, true]) {
     const { p } = sessionDevice('Outdoor', { realSectors: true, nearbyBook: () => [bookRow()] });
     if (climbing) p.toggleClimb();
+    p.liveFix = () => bookRow().point;
     const before = JSON.stringify(p.session);
     p.show('gps');
-    click(p, 'Routes'); click(p, 'Use GPS'); click(p, 'Book route · 5.10b/c');
+    click(p, 'Routes'); click(p, 'Nearby climbs'); click(p, 'Book route · 5.10b/c');
     if (!climbing) {
       click(p, 'Use route'); assert.equal(p.session.current, null); assert.equal(p.session.selectedRoute.route.name, 'Book route');
     } else {
       assert.equal(p.widgets.some(w => w.spec.text === 'Use route'), false);
       assert.equal(JSON.stringify(p.session), before);
     }
-    assert.equal(p.gpsEnabled, false); p.onDestroy();
+    assert.equal(p.gpsEnabled, true); p.onDestroy();
   }
 });
 
@@ -692,8 +695,8 @@ test('book lifecycle discards stale actions and returns to a usable owner on foc
   for (const active of [false, true]) {
     const { p } = inputDevice({ realSectors: true, nearbyBook: () => [bookRow()] });
     click(p, 'Climbing');
-    if (active) { click(p, 'Begin session'); p.show('gps'); }
-    click(p, 'Routes'); click(p, 'Use GPS'); click(p, 'Book route · 5.10b/c');
+    if (active) { click(p, 'Begin session'); p.liveFix = () => bookRow().point; p.show('gps'); }
+    click(p, 'Routes'); click(p, 'Nearby climbs'); click(p, 'Book route · 5.10b/c');
     const stale = p.widgets.find(w => ['Prepare route', 'Use route'].includes(w.spec.text)).spec.click_func;
     p.onPause(); assert.equal(p.bookPicker, null); assert.equal(p.routePrompt, null);
     stale(); assert.equal(p.preparedRoute || null, null);
@@ -775,11 +778,11 @@ test('rapid repeated book confirmation starts exactly one pitch and stale lookup
   p.gpsEnabled = true;
   p.liveFix = () => bookRow().point;
   p.show('gps'); click(p, 'Routes');
-  const oldEntry = p.widgets.find(w => w.spec.text === 'Use GPS').spec.click_func;
+  const oldEntry = p.widgets.find(w => w.spec.text === 'Nearby climbs').spec.click_func;
   p.render();
   oldEntry();
   assert.equal(p.bookPicker.level, 'origin');
-  click(p, 'Use GPS');
+  click(p, 'Nearby climbs');
   click(p, 'Book route · 5.10b/c');
   const use = p.widgets.find(w => w.spec.text === 'Use route').spec.click_func;
   use();
@@ -2441,7 +2444,7 @@ test('real control profiles seed only relevant future-session settings', () => {
     click(p, 'Begin session');
     for (const [key, value] of Object.entries(expected)) assert.equal(p.session[key], value);
 
-    assert.equal(p.gpsEnabled, false); assert.equal(p.livePhone, false);
+    assert.equal(p.gpsEnabled, mode === 'Outdoor' || mode === 'Boulder'); assert.equal(p.livePhone, false);
     assert.deepEqual(JSON.parse(p.records.get(activityKey(mode))), profile);
     p.onDestroy();
   }
@@ -3751,7 +3754,7 @@ test('Signals subscribes HR once, reads only callbacks, expires HR and preserves
   assert.equal(p.writes.length, 0);
   assert.equal(calls.hrOn, 1);
   assert.equal(calls.hrReads, 0);
-  assert.equal(calls.gpsStarts, 0);
+  assert.equal(calls.gpsStarts, 1);
   assert.equal(p.dynamic.readyHR.value, 'HR · Waiting');
   assert.equal(p.dynamic.readyAltitude.value, 'Altitude · 0 m');
   hr(); assert.equal(p.dynamic.readyHR.value, 'HR · 72 bpm');
@@ -3826,7 +3829,8 @@ test('Signals and one-tap start fit setup', () => {
   const begin = buttons.find(w => w.spec.text === 'Begin session');
   const signals = buttons.find(w => w.spec.text === 'Signals');
   assert.ok(begin && signals);
-  assert.ok(begin.spec.x + begin.spec.w <= signals.spec.x);
+  assert.ok(begin.spec.x === 78 && begin.spec.w === 324);
+  assert.ok(signals.spec.x === 78 && signals.spec.w === 150);
   begin.spec.click_func();
   assert.ok(p.session); assert.equal(p.view, 'live');
   assert.equal(calls.hrReads, 0);
@@ -3834,6 +3838,21 @@ test('Signals and one-tap start fit setup', () => {
   const subscriptions = calls.hrOn;
   begin.spec.click_func();
   assert.equal(calls.hrOn, subscriptions);
+});
+
+test('setup layout keeps full-width start and non-overlapping pre-session controls in every mode', () => {
+  for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
+    const { p } = signalsPage({ setup: { mode, discipline: mode === 'Boulder' ? 'boulder' : 'lead' } });
+    p.view = 'setup'; p.render();
+    const get = label => p.widgets.find(w => w.type === 'button' && w.spec.text === label)?.spec;
+    const begin = get('Begin session'), signals = get('Signals'), controls = get('Controls');
+    assert.deepEqual([begin.x, begin.w], [78, 324], `${mode} start width and alignment`);
+    assert.ok(signals.x + signals.w <= controls.x || controls.x + controls.w <= signals.x, `${mode} Signals and Controls overlap`);
+    if (mode !== 'Outdoor') assert.equal(get('Boulder' === mode ? 'Boulder' : 'Lead')?.x, 78);
+    p.session = createSession(mode, Date.now()); p.gpsEnabled = mode === 'Outdoor' || mode === 'Boulder';
+    p.view = 'setup'; p.render();
+    assert.deepEqual([get('Controls').x, get('Controls').w], [78, 324], `${mode} editing controls width and alignment`);
+  }
 });
 
 test('live sensors reject invalid readings, stale detector seeds and callbacks from previous subscriptions', t => {
@@ -4191,7 +4210,7 @@ test('Outdoor Breaks is independent from Live and requires fresh consent that ha
   p.handleKey('BACK', 'CLICK');
   assert.equal(p.pauseConsent, null); consent.spec.click_func(); assert.equal(p.session.pauseSync, false);
   p.show('breaks'); click(p, 'Share pauses: Off'); click(p, 'Enable sharing');
-  assert.equal(p.session.pauseSync, true); assert.equal(p.livePhone, true); assert.equal(p.gpsEnabled, false);
+  assert.equal(p.session.pauseSync, true); assert.equal(p.livePhone, true); assert.equal(p.gpsEnabled, true);
   click(p, 'Share pauses: On'); assert.equal(p.session.pauseSync, false); assert.equal(p.livePhone, true);
   assert.ok(p.widgets.some(w => w.spec.text === 'Clear old copies in Logbook'));
   p.show('menu'); p.takeBreak(); assert.equal(p.view, 'menu');
@@ -4636,7 +4655,7 @@ test('first crown step chooses a route, with explicit shared GPS warning and fil
     const rows = ['First', 'Second', 'Third'].map(name => ({ ...bookRow(), name }));
     const { p, crown } = inputDevice({ realSectors: true, nearbyBook: () => rows });
     click(p, 'Climbing');
-    click(p, 'Routes'); click(p, 'Use GPS');
+    click(p, 'Routes'); click(p, 'Nearby climbs');
     crown(-delta);
     assert.ok(focusedButton(p).spec.text.startsWith(delta === 1 ? 'First' : 'Third'));
     if (delta === 1) {
@@ -4658,7 +4677,7 @@ test('low moves is a rest-only boulder Auto choice in either app', () => {
   assert.ok(!p.widgets.some(w => /Low moves/.test(w.spec.text)));
 });
 
-test('GPS page reports host mode only when active and supported without changing settings', () => {
+test('GPS page reports host mode for automatically active sessions without a preference tap', () => {
   let reads = 0, mode = 0;
   const { p } = inputDevice({ Geolocation: class {
     start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }
@@ -4667,8 +4686,7 @@ test('GPS page reports host mode only when active and supported without changing
   click(p, 'Climbing'); click(p, 'Begin session');
   const title = () => p.widgets.find(w => w.spec.y === 47)?.spec.text;
   p.show('gps');
-  assert.equal(reads, 0);
-  click(p, 'Enable GPS');
+  assert.equal(reads, 1);
   for (const [value, expected] of [[0, 'Watch GPS · Accuracy'], [1, 'Watch GPS · Auto'], [4, 'Watch GPS · Super saving'],
     [null, 'CLIMBING GPS'], [9, 'CLIMBING GPS']]) {
     mode = value;

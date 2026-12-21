@@ -235,7 +235,19 @@ final class LogbookTests: XCTestCase {
         XCTAssertEqual(book.grade, "5.9")
         book.selectRoute(nil)
         XCTAssertNil(book.active?.session.selectedRoute)
-        XCTAssertFalse(book.gpsEnabled)
+    }
+
+    @MainActor
+    func testDiscardClearsOnlineSuggestionOptIn() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        book.save { try $0.start(mode: "Boulder", now: $1) }
+        book.suggestOnline = true
+        let active = try XCTUnwrap(book.active)
+        book.save(active) { try book.core.pause($0, now: $1) }
+        book.discard(try XCTUnwrap(book.active))
+        XCTAssertFalse(book.suggestOnline)
     }
 
     @MainActor

@@ -124,14 +124,7 @@ final class Logbook {
     private(set) var altitudeUnavailable = false
     private(set) var locationStatus: String?
     var suggestOnline = false
-    var gpsEnabled = false {
-        didSet {
-            if !gpsEnabled { suggestOnline = false }
-            guard let active, ["Outdoor", "Boulder"].contains(active.session.mode) else { return }
-            if gpsEnabled && foreground && active.session.phase != "paused" { startLocation(active) }
-            else { stopLocation() }
-        }
-    }
+    var nearbyLocationReady: Bool { freshFix != nil }
     private(set) var active: Entry?
     // Controls only need a new snapshot when the available actions or labels change.
     // Sensors, checkpoints and live readouts always use active.
@@ -142,7 +135,8 @@ final class Logbook {
     private var locationFilter = "{}"
     private(set) var acceptedFix: CLLocation?
     private var freshFix: CLLocation? {
-        guard foreground, gpsEnabled, let fix = acceptedFix, (0...15).contains(-fix.timestamp.timeIntervalSinceNow) else { return nil }
+        guard foreground, let active, ["Outdoor", "Boulder"].contains(active.session.mode), active.session.phase != "paused",
+              let fix = acceptedFix, (0...15).contains(-fix.timestamp.timeIntervalSinceNow) else { return nil }
         return fix
     }
     var areaNames: [String] { areas.map(\.name) }
@@ -385,7 +379,7 @@ final class Logbook {
     private func clearActiveRecording() {
         active = nil
         recorderEntry = nil
-        gpsEnabled = false
+        suggestOnline = false
         sensors.stop()
         stopLocation()
         sensorStatus = nil
@@ -432,12 +426,19 @@ final class Logbook {
     }
 
     private func startLocation(_ entry: Entry) {
-        guard foreground, gpsEnabled, ["Outdoor", "Boulder"].contains(entry.session.mode), entry.session.phase != "paused" else { return }
+        guard foreground, ["Outdoor", "Boulder"].contains(entry.session.mode), entry.session.phase != "paused" else { return }
         location.start()
     }
 
+    func requestNearbyLocation() {
+        guard foreground, let active, ["Outdoor", "Boulder"].contains(active.session.mode), active.session.phase != "paused" else { return }
+        guard !nearbyLocationReady else { return }
+        locationStatus = "Waiting for location…"
+        location.requestAccess()
+    }
+
     private func recordLocation(_ fix: CLLocation) {
-        guard let active, gpsEnabled, foreground, ["Outdoor", "Boulder"].contains(active.session.mode), active.session.phase != "paused",
+        guard let active, foreground, ["Outdoor", "Boulder"].contains(active.session.mode), active.session.phase != "paused",
               fix.timestamp >= active.date, fix.timestamp > (acceptedFix?.timestamp ?? .distantPast) else { return }
         do {
             let result = try core.filteredLocation(state: locationFilter, session: active.json,
@@ -476,7 +477,7 @@ final class Logbook {
     #endif
 
     func nearbyRoutes() -> [RouteChoice] {
-        guard let fix = acceptedFix, let mode = active?.session.mode, !areas.isEmpty else { return [] }
+        guard let fix = freshFix, let mode = active?.session.mode, !areas.isEmpty else { return [] }
         return (try? core.routes(areas: areaPacks, latitude: fix.coordinate.latitude,
                                  longitude: fix.coordinate.longitude, mode: mode)) ?? []
     }

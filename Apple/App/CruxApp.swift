@@ -392,12 +392,6 @@ struct Recorder: View {
                 }
             }
         }
-        if ["Outdoor", "Boulder"].contains(record.mode) {
-            Toggle("Use location for nearby climbs", isOn: $book.gpsEnabled)
-            if book.gpsEnabled {
-                if let status = book.locationStatus { Text(status).font(.caption) }
-            }
-        }
         if let alert = book.metricAlert {
             Button { book.metricAlert = nil } label: { Label(alert, systemImage: "bell.badge.fill").foregroundStyle(.orange) }
         }
@@ -689,8 +683,15 @@ private struct RouteList: View {
                     choices(matches, filter: false)
                 }
             }
-            if !nearby.isEmpty && onSelect == nil {
-                Section("Nearby") { choices(nearby) }
+            if onSelect == nil, ["Outdoor", "Boulder"].contains(book.recorderEntry?.session.mode ?? "") {
+                Section("Nearby") {
+                    if !book.nearbyLocationReady {
+                        Button("Find nearby climbs") { book.requestNearbyLocation() }
+                    }
+                    if let status = book.locationStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
+                    if !nearby.isEmpty { choices(nearby) }
+                    else if book.nearbyLocationReady { Text("No saved \(bouldering ? "problems" : "routes") found nearby.").font(.caption).foregroundStyle(.secondary) }
+                }
             }
             if !book.areaPacks.isEmpty {
                 Section("Areas") {
@@ -726,8 +727,8 @@ private struct RouteList: View {
                 }
             }
             #else
-            if !bouldering && book.areaPacks.isEmpty {
-                Text("Download an area on iPhone to look up routes offline.")
+            if book.areaPacks.isEmpty {
+                Text(bouldering ? "No saved problems. Download an area on iPhone to browse offline." : "No saved routes. Download an area on iPhone to browse offline.")
             }
             #endif
         }
