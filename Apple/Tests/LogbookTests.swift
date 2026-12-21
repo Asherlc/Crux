@@ -18,9 +18,11 @@ final class LogbookTests: XCTestCase {
         let saved = try Logbook(directory: root)
         XCTAssertEqual(saved.areaChildren(of: []), [["Valley"]])
         XCTAssertEqual(saved.areaChildren(of: ["Valley"]), [["Valley", "East"], ["Valley", "West"]])
-        XCTAssertEqual(try saved.routes(inSubtree: ["Valley"], mode: "Outdoor").map(\.name).sorted(), ["Arch", "Ramp"])
+        let routes = try saved.routes(inSubtree: ["Valley"], mode: "Outdoor")
+        XCTAssertEqual(routes.map(\.name).sorted(), ["Arch", "Ramp"])
+        XCTAssertEqual(routes.compactMap(\.area).sorted(), ["Valley › East › Wall", "Valley › West › Wall"])
         XCTAssertEqual(try saved.routes(inSubtree: ["Valley", "West"], mode: "Boulder").map(\.name), ["Block"])
-        XCTAssertEqual(try saved.routes(inSubtree: ["Valley", "East"], mode: "Outdoor").first?.area, "East Wall")
+        XCTAssertEqual(try saved.routes(inSubtree: ["Valley", "East"], mode: "Outdoor").first?.area, "Valley › East › Wall")
     }
 
     @MainActor

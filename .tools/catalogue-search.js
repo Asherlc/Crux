@@ -22,9 +22,11 @@ export async function catalogueBranch(request, providerId, id) {
     }
     const response = await request(url, options);
     const data = await response.json();
-    if (graph) children = (data.data?.area?.children || []).map(child => child.uuid).filter(id => typeof id === 'string');
-    if (providerId === 'mountain-project') {
-      children = data.children.filter(child => child.type === 'Area' && Number.isSafeInteger(child.id)).map(child => String(child.id));
+    if (graph && Array.isArray(data?.data?.area?.children)) {
+      children = data.data.area.children.map(child => child?.uuid).filter(id => typeof id === 'string');
+    }
+    if (providerId === 'mountain-project' && Array.isArray(data?.children)) {
+      children = data.children.filter(child => child?.type === 'Area' && Number.isSafeInteger(child.id)).map(child => String(child.id));
     }
     return { ok: response.ok, json: async () => data };
   });

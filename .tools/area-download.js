@@ -74,8 +74,9 @@ function sectors(result, sectorLimit, oversized, radiusM) {
     supported.push({ route, fallback: exact ? 0 : 1, inferred: climb.kind === 'route' && !pitches.length ? 1 : 0 });
   }
   if (!supported.length) return [];
-  const regions = (area.ancestors || []).slice(-2);
-  const path = [...(result.parents || area.ancestors || []), area.name].map(n => n.trim().slice(0, 120)).filter(Boolean);
+  const ancestors = (area.ancestors || []).map(n => n.trim()).filter(n => n && n !== area.name.trim());
+  const regions = ancestors.slice(-2);
+  const path = [...ancestors, area.name.trim()].map(n => n.slice(0, 120));
   const suffix = ' [' + providerId + ']';
   const name = (area.name.trim() + (regions.length ? ' (' + regions.join(', ') + ')' : '')).slice(0, 120 - suffix.length) + suffix;
   const sector = (entries, sectorName) => ({
@@ -186,18 +187,20 @@ async function namedAreas(source, input, send) {
   const pending = new Map();
   const results = [];
   let partial = !source.complete;
-  for (const area of roots.slice(0, 6)) pending.set(area.externalId, { ancestors: area.ancestors, parents: [] });
+  for (const area of roots.slice(0, 6)) {
+    pending.set(area.externalId, area.ancestors.filter(n => n.trim() !== area.name.trim()));
+  }
   // Map iteration includes appended descendants. IDs are unique per provider,
   // including when discovery returns both an ancestor and the same child.
-  for (const [id, { ancestors, parents }] of pending) {
+  for (const [id, ancestors] of pending) {
     const result = await catalogueBranch(send, source.providerId, id);
     if (result.status !== 'ok') { partial = true; continue; }
     const searchArea = { ...result.searchArea, ancestors };
-    if (result.candidates.length) results.push({ ...result, searchArea, parents });
+    if (result.candidates.length) results.push({ ...result, searchArea });
     for (const child of result.children) {
       if (!child || pending.has(child)) continue;
       if (pending.size >= 64) fail('Too many subareas. Try a smaller area name.');
-      pending.set(child, { ancestors: [...ancestors, searchArea.name], parents: [...parents, searchArea.name] });
+      pending.set(child, [...ancestors, searchArea.name]);
     }
   }
   if (partial) for (const result of results) result.complete = false;

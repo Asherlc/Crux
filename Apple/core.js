@@ -281,7 +281,7 @@ export function nearby(json, lat, lon, mode = 'Outdoor') {
 export function routeRows(json, lat, lon, mode = 'Outdoor') {
   if ((lat === '') !== (lon === '')) throw new Error('Route lookup needs both coordinates or neither');
   const rows = lat === '' ? JSON.parse(json).flatMap(area =>
-    (area.routes || []).map(route => ({ area: area.name, ...route }))) : JSON.parse(nearby(json, lat, lon, mode));
+    (area.routes || []).map(route => ({ area: area.path?.join(' › ') || area.name, ...route }))) : JSON.parse(nearby(json, lat, lon, mode));
   const unique = new Map();
   for (const route of rows) {
     if (!(mode === 'Boulder' ? usableProblem(route) : usableRoute(route))) continue;

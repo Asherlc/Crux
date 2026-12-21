@@ -341,7 +341,7 @@ The local server uses the [Dofek climbing catalogue](https://github.com/Asherlc/
 
 ### Route library
 
-Search by area name on your phone to download its climbs and the climbs in its subareas. Open the named area to browse its children or search the entire branch by name or grade. Climbing shows roped routes and Bouldering shows problems. On iPhone and Apple Watch, use the up arrow to return to the parent. Older downloads still work as individual areas. Download them again to get the hierarchy.
+Search by area name on your phone to download its climbs and the climbs in its subareas. Saved areas keep each catalogue's full path, so the same crag can appear under different regional folders. Open any folder to browse its children or search the entire branch by name or grade. Climbing shows roped routes and Bouldering shows problems. On iPhone and Apple Watch, use the up arrow to return to the parent. Older downloads still work as individual areas. Download them again to get the hierarchy.
 
 Named downloads follow up to 64 area IDs per catalogue and can return up to 24 sectors in total. For a larger tree, search for a smaller subarea. Coverage depends on the source. Coordinate searches stay within the chosen radius. Custom area packs can supply an optional `"path": ["Valley", "West", "Wall"]` from the top area through the pack's own area.
 

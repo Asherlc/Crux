@@ -36,7 +36,11 @@ test('named downloads keep the parent climbs, follow empty branches and visit ea
   const visits = [];
   const packs = await downloadAreas('Garden', req => {
     if (!req.url.includes('mountainproject')) return { status: 503 };
-    if (req.url.includes('/search')) return fixture(req);
+    if (req.url.includes('/search')) {
+      const response = fixture(req);
+      response.body.hits[0]._source.breadcrumbs = 'Country > Valley > Garden';
+      return response;
+    }
     const id = Number(req.url.split('/').pop());
     visits.push(id);
     const parent = fixture({ url: '/areas/42' }).body;
@@ -48,8 +52,22 @@ test('named downloads keep the parent climbs, follow empty branches and visit ea
     ] } };
   });
   assert.deepEqual(visits, [42, 43, 44]);
-  assert.deepEqual(packs.map(pack => pack.path), [['Garden'], ['Garden', 'West', 'Wall']]);
+  assert.deepEqual(packs.map(pack => pack.path), [
+    ['Country', 'Valley', 'Garden'], ['Country', 'Valley', 'Garden', 'West', 'Wall']
+  ]);
+  assert.equal(packs[0].name, 'Garden (Country, Valley) [mountain-project]');
   assert.deepEqual(packs.map(pack => pack.routes[0].name), ['Pebble', 'Face']);
+});
+
+test('malformed child lists leave the other catalogue available', async () => {
+  for (const children of [null, {}, [null]]) {
+    const packs = await downloadAreas('Garden', req => {
+      const response = fixture(req);
+      if (req.url.endsWith('/areas/42')) response.body.children = children;
+      return response;
+    });
+    assert.deepEqual(packs.map(pack => pack.name), ['Garden [openbeta]']);
+  }
 });
 
 test('a non-leaf catalogue area downloads supported descendants even without direct climbs', async () => {
