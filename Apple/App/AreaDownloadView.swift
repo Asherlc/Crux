@@ -2,6 +2,7 @@ import SwiftUI
 
 #if os(iOS)
 import CoreLocation
+import MapKit
 
 struct AreaDownloadView: View {
     let book: Logbook
@@ -95,6 +96,8 @@ private struct NearbyAreas: View {
     @State private var location = AreaLocation()
     @State private var areas: [CatalogueDownload.NearbyArea] = []
     @State private var status: String?
+    @State private var showMap = false
+    @State private var selectedID: String?
 
     var body: some View {
         Section("Nearest areas") {
@@ -107,16 +110,40 @@ private struct NearbyAreas: View {
             } else if areas.isEmpty {
                 ProgressView(location.fix == nil ? "Finding your location…" : "Finding nearby areas…")
             }
-            ForEach(areas) { area in
-                Button { download(area) } label: {
-                    HStack {
-                        Text(area.name).foregroundStyle(Color.primary).multilineTextAlignment(.leading)
-                        Spacer()
-                        Text("\(Int(area.metres.rounded())) m").foregroundStyle(Color.secondary)
-                        Image(systemName: "arrow.down.circle")
+            if !areas.isEmpty, let fix = location.fix {
+                Button(showMap ? "Show list" : "Show map") { showMap.toggle() }
+                if showMap {
+                    let span = Double(radius) * 2.4
+                    let region = MKCoordinateRegion(center: fix.coordinate, latitudinalMeters: span, longitudinalMeters: span)
+                    Map(initialPosition: .region(region), selection: $selectedID) {
+                        Annotation("You", coordinate: fix.coordinate) {
+                            Circle().fill(.blue).stroke(.white, lineWidth: 2).frame(width: 16, height: 16)
+                        }
+                        ForEach(areas) { area in
+                            Marker(area.name, coordinate: CLLocationCoordinate2D(latitude: area.latitude, longitude: area.longitude))
+                                .tag(area.id)
+                        }
+                    }
+                    .frame(height: 290)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    if let selected = areas.first(where: { $0.id == selectedID }) {
+                        Button("Download \(selected.name) · \(Int(selected.metres.rounded())) m") { download(selected) }
+                    } else {
+                        Text("Select a pin to download an area.").font(.footnote)
+                    }
+                } else {
+                    ForEach(areas) { area in
+                        Button { download(area) } label: {
+                            HStack {
+                                Text(area.name).foregroundStyle(Color.primary).multilineTextAlignment(.leading)
+                                Spacer()
+                                Text("\(Int(area.metres.rounded())) m").foregroundStyle(Color.secondary)
+                                Image(systemName: "arrow.down.circle")
+                            }
+                        }
+                        .accessibilityHint("Download this area")
                     }
                 }
-                .accessibilityHint("Download this area")
             }
         }
         .onAppear { location.start() }
@@ -124,12 +151,14 @@ private struct NearbyAreas: View {
         .task(id: Query(fix: location.fix, radius: radius)) {
             areas = []
             status = nil
+            selectedID = nil
             guard let fix = location.fix else { return }
             let center = ["lat": fix.coordinate.latitude, "lon": fix.coordinate.longitude]
             do {
                 let matches = try await CatalogueDownload.nearby(center: center, radius: radius)
                 guard !Task.isCancelled else { return }
                 areas = matches
+                selectedID = matches.first?.id
                 status = matches.isEmpty ? "No areas found. Try a larger radius or search by name." : nil
             } catch {
                 if !Task.isCancelled { status = error.localizedDescription }

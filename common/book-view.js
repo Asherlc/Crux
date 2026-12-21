@@ -63,15 +63,21 @@ function locate(page, state) {
     page.render();
     return;
   }
-  const request = state.locating = {};
   state.notice = '';
-  const finish = point => {
-    if (state.locating !== request) return;
-    stopLookup(state);
+  oneFix(state, point => {
     if (!current(page, state)) return;
     if (point) return lookup(page, state, point, 'GPS');
     state.notice = 'No GPS signal · try again';
     page.render();
+  });
+  if (state.locating) page.render();
+}
+function oneFix(state, done) {
+  const request = state.locating = {};
+  const finish = point => {
+    if (state.locating !== request) return;
+    stopLookup(state);
+    done(point);
   };
   try {
     const geo = request.geo = new Geolocation();
@@ -84,7 +90,6 @@ function locate(page, state) {
       } catch (_) { finish(); }
     };
     request.timer = setTimeout(() => finish(), 30000);
-    page.render();
     geo.onChange(request.read);
     if (state.locating === request) geo.start();
   } catch (_) { finish(); }
@@ -165,6 +170,29 @@ function choose(page, state, row) {
 }
 
 export const bookViews = {
+  requestAreaFix(reply) {
+    const finish = point => {
+      if (this.foreground() && point) reply(null, { point });
+      else reply({ message: 'Open Crux on the watch and try again outdoors.' });
+    };
+    if (!this.foreground()) return finish();
+    // Never stop a sensor owned by a workout, Signals, or the route picker.
+    if (this.session && this.gpsEnabled && this.session.phase !== 'paused') return finish(livePoint(this));
+    if (this.readyToken?.geo || this.bookPicker?.locating) return finish();
+    this.cancelAreaFix();
+    this.areaFix = { finish };
+    oneFix(this.areaFix, point => {
+      this.areaFix = null;
+      finish(point);
+    });
+  },
+  cancelAreaFix() {
+    if (!this.areaFix) return;
+    const request = this.areaFix;
+    this.areaFix = null;
+    stopLookup(request);
+    try { request.finish(); } catch (_) { /* The phone may already have disconnected. */ }
+  },
   routeTitle(name) {
     const length = Array.from(name).length;
     const size = length <= 10 ? 32 : length <= 14 ? 22 : length > 72 ? 13 : 18;
