@@ -10,6 +10,8 @@ export const pasteKey = 'crux.areaPaste';
 export const sectorsKey = 'crux.sectors';
 export const destinationKey = 'crux.destination';
 export const regionDownloadedAtKey = 'crux.areaRegionDownloadedAt';
+export const nearbyQueryKey = 'crux.nearbyQuery';
+export const nearbyResultKey = 'crux.nearbyResult';
 export const coursesKey = 'crux.courses';
 let lastNonce = 0;
 
@@ -124,7 +126,7 @@ export function cancelDownload(storage) {
   storage.setItem(statusKey, '');
 }
 
-export function requestArea(storage, input, center, radiusM) {
+export function requestArea(storage, input, center, radiusM, nearby) {
   if (typeof input !== 'string' || !input.trim()) throw new Error('Enter an area name or HTTPS pack URL.');
   if (center !== undefined && (!center || !validFix({ lat: center.lat, lon: center.lon }))) throw new Error('Invalid region center.');
   if (radiusM !== undefined && (!center || ![250, 1000, 5000].includes(radiusM))) throw new Error('Invalid region radius.');
@@ -133,7 +135,7 @@ export function requestArea(storage, input, center, radiusM) {
   lastNonce = nonce;
   storage.setItem(statusKey, 'Loading areas…');
   resetAreaView(storage);
-  storage.setItem(requestKey, JSON.stringify({ input: input.trim(), nonce, ...(center ? { center: { lat: center.lat, lon: center.lon } } : {}), ...(radiusM ? { radiusM } : {}) }));
+  storage.setItem(requestKey, JSON.stringify({ input: input.trim(), nonce, ...(center ? { center: { lat: center.lat, lon: center.lon } } : {}), ...(radiusM ? { radiusM } : {}), ...(nearby ? { nearby } : {}) }));
 }
 
 function normalizeDestination(value) {
@@ -191,7 +193,10 @@ export function importArea(storage, json) {
 }
 
 export function clearAreas(storage) {
+  storage.setItem('crux.areaCoordinates', '');
   cancelDownload(storage);
+  storage.setItem(nearbyQueryKey, '');
+  storage.setItem(nearbyResultKey, '');
   storage.setItem(areaKey, 'null');
   storage.setItem(resultsKey, '[]');
   storage.setItem(inputKey, '');

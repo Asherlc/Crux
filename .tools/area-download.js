@@ -220,7 +220,7 @@ export async function discoverNearbyAreas({ center, radiusM = 1000 }, fetchFn) {
     for (const area of source.areas) {
       const distance = rangeTo(center, position(area.coordinates));
       if (!distance || distance.metres > radiusM) continue;
-      areas.push({ ...area, providerId: source.providerId, metres: distance.metres, complete: source.complete });
+      areas.push({ ...area, providerId: source.providerId, ...distance, complete: source.complete });
     }
   }
   return areas.sort((a, b) => a.metres - b.metres).slice(0, 24);

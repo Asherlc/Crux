@@ -8,16 +8,25 @@ enum CatalogueDownload {
     struct NearbyArea: Identifiable {
         let name: String
         let metres: Double
+        let latitude: Double
+        let longitude: Double
         fileprivate let json: String
         var id: String { json }
     }
 
     static func nearby(center: [String: Double], radius: Int) async throws -> [NearbyArea] {
-        struct Summary: Decodable { let name: String; let metres: Double }
+        struct Summary: Decodable { let name: String; let metres: Double; let coordinates: Coordinates }
+        struct Coordinates: Decodable { let latitude: Double; let longitude: Double }
         let areas = try await lookup(.nearby, center: center, radius: radius)
         return try areas.map { json in
             let area = try JSONDecoder().decode(Summary.self, from: Data(json.utf8))
-            return NearbyArea(name: area.name, metres: area.metres, json: json)
+            return NearbyArea(
+                name: area.name,
+                metres: area.metres,
+                latitude: area.coordinates.latitude,
+                longitude: area.coordinates.longitude,
+                json: json
+            )
         }
     }
 

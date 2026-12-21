@@ -122,6 +122,18 @@ return BasePage({
   ...bookViews,
   ...pitchGradesViews,
   ...voiceViews,
+  onRequest(req, reply) {
+    if (req?.method === 'climbAreaFix') return this.requestAreaFix(reply);
+    if (req?.method !== 'climbSaveNearby') return;
+    try {
+      if (!this.foreground() || this.sectorRequest || this.sectorConfirm) throw Error('Watch unavailable');
+      this.saveNearbySector(req.area);
+    } catch (error) { return reply({ message: error.message }); }
+    reply(null, { saved: true });
+  },
+  onCall(req) {
+    if (req?.method === 'climbCancelAreaFix') this.cancelAreaFix();
+  },
   build() {
     this.ratingDraft = null;
     this.closePitchGrades();
@@ -335,6 +347,7 @@ return BasePage({
     }
   },
   onPause() {
+    this.cancelAreaFix();
     if (this.view === 'rating') { this.ratingDraft = null; this.view = 'summary'; }
     if (this.pitchDraft) { this.closePitchGrades(); this.view = this.session ? 'live' : 'summary'; }
     this.closeHistoryLoad();
@@ -1051,6 +1064,7 @@ return BasePage({
     if (this.buttonFocus) this.buttonFocus.add(button, spec, view, preferred);
   },
   show(view) {
+    if (view === 'book' || view === 'ready' || view === 'live') this.cancelAreaFix();
     if (view !== 'rating') this.ratingDraft = null;
     if (this.pitchDraft && !['pitchGrades', 'pitchReview'].includes(view)) this.closePitchGrades();
     if (this.view === 'historyLoad' && view !== 'historyLoad') this.closeHistoryLoad();
@@ -2819,6 +2833,7 @@ return BasePage({
     this.button('Back', 379, () => this.show(this.saved ? 'summary' : 'live'), false, 140, 200);
   },
   onDestroy() {
+    this.cancelAreaFix();
     this.ratingDraft = null;
     this.closePitchGrades();
     if (this.mapPanCleanup) this.closeMapPan();

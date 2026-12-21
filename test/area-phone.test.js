@@ -36,6 +36,7 @@ function side(store, download, timers = {}) {
   let definition;
   const dependencies = { ...companion, ...areaActions, ...areas, routeCatalog, validFix, savePaused, clearPaused, downloadAreas: download,
     fetch: timers.fetch || (() => { throw Error('Unexpected fetch'); }), setTimeout: timers.setTimeout || setTimeout, clearTimeout: timers.clearTimeout || clearTimeout,
+    discoverNearbyAreas: timers.discoverNearbyAreas, downloadSelectedArea: timers.downloadSelectedArea,
     findProblems: timers.findProblems || (async () => []), BaseSideService: value => value, AppSideService: value => { definition = value; } };
   new Function(...Object.keys(dependencies), source('../app-side/index.js'))(...Object.values(dependencies));
   return Object.assign(definition, { settings: store });
@@ -873,7 +874,7 @@ test('catalogue result offers explicit region download and rejects stale result 
   render().find(node => node.props.label === 'Details').props.onClick();
   const texts = render().filter(node => node.type === 'Text').flatMap(node => node.children);
   assert.ok(texts.includes('Choose a public crag point and radius to discover nearby areas. Catalogue coverage may be incomplete.'));
-  assert.ok(texts.includes('Area discovery sends your name query to the configured catalogues, Mountain Project and OpenBeta. It does not send device location or session data. HTTPS pack downloads contact the URL you provide.'));
+  assert.ok(texts.includes('Name searches send the name to Mountain Project and OpenBeta. HTTPS pack downloads contact the URL you provide.'));
   assert.ok(texts.includes('Approximate coordinates and grades require review. Catalogue results may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. Bouldering problems support V and Font grades. No complete route database or navigation guarantee.'));
 });
 
@@ -981,4 +982,93 @@ test('Areas keeps climbing routes visible while map tools close and invalidate p
   assert.ok(labels().includes('Edit selected routes'));
   save();
   assert.deepEqual(areaActions.readCourses(store), []);
+});
+
+test('Areas remembers GPS opt-in, previews once and selects the exact map pin for offline sync', async () => {
+  const store = storage(), ui = courseUI(store), point = { lat: 38.1234567, lon: -120.1234567 };
+  const choices = [{ name: 'Slab', metres: 5, bearing: 0, externalId: 'a' },
+    { name: 'Slab', metres: 50, bearing: 90, externalId: 'b' }];
+  const searches = [], downloads = [], fixes = [];
+  const service = side(store, undefined, {
+    discoverNearbyAreas: async query => { searches.push(query); return choices; },
+    downloadSelectedArea: async area => { downloads.push(area); return [pack]; }
+  });
+  const transfers = [];
+  service.request = async req => {
+    if (req.method === 'climbSaveNearby') { transfers.push(req.area); return { saved: true }; }
+    fixes.push(req);
+    return { point };
+  };
+  const change = (key = areaActions.nearbyQueryKey) => service.onSettingsChange({ key, newValue: store.getItem(key) });
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  ui.render();
+  assert.equal(store.getItem(areaActions.nearbyQueryKey), undefined);
+  ui.click('Use watch GPS');
+  const savedView = store.getItem('crux.view');
+  store.setItem('crux.view', '');
+  await change();
+  store.setItem('crux.view', savedView);
+  assert.deepEqual(fixes, [{ method: 'climbAreaFix' }]);
+  assert.deepEqual(searches, [{ center: point, radiusM: 1000 }]);
+  assert.ok(!store.getItem(areaActions.nearbyResultKey).includes('38.123'));
+  assert.deepEqual(downloads, []);
+  const stale = ui.callback('1. Slab · 5 m');
+  ui.click('250 m');
+  await change();
+  assert.equal(searches[1].radiusM, 250);
+  assert.equal(fixes.length, 1);
+  stale();
+  assert.equal(store.getItem(areaActions.requestKey), undefined);
+  ui.click('Show map');
+  const pins = ui.render().filter(n => n.type === 'View' && n.props.onClick && n.props.style?.position === 'absolute');
+  assert.equal(pins.length, 2);
+  pins[1].props.onClick();
+  assert.ok(ui.text().includes('2. Slab · 50 m'));
+  assert.deepEqual(downloads, []);
+  ui.click('Download selected area');
+  await change(areaActions.requestKey);
+  assert.deepEqual(downloads, [choices[1]]);
+  assert.deepEqual(transfers, [pack]);
+  assert.ok(ui.text().includes('Saved on phone and watch.'));
+  ui.click('Download selected area');
+  await change(areaActions.requestKey);
+  assert.match(store.getItem(areaActions.statusKey), /already exists/);
+  assert.equal(transfers.length, 1);
+  assert.equal(areaActions.readSectors(store)[0].name, pack.name);
+  ui.click('Show list');
+  ui.click('Logbook');
+  ui.render();
+  assert.equal(store.getItem(areaActions.nearbyQueryKey), '');
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  ui.render();
+  await change();
+  assert.equal(fixes.length, 2);
+  ui.click('Turn off watch GPS lookup');
+  assert.equal(store.getItem(areaActions.nearbyResultKey), '');
+});
+
+test('nearby handles disconnected watches, typed coordinates and late GPS responses', async () => {
+  const store = storage(), ui = courseUI(store), calls = [];
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const service = side(store, undefined, { discoverNearbyAreas: async query => { calls.push(query); return []; } });
+  const change = () => service.onSettingsChange({ key: areaActions.nearbyQueryKey, newValue: store.getItem(areaActions.nearbyQueryKey) });
+  ui.click('Use watch GPS');
+  await change();
+  assert.match(ui.text().join(' '), /Open Crux on your watch and retry/);
+  let finish;
+  const cancelled = [];
+  service.call = req => cancelled.push(req.method);
+  service.request = () => new Promise(resolve => { finish = resolve; });
+  ui.click('Refresh GPS');
+  const pending = change();
+  ui.click('Coordinates');
+  ui.input('Latitude, longitude', '37.2, -122.03');
+  ui.click('Search coordinates');
+  await change();
+  assert.deepEqual(cancelled, ['climbCancelAreaFix']);
+  finish({ point: { lat: 1, lon: 2 } });
+  await pending;
+  assert.deepEqual(calls, [{ center: { lat: 37.2, lon: -122.03 }, radiusM: 1000 }]);
+  assert.match(ui.text().join(' '), /No nearby crags/);
+  assert.ok(ui.callback('Download'));
 });
