@@ -4,7 +4,7 @@
     "appId": 1142837,
     "appName": "Crux",
     "appType": "app",
-    "version": { "code": 49, "name": "0.46.3" },
+    "version": { "code": 50, "name": "0.46.4" },
     "icon": "icon.png",
     "vender": "Crux",
     "description": "Climb, recover, repeat."
