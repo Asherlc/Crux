@@ -72,12 +72,18 @@ function startList(page, state, source) {
 }
 
 export const placesViews = {
-  openPlaces() {
-    if (this.view !== 'maps' || !ready(this)) return false;
+  openPlaces(source) {
+    const fromBook = this.view === 'book' && source === 'sectors';
+    if ((!fromBook && this.view !== 'maps') || !ready(this)) return false;
     this.cancelAreaLoad();
     this.closePlaces();
     this.placesPicker = { session: this.session || null, setup: this.setup, mode: (this.session || this.setup).mode,
       area: this.mapArea, level: 'menu', source: '', rows: [], selected: null, filter: '', page: 0, notice: '', revision: 0 };
+    if (fromBook || this.mapForRoutes) {
+      this.placesPicker.returnTo = this.view;
+      try { startList(this, this.placesPicker, source); }
+      catch (_) { this.placesPicker.notice = 'Could not read saved areas'; }
+    }
     this.show('places');
     return true;
   },
@@ -86,6 +92,11 @@ export const placesViews = {
     const state = this.placesPicker;
     if (!current(this, state, false)) { this.closePlaces(); return; }
     state.notice = '';
+    if (state.returnTo && (this.mapArea !== state.area || state.level === 'list')) {
+      if (state.returnTo === 'book') this.openBook();
+      else this.show('maps');
+      return;
+    }
     if (this.mapArea !== state.area || state.level === 'menu') { this.closePlaces(); this.show('maps'); return; }
     if (state.level === 'letters') state.level = 'groups';
     else if (state.level === 'groups' || state.level === 'detail') state.level = 'list';
@@ -179,16 +190,27 @@ export const placesViews = {
     const filtered = state.rows.filter(item => item.name.toUpperCase().startsWith(state.filter.toUpperCase()));
     const pages = Math.max(1, Math.ceil(filtered.length / 3));
     state.page = Math.max(0, Math.min(state.page, pages - 1));
-    const title = state.source === 'sectors' ? 'SAVED SECTORS' : state.source === 'sectorRoutes' ? label(state.sector, 25) : state.source === 'crags' ? 'CRAGS' : 'MAP PLACES';
-    this.text(title, 35, 23);
+    const byArea = state.source === 'sectors';
+    const title = byArea ? 'SAVED SECTORS' : state.source === 'sectorRoutes' ? label(state.sector, 25) : state.source === 'crags' ? 'CRAGS' : 'MAP PLACES';
+    this.text(state.returnTo && byArea ? 'CHOOSE AN AREA' : title, 35, 23);
     const approximate = state.rows.some(item => item.type === 'route' || item.type === 'sectorRoute');
-    this.text(state.filter ? 'Prefix · ' + state.filter : state.source === 'sectors' ? 'Alphabetical sectors' : approximate ? (state.fix ? 'Nearest · ' : '') + '≈ route reference' : state.fix ? 'Nearest to opening fix' : 'Browse offline', 76, 17);
+    let hint = state.fix ? 'Nearest to opening fix' : 'Browse offline';
+    if (approximate) hint = (state.fix ? 'Nearest · ' : '') + '≈ route reference';
+    if (byArea) hint = 'Alphabetical sectors';
+    if (state.returnTo) hint = byArea ? 'Downloaded on watch' : 'Find routes within 150 m';
+    this.text(state.filter ? 'Prefix · ' + state.filter : hint, 76, 17);
     button('Filter' + (state.filter ? ' · ' + state.filter : ''), 112, () => { state.level = 'groups'; this.render(); });
     filtered.slice(state.page * 3, state.page * 3 + 3).forEach((item, i) => {
       const distance = item.metres != null ? ' · ' + formatDistance(item.metres) : '';
       const approximate = item.type === 'route' || item.type === 'sectorRoute';
       button((approximate ? '≈ ' : '') + label(item.name, distance ? 14 : 23) + distance, 173 + i * 58, () => {
         if (!member(this, state, item)) throw Error('Point changed');
+        if (state.returnTo) {
+          if (item.type !== 'sector') return this.openBook({ location: item });
+          const area = readSector(item.name);
+          if (!area || area.name !== item.name || area.routes.length !== item.count) throw Error('Area changed');
+          return this.openBook({ area });
+        }
         if (item.type === 'sector') {
           state.sectors = state.rows; state.sectorPage = state.page; state.sectorFilter = state.filter;
           state.sector = item.name; state.sectorCount = item.count;

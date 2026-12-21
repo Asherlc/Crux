@@ -1095,6 +1095,7 @@ return BasePage({
   },
   back() {
     if (this.view === 'saveRetry') return;
+    if (this.view === 'discardSession') { this.show('finish'); return; }
     if (this.view === 'capacity') { this.show('home'); return; }
     if (this.view === 'voice') { this.show((this.session || this.setup || {}).mode === 'Hangboard' ? 'hangControls' : 'displayAlerts'); return; }
     if (this.view === 'rating') { this.show('summary'); return; }
@@ -1224,6 +1225,7 @@ return BasePage({
     else if (this.view === 'menu') this.menu();
     else if (this.view === 'outdoor') this.outdoor();
     else if (this.view === 'finish') this.finishView();
+    else if (this.view === 'discardSession') this.discardSessionView();
     else if (this.view === 'capacity') {
       this.text(this.capacityFull ? 'LOGBOOK FULL' : 'CHECK LOGBOOK', 108, 28, C.coral);
       this.text(this.capacityFull ? 'Sync and delete one saved log' : 'Cannot read saved logs', 165, 21, C.white);
@@ -1261,6 +1263,7 @@ return BasePage({
     else if (this.view === 'noteSend') this.noteSendView();
   },
   home() {
+    if (this.memoCleanupFailed) this.text('Some memos remain', 95, 17, C.coral);
     const count = homeItems.length;
     const strapsSelected = this.homeIndex === count;
     const selected = strapsSelected ? 0 : this.homeIndex || 0;
@@ -1279,6 +1282,7 @@ return BasePage({
   },
   selectMode(mode) {
     this.endCourse(); this.cancelAreaLoad();
+    this.memoCleanupFailed = false;
     const discipline = recordingDisciplines[mode][0];
     this.setup = { mode, discipline, system: systemsByDiscipline[discipline][0] };
     this.loadActivityProfile(mode);
@@ -1385,7 +1389,7 @@ return BasePage({
       });
       this.show('setupControls');
     }, false, this.setup.mode === 'Outdoor' ? 80 : 78, this.setup.mode === 'Outdoor' ? 150 : 324);
-    if (this.setup.mode === 'Outdoor') this.button('Routes', 335, () => this.openSectors(), false, 245, 155);
+    if (this.setup.mode === 'Outdoor') this.button('Routes', 335, () => this.openBook(), false, 245, 155);
     this.button('Display', 398, () => this.openDisplay(), false, 125, 110);
     this.button('Back', 398, () => this.back(), false, 245, 110);
   },
@@ -1723,7 +1727,7 @@ return BasePage({
       this.button('Sectors', 392, () => this.back(), false, 125, 110);
       this.button('Cancel', 392, () => { this.routePrompt = null; this.show('live'); }, false, 245, 110);
     } else if (prompt.bookRows && prompt.bookRows.length) {
-      this.button('Route book', 392, () => {
+      this.button('Nearby', 392, () => {
         if (!this.openBook({ rows: prompt.bookRows, switching: prompt.switching, prompt })) {
           this.routeNotice = 'Fresh nearby GPS needed'; this.render();
         }
@@ -2147,7 +2151,7 @@ return BasePage({
         delete this.session.selectedProblem;
         this.persist(); this.render();
       }, false, 245, 155, 18);
-    } else this.button(boulder ? 'Problems' : 'Routes', 201, () => this.openSectors(), false, 245, 155);
+    } else this.button(boulder ? 'Problems' : 'Routes', 201, () => boulder ? this.openSectors() : this.openBook(), false, 245, 155);
     this.button('Add pin', 262, () => this.saveGpsPin(), false, 80, 150);
     this.button('Next target', 262, () => {
       const pins = this.session.gps ? this.session.gps.pins || [] : [];
@@ -2348,9 +2352,8 @@ return BasePage({
     this.syncSaved(s);
   },
   finishView() {
-    this.text('FINISH SESSION?', 100, 29, C.cyan);
-    this.text('Save to your logbook', 155, 24, C.muted);
-    this.button('Save & finish', 230, () => {
+    this.text('FINISH SESSION?', 80, 28, C.cyan);
+    this.button('Save & finish', 154, () => {
       this.closePhone(); this.stopVoice();
       if (this.session.mode === 'Hangboard') { this.finishHang(); return; }
       const now = Date.now();
@@ -2361,7 +2364,43 @@ return BasePage({
       this.saveRecovery(this.session, now);
       this.saveFinished();
     }, true);
-    this.button('Keep tracking', 300, () => this.show('live'));
+    this.button('Keep tracking', 222, () => this.show('live'));
+    if (this.session.mode !== 'Hangboard') {
+      this.button('Discard session', 306, () => {
+        this.discardError = false;
+        this.show('discardSession');
+      });
+    }
+  },
+  discardSessionView() {
+    const session = this.session;
+    this.text('DISCARD SESSION?', 73, 26, C.coral);
+    this.text(this.discardError ? 'Could not discard · retry' : 'Lose all climbs and memos', 127, 21);
+    this.text(workout ? 'Zepp workout stays separate' : 'This cannot be undone', 163, 18, C.muted);
+    this.button('Keep tracking', 306, () => this.show('live'), true, 78, 324, 24, true);
+    this.button('Discard session', 222, () => {
+      if (!session || session !== this.session || session.phase === 'finished') return;
+      try {
+        const current = loadCurrent();
+        if (current && current.startedAt !== session.startedAt) throw Error('Recording changed');
+        saveCurrent(null);
+        if (storage.getItem('current') || loadCurrent()) throw Error('Recording still present');
+      } catch (_) {
+        this.discardError = true;
+        this.render();
+        return;
+      }
+      this.stopVoice();
+      this.endNote();
+      this.session = null;
+      this.setup = null;
+      this.dirty = false;
+      this.resetSessionState();
+      for (let pin = 0; pin <= 12; pin++) {
+        if (!deleteNote(session.startedAt, pin)) this.memoCleanupFailed = true;
+      }
+      this.show('home');
+    });
   },
   editingSession() { return this.saved || this.session; },
   readPitchGradesSession() { return this.saved ? loadSaved(String(this.saved.startedAt)) : loadCurrent(); },

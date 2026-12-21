@@ -46,6 +46,7 @@ export const mapViews = {
     this.mapDrawKey = null;
   },
   openMaps() {
+    this.mapForRoutes = this.view === 'book';
     this.prepareMapSession();
     this.cancelAreaLoad();
     this.closeMapPan();
@@ -86,7 +87,10 @@ export const mapViews = {
     if (this.mapSettings || this.mapSections) {
       this.mapSettings = false; this.mapSections = false; this.render(); return;
     }
-    this.show(this.session ? 'gps' : 'setupControls');
+    if (this.mapForRoutes) {
+      this.mapForRoutes = false;
+      this.openBook();
+    } else this.show(this.session ? 'gps' : 'setupControls');
   },
   mapsView() {
     if (this.mapAppearanceOpen) { this.mapAppearanceView(); return; }
@@ -94,6 +98,21 @@ export const mapViews = {
     if (this.mapHills) { this.hillsView(); return; }
     if (this.mapSettings) { this.mapSettingsView(); return; }
     if (this.mapSections) { this.mapSectionsView(); return; }
+    if (this.mapForRoutes) {
+      const origin = mapPoint(this);
+      this.text('CHOOSE ON MAP', 44, 25, C.cyan);
+      this.text(short(this.areaNotice || origin?.label || 'No map loaded', 33), 88, 17, C.muted);
+      let y = 135;
+      if (this.mapArea) {
+        this.button('Map locations', y, () => this.openPlaces('crags'), true);
+        this.button('Preview map', y + 58, () => this.openMap('approach'));
+        y += 116;
+      }
+      this.button('Browse areas', y, () => this.openPlaces('sectors'), !this.mapArea);
+      this.button(this.loadingArea ? 'Loading…' : 'Load map from phone', y + 58, () => this.loadArea());
+      this.button('Back', y + 116, () => this.backMaps(), false, 140, 200);
+      return;
+    }
     this.text('MAPS', 36, 25, C.cyan);
     this.text(this.mapArea ? short(this.mapArea.name) : 'No saved area', 72, 19, C.white);
     const gpsOff = this.session ? this.gpsEnabled === false : !this.setup || !this.setup.gpsEnabled;

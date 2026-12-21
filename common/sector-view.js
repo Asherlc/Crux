@@ -28,10 +28,10 @@ function matches(area, item) {
 }
 
 export const sectorViews = {
-  openSectors() {
+  openSectors(fromPhone = false) {
     this.cancelSectors();
-    this.sectorsOrigin = this.view === 'gps' ? 'gps' : ['edit', 'problems'].includes(this.view) ? 'edit' : 'setup';
-    this.sectorSource = 'offline';
+    this.sectorsOrigin = ['book', 'gps'].includes(this.view) ? this.view : ['edit', 'problems'].includes(this.view) ? 'edit' : 'setup';
+    this.sectorSource = fromPhone ? 'phone' : 'offline';
     this.sectorPage = 0;
     this.sectorRoutePage = 0;
     this.sectorSelected = null;
@@ -41,6 +41,7 @@ export const sectorViews = {
     this.sectorNotice = '';
     this.refreshSectors();
     this.show('sectors');
+    if (fromPhone) return this.loadSectorList();
   },
   cancelSectors() {
     if (this.sectorRequest) this.sectorNotice = this.sectorRequest.kind === 'download'
@@ -58,7 +59,12 @@ export const sectorViews = {
     if (this.sectorConfirm) this.sectorConfirm = null;
     else if (this.sectorRoutes) this.sectorRoutes = false;
     else if (this.sectorSelected) { this.sectorSelected = null; this.sectorArea = null; this.sectorNotice = ''; }
-    else { this.cancelSectors(); this.show(this.sectorsOrigin || 'setup'); return; }
+    else {
+      this.cancelSectors();
+      if (this.sectorsOrigin === 'book') this.openBook();
+      else this.show(this.sectorsOrigin || 'setup');
+      return;
+    }
     this.render();
   },
   sectorsView() {
@@ -91,13 +97,14 @@ export const sectorViews = {
     const pages = Math.max(1, Math.ceil(items.length / 3));
     const page = Math.max(0, Math.min(this.sectorPage || 0, pages - 1));
     this.sectorPage = page;
-    this.text('SECTOR LIBRARY', 36, 24);
-    this.button(offline ? 'Phone list' : 'Downloads', 79, () => {
+    this.text(offline ? 'OFFLINE AREAS' : 'PHONE AREAS', 36, 24);
+    const removable = items.length > 0 || this.sectorNotice === 'Offline library unavailable';
+    this.button(offline ? 'From phone' : 'On watch', 79, () => {
       this.cancelSectors(); this.sectorSource = offline ? 'phone' : 'offline'; this.sectorPage = 0; this.sectorNotice = '';
       if (offline) return this.loadSectorList();
       this.refreshSectors(); this.render();
-    }, false, 80, 155);
-    this.button(offline ? 'Clear all' : 'Refresh', 79, () => {
+    }, offline && !removable, offline && !removable ? 140 : 80, offline && !removable ? 200 : 155);
+    if (!offline || removable) this.button(offline ? 'Remove all' : 'Refresh', 79, () => {
       if (!offline) return this.loadSectorList();
       this.sectorConfirm = { type: 'clear' }; this.render();
     }, false, 245, 155);
@@ -115,23 +122,17 @@ export const sectorViews = {
       });
     });
     if (!items.length) {
-      this.text(offline ? 'No offline sectors' : 'No phone sectors', 192, 23);
-      if (offline) this.text('Save routes in phone Areas', 236, 17);
+      this.text(offline ? 'No areas on watch' : 'No areas on phone', 192, 23);
+      this.text(offline ? 'Tap From phone to download' : 'Save an area in the phone app', 236, 17);
     }
     const routeCount = this.sectorOffline.reduce((n, item) => n + item.count, 0);
     this.text((this.sectorNotice || `${count(this.sectorOffline.length, 'sector')} · ${count(routeCount, 'route')} offline`).slice(0, 36), 315, 16);
     if (!offline && items.length) this.button('Get all', 345, () => this.confirmSectorDownload(items), true, pages > 1 ? 80 : 140, pages > 1 ? 155 : 200);
-    if (pages > 1) this.button('More', 345, () => { this.sectorPage = (page + 1) % pages; this.render(); }, false, offline ? 80 : 245, 155);
+    if (pages > 1) this.button('More', 345, () => { this.sectorPage = (page + 1) % pages; this.render(); }, false, offline ? 140 : 245, offline ? 200 : 155);
     if (offline) {
-      const setup = this.setup, session = this.session || null, phase = session && session.phase, current = session && session.current;
-      this.button('Route book', 345, () => {
-        if (this.setup !== setup || (this.session || null) !== session ||
-            (session && (session.phase !== phase || session.current !== current))) return;
-        this.openBook();
-      }, false, pages > 1 ? 245 : 140, pages > 1 ? 155 : 200);
-      this.button('Sync region', 402, () => this.loadSectorList(true), true, 135, 100, 17);
+      this.button('Sync region', 402, () => this.loadSectorList(true), false, 135, 110, 17);
     }
-    this.button('Back', 402, () => this.backSectors(), false, offline ? 245 : 140, offline ? 100 : 200, 20);
+    this.button('Back', 402, () => this.backSectors(), false, offline ? 255 : 140, offline ? 90 : 200, 20);
   },
   sectorRoutesView() {
     const boulder = this.session && this.session.mode === 'Boulder';
@@ -142,8 +143,8 @@ export const sectorViews = {
     this.text(label(this.sectorArea.name), 36, 20);
     const setup = this.setup, session = this.session, area = this.sectorArea;
     const revision = this.sectorRoutesRevision = (this.sectorRoutesRevision || 0) + 1;
-    const canPreview = !session && this.sectorsOrigin === 'setup';
-    const canChoose = this.sectorsOrigin === 'gps' && this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) && this.session.phase === 'rest';
+    const canPreview = !session && ['setup', 'book'].includes(this.sectorsOrigin);
+    const canChoose = ['gps', 'book'].includes(this.sectorsOrigin) && this.session && ['Outdoor', 'Boulder'].includes(this.session.mode) && this.session.phase === 'rest';
     const canEdit = this.sectorsOrigin === 'edit' && boulder && session.phase === 'rest';
     const attempt = canEdit && this.attempt();
     this.text(canEdit ? 'Choose problem for this climb' : canChoose ? (boulder ? 'Choose problem · no GPS needed' : 'Choose route · no GPS needed') : canPreview ? 'Tap a route to inspect pitches' : 'Browse · choose at rest', 72, 16);
@@ -188,16 +189,17 @@ export const sectorViews = {
   },
   sectorConfirmView() {
     const action = this.sectorConfirm;
-    this.text(action.type === 'download' ? (action.destination ? 'SYNC REGION?' : action.items.length === 1 ? 'DOWNLOAD SECTOR?' : 'DOWNLOAD SECTORS?') : action.type === 'delete' ? 'DELETE SECTOR?' : 'CLEAR DOWNLOADS?', 70, 24);
+    this.text(action.type === 'download' ? (action.destination ? 'SYNC REGION?' : action.items.length === 1 ? 'DOWNLOAD SECTOR?' : 'DOWNLOAD SECTORS?') : action.type === 'delete' ? 'DELETE SECTOR?' : 'REMOVE ALL AREAS?', 70, 24);
     if (action.type === 'download') {
       const replacements = action.items.filter(item => this.sectorOffline.some(p => p.name === item.name)).length;
       if (action.destination) this.text(`Destination · ${label(action.destination.name, 24)}`, 112, 17);
       else if (action.items.length === 1) this.text(label(action.items[0].name), 112, 17);
       this.text(`${action.items.length} selected · ${count(replacements, 'replacement')}`, action.items.length === 1 || action.destination ? 149 : 135, 19);
       this.text(action.destination && action.destination.cached ? 'Replaces same-name · stale cache' : 'Replaces same-name downloads', action.items.length === 1 || action.destination ? 190 : 178, 18);
-    } else this.text(action.type === 'delete' ? label(action.item.name) : 'All watch sector downloads', 140, 21);
-    this.button(action.type === 'download' ? 'Download' : action.type === 'delete' ? 'Delete' : 'Clear all', 242, () => this.applySectorAction(), true);
-    this.button('Back', 365, () => this.backSectors(), false, 140, 200);
+    } else this.text(action.type === 'delete' ? label(action.item.name) : 'Only downloads on this watch', 140, 20);
+    if (action.type === 'clear') this.text('Phone copies are kept', 178, 18);
+    this.button(action.type === 'download' ? 'Download' : action.type === 'delete' ? 'Delete' : 'Remove all', 242, () => this.applySectorAction(), action.type === 'download');
+    this.button('Back', 365, () => this.backSectors(), action.type !== 'download', 140, 200, 24, action.type !== 'download');
   },
   async loadSectorList(destination = false) {
     if (!this.alive || this.view !== 'sectors' || this.sectorRequest) return;
