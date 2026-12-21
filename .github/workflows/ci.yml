@@ -71,6 +71,12 @@ jobs:
           test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       - run: npm ci
       - run: npm test
+      - name: Select Zepp Store app ID for release build
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        run: |
+          cp app.json "$RUNNER_TEMP/app.json.original"
+          jq '.app.appId = 1142970' app.json > "$RUNNER_TEMP/app.json.store"
+          mv "$RUNNER_TEMP/app.json.store" app.json
       - run: npm run build
       - name: Stage release files
         shell: bash
@@ -81,6 +87,9 @@ jobs:
           files=(release-files/*)
           test "${#files[@]}" -eq 1
           test -s "${files[0]}"
+      - name: Restore development app ID
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        run: cp "$RUNNER_TEMP/app.json.original" app.json
       - name: Generate T-Rex 3 Zepp preview
         id: preview
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -221,3 +230,45 @@ jobs:
             release_notes=$(printf '## Zepp preview\n\n![Scan this QR code with Zepp](%s/%s/releases/download/%s/crux-trex3.png)\n\nEnable Developer Mode in Zepp, then scan the code to install the preview on an Amazfit T-Rex 3. Zeus reports that the code expires after 7 days.\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$TAG")
           fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Crux ${TAG#v}" --generate-notes --notes "$release_notes" release-files/*
+
+  publish-zepp:
+    name: Publish to Zepp
+    needs: [version, release]
+    if: ${{ needs.release.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: zepp-store
+    permissions:
+      contents: read
+    concurrency:
+      group: crux-zepp-publish
+      queue: max
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: crux-release
+          path: release-files
+      - name: Validate release package
+        id: zab
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(release-files/*.zab)
+          test "${#files[@]}" -eq 1
+          test -s "${files[0]}"
+          echo "path=${files[0]}" >> "$GITHUB_OUTPUT"
+      - name: Publish Crux to Zepp
+        id: publish
+        uses: Asherlc/zepp-os-publish@975542e27f7a0be23355179fb603cb662ffa66be
+        with:
+          email: ${{ secrets.ZEPP_DEVELOPER_EMAIL }}
+          password: ${{ secrets.ZEPP_DEVELOPER_PASSWORD }}
+          package: ${{ steps.zab.outputs.path }}
+          release-notes: Crux ${{ needs.version.outputs.tag }}
+          dry-run: 'false'
+      - name: Publish status summary
+        if: always()
+        env:
+          PUBLISH_RESULT: ${{ steps.publish.outputs.status }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          echo "## Zepp publish: Crux ${RELEASE_TAG} — ${PUBLISH_RESULT}" >> "$GITHUB_STEP_SUMMARY"

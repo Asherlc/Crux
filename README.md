@@ -19,7 +19,7 @@ Keep preview running and computer/phone on the same Wi-Fi. Enable Zepp developer
 
 Crux runs from the watch app list and records its own logbook. Update the watch app and its paired phone component together. Keep exports before replacing an app or clearing local data. Crux history, workouts and areas stay separate from native Zepp activity history; Crux does not retroactively write sessions into it.
 
-The standalone Zepp app uses development ID **1142837**. Zepp Store submissions use registered app ID **1142970**.
+The standalone Zepp app uses development ID **1142837**. CI switches to registered Store ID **1142970** for main and version-tag release builds, then restores the development ID before generating the main-branch preview. Successful main pushes publish the single validated release package through the protected `zepp-store` environment.
 
 ## iPhone and Apple Watch
 
