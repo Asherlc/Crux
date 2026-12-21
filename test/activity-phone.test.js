@@ -701,7 +701,11 @@ test('Watch FIT sync acknowledges local save before upload and retries after ser
   assert.equal(calls.length, 2);
   assert.equal(replies.length, 2);
   assert.equal(companion.readHistory(store).length, 2);
+  store.setItem('crux.connection.member', 'legacy-token');
+  store.setItem('crux.connection.member.status', 'legacy status');
   service.onInit();
+  assert.equal(store.getItem('crux.connection.member'), undefined);
+  assert.equal(store.getItem('crux.connection.member.status'), undefined);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 3);
   assert.deepEqual(calls[1].body, calls[2].body);

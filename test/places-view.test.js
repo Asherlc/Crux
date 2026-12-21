@@ -24,7 +24,10 @@ test('browse downloaded areas by name, page and prefix without a location', () =
   const p = harness(rows);
   assert.ok(p.buttons.has('Arch'));
   const old = p.buttons.get('Arch');
-  p.click('Next'); old(); assert.equal(p.chosen, undefined);
+  p.click('Next');
+  assert.ok(p.buttons.has('Zoo'));
+  assert.ok(!p.buttons.has('Arch'));
+  old(); assert.equal(p.chosen, undefined);
   p.click('Filter'); p.click('ABCDEF'); p.click('C'); p.click('Done');
   assert.ok(!p.buttons.has('Arch'));
   p.click('Crag'); assert.deepEqual(p.chosen.areas, [rows[1]]);

@@ -97,7 +97,11 @@ async function destinationList(service) {
 }
 
 AppSideService(BaseSideService({
-  onInit() { syncFit(this); },
+  onInit() {
+    try { this.settings.removeItem('crux.connection.member'); } catch (_) {}
+    try { this.settings.removeItem('crux.connection.member.status'); } catch (_) {}
+    syncFit(this);
+  },
   onRequest(req, reply) {
     if (req?.method === 'climbProblems') {
       const hasName = Object.prototype.hasOwnProperty.call(req, 'name');

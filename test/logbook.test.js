@@ -288,7 +288,7 @@ test('Outdoor phase selector computes choices only there and resets on changed s
   const indoor = phaseActivity(90000, 'Indoor'); companion.saveClimb(store, indoor);
   store.setItem('crux.view', JSON.stringify({ selected: 90000 }));
   const indoorUI = page(store, () => null, null, { trackPhases: () => { throw Error('Only Outdoor needs phase choices'); } });
-  assert.ok(!indoorUI.render().some(node => node.props.label?.startsWith('Track ·')));
+  assert.ok(!indoorUI.render().some(node => node.props.label?.startsWith('Effort ·')));
 });
 
 test('Trends Redpoint personal bests pair chronological dates with positions on the selected grade ladder', () => {

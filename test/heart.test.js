@@ -4,7 +4,7 @@ import { createHeart } from '../common/heart.js';
 
 function harness(options = {}) {
   const state = { events: [], callbacks: [], subscriptions: new Set(), bpm: 90, reads: 0, failOff: false, readError: false };
-  let active = null;
+  let active = null, inCallback = false;
   const wrist = {
     onCurrentChange(fn) {
       state.callbacks.push(fn);
@@ -17,11 +17,11 @@ function harness(options = {}) {
       state.subscriptions.delete(fn);
       if (active === fn) active = null;
     },
-    getCurrent() { state.reads++; if (state.readError) throw Error('Sensor failed'); return state.bpm; },
+    getCurrent() { assert.equal(inCallback, true); state.reads++; if (state.readError) throw Error('Sensor failed'); return state.bpm; },
   };
   const heart = createHeart(options.absent ? null : wrist);
   const listener = () => state.events.push([heart.getCurrent(), heart.source]);
-  const emit = bpm => { state.bpm = bpm; active?.(); };
+  const emit = bpm => { state.bpm = bpm; inCallback = true; try { active?.(); } finally { inCallback = false; } };
   return { state, heart, listener, emit, get active() { return active; } };
 }
 
@@ -75,6 +75,18 @@ test('failed detach keeps the native callback inert, then safely retries before 
   h.heart.onCurrentChange(h.listener); h.emit(125);
   assert.deepEqual(h.state.events.at(-1), [125, 'watch']);
   assert.equal(h.state.subscriptions.size, 1);
+});
+
+test('stop contains detach failure and leaves native callback inert', () => {
+  const h = harness(); h.heart.onCurrentChange(h.listener); h.emit(120);
+  const stale = h.active;
+  h.state.failOff = true;
+  assert.doesNotThrow(() => h.heart.stop());
+  const reads = h.state.reads;
+  stale();
+  assert.deepEqual(h.state.events, [[120, 'watch']]);
+  assert.equal(h.state.reads, reads);
+  assert.equal(h.heart.status, 'Stopped');
 });
 
 test('registration errors roll back the listener and unavailable wrist reports to caller', () => {

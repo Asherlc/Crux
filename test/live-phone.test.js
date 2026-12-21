@@ -213,7 +213,9 @@ test('one guarded expiry never removes newer data and watermark survives expiry 
   env.clock.now=208000;env.fire(recent);assert.equal(store.getItem(live.liveKey),undefined);assert.equal(env.active.size,0);
   assert.deepEqual(send(service,frame({at:122000})),{watching:false});
   send(service,frame({at:123000}));const restarted=side(store);assert.deepEqual(send(restarted,frame({at:123000})),{watching:false});
+  store.setItem('crux.livePin', 'Private draft');
   live.clearLive(service);
+  assert.equal(store.getItem('crux.livePin'), undefined);
 });
 
 test('render-time freshness removes current values at 6 seconds, future arrival and no-timer runtimes', t => {

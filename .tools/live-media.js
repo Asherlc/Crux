@@ -31,6 +31,9 @@ export function mountMedia(root) {
         return;
       }
       url = win.URL.createObjectURL(file);
+      const download = add(preview, 'a', 'Download ' + (type === 'image' ? 'photo' : 'video'));
+      download.href = url;
+      download.download = file.name || (type === 'image' ? 'photo' : 'video');
       const player = add(preview, type === 'image' ? 'img' : 'video');
       player.src = url;
       player.controls = true;

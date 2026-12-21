@@ -15,13 +15,13 @@ function panel() {
     },
     createElement(tag) {
       const node = { tag, ownerDocument: doc, setAttribute(key, value) { this[key] = value; },
-        append() {}, replaceChildren() {}, click() { saved = urls.get(this.href); } };
+        append() {}, replaceChildren() {} };
       nodes.push(node);
       return node;
     },
   };
-  mountMedia(doc.createElement('main'), () => ({ lat: 42, lon: 9 }));
-  return { urls, hide, nodes, saved: () => saved, button: text => nodes.find(n => n.textContent === text) };
+  mountMedia(doc.createElement('main'));
+  return { urls, hide, nodes };
 }
 
 test('camera and video files have distinct local previews released on exit', () => {
@@ -31,6 +31,9 @@ test('camera and video files have distinct local previews released on exit', () 
     assert.equal(input.capture, 'environment');
     input.files = [{ type: type + '/test', name: 'private', size: 100 }];
     input.onchange();
+    const link = nodes.findLast(n => n.tag === 'a' && n.href);
+    assert.equal(link.href, type === 'image' ? 'blob:0' : 'blob:1');
+    assert.equal(link.download, 'private');
   }
   assert.equal(urls.size, 2);
   nodes.find(n => n.textContent === 'Delete preview').onclick();

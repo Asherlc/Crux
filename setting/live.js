@@ -82,6 +82,7 @@ export function clearLive(service) {
   cancelExpiry(service);
   service.liveSnapshot = null;
   try { if (service.settings.getItem(liveKey) != null) service.settings.removeItem(liveKey); } catch (_) {}
+  try { service.settings.removeItem('crux.livePin'); } catch (_) {}
 }
 function expireLive(service, raw, receivedAt) {
   cancelExpiry(service);

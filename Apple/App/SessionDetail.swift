@@ -25,7 +25,7 @@ struct SessionDetail: View {
                     LabeledContent("Ascent", value: shown.totals.ascentM.formatted(.number.precision(.fractionLength(1))) + " m")
                 }
                 if shown.totals.falls > 0 {
-                    LabeledContent("Falls", value: String(shown.totals.falls))
+                    LabeledContent("Estimated falls", value: String(shown.totals.falls))
                 }
                 if let best = shown.totals.hardest[shown.session.system ?? ""] {
                     LabeledContent("Best", value: best)

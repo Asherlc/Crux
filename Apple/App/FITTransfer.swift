@@ -223,7 +223,7 @@ struct FITSettings: View {
                 }
             }
             Section("Privacy and delivery") {
-                Text("Coordinates are omitted unless enabled. Uploads apply to future finished or received sessions.")
+                Text("Coordinates are always omitted. Uploads apply to future finished or received sessions.")
                     .font(.footnote).foregroundStyle(.secondary)
                 LabeledContent("Pending", value: "\(transfer.pendingCount)")
                 Text(transfer.status).font(.footnote)
