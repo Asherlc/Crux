@@ -9,13 +9,13 @@ function clock(ms) {
 const shortName = name => name.length > 12 ? name.slice(0, 12) + '…' : name;
 
 export const hangViews = {
-  freezeHang(now, recovery = false) {
+  freezeHang(now, manual = false) {
     const s = this.session;
     if (!s || s.mode !== 'Hangboard' || s.phase !== 'rest') return;
     const progress = hangProgress(s, now);
     const end = progress ? s.startedAt + s.pausedMs + progress.totalMs : now;
     const at = Math.max(s.startedAt, Math.min(now, end));
-    if (recovery) this.pauseTracking(at);
+    if (manual) this.pauseTracking(at);
     else pauseSession(s, at);
     s.hangCheckpointAt = s.pausedAt;
     this.hangTickAt = null; this.hangCue = null;
@@ -75,8 +75,7 @@ export const hangViews = {
       this.button(this.session.phase === 'paused' ? 'Resume' : 'Pause', 285, () => this.toggleHangPause(), true, 80, 150);
       this.button('Finish', 285, () => this.show('finish'), false, 245, 155);
     }
-    if (this.session.phase === 'paused') this.button('Recovery', 346, () => this.openRecovery(this.session, 'live'), false, 80, 150);
-    this.button('Options', 346, () => this.show('hangControls'), false, this.session.phase === 'paused' ? 245 : 78, this.session.phase === 'paused' ? 155 : 324);
+    this.button('Options', 346, () => this.show('hangControls'), false, 78, 324);
     this.text('Intervals only · no climb detection', 406, 16);
     this.updateHang(Date.now());
   },
@@ -84,11 +83,10 @@ export const hangViews = {
     const p = hangProgress(this.session, now);
     if (!p) return;
     const fresh = this.session.phase !== 'paused' && Number.isFinite(this.hrAt) && now >= this.hrAt && now - this.hrAt <= 5000;
-    const recovery = this.session.phase === 'paused' && this.recoveryFor(this.session, now);
     const labels = { hangStage: this.session.phase === 'paused' && p.stage !== 'Complete' ? 'Paused' : p.stage,
       hangClock: clock(p.remainingMs), hangName: shortName(p.target.name),
       hangRep: `R${p.round}/${p.rounds} · S${p.step}/${p.steps} · ${p.done}/${p.goal}`,
-      hangHR: (recovery && (recovery.running || recovery.samples.length) && this.recoveryLabel(this.session, now)) || `Rep ${p.rep}/${p.target.reps} · ${this.session.phase === 'paused' ? '— bpm' : this.heartText(now, this.hr, fresh ? this.hrAt : null, this.hrSource)}` };
+      hangHR: `Rep ${p.rep}/${p.target.reps} · ${this.session.phase === 'paused' ? '— bpm' : this.heartText(now, this.hr, fresh ? this.hrAt : null, this.hrSource)}` };
     Object.keys(labels).forEach(key => { if (this.dynamic[key]) this.dynamic[key].setProperty(this.dataTextProperty, labels[key]); });
   },
   hangControls() {
@@ -114,7 +112,6 @@ export const hangViews = {
     // Save at the frozen endpoint without manufacturing a resume/zero-length pause.
     s.phase = 'rest'; s.pausedAt = null; delete s.pausedPhase;
     finishSession(s, end);
-    this.saveRecovery(s, Date.now());
     this.saveFinished();
   },
   hangSummary() {
@@ -125,7 +122,6 @@ export const hangViews = {
     this.text(p ? `${p.done}/${p.goal} holds` : 'Saved workout', 120, 22);
     this.text(p ? `Hang time ${clock(p.hangMs)}` : '', 156, 22);
     this.text(s.syncedAt ? 'Synced' : 'Saved on watch', 222, 15, undefined, 'sync');
-    this.text(this.recoveryLabel(s), 251, 15, undefined, 'recoveryStatus');
     this.savedActions();
   }
 };

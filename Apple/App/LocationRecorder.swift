@@ -20,7 +20,7 @@ final class LocationRecorder: NSObject, @preconcurrency CLLocationManagerDelegat
         switch manager.authorizationStatus {
         case .authorizedAlways, .authorizedWhenInUse: manager.startUpdatingLocation()
         case .notDetermined: manager.requestWhenInUseAuthorization()
-        case .denied, .restricted: onStatus?("Location access is off. Enable it in Settings to record an outdoor trail.")
+        case .denied, .restricted: onStatus?("Location access is off. Enable it in Settings to find nearby climbs.")
         @unknown default: onStatus?("Location access is unavailable.")
         }
     }
@@ -36,7 +36,7 @@ final class LocationRecorder: NSObject, @preconcurrency CLLocationManagerDelegat
             if requested { manager.startUpdatingLocation() }
         } else if manager.authorizationStatus == .denied || manager.authorizationStatus == .restricted {
             requested = false
-            onStatus?("Location access is off. Enable it in Settings to record an outdoor trail.")
+            onStatus?("Location access is off. Enable it in Settings to find nearby climbs.")
         }
     }
 

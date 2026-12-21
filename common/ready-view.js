@@ -107,7 +107,7 @@ export const readyViews = {
     const now = Date.now();
     const gps = !['Outdoor', 'Boulder'].includes(this.setup.mode) ? 'GPS not used' :
       !this.setup.gpsEnabled ? 'GPS off' : !token.geo ? 'GPS unavailable' : freshFix(token.point, token.fixAt, now) ? 'GPS ready' : 'GPS finding';
-    const labels = { readyHR: this.selectedStrap() ? `HR · ${this.heartText(now, token.heartRate, token.hrAt, token.hrSource)}` : recent(token.hrAt, now) ? `HR · ${token.heartRate} bpm` : 'HR · Waiting',
+    const labels = { readyHR: recent(token.hrAt, now) ? `HR · ${token.heartRate} bpm` : 'HR · Waiting',
       readyAltitude: recent(token.altAt, now) ? `Altitude · ${Math.round(token.altitude)} m` : 'Altitude · Waiting', readyGPS: gps };
     Object.keys(labels).forEach(key => { if (this.dynamic[key]) this.dynamic[key].setProperty(this.dataTextProperty, labels[key]); });
   }

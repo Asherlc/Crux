@@ -181,7 +181,6 @@ test('service checkpoint stays bounded and rejects invalid startup', () => {
   assert.equal(state.exits, 1);
 });
 
-
 test('start accepts callback-based implementations without stopping an existing service', () => {
   for (const code of [0, true, undefined]) {
     const { state, context, session } = setup();
@@ -247,7 +246,6 @@ test('system restart retains matching checkpoints and rejects other service gene
   assert.deepEqual(JSON.parse(state.file).samples, [[61000, 100, null]]);
 });
 
-
 test('permission request return 1 fails once without waiting for a grant', () => {
   const { state, context, session } = setup();
   state.permission = [0];
@@ -258,7 +256,6 @@ test('permission request return 1 fails once without waiting for a grant', () =>
   assert.deepEqual(results, [false]);
   assert.equal(state.calls.length, 0);
 });
-
 
 test('minute polling checkpoints altitude without reading HR or inventing missing callbacks', () => {
   const { state, sensors, context, session } = setup();
@@ -327,7 +324,6 @@ test('event buffers expire independently before later sensor updates', () => {
   assert.deepEqual(JSON.parse(state.file).samples, [[61000, null, 0]]);
 });
 
-
 test('opt-in pressure alone checkpoints periodically and recovers advisory once', () => {
   const { state, sensors, context, session } = setup();
   session.pressureAlert = true;
@@ -383,7 +379,6 @@ test('pressure replay rejects stale highs and works independently of trace water
   assert.equal(session.pressure.lastAlertAt, 11000000);
 });
 
-
 test('background advisory uses foreground peaks and restart replay does not repeat vibration', () => {
   const { state, context, sensors, session } = setup();
   session.pressureAlert = true;
@@ -410,7 +405,6 @@ test('background advisory uses foreground peaks and restart replay does not repe
   assert.equal(state.vibrations, 2);
 });
 
-
 test('recent HR events cannot starve minute pressure checkpoints or duplicate HR', () => {
   const { state, sensors } = setup();
   state.service.onInit(JSON.stringify({ startedAt: 0, from: 1000, pressureAlert: true }));
@@ -422,7 +416,6 @@ test('recent HR events cannot starve minute pressure checkpoints or duplicate HR
   sensors[2].minute();
   assert.deepEqual(JSON.parse(state.file).samples, [[60000, 120, null], [61000, null, null, 1000]]);
 });
-
 
 test('minute tick coalesces latest unconsumed callback HR once without rereading it', () => {
   const { state, sensors, context, session } = setup();
@@ -481,22 +474,6 @@ test('minute pressure flush preserves fresh pending HR even after a recent altit
   assert.deepEqual(JSON.parse(state.file).samples[2], [121000, null, null, 1000]);
   assert.equal(state.hrReads, 1); assert.equal(state.outsideHrReads, 0);
   context.resumeBackground(session); assert.equal(session.hrCount, 1);
-});
-
-
-test('strict strap background omits wrist entirely while altitude and pressure remain independent', () => {
-  const { state, sensors, context, session } = setup();
-  session.pressureAlert = true;
-  context.startBackground(session, () => {}, true);
-  const param = JSON.parse(state.calls[0].param); assert.equal(param.strapOnly, true);
-  state.service.onInit(JSON.stringify(param));
-  assert.equal(sensors.length, 2); assert.equal(sensors.some(sensor => sensor.hr), false);
-  state.now = 61000; sensors[0].value = 50; sensors[0].pressure = 1000; sensors[1].minute();
-  assert.equal(state.hrReads, 0); assert.equal(state.writes, 1);
-  assert.deepEqual(JSON.parse(state.file).samples[0], [61000, null, 50, 1000]);
-  assert.equal(context.resumeBackground(session), 1); assert.equal(session.hrCount, 0);
-  assert.equal(state.traceSamples[0].hrSource, undefined); assert.equal(session.pressure.lastAt, 61000);
-  state.service.onDestroy(); assert.equal(sensors[0].alt, null);
 });
 
 test('default wrist replay tags only actual valid HR as watch without identities or repeated imports', () => {

@@ -1,6 +1,6 @@
 const key = 'crux.connection.';
-const roles = ['member', 'strava', 'webhook', 'archive'];
-const labels = ['Group position', 'Strava', 'FIT partner', 'FIT archive'];
+const roles = ['strava', 'webhook', 'archive'];
+const labels = ['Strava', 'FIT partner', 'FIT archive'];
 const link = /^https:\/\/([a-z0-9.-]+(?::\d{1,5})?)\/#([a-zA-Z0-9_-]{43})$/i;
 let draft = null;
 
@@ -34,9 +34,8 @@ export function connectionsView(storage) {
       children.push(TextInput({ label: labels[index] + ' · private link', value: '', onChange: value => {
         draft = { storage, role, url: String(value).trim() };
       } }));
-      children.push(text(role === 'member' ? 'Sends GPS to all room viewers during your next Live map session.'
-        : role === 'archive' ? 'Automatically keeps FIT files including GPS and heart rate in the host’s private archive, even after expiry.'
-          : 'Automatically sends new recordings including GPS and heart rate to this host for FIT upload. Use only a host you trust.'),
+      children.push(text(role === 'archive' ? 'Automatically keeps FIT files including heart rate in the host’s private archive, even after expiry.'
+          : 'Automatically sends new recordings including heart rate to this host for FIT upload. Use only a host you trust.'),
         button('Enable ' + labels[index], () => {
           if (storage.getItem(slot) !== original) return;
           if (draft?.storage !== storage || draft.role !== role || !link.test(draft.url)) return status('Paste an HTTPS Field room link.');
@@ -61,16 +60,18 @@ async function post(send, url, action, data) {
 // Restrict uploads to FIT inputs. Never forward route names, pins, personal notes or audio.
 export function fitInput(s) {
   const { startedAt, finishedAt, mode, phase, discipline, mountain, pausedMs, pauses, hrCount, hrSum,
-    hrMax, hrCoverageMs, hrZones, calorieDelta, trace, phaseStats, travelLaps, recovery } = s;
+    hrMax, hrCoverageMs, hrZones, calorieDelta, phaseStats, travelLaps } = s;
+  const trace = s.trace?.map(([time, bpm, altitude]) => [time, bpm, altitude, null, null]);
   const attempts = s.attempts.map(({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax, system, grade, falls, send }) =>
     ({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax, system, grade, falls, send }));
   return { startedAt, finishedAt, mode, phase, discipline, mountain, pausedMs, pauses, hrCount, hrSum,
-    hrMax, hrCoverageMs, hrZones, calorieDelta, trace, phaseStats, travelLaps, recovery, attempts };
+    hrMax, hrCoverageMs, hrZones, calorieDelta, trace, phaseStats, travelLaps, attempts };
 }
 
 export async function forward(service, event, session, send, now = Date.now()) {
   const storage = service.settings;
-  for (const role of event === 'save' ? ['strava', 'webhook', 'archive'] : [event]) {
+  if (event !== 'save' && !roles.includes(event)) return;
+  for (const role of event === 'save' ? roles : [event]) {
     const slot = key + role;
     let raw;
     try {
@@ -93,25 +94,7 @@ export async function forward(service, event, session, send, now = Date.now()) {
         storage.setItem(slot + '.status', 'Link expired');
         continue;
       }
-      if (role === 'member') {
-        const frame = service.liveSnapshot?.frame;
-        if (!frame?.map?.fix || frame.at - frame.map.fixAt > 5000 || Math.abs(now - frame.map.fixAt) > 15000) continue;
-        if (config.start !== undefined && config.start !== frame.startedAt) {
-          storage.removeItem(slot);
-          storage.setItem(slot + '.status', 'Group session ended');
-          continue;
-        }
-        if (config.start === undefined) {
-          config.start = frame.startedAt;
-          raw = JSON.stringify(config);
-          storage.setItem(slot, raw);
-        }
-        if (service.lastShared && frame.map.fixAt - service.lastShared < 5000) continue;
-        service.lastShared = frame.map.fixAt;
-        const { lat, lon } = frame.map.fix;
-        await post(send, config.url, 'position', { lat, lon, at: frame.map.fixAt });
-        if (current() && storage.getItem(slot + '.status') !== 'Sent a live position') storage.setItem(slot + '.status', 'Sent a live position');
-      } else if (session.phase === 'finished' && !session.imported && session.startedAt >= config.since) {
+      if (session?.phase === 'finished' && !session.imported && session.startedAt >= config.since) {
         const result = await post(send, config.url, 'upload', { session: fitInput(session), partner: role });
         if (!['uploaded', 'processing', 'archived'].includes(result.status)) throw Error();
         if (current()) storage.setItem(slot + '.status', role + ' · ' + result.status);

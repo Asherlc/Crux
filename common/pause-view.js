@@ -19,7 +19,6 @@ function numbers(rows, size) {
 }
 function attempt(value) {
   const result = fields(value, attemptFields);
-  if (value && value.point) result.point = fields(value.point, ['lat', 'lon']);
   return result;
 }
 export function pausedCopy(s) {
@@ -30,11 +29,7 @@ export function pausedCopy(s) {
     if (s.phaseStats && s.phaseStats[phase]) result.phaseStats[phase] = fields(s.phaseStats[phase],
       ['gainM', 'lossM', 'distanceM', 'hrSum', 'hrCount', 'hrMax', 'altCount', 'gpsCount']);
   }
-  if (s.gps) {
-    result.gps = { pins: (s.gps.pins || []).slice(0, 12).map(pin => fields(pin, ['lat', 'lon', 'at', 'id', 'kind', 'name'])) };
-    if (s.gps.start) result.gps.start = fields(s.gps.start, ['lat', 'lon', 'at', 'altitude']);
-  }
-  if (s.trace) result.trace = numbers(s.trace, 5);
+  if (s.trace) result.trace = numbers(s.trace, 3).map(row => [...row, null, null]);
   if (Array.isArray(s.traceHrSources) && result.trace) result.traceHrSources = result.trace.map((row, index) =>
     Number.isFinite(row[1]) && row[1] >= 1 && row[1] <= 254 &&
     (s.traceHrSources[index] === 'strap' || s.traceHrSources[index] === 'watch') ? s.traceHrSources[index] : null);
@@ -67,7 +62,7 @@ export const pauseViews = {
     const current = () => this.session === s && outdoor(s) && foreground(this);
     if (this.pauseConsent === s) {
       this.text('PAUSE SHARING', 42, 25);
-      ['Stats + GPS, including pins,', 'go to your paired phone.', 'Last pause stays after resume.',
+      ['Session stats', 'go to your paired phone.', 'Last pause stays after resume.',
         'Kept until finished sync,', 'replacement or Logbook Clear.', 'Separate from Live phone.'].forEach((line, i) => this.text(line, 92 + i * 36, 18));
       this.button('Enable sharing', 322, () => {
         if (!current() || this.pauseConsent !== s) return;
@@ -94,7 +89,7 @@ export const pauseViews = {
       catch (_) { s.pauseSync = true; this.pauseNotice = 'Could not save preference'; }
       this.render();
     }, s.pauseSync === true);
-    this.text(s.pauseSync === true ? 'Sends stats and recorded GPS' : 'No new pauses will be sent', 131, 18);
+    this.text(s.pauseSync === true ? 'Sends session stats' : 'No new pauses will be sent', 131, 18);
     this.text(s.pauseSync === true ? 'Clear in phone Logbook' : 'Clear old copies in Logbook', 165, 17);
     if (this.isWorkout) this.text('Native log runs separately', 232, 17);
     const message = this.pauseNotice || (s.pauseSync === true ? 'At each new pause' : '');
@@ -108,7 +103,7 @@ export const pauseViews = {
       this.button('Resume later', 326, () => {
         if (current() && s.phase === 'paused' && this.isWorkout === false && typeof this.takeBreak === 'function') this.takeBreak();
       }, true);
-      this.text('Saves pause. Ends HR recovery.', 232, 16);
+      this.text('Saves the paused session.', 232, 16);
     }
     this.button('Back', later ? 388 : 354, () => this.show('menu'), false, 140, 200);
   },

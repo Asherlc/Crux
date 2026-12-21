@@ -1,5 +1,5 @@
 import { storage } from './store.js';
-import { activityFields, validateActivity, activityKey, readActivity, shortcutActions, controlDefaults } from './activity.js';
+import { activityFields, validateActivity, activityKey, readActivity, controlDefaults } from './activity.js';
 
 const profileNames = { Indoor: 'CLIMBING', Outdoor: 'CLIMBING', Boulder: 'BOULDERING' };
 const settings = [
@@ -16,7 +16,6 @@ const shown = value => value ? String(value) : 'Off';
 const controlRows = [
   ['auto', 'Detector', false], ['autoLock', 'Wrist lock', false],
   ['autoPitchStart', 'Pitch start', false], ['autoPitchFinish', 'Pitch finish', false], ['leadFalls', 'Lead falls', false],
-  ['backClimb', 'BACK climb', 'Normal'], ['backOther', 'BACK other', 'Normal']
 ];
 const controlValues = {};
 for (const [key, , value] of controlRows) controlValues[key] = value;
@@ -25,10 +24,6 @@ function currentControls(page) {
   const values = controlDefaults(page.displayMode, source, page.isWorkout);
   if (page.displayMode === 'Outdoor' && Object.prototype.hasOwnProperty.call(source, 'auto') && source.auto === true) {
     for (const key of ['autoPitchFinish', 'leadFalls']) if (source[key] === undefined) values[key] = true;
-  }
-  if (Object.prototype.hasOwnProperty.call(source, 'backShortcut')) {
-    const legacy = controlDefaults(page.displayMode, { backClimb: source.backShortcut, backOther: source.backShortcut }, page.isWorkout);
-    for (const key of Object.keys(legacy)) if (!source[key]) values[key] = legacy[key];
   }
   return values;
 }
@@ -167,15 +162,7 @@ export const displayViews = {
     this.button(`Scroll: ${shown(profile && profile.autoScroll)}`, 297, () => { this.displaySetting = scroll; this.show('displayEdit'); }, false, 80, 150);
     const count = profile ? Object.keys(profile.alerts).filter(key => profile.alerts[key] > 0).length : 0;
     this.button(`Alerts: ${count}`, 297, () => this.show('displayAlerts'), false, 245, 155);
-    this.button('Back', 367, () => this.closeDisplay(), false, this.isWorkout ? 140 : 245, this.isWorkout ? 200 : 155);
-    if (!this.isWorkout) this.button(`Key: ${profile && profile.shortcut || 'Default'}`, 367, () => {
-      const value = validateActivity(this.activityProfile || {});
-      const options = shortcutActions.filter(action => this.displayMode !== 'Indoor' || action !== 'Map');
-      const current = value.shortcut || 'Default';
-      const index = options.indexOf(current);
-      value.shortcut = options[(index + 1) % options.length];
-      this.saveActivity(value); this.render();
-    }, false, 80, 155, 20);
+    this.button('Back', 367, () => this.closeDisplay(), false, 140, 200);
   },
   saveDefaults(clear = false) {
     const keys = Object.keys(controlDefaults(this.displayMode, controlValues, this.isWorkout));

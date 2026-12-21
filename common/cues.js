@@ -2,8 +2,7 @@ import { create, id } from '@zos/media';
 
 export const voiceLanguages = Object.freeze({ en: 'English', es: 'Español', fr: 'Français', de: 'Deutsch', zh: 'Mandarin', ja: 'Japanese' });
 const voiceCues = ['preview', 'lap', 'hr-low', 'hr-high', 'time', 'distance', 'ascent', 'nutrition', 'pressure',
-  'target', 'ready', 'hang', 'rest', 'complete',
-  'off-course', 'waypoint', 'uphill', 'downhill', 'hill-done', 'turn-right', 'turn-left', 'turn-around'];
+  'target', 'ready', 'hang', 'rest', 'complete'];
 
 let active = null;
 let pending = null;

@@ -1,4 +1,4 @@
-import { readHistory, saveClimb, editAttempt, nameRoute, setActivity, setEffort, setSessionNotes, attemptKey } from '../common/companion.js';
+import { readHistory, saveClimb, editAttempt, nameRoute, setActivity, setEffort, attemptKey } from '../common/companion.js';
 
 import { memory } from './storage.js';
 
@@ -6,7 +6,7 @@ export function overlayRead(raw) {
   return JSON.stringify(readHistory(memory(raw)).map(entry => {
     const session = { ...entry.session, attempts: entry.session.attempts.map(attempt => ({ ...attempt,
       routeName: entry.routes?.[attempt.routeIndex]?.name ?? attempt.routeName })) };
-    return { session: JSON.stringify(session), notes: entry.notes || '', effort: entry.effort ?? null, trainingExcluded: entry.trainingExcluded === true, routes: entry.routes || {},
+    return { session: JSON.stringify(session), effort: entry.effort ?? null, trainingExcluded: entry.trainingExcluded === true, routes: entry.routes || {},
       excluded: (entry.excluded || []).map(row => ({key: row.key, grade: row.attempt.grade, style: row.attempt.style})) };
   }));
 }
@@ -24,9 +24,6 @@ export function overlayActivity(raw, startedAt, excluded) {
 }
 export function overlayEffort(raw, startedAt, effort) {
   const storage = memory(raw); setEffort(storage, Number(startedAt), effort === '' ? null : Number(effort)); return storage.value;
-}
-export function overlayNotes(raw, startedAt, notes) {
-  const storage = memory(raw); setSessionNotes(storage, Number(startedAt), notes); return storage.value;
 }
 export function keyFor(raw, startedAt, index) {
   const entry = readHistory(memory(raw)).find(row => row.session.startedAt === Number(startedAt));

@@ -156,14 +156,14 @@ test('two-second speech pacing has no timers or replay, priority cues bypass and
   assert.equal(h.p.speakAlert('hr-high'), true);
   now = 2999; assert.equal(h.p.speakAlert('nutrition'), false);
   now = 3000; assert.equal(h.p.speakAlert('nutrition'), true);
-  for (const cue of ['off-course', 'hang', 'rest', 'complete', 'lap']) assert.equal(h.p.speakAlert(cue), true);
+  for (const cue of ['hang', 'rest', 'complete', 'lap']) assert.equal(h.p.speakAlert(cue), true);
   assert.equal(h.p.speakAlert('hr-low'), false);
   assert.equal(h.p.speakAlert('ready'), false);
   now = 500; assert.equal(h.p.speakAlert('time'), true);
   h.p.stopVoice(); assert.equal(h.p.voiceAt, null);
   assert.equal(h.p.speakAlert('time'), true);
-  assert.deepEqual(h.calls.voices.map(call => call[1]), ['hr-high', 'nutrition', 'off-course', 'hang', 'rest', 'complete', 'lap', 'time', 'time']);
-  now = 10000; assert.equal(h.calls.voices.length, 9);
+  assert.deepEqual(h.calls.voices.map(call => call[1]), ['hr-high', 'nutrition', 'hang', 'rest', 'complete', 'lap', 'time', 'time']);
+  now = 10000; assert.equal(h.calls.voices.length, 8);
 });
 
 test('speech and media stop failures never escape, and preview does not claim successful audio', () => {

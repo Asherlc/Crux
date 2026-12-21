@@ -1,6 +1,4 @@
 import { Encoder, Profile } from "@garmin/fitsdk";
-import { toByteArray } from "base64-js";
-import { memoPayload } from "./companion.js";
 import { recordedLaps } from "./session.js";
 import { hangIntervals } from "./hangboard.js";
 import { validFix } from "./outdoor.js";
@@ -367,11 +365,4 @@ export function encodeGPX(session) {
   check(segments.length > 0 || waypoints.length > 0, "No recorded GPS positions available for GPX");
   const name = typeof session.name === "string" ? session.name.slice(0, 200) : "Crux climbing session";
   return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Crux" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">' + waypoints + (segments.length ? "<trk><name>" + xml(name) + "</name>" + segments.join("") + "</trk>" : "") + "</gpx>";
-}
-
-
-// Firmware memo bytes are raw OPUS, not necessarily an Ogg container.
-export function decodeVoiceMemo(memo) {
-  check(memo && typeof memo === "object" && !Array.isArray(memo), "Paste a voice memo object");
-  return toByteArray(memoPayload(memo).opus);
 }

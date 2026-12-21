@@ -18,7 +18,7 @@ function modelFor(page, context) {
   const route = context.route;
   if (route.name !== context.name || route.pitches !== context.pitches || route.pitches.length !== context.total) return null;
   if (context.preview) {
-    const owner = context.origin === 'areaRoutes' ? page.mapArea : page.sectorArea;
+    const owner = page.sectorArea;
     if (page.session || page.setup !== context.setup || owner !== context.owner || !owner.routes.includes(route) || !usableRoute(route)) return null;
     return { route, first: 1, last: 0, total: context.total, canLink: false };
   }
@@ -59,8 +59,8 @@ export const guideViews = {
   },
   previewGuide(route, origin) {
     if (!this.alive || this.focusLost || this.session || !this.setup || this.view !== origin ||
-        !['areaRoutes', 'sectors'].includes(origin) || !usableRoute(route)) return false;
-    const owner = origin === 'areaRoutes' ? this.mapArea : this.sectorArea;
+        origin !== 'sectors' || !usableRoute(route)) return false;
+    const owner = this.sectorArea;
     if (!owner || !owner.routes.includes(route)) return false;
     this.closeGuide();
     this.guideContext = { preview: true, setup: this.setup, owner, origin, route, name: route.name,

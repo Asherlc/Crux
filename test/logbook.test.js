@@ -15,11 +15,8 @@ import * as session from '../common/session.js';
 import * as areas from '../common/areas.js';
 import * as areaSettings from '../setting/areas.js';
 import * as hangboard from '../common/hangboard.js';
-import * as liveMap from '../common/live-map.js';
 import * as outdoor from '../common/outdoor.js';
 import { toByteArray, fromByteArray } from 'base64-js';
-import * as courseHelpers from '../setting/courses.js';
-import { courseHills } from '../common/hills.js';
 import * as loadData from '../common/load.js';
 import * as loadComparison from '../common/load-comparison.js';
 import * as recoveryData from '../common/recovery.js';
@@ -49,14 +46,10 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
     const source = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
     return new Function(...Object.keys(dependencies), source + `\nreturn ${name};`)(...Object.values(dependencies));
   };
-  const livePinView = load('../setting/pins.js', { ...native, ...liveMap, ...outdoor }, 'livePinView');
-  const track = load('../setting/track.js', { ...native, ...outdoor, locatedPauses }, '({liveTrackView, trackView, trackModel, trackPhases, effortProfile, effortAttempt})');
-  if (!trackView) trackView = track.trackView;
-  const { liveTrackView } = track;
+  const track = load('../setting/track.js', { ...native, ...outdoor, locatedPauses }, '({trackModel, trackPhases, effortProfile, effortAttempt})');
   const effortView = extensions.effortView || load('../setting/effort.js', { ...native, ...track }, 'effortView');
-  const liveView = load('../setting/live.js', { profileNames, daylight, ...native, ...liveMap, ...outdoor, ...areaSettings, livePinView, liveTrackView }, 'liveView');
-  const { journalView, savedPinsView } = load('../setting/journal.js', { ...native, ...companion, ...pitchGrades, ...liveMap, ...outdoor, ...areaSettings, ...areas, toByteArray, fromByteArray, ...extensions }, '({journalView, savedPinsView})');
-  const courseView = load('../setting/course-view.js', { daylight, ...native, ...areaSettings, ...companion, ...areas, ...outdoor, ...courseHelpers, courseHills }, 'courseView');
+  const liveView = load('../setting/live.js', { profileNames, daylight, ...native, ...outdoor, ...areaSettings }, 'liveView');
+  const { journalView } = load('../setting/journal.js', { ...native, ...companion, ...pitchGrades, ...outdoor, ...areaSettings, ...areas, toByteArray, fromByteArray, ...extensions }, '({journalView})');
   const routeEditor = load('../setting/route-editor.js', { ...native, ...areaSettings, ...areas, ...grades, ...session, ...outdoor }, 'routeEditor');
   const zones = load('../setting/zones.js', { ...native, ...loadData }, '({recordedMetrics, zoneDistributionView})');
   const performance = load('../setting/performance.js', { ...native, ...analytics, ...loadData, ...loadComparison, ...recoveryData }, '({sessionPerformance, trainingView})');
@@ -69,7 +62,7 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   const compareView = load('../setting/compare.js', { ...native, ...companion, ...analytics, ...grades, ...session, ...hangboard, ...loadData }, 'compareView');
   const importView = load('../setting/import.js', { ...native, readImports, ...companion }, 'importView');
   const pitchGradesView = load('../setting/pitch-grades.js', { ...native, ...companion, ...pitchGrades, ...outdoor }, 'pitchGradesView');
-  const dependencies = { ...zones, effortView, effortProfile: track.effortProfile, pitchGradesView, ...pitchGrades, importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...hangboard, ...liveMap, ...performance, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, trackView, attemptView, liveView, journalView, savedPinsView, courseView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
+  const dependencies = { ...zones, effortView, effortProfile: track.effortProfile, pitchGradesView, ...pitchGrades, importView, ...companion, ...analytics, ...workouts, ...grades, ...session, ...areas, ...areaSettings, ...hangboard, ...performance, ...logbook, ...breakdownData, periodsView, trackPhases: track.trackPhases, lapsView, motionSummary, inspectorView, compareView, trackView, attemptView, liveView, journalView, routeEditor, cropView, inProgressView, pitchProfile: () => null, ...extensions,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), TextInput: node('TextInput'), Button: node('Button') };
   const source = readFileSync(new URL('../setting/index.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
@@ -280,13 +273,13 @@ test('Outdoor phase selector computes choices only there and resets on changed s
   companion.saveClimb(store, first); companion.saveClimb(store, second);
   store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
   const calls = [];
-  const ui = page(store, (value, phase) => { calls.push([value.startedAt, phase]); return null; });
+  const ui = page(store, null, null, { effortProfile(value, phase = null) { calls.push([value.startedAt, phase]); return buildEffortProfile(value, phase); } });
   ui.render(); assert.deepEqual(calls.at(-1), [1000, null]);
-  ui.click('Track · Descent'); ui.render(); assert.deepEqual(calls.at(-1), [1000, 'descent']);
-  const stale = ui.render().find(node => node.props.label === 'Track · Approach').props.onClick;
+  ui.click('Effort · Descent'); ui.render(); assert.deepEqual(calls.at(-1), [1000, 'descent']);
+  const stale = ui.render().find(node => node.props.label === 'Effort · Approach').props.onClick;
   store.setItem('crux.view', JSON.stringify({ selected: 50000 })); ui.render(); stale(); ui.render();
   assert.deepEqual(calls.at(-1), [50000, null]);
-  ui.click('Track · Descent');
+  ui.click('Effort · Descent');
   second.tracePhases = Array(5).fill('climb'); companion.saveClimb(store, second);
   ui.render(); assert.deepEqual(calls.at(-1), [50000, null]);
   const before = store.getItem('crux.view'); ui.click('Trends'); ui.render(); stale();
@@ -296,22 +289,6 @@ test('Outdoor phase selector computes choices only there and resets on changed s
   store.setItem('crux.view', JSON.stringify({ selected: 90000 }));
   const indoorUI = page(store, () => null, null, { trackPhases: () => { throw Error('Only Outdoor needs phase choices'); } });
   assert.ok(!indoorUI.render().some(node => node.props.label?.startsWith('Track ·')));
-});
-
-test('phase track renders real recorded phase data once, handles gaps and leaves legacy overview available', () => {
-  const store = storage(), climb = phaseActivity();
-  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
-  const ui = page(store);
-  assert.ok(ui.render().some(node => node.props.label === 'Track · Descent'));
-  ui.click('Track · Descent');
-  assert.ok(ui.render().some(node => node.props.label === '✓ Track · Descent'));
-  assert.equal(texts(ui).filter(value => value === 'Descent terrain').length, 1);
-  assert.equal(texts(ui).filter(value => value === 'Descent elevation · full wall time').length, 1);
-  assert.ok(texts(ui).includes('2 recorded locations · 56 m connected track'));
-  assert.ok(!texts(ui).includes('Full-session elevation'));
-  delete climb.tracePhases; companion.saveClimb(store, climb);
-  assert.ok(!ui.render().some(node => node.props.label?.startsWith('Track ·')));
-  assert.ok(texts(ui).some(value => /track|elevation/i.test(value)));
 });
 
 test('Trends Redpoint personal bests pair chronological dates with positions on the selected grade ladder', () => {
@@ -522,41 +499,6 @@ test('Outdoor rock editor selects actual split grades while Indoor keeps its reg
   assert.equal(companion.readHistory(store)[0].session.attempts[0].grade, '5.11c');
 });
 
-test('detail renders supplied track when available and keeps session notes out of exported watch data', () => {
-  const store = storage();
-  const climb = session.createSession('Outdoor', 1000, { system: 'YDS' });
-  session.finishSession(climb, 2000);
-  companion.saveClimb(store, climb);
-  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
-  let called;
-  const ui = page(store, value => { called = value; return { type: 'Text', props: {}, children: ['Native track view'] }; });
-  assert.ok(ui.render().some(node => node.children.includes('Native track view')));
-  assert.equal(called.startedAt, 1000);
-  ui.render().find(node => node.props.label === 'Session notes (phone only)').props.onChange('Meet at the ledge');
-  assert.equal(companion.readHistory(store)[0].notes, 'Meet at the ledge');
-  ui.click('Export JSON');
-  const json = ui.render().find(node => node.props.label === 'Session JSON').props.value;
-  assert.equal(json.includes('Meet at the ledge'), false);
-  assert.ok(!page(store).render().some(node => node.children.includes('Native track view')));
-});
-
-test('saved pins retain watch slot numbers, legacy coordinates and valid name, kind and note', () => {
-  const store = storage();
-  const climb = session.createSession('Outdoor', 1000, { system: 'YDS' });
-  session.finishSession(climb, 5000);
-  climb.gps = { pins: [null, { lat: 45, lon: -120 },
-    { lat: 46, lon: -121, id: 2000, kind: 'Water', name: 'Spring', note: 'Filter water' },
-    { lat: 47, lon: -122, id: 3000, kind: 'Unknown', name: 'Bad metadata', note: 'Ignore this' }] };
-  companion.saveClimb(store, climb);
-  store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
-  const labels = page(store).render().filter(node => node.type === 'Text').flatMap(node => node.children);
-  assert.ok(labels.includes('Pin 2: 45.00000, -120.00000'));
-  assert.ok(labels.includes('Pin 3: 46.00000, -121.00000 · Spring · Water'));
-  assert.ok(labels.includes('Filter water'));
-  assert.ok(labels.includes('Pin 4: 47.00000, -122.00000'));
-  assert.ok(!labels.includes('Ignore this'));
-});
-
 test('Trends applies inclusive local range only after validation and clears it', () => {
   const store = storage();
   store.setItem('crux.view', JSON.stringify({ tab: 'Trends' }));
@@ -572,40 +514,6 @@ test('Trends applies inclusive local range only after validation and clears it',
   assert.match(store.getItem('crux.message'), /valid local/);
   ui.click('Clear date range');
   assert.equal(JSON.parse(store.getItem('crux.view')).dateRange, null);
-});
-
-test('Areas exposes read-only selected pack JSON and source for terrain copying', () => {
-  const store = storage();
-  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
-  areaSettings.selectArea(store, { name: 'Crag', source: 'Example attribution', routes: [], approach: [[-122, 37], [-122.001, 37.001]] });
-  const ui = page(store);
-  assert.ok(!ui.render().some(node => node.props.label === 'Copy selected JSON'));
-  ui.click('Maps and courses');
-  const nodes = ui.render();
-  const copy = nodes.find(node => node.props.label === 'Copy selected JSON');
-  assert.equal(copy.props.multiline, true);
-  assert.equal(JSON.parse(copy.props.value).source, 'Example attribution');
-  assert.ok(nodes.some(node => node.children.includes('0 selected contour lines · Example attribution')));
-});
-
-test('Logbook lists independent memo JSON with session/pin labels and removes the slot on Clear', () => {
-  const store = storage();
-  companion.saveMemo(store, { startedAt: 1000, pin: 3, opus: 'TQ==' });
-  const ui = page(store);
-  assert.ok(ui.render().some(node => node.children.some(value => typeof value === 'string' && value.includes('Pin 3'))));
-  assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
-  ui.click('Voice memo');
-  const copy = ui.render().find(node => node.props.label === 'Voice memo JSON');
-  assert.equal(copy.props.multiline, true);
-  assert.deepEqual(JSON.parse(copy.props.value), { startedAt: 1000, pin: 3, opus: 'TQ==' });
-  companion.saveMemo(store, { startedAt: 2000, pin: 0, opus: 'TWFu' });
-  assert.ok(ui.render().some(node => node.children.some(value => typeof value === 'string' && value.endsWith('· Session'))));
-  ui.click('Clear memo');
-  assert.equal(store.getItem(companion.memoKey), undefined);
-  assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
-  store.setItem(companion.memoKey, '{bad');
-  ui.click('Clear memo');
-  assert.equal(store.getItem(companion.memoKey), undefined);
 });
 
 function recordedLabels(fields) {
@@ -714,9 +622,6 @@ test('actual native review closes across sessions and phone editing without leak
   const ui = page(store);
   ui.click('Review climb');
   assert.ok(ui.render().some(node => node.type === 'Text' && node.children.some(value => typeof value === 'string' && value.startsWith('Climb 1 ·'))));
-  ui.render().find(node => node.props.label === 'Session notes (phone only)').props.onChange('Changed notes');
-  assert.ok(!ui.render().some(node => node.props.label === 'Close review'));
-  ui.click('Review climb');
   ui.click('Back to logbook');
   const button = ui.render().find(node => node.type === 'Button' && String(node.props.label || '').includes('Bouldering') && String(node.props.label || '').endsWith('1 attempt'));
   assert.ok(button); button.props.onClick();
@@ -902,7 +807,7 @@ function hangSession(startedAt = 1000, paused = false) {
   return climb;
 }
 
-test('Hangboard list and detail show fixed timed holds and actual HR, notes, effort and FIT without climb editors', () => {
+test('Hangboard list and detail show fixed timed holds and actual HR, effort and FIT without climb editors', () => {
   for (const paused of [false, true]) {
     const store = storage();
     const climb = hangSession(1000, paused);
@@ -918,8 +823,7 @@ test('Hangboard list and detail show fixed timed holds and actual HR, notes, eff
     assert.ok(labels.includes('HR average 110 bpm · max 120 bpm'));
     for (const label of ['Grade +', 'Edit', 'Not a climb', 'Edit name / notes']) assert.ok(!ui.render().some(node => node.props.label === label));
     assert.ok(!labels.some(value => typeof value === 'string' && (value.startsWith('Ascent ') || value.startsWith('Hardest sent:') || value.includes('attempts ·'))));
-    ui.input('Session notes (phone only)', 'Timed edge work'); ui.input('Effort (0–10)', '6');
-    assert.equal(companion.readHistory(store)[0].notes, 'Timed edge work');
+    ui.input('Effort (0–10)', '6');
     assert.equal(companion.readHistory(store)[0].effort, 6);
     ui.click('Export JSON');
     const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
@@ -1057,51 +961,26 @@ test('Journal beta is multiline, bounded, clearable, independent and retained ac
   const stale = callback(ui, betaLabel);
   ui.click('Edit beta 1'); stale('Wrong climb');
   assert.equal(companion.readHistory(store)[0].session.attempts[1].beta, undefined);
-  ui.input('Session notes (phone only)', 'Whole session'); ui.input('Effort (0–10)', '4');
+  ui.input('Effort (0–10)', '4');
   companion.saveClimb(store, climb);
   assert.equal(companion.readHistory(store)[0].session.attempts[0].beta, 'Beta');
   ui.click('Edit'); ui.click('Not a climb'); ui.click('Confirm not a climb');
   assert.equal(companion.readHistory(store)[0].excluded[0].attempt.beta, 'Beta');
   ui.click('Restore climb'); ui.click('Edit beta 1'); ui.input(betaLabel, '');
   assert.equal(companion.readHistory(store)[0].session.attempts[0].beta, undefined);
-  assert.equal(companion.readHistory(store)[0].notes, 'Whole session');
   assert.equal(companion.readHistory(store)[0].effort, 4);
   assert.equal(JSON.parse(store.getItem(companion.historyKey))[0].session.attempts[0].beta, undefined);
 });
 
-test('Journal pin editing preserves bare and named pin slots, at and id, rejects stale positions and resets originals', () => {
+test('Journal copy contains effective beta, legacy session data and route annotations, separately from FIT', () => {
   const store = storage(); const climb = journalSession(); companion.saveClimb(store, climb);
-  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
-  ui.click('Open Journal'); ui.click('Edit pin 1'); ui.click('Camp');
-  ui.input(journalPinName, '  Ledge  '); ui.input(journalPinNote, '  Small ledge  '); ui.click('Save pin details');
-  let pin = companion.readHistory(store)[0].session.gps.pins[0];
-  assert.deepEqual(pin, { ...climb.gps.pins[0], kind: 'Camp', name: 'Ledge', note: 'Small ledge' });
-  assert.equal(pin.id, undefined);
-  ui.click('Edit pin 2');
-  assert.equal(ui.render().find(node => node.props.label === journalPinName).props.value, 'Spring');
-  assert.ok(!ui.render().find(node => node.props.label === journalPinNote).props.multiline);
-  ui.input(journalPinName, 'Lower spring'); ui.input(journalPinNote, 'bad\nnote'); ui.click('Save pin details');
-  assert.equal(companion.readHistory(store)[0].session.gps.pins[1].name, 'Spring');
-  ui.input(journalPinNote, 'Phone note'); ui.click('Save pin details'); companion.saveClimb(store, climb);
-  pin = companion.readHistory(store)[0].session.gps.pins[1];
-  assert.equal(pin.id, 1250); assert.equal(pin.at, 1300); assert.equal(pin.name, 'Lower spring');
-  ui.click('Edit pin 2'); ui.click('Reset pin to watch');
-  assert.deepEqual(companion.readHistory(store)[0].session.gps.pins[1], climb.gps.pins[1]);
-  ui.click('Edit pin 1'); ui.input(journalPinName, 'Stale'); const save = callback(ui, 'Save pin details');
-  climb.gps.pins.reverse(); companion.saveClimb(store, climb); save();
-  assert.ok(companion.readHistory(store)[0].session.gps.pins.every(value => value.name !== 'Stale'));
-  assert.ok(texts(ui).some(value => value.includes('Saved pin changed')));
-});
-
-test('Journal copy contains effective beta, pins, session notes and route annotations, separately from FIT', () => {
-  const store = storage(); const climb = journalSession(); companion.saveClimb(store, climb);
-  companion.setSessionNotes(store, 1000, 'Session note'); companion.nameRoute(store, 1000, 0, { name: 'Named route', notes: 'Route note' });
+  companion.nameRoute(store, 1000, 0, { name: 'Named route', notes: 'Route note' });
   companion.editAttempt(store, 1000, companion.attemptKey(climb, 0), { beta: 'Toe hook' });
   store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
   ui.click('Open Journal'); ui.click('Copy Journal JSON');
   const payload = JSON.parse(ui.render().find(node => node.props.label === 'Journal JSON').props.value);
   const entry = companion.readHistory(store)[0];
-  assert.deepEqual(payload, { ...entry.session, journal: { notes: entry.notes, routes: entry.routes } });
+  assert.deepEqual(payload, { ...entry.session, journal: { notes: '', routes: entry.routes } });
   assert.ok(texts(ui).some(value => value.includes('GPS and HR') && value.includes('No upload')));
   ui.click('Export JSON');
   const fit = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
@@ -1122,9 +1001,6 @@ test('Journal editors paginate, hide ambiguous beta and guard callbacks after na
   ui.click('Back to logbook');
   store.setItem('crux.view', JSON.stringify({ selected: 10000 })); ui.render(); oldBeta('Wrong session');
   assert.ok(companion.readHistory(store).every(entry => entry.session.attempts.every(attempt => !attempt.beta)));
-  ui.click('Open Journal'); ui.click('Edit pin 1'); const oldPin = callback(ui, 'Save pin details');
-  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); ui.render(); oldPin();
-  assert.ok(companion.readHistory(store).every(entry => !entry.pinEdits));
   const ambiguous = journalSession(20000); ambiguous.attempts[1] = { ...ambiguous.attempts[0] };
   companion.saveClimb(store, ambiguous); store.setItem('crux.view', JSON.stringify({ selected: 20000 }));
   ui.click('Open Journal'); assert.ok(texts(ui).includes('Beta editing unavailable for ambiguous climb timestamps.'));
@@ -1217,277 +1093,6 @@ function savedPinSessions(store) {
 const pinMap = () => areas.validateArea({ name: 'Local map', source: 'Personal map', routes: [], approach: [[-122, 37], [-122, 37.001]],
   lines: [[[-122, 37], [-122, 37.001]]], lineLabels: [{ index: 0, kind: 'Trail', name: 'Path' }], osm: true });
 
-test('saved pin favorites preserve filtering, Journal detail reset and phone-only export boundaries', () => {
-  const store = storage(); savedPinSessions(store); const ui = page(store);
-  ui.click('Saved pins'); ui.click('Water'); ui.input('Search pin names / notes', 'north');
-  const star = callback(ui, 'Star pin 1'), getItem = store.getItem;
-  let historyReads = 0;
-  store.getItem = key => { if (key === companion.historyKey) historyReads++; return getItem(key); };
-  star(); assert.equal(historyReads, 1);
-  store.getItem = getItem;
-  ui.click('Favorites only');
-  assert.ok(texts(ui).includes('1 matching pin · page 1 of 1'));
-  let entry = companion.readHistory(store).find(value => value.session.startedAt === 10000);
-  assert.deepEqual(entry.favoritePins, [1]); assert.equal(entry.session.favoritePins, undefined);
-  ui.click('Open pin 1'); ui.click('Reset pin to watch');
-  entry = companion.readHistory(store).find(value => value.session.startedAt === 10000);
-  assert.deepEqual(entry.favoritePins, [1]);
-  ui.click('Export JSON');
-  const exported = JSON.parse(ui.render().find(node => node.props.label === 'Session JSON').props.value);
-  assert.equal(exported.favoritePins, undefined);
-  ui.click('Back to saved pins');
-  assert.ok(ui.render().some(node => node.props.label === 'Show all pins'));
-  assert.ok(ui.render().some(node => node.props.label === '✓ Water'));
-  assert.equal(ui.render().find(node => node.props.label === 'Search pin names / notes').props.value, 'north');
-  ui.click('Unstar pin 1');
-  assert.ok(texts(ui).includes('0 matching pins · page 1 of 1'));
-  assert.equal(companion.readHistory(store).find(value => value.session.startedAt === 10000).favoritePins, undefined);
-  assert.ok(!store.getItem('crux.view').includes('north'));
-});
-
-test('favorite toggles retain the saved-pin page and reject stale slot, navigation and eviction callbacks', () => {
-  const store = storage(); const { outdoorSession } = savedPinSessions(store); const ui = page(store);
-  ui.click('Saved pins'); ui.click('Next saved pins'); ui.click('Star pin 8');
-  assert.ok(texts(ui).includes('10 matching pins · page 2 of 2'));
-  ui.click('Open pin 8'); ui.click('Back to saved pins');
-  assert.ok(texts(ui).includes('10 matching pins · page 2 of 2'));
-  const stale = callback(ui, 'Unstar pin 8');
-  ui.click('Areas'); ui.render(); stale();
-  assert.deepEqual(companion.readHistory(store).find(value => value.session.startedAt === 1000).favoritePins, [8]);
-  ui.click('Logbook');
-  assert.ok(texts(ui).includes('10 matching pins · page 2 of 2'));
-  const changed = callback(ui, 'Unstar pin 8');
-  outdoorSession.gps.pins[7].at++;
-  companion.saveClimb(store, outdoorSession); changed();
-  assert.equal(companion.readHistory(store).find(value => value.session.startedAt === 1000).favoritePins, undefined);
-  const removed = callback(ui, 'Star pin 8');
-  companion.deleteActivity(store, 1000, outdoorSession.finishedAt); removed();
-  assert.ok(companion.readHistory(store).every(value => value.session.startedAt !== 1000));
-});
-
-test('Add to map confirms a separate minimal place copy, preserves the full map and never writes session data', () => {
-  const store = storage(); savedPinSessions(store); const selected = pinMap(); areaSettings.selectArea(store, selected);
-  const originalHistory = store.getItem(companion.historyKey), ui = page(store); ui.click('Saved pins');
-  ui.click('Add to map · pin 1');
-  assert.deepEqual(areaSettings.readArea(store), selected);
-  assert.ok(!store.getItem('crux.view').includes('approach'));
-  assert.ok(!store.getItem('crux.view').includes('40.00000'));
-  assert.ok(texts(ui).some(value => value.includes('Local map') && value.includes('separate location copy')));
-  assert.ok(texts(ui).some(value => value.includes('40.00000, -121.00000') && value.includes('Load area')));
-  ui.click('Confirm add to map');
-  assert.ok(texts(ui).includes('Location copied to Local map. Use Load area again on the connected watch to transfer the updated map.'));
-  const copied = areaSettings.readArea(store);
-  assert.deepEqual(copied.places, [{ name: 'Spring', kind: 'Water', point: { lat: 40, lon: -121 } }]);
-  assert.deepEqual({ ...copied, places: undefined }, { ...selected, places: undefined });
-  assert.equal(store.getItem(companion.historyKey), originalHistory);
-  assert.ok(!store.getItem('crux.view').includes('Secret north plate'));
-  ui.click('Pin'); ui.click('Add to map · pin 1'); ui.click('Confirm add to map');
-  assert.deepEqual(areaSettings.readArea(store).places[1], { name: 'Pin 1', kind: 'Other', point: { lat: 35, lon: -120 } });
-});
-
-test('pin-to-map confirmations reject cancel, changed same-name map, details, slot identity and other screens', () => {
-  for (const change of ['cancel', 'map', 'details', 'slot', 'session', 'back', 'tab', 'deleted']) {
-    const store = storage(); const { boulderSession } = savedPinSessions(store);
-    areaSettings.selectArea(store, pinMap()); const ui = page(store); ui.click('Saved pins');
-    ui.click('Add to map · pin 1'); const confirm = callback(ui, 'Confirm add to map');
-    if (change === 'cancel') ui.click('Cancel add to map');
-    if (change === 'map') areaSettings.selectArea(store, { ...pinMap(), source: 'Replaced same-name map' });
-    if (change === 'details') companion.editPin(store, 10000, 1, boulderSession.gps.pins[0], { kind: 'Water', name: 'Renamed', note: '' });
-    if (change === 'slot') { boulderSession.gps.pins.reverse(); companion.saveClimb(store, boulderSession); }
-    if (change === 'session') { ui.click('Open pin 2'); ui.render(); }
-    if (change === 'back') { ui.click('Back to logbook'); ui.render(); }
-    if (change === 'tab') { ui.click('Areas'); ui.render(); }
-    if (change === 'deleted') companion.deleteActivity(store, 10000, boulderSession.finishedAt);
-    confirm();
-    assert.equal(areaSettings.readArea(store).places, undefined, change);
-    assert.ok(!store.getItem('crux.view').includes('40.00000'), change);
-  }
-});
-
-test('pin map copy rejects duplicate coordinates, absent or malformed map and the 24-place capacity atomically', () => {
-  for (const type of ['duplicate', 'missing', 'malformed', 'full']) {
-    const store = storage(); savedPinSessions(store);
-    if (type === 'duplicate') areaSettings.selectArea(store, { ...pinMap(), places: [{ name: 'Existing', kind: 'Other', point: { lat: 40, lon: -121 } }] });
-    if (type === 'full') areaSettings.selectArea(store, { ...pinMap(), places: Array.from({ length: 24 }, (_, i) => ({ name: 'Place ' + i, kind: 'Other', point: { lat: 10 + i / 100, lon: 20 } })) });
-    if (type === 'malformed') store.setItem(areaSettings.areaKey, '{bad');
-    const before = store.getItem(areaSettings.areaKey), history = store.getItem(companion.historyKey), ui = page(store);
-    ui.click('Saved pins'); ui.click('Add to map · pin 1');
-    assert.ok(!ui.render().some(node => node.props.label === 'Confirm add to map'), type);
-    assert.equal(store.getItem(areaSettings.areaKey), before, type);
-    assert.equal(store.getItem(companion.historyKey), history, type);
-  }
-});
-
-test('Saved pins browses retained activities five at a time and opens the exact Journal slot with Back paging preserved', () => {
-  const store = storage(); savedPinSessions(store);
-  store.setItem('crux.view', JSON.stringify({ logPage: 1 })); const ui = page(store);
-  const originalHistory = store.getItem(companion.historyKey);
-  ui.click('Saved pins');
-  assert.equal(ui.render().filter(node => node.type === 'Button' && node.props.label.startsWith('Open pin ')).length, 5);
-  assert.ok(texts(ui).includes('10 matching pins · page 1 of 2'));
-  assert.ok(texts(ui).some(value => value.includes('Boulder · pin 1')));
-  assert.ok(texts(ui).some(value => value.includes('Spring · Water · 40.00000, -121.00000')));
-  ui.click('Next saved pins');
-  assert.ok(texts(ui).includes('10 matching pins · page 2 of 2'));
-  assert.equal(store.getItem(companion.historyKey), originalHistory);
-  ui.click('Open pin 8');
-  assert.equal(JSON.parse(store.getItem('crux.view')).selected, 1000);
-  assert.ok(texts(ui).includes('pins page 2 of 2'));
-  assert.ok(ui.render().some(node => node.props.label === 'Close Journal'));
-  assert.equal(ui.render().filter(node => node.props.label === journalPinName).length, 1);
-  ui.input(journalPinName, 'Upper view'); ui.input(journalPinNote, 'Quiet ledge'); ui.click('View'); ui.click('Save pin details');
-  assert.equal(companion.readHistory(store).find(entry => entry.session.startedAt === 1000).session.gps.pins[7].name, 'Upper view');
-  ui.click('Back to saved pins');
-  assert.ok(texts(ui).includes('10 matching pins · page 2 of 2'));
-  assert.ok(texts(ui).some(value => value.includes('Upper view · View')));
-  const persisted = store.getItem('crux.view');
-  assert.ok(!persisted.includes('Quiet ledge')); assert.ok(!persisted.includes('Upper view')); assert.ok(!persisted.includes('35.07000'));
-  assert.equal(JSON.parse(persisted).logPage, 1);
-  ui.click('Back to logbook');
-  const activity = ui.render().find(node => node.type === 'Button' && node.props.label.includes('Climbing'));
-  assert.ok(activity); activity.props.onClick();
-  assert.ok(ui.render().some(node => node.props.label === 'Back to logbook'));
-  assert.ok(!ui.render().some(node => node.props.label === 'Back to saved pins'));
-});
-
-test('Saved pins filters bare Pin kinds and case-insensitive names/notes in memory with independent scoped paging', () => {
-  const store = storage(); savedPinSessions(store); const ui = page(store); ui.click('Saved pins'); ui.click('Next saved pins');
-  ui.click('Water');
-  assert.ok(texts(ui).includes('1 matching pin · page 1 of 1'));
-  assert.ok(!ui.render().some(node => node.props.label === 'Previous saved pins'));
-  ui.input('Search pin names / notes', 'nOrTh PLATE');
-  assert.ok(texts(ui).includes('1 matching pin · page 1 of 1'));
-  assert.ok(!store.getItem('crux.view').includes('PLATE'));
-  ui.click('Open pin 1'); assert.equal(JSON.parse(store.getItem('crux.view')).selected, 10000);
-  assert.equal(ui.render().find(node => node.props.label === journalPinName).props.value, 'Spring');
-  ui.click('Back to saved pins');
-  assert.equal(ui.render().find(node => node.props.label === 'Search pin names / notes').props.value, 'nOrTh PLATE');
-  ui.input('Search pin names / notes', 'no match'); assert.ok(texts(ui).includes('0 matching pins · page 1 of 1'));
-  ui.input('Search pin names / notes', ''); ui.click('Pin');
-  assert.ok(texts(ui).includes('8 matching pins · page 1 of 2'));
-  assert.ok(texts(ui).some(value => value.includes('Unnamed · Pin')));
-  ui.click('Next saved pins'); ui.click('Camp');
-  assert.ok(texts(ui).includes('1 matching pin · page 1 of 1'));
-});
-
-test('Saved pins rejects queued opens after navigation, changed identities and evicted sessions', () => {
-  const store = storage(); const { boulderSession } = savedPinSessions(store); const ui = page(store);
-  ui.click('Saved pins'); const firstOpen = callback(ui, 'Open pin 1');
-  firstOpen(); assert.equal(JSON.parse(store.getItem('crux.view')).selected, 10000);
-  ui.click('Back to saved pins'); firstOpen(); assert.equal(JSON.parse(store.getItem('crux.view')).selected, null);
-  const beforeFilter = callback(ui, 'Open pin 1'); ui.click('Camp'); beforeFilter();
-  assert.equal(JSON.parse(store.getItem('crux.view')).selected, null);
-  ui.click('All'); const oldNavigation = callback(ui, 'Open pin 1');
-  ui.click('Back to logbook'); ui.click('Saved pins'); oldNavigation();
-  assert.equal(JSON.parse(store.getItem('crux.view')).selected, null);
-  const oldPosition = callback(ui, 'Open pin 1');
-  boulderSession.gps.pins[0].at++; companion.saveClimb(store, boulderSession); oldPosition();
-  assert.equal(JSON.parse(store.getItem('crux.view')).selected, null);
-  assert.ok(texts(ui).some(value => value.includes('Pin changed or is no longer retained')));
-  const evicted = callback(ui, 'Open pin 1'); store.setItem(companion.historyKey, '[]'); evicted();
-  assert.equal(JSON.parse(store.getItem('crux.view')).selected, null);
-  assert.ok(texts(ui).includes('0 matching pins · page 1 of 1'));
-  // A selection evicted while its detail was open recovers to the browser.
-  store.setItem('crux.view', JSON.stringify({ savedPins: true, selected: 10000 }));
-  assert.ok(texts(ui).includes('0 matching pins · page 1 of 1'));
-  ui.input('Search pin names / notes', 'anything'); ui.click('Back to logbook');
-  assert.ok(ui.render().some(node => node.props.label === 'Saved pins'));
-});
-
-test('Saved pins ignores other modes and invalid GPS while retaining original pin slots', () => {
-  const store = storage(); const climb = journalSession();
-  climb.gps.pins = [null, { lat: 0, lon: 0 }, { lat: 45, lon: -120, at: 1500 }]; companion.saveClimb(store, climb);
-  const indoor = journalSession(10000); indoor.mode = 'Indoor'; companion.saveClimb(store, indoor);
-  const ui = page(store); ui.click('Saved pins');
-  assert.ok(texts(ui).includes('1 matching pin · page 1 of 1'));
-  ui.click('Open pin 3');
-  assert.equal(JSON.parse(store.getItem('crux.view')).selected, 1000);
-  assert.ok(texts(ui).includes('Pin 3 · Unnamed · Pin'));
-  assert.ok(ui.render().some(node => node.props.label === 'Save pin details'));
-});
-
-function recordedCourseSession(mode = 'Outdoor', startedAt = 1000) {
-  const climb = session.createSession(mode, startedAt);
-  session.finishSession(climb, startedAt + 100000);
-  const times = [0, 5, 10, 15, 20, 25, 35, 40, 50, 55, 65, 70, 80, 85];
-  climb.trace = times.map(time => [time, null, time < 30 ? 100 + time : null, 37 + time / 100000, -122]);
-  climb.tracePhases = times.map(time => time <= 10 ? 'approach' : time <= 15 ? 'climb' : time <= 25 ? 'descent' : 'rest');
-  return climb;
-}
-
-test('Save as course pages real continuous sections and mixed/approach/descent choices without changing session or map', () => {
-  for (const mode of ['Outdoor', 'Boulder']) {
-    const store = storage(); const climb = recordedCourseSession(mode); companion.saveClimb(store, climb);
-    const selected = areas.validateArea({ name: 'Existing map', source: 'Local', approach: [[-122, 37], [-122, 37.001]] });
-    areaSettings.selectArea(store, selected); const map = store.getItem(areaSettings.areaKey);
-    store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
-    const history = store.getItem(companion.historyKey); const sections = courseHelpers.courseSegments(climb);
-    assert.ok(sections.length > 5); assert.ok(sections.some(value => value.phase === 'mixed'));
-    assert.ok(sections.some(value => value.phase === 'approach')); assert.ok(sections.some(value => value.phase === 'descent'));
-    ui.click('Save as course');
-    assert.equal(ui.render().filter(node => node.type === 'Button' && node.props.label.startsWith('Choose section')).length, 5);
-    assert.ok(texts(ui).some(value => typeof value === 'string' && value.includes('Section 1 · mixed · 0m 0s–0m 25s elapsed')));
-    ui.input('Course name', 'Recorded trail'); ui.click('Next sections'); ui.click('Choose section 6');
-    assert.equal(store.getItem(areaSettings.coursesKey), undefined);
-    ui.click('Save recorded course');
-    assert.deepEqual(areaSettings.readCourses(store), [courseHelpers.courseFromSegment(sections[5], 'Recorded trail')]);
-    assert.equal(store.getItem(companion.historyKey), history); assert.equal(store.getItem(areaSettings.areaKey), map);
-    assert.ok(!store.getItem('crux.view').includes('Recorded trail')); assert.ok(!store.getItem('crux.view').includes('37.000'));
-    ui.click('Save recorded course');
-    const original = store.getItem(areaSettings.coursesKey);
-    assert.ok(ui.render().some(node => node.props.label === 'Confirm course replacement'));
-    ui.click('Confirm course replacement'); assert.equal(store.getItem(areaSettings.coursesKey), original);
-  }
-});
-
-test('recorded-course stale save and replacement reject resynced GPS and cross-session callbacks; missing GPS is explicit', () => {
-  const store = storage(); const climb = recordedCourseSession(); companion.saveClimb(store, climb);
-  store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
-  ui.click('Save as course'); ui.input('Course name', 'Trail'); ui.click('Choose section 1');
-  const stale = callback(ui, 'Save recorded course'); climb.trace[0][3] += 0.00001; companion.saveClimb(store, climb); stale();
-  assert.equal(store.getItem(areaSettings.coursesKey), undefined);
-  assert.ok(texts(ui).includes('Recorded section changed. Choose it again.'));
-  ui.click('✓ Choose section 1'); ui.click('Save recorded course'); const saved = store.getItem(areaSettings.coursesKey);
-  ui.click('Save recorded course'); const replace = callback(ui, 'Confirm course replacement');
-  climb.trace[0][3] += 0.00001; companion.saveClimb(store, climb); replace(); assert.equal(store.getItem(areaSettings.coursesKey), saved);
-  ui.click('Cancel course action'); ui.click('✓ Choose section 1'); const crossSession = callback(ui, 'Save recorded course');
-  const other = journalSession(200000); companion.saveClimb(store, other);
-  store.setItem('crux.view', JSON.stringify({ selected: 200000 })); ui.render(); crossSession();
-  assert.equal(store.getItem(areaSettings.coursesKey), saved);
-  ui.click('Save as course'); assert.ok(texts(ui).includes('No continuous GPS section with two recorded positions is available.'));
-});
-
-test('logbook waypoint visits show absolute visit time and active duration without fabricating missing records', () => {
-  const store = storage(); const climb = journalSession();
-  climb.waypointVisits = Array.from({ length: 7 }, (_, index) => ({ course: 'Trail', name: 'Point ' + index, at: 1000 + index * 100, durationMs: index * 1000 }));
-  climb.waypointVisits.push({ course: 'Trail', name: 'Unknown duration', at: 1100 });
-  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: 1000 })); const ui = page(store);
-  assert.ok(texts(ui).includes('Waypoint visits'));
-  assert.equal(texts(ui).filter(value => typeof value === 'string' && value.startsWith('Trail ·')).length, 5);
-  assert.ok(texts(ui).some(value => typeof value === 'string' && value.includes('Point 0') && value.endsWith('0m 0s active time')));
-  assert.ok(!texts(ui).some(value => typeof value === 'string' && value.includes('Unknown duration')));
-});
-
-test('Indoor and Hangboard details reset course state outside native child arrays', () => {
-  for (const mode of ['Indoor', 'Hangboard']) {
-    const store = storage();
-    const climb = mode === 'Hangboard' ? hangSession() : journalSession();
-    climb.mode = mode; companion.saveClimb(store, climb);
-    store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
-    const resets = [];
-    const ui = page(store, () => null, null, { courseView: (storage, options) => { resets.push({ storage, options }); return null; } });
-    const nodes = ui.render();
-    assert.equal(resets.length, 1);
-    assert.equal(resets[0].storage, store); assert.equal(resets[0].options, null);
-    for (const node of nodes.filter(node => node.type === 'View' || node.type === 'Section')) {
-      assert.ok(node.children.every(child => child !== null && child !== undefined), `${mode} native child arrays must omit null values`);
-    }
-    assert.ok(!nodes.some(node => node.props.label === 'Save as course'));
-    const labels = nodes.filter(node => node.type === 'Text').flatMap(node => node.children);
-    assert.ok(labels.includes(mode === 'Hangboard' ? 'Timed holds' : 'Grades · all attempts'));
-  }
-});
-
 test('actual session performance renders recorded zone load and recovery once in all modes, omitting unavailable data', () => {
   for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
     const store = storage(); const climb = mode === 'Hangboard' ? hangSession() : journalSession(); climb.mode = mode;
@@ -1499,9 +1104,8 @@ test('actual session performance renders recorded zone load and recovery once in
     climb.recovery = { startedAt: climb.finishedAt, elapsedMs: 120000, samples: [[0, 160], [60000, 130], [120000, 110]] };
     companion.saveClimb(store, climb);
     const labels = texts(ui);
-    for (const heading of ['Zone load estimate', 'Recorded HR recovery', 'Time in heart-rate zones', 'Estimated recorded energy: 12.5 kcal']) assert.equal(labels.filter(label => label === heading).length, 1);
+    for (const heading of ['Zone load estimate', 'Time in heart-rate zones', 'Estimated recorded energy: 12.5 kcal']) assert.equal(labels.filter(label => label === heading).length, 1);
     assert.equal(labels.filter(label => label === '5 AU').length, 1);
-    assert.ok(labels.includes('Drop · +30 bpm')); assert.ok(labels.includes('Drop · +50 bpm'));
     assert.ok(labels.some(label => typeof label === 'string' && label.includes('Manual session effort and Zepp device metrics are separate')));
     climb.hrZones.ms[1] = null; climb.recovery.samples[1][1] = 0; companion.saveClimb(store, climb);
     assert.ok(!texts(ui).includes('Zone load estimate')); assert.ok(!texts(ui).includes('Recorded HR recovery'));
@@ -1603,7 +1207,7 @@ test('real paused snapshot appears above empty Logbook list, expands measured de
   assert.ok(texts(ui).includes('Current pitch in progress at pause · not counted as completed'));
   assert.equal(companion.readHistory(store).length, 0);
   const nodes = ui.render();
-  assert.ok(nodes.findIndex(node => node.children.includes('Climbing in progress')) < nodes.findIndex(node => node.children.includes('Voice memo')));
+  assert.ok(nodes.some(node => node.children.includes('Climbing in progress')));
   const before = store.getItem('crux.paused'); ui.click('Show paused details');
   assert.ok(texts(ui).includes('Current pitch · partial measured samples'));
   assert.ok(texts(ui).includes('Completed climb 1 of 1'));
@@ -1612,7 +1216,7 @@ test('real paused snapshot appears above empty Logbook list, expands measured de
   ui.click('Hide paused details'); ui.click('Clear paused snapshot');
   assert.ok(texts(ui).includes('Climbing in progress')); ui.click('Confirm clear paused snapshot');
   assert.ok(!texts(ui).includes('Climbing in progress')); assert.equal(companion.readHistory(store).length, 0);
-  assert.ok(ui.render().some(node => node.props.label === 'Saved pins'));
+  assert.ok(!ui.render().some(node => node.props.label === 'Saved pins'));
   for (const node of ui.render().filter(node => ['View', 'Section'].includes(node.type))) assert.ok(node.children.every(value => value !== null && value !== undefined));
 });
 
@@ -1692,7 +1296,7 @@ test('browse labels use singular only for one attempt, pitch or completed timed 
 
 test('native activity options save/reset title and training inclusion independently and confirm soft delete/restore', () => {
   const store = storage(); const climb = smallActivity(1000); companion.saveClimb(store, climb);
-  companion.setEffort(store, 1000, 4); companion.setSessionNotes(store, 1000, 'Kept private note');
+  companion.setEffort(store, 1000, 4);
   const ui = page(store); const originalLabel = activityButtons(ui)[0].props.label;
   assert.ok(originalLabel.startsWith(new Date(1000).toLocaleString() + ' · Climbing · 1 attempt'));
   activityButtons(ui)[0].props.onClick(); ui.click('Activity options');
@@ -1711,7 +1315,7 @@ test('native activity options save/reset title and training inclusion independen
   ui.click('Recently deleted'); assert.ok(texts(ui).includes('30 days remaining'));
   assert.equal(ui.render().filter(node => node.props.label === 'Restore activity').length, 1);
   ui.click('Restore activity'); const restored = companion.readHistory(store)[0];
-  assert.equal(restored.title, 'Footwork day'); assert.equal(restored.effort, 4); assert.equal(restored.notes, 'Kept private note');
+  assert.equal(restored.title, 'Footwork day'); assert.equal(restored.effort, 4);
   activityButtons(ui)[0].props.onClick(); ui.click('Activity options'); ui.click('Reset title');
   assert.equal(companion.readHistory(store)[0].title, undefined);
 });
@@ -1721,16 +1325,15 @@ test('filters search local dates, title/route/grade/beta and tags without writin
   const indoor = smallActivity(at); const outdoor = smallActivity(at + 86400000, 'Outdoor');
   outdoor.gps = { pins: [{ lat: 37, lon: -122, at: at + 86400000 + 1000 }] };
   companion.saveClimb(store, indoor); companion.saveClimb(store, outdoor); companion.saveClimb(store, smallActivity(at + 2 * 86400000, 'Hangboard'));
-  companion.setActivity(store, at, { title: 'Private footwork' }); companion.setSessionNotes(store, at, 'Secret ledge'); companion.setEffort(store, at, 0);
+  companion.setActivity(store, at, { title: 'Private footwork' }); companion.setEffort(store, at, 0);
   companion.nameRoute(store, at, 1, { name: 'Blue corner', notes: 'Route note' }); companion.editAttempt(store, at, companion.attemptKey(indoor, 0), { beta: 'High LEFT foot' });
   const before = store.getItem(companion.historyKey); const ui = page(store); ui.click('Filters');
   ui.input('Search activities', 'high left FOOT'); assert.ok(texts(ui).includes('1 of 3 activities'));
   ui.input('Search activities', 'blue CORNER'); assert.ok(texts(ui).includes('1 of 3 activities'));
   ui.input('Search activities', 'PRIVATE footwork'); assert.ok(texts(ui).includes('1 of 3 activities'));
   ui.input('Search activities', 'YDS 5.9'); assert.ok(texts(ui).includes('2 of 3 activities'));
-  ui.click('Reset filters'); ui.click('Notes'); assert.ok(texts(ui).includes('1 of 3 activities'));
+  ui.click('Reset filters');
   ui.click('Effort'); assert.ok(texts(ui).includes('1 of 3 activities'));
-  ui.click('GPS or pins'); assert.ok(texts(ui).includes('1 of 3 activities'));
   ui.click('Workout plan'); assert.ok(texts(ui).includes('1 of 3 activities'));
   ui.click('Reset filters'); ui.input('From date (YYYY-MM-DD)', '2025-02-30'); ui.click('Apply date range');
   assert.ok(texts(ui).includes('3 of 3 activities'));
@@ -1771,17 +1374,15 @@ test('all 100 retained activities paginate and export all, filtered and explicit
   assert.ok(!store.getItem('crux.view').includes('"sessions"'));
 });
 
-test('bulk JSON contains only effective session objects after crop and phone attempt/pin edits', () => {
+test('bulk JSON contains only effective session objects after crop and phone attempt edits', () => {
   const store = storage(); const climb = trimmableSession(); companion.saveClimb(store, climb);
   companion.editAttempt(store, climb.startedAt, companion.attemptKey(climb, 0), { beta: 'Hidden beta', excluded: true });
-  companion.editPin(store, climb.startedAt, 1, climb.gps.pins[0], { kind: 'Water', name: 'Spring', note: 'Pin note' });
-  companion.setActivity(store, climb.startedAt, { title: 'Private title', trainingExcluded: true }); companion.setSessionNotes(store, climb.startedAt, 'Unexported entry note');
+  companion.setActivity(store, climb.startedAt, { title: 'Private title', trainingExcluded: true });
   companion.cropEntry(store, climb.startedAt, climb.finishedAt, 12500);
   const ui = page(store); ui.click('Bulk export'); ui.click('Select all activities'); ui.click('Generate bulk JSON');
   const value = ui.render().find(node => node.props.label === 'Bulk session JSON').props.value; const payload = JSON.parse(value);
   assert.deepEqual(payload, { sessions: [companion.readHistory(store)[0].session] });
   assert.equal(payload.sessions[0].finishedAt, 12500); assert.equal(payload.sessions[0].attempts.length, 0);
-  assert.equal(payload.sessions[0].gps.pins[0].name, 'Spring'); assert.equal(payload.sessions[0].gps.pins.length, 2);
   for (const privateText of ['Hidden beta', 'Private title', 'Unexported entry note', '"edits"', '"excluded"']) assert.ok(!value.includes(privateText));
   assert.ok(texts(ui).some(text => typeof text === 'string' && text.includes('location, pins, notes, beta and HR')));
 });
@@ -1909,7 +1510,6 @@ test('real comparison, laps and inspector stay collapsed until selected and rese
   for (const node of nodes.filter(node => ['View', 'Section'].includes(node.type))) assert.ok(node.children.every(value => value !== null && value !== undefined));
 });
 
-
 function importedActivity(startedAt = Date.now() - 120000, mapped = true) {
   return { format: 'TCX', mode: 'Outdoor', startedAt, finishedAt: startedAt + 60000, pausedMs: 0,
     traceInterval: 10, sourceSamples: 20, distanceM: 0, gainM: 80, avgHeartRate: 135, maxHeartRate: 160,
@@ -1949,15 +1549,15 @@ test('real top-level import commits and refreshes into selectable imported detai
   assert.equal(edited.grade, grades.outdoorGrades.YDS[0]); assert.equal(edited.style, 'Flash');
 });
 
-test('import resets across Saved pins and detail exits, missing selected record returns a usable top-level import', () => {
+test('import resets across tabs and detail exits, missing selected record returns a usable top-level import', () => {
   const store = storage(), row = importedActivity(), ui = page(store);
   store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
   ui.click('Import activities'); ui.input('Activity JSON', JSON.stringify({ activities: [row] }));
   ui.click('Review activities'); ui.click('Import reviewed activities');
   const stale = ui.render().find(node => node.type === 'Button' && node.props.label === 'Confirm import').props.onClick;
-  ui.click('Saved pins'); stale();
+  ui.click('Trends'); stale();
   assert.equal(companion.readHistory(store).length, 0);
-  ui.click('Back to logbook');
+  ui.click('Logbook');
   assert.ok(ui.render().some(node => node.type === 'Button' && node.props.label === 'Import activities'));
   assert.equal(ui.render().some(node => node.type === 'TextInput' && node.props.label === 'Activity JSON'), false);
   store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: row.startedAt }));
@@ -1983,7 +1583,6 @@ test('imported zero or excluded mapped climbs do not claim included climbs or me
   }
 });
 
-
 test('selected session load context receives complete history while retaining recorded AU and separate climb totals', () => {
   const store = storage(), current = Date.now();
   for (let i = 1; i <= 8; i++) {
@@ -2003,7 +1602,6 @@ test('selected session load context receives complete history while retaining re
   assert.ok(labels.includes('10 AU'));
   assert.ok(labels.includes('Session load = effort × active minutes. Active minutes include climbing and rest, plus any travel and preparation in older sessions. Pauses are excluded. Measured in arbitrary units (AU). Unrated sessions are omitted.'));
 });
-
 
 test('selected Logbook records disclose overlap omission using the exact retained history reference', () => {
   for (const measured of [true, false]) {
@@ -2028,7 +1626,6 @@ test('selected Logbook records disclose overlap omission using the exact retaine
     assert.equal(texts(ui).includes(notice), false);
   }
 });
-
 
 test('native grouped pitch editor locks summary controls, exports ordered labels and clears only its override', () => {
   const store = storage(), climb = smallActivity(1000, 'Outdoor');
@@ -2093,7 +1690,6 @@ test('native search finds an edited inner YDS 5.9+ below the hardest and Journal
   assert.ok(texts(ui).some(value => value.includes('P1 YDS 5.8 · P2 YDS 5.9+ · P3 YDS 5.11a')));
 });
 
-
 test('pitch confirmation cannot write after its native entry page is hidden or selected activity disappears', () => {
   for (const leave of ['page', 'deleted']) {
     const store = storage(), climb = groupedOutdoor();
@@ -2114,7 +1710,6 @@ test('pitch confirmation cannot write after its native entry page is hidden or s
     assert.ok(!ui.render().some(node => node.props.label === 'Confirm pitch grades'));
   }
 });
-
 
 function effortActivity(mode = 'Outdoor', startedAt = 100000) {
   const climb = smallActivity(startedAt, mode);
@@ -2140,21 +1735,19 @@ function timedEffort(startedAt = 100000) {
 
 test('native effort inspector is opt-in in all modes, defaults to measured peak and keeps raw history untouched', () => {
   for (const mode of ['Outdoor', 'Indoor', 'Boulder', 'Hangboard']) {
-    const store = storage(), climb = effortActivity(mode), trackCalls = [];
+    const store = storage(), climb = effortActivity(mode);
     companion.saveClimb(store, climb);
     store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
     const raw = store.getItem(companion.historyKey);
-    const ui = page(store, (...args) => { trackCalls.push(args); return null; });
+    const ui = page(store);
     let nodes = ui.render();
     assert.ok(nodes.some(node => node.props.label === 'Inspect effort'));
     assert.ok(!texts(ui).includes('Effort profile'));
-    assert.equal(trackCalls.at(-1).length, 2);
     ui.click('Inspect effort');
     assert.ok(texts(ui).includes('Effort profile'));
     assert.ok(texts(ui).includes('Sample 2 of 5 · Elapsed 0:00:04 (h:m:s)'));
     assert.ok(texts(ui).includes('HR 140 bpm · Strap'));
     assert.ok(texts(ui).includes('Altitude -5 m'));
-    assert.equal(trackCalls.at(-1)[2], 2);
     ui.click('High point');
     assert.ok(texts(ui).includes('Sample 4 of 5 · Elapsed 0:00:12 (h:m:s)'));
     assert.ok(texts(ui).includes('HR unavailable'));
@@ -2162,7 +1755,6 @@ test('native effort inspector is opt-in in all modes, defaults to measured peak 
     ui.click('Close effort');
     nodes = ui.render();
     assert.ok(!nodes.some(node => node.props.label === 'Next sample'));
-    assert.equal(trackCalls.at(-1).length, 2);
     assert.equal(store.getItem(companion.historyKey), raw);
     assert.ok(!/effortOpen|effortPosition|trace|altitude/.test(store.getItem('crux.view')));
   }
@@ -2171,43 +1763,18 @@ test('native effort inspector is opt-in in all modes, defaults to measured peak 
 test('effort phase changes reset to phase peak while the HR overview stays full-session and markers use original slots', () => {
   const store = storage(), climb = effortActivity(), calls = [];
   companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
-  const ui = page(store, (...args) => { calls.push(args); return null; });
+  const ui = page(store);
   ui.click('Inspect effort'); ui.click('High point');
   assert.ok(texts(ui).includes('Altitude 30 m'));
-  assert.equal(calls.at(-1)[2], 4);
-  ui.click('Track · Climb');
+  ui.click('Effort · Climb');
   assert.ok(texts(ui).includes('Sample 1 of 2 · Elapsed 0:00:04 (h:m:s)'));
-  assert.deepEqual(calls.at(-1).slice(1), ['climb', 2]);
-  ui.click('Track · Descent');
+  ui.click('Effort · Descent');
   assert.ok(texts(ui).includes('Sample 2 of 2 · Elapsed 0:00:20 (h:m:s)'));
-  assert.deepEqual(calls.at(-1).slice(1), ['descent', 5]);
   assert.ok(texts(ui).includes('100–140 bpm · 2s buckets · mean per bucket'));
   ui.click('High point');
   assert.ok(texts(ui).includes('Sample 1 of 2 · Elapsed 0:00:12 (h:m:s)'));
-  assert.deepEqual(calls.at(-1).slice(1), ['descent', 4]);
-  ui.click('Track · Overall');
+  ui.click('Effort · Overall');
   assert.ok(texts(ui).includes('Sample 2 of 5 · Elapsed 0:00:04 (h:m:s)'));
-  assert.deepEqual(calls.at(-1).slice(1), [null, 2]);
-});
-
-test('real track highlights selected effort only when open and filtering to GPS-only phase hides inspection', () => {
-  const store = storage(), climb = effortActivity();
-  climb.trace.push([30, null, null, 37.0004, -122]); climb.tracePhases.push('prep'); climb.traceHrSources.push(null);
-  companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
-  const ui = page(store);
-  const selectedMarkers = () => ui.render().filter(node => node.props.style?.border === '2px solid #ffffff');
-  ui.click('Inspect effort');
-  assert.equal(selectedMarkers().length, 2);
-  assert.ok(ui.render().some(node => node.props.style?.width === '1px' && node.props.style?.backgroundColor === '#ffffff'
-    && node.props.style?.left === '14.8%'));
-  ui.click('Track · Preparation');
-  assert.ok(!ui.render().some(node => node.props.label === 'Inspect effort' || node.props.label === 'Close effort'));
-  assert.ok(!texts(ui).includes('Effort profile'));
-  assert.ok(texts(ui).includes('Preparation terrain'));
-  ui.click('Track · Overall');
-  assert.ok(ui.render().some(node => node.props.label === 'Inspect effort'));
-  assert.ok(!texts(ui).includes('Effort profile'));
-  assert.equal(selectedMarkers().length, 0);
 });
 
 test('effort review uses effective absolute climb identity across pages, preserves edits and shows edited route name', () => {
@@ -2245,7 +1812,7 @@ test('same-tree and stale effort controls cannot reopen or review after phase cl
     const nodes = ui.render();
     const move = nodes.find(node => node.props.label === 'Previous sample').props.onClick;
     const review = nodes.find(node => node.props.label === 'Review climb 7').props.onClick;
-    if (leave === 'phase') nodes.find(node => node.props.label === 'Track · Climb').props.onClick();
+    if (leave === 'phase') nodes.find(node => node.props.label === 'Effort · Climb').props.onClick();
     if (leave === 'close') nodes.find(node => node.props.label === 'Close effort').props.onClick();
     if (leave === 'tab') store.setItem('crux.view', JSON.stringify({ tab: 'Trends', selected: climb.startedAt }));
     if (leave === 'entry') store.setItem('crux.view', JSON.stringify({ selected: 300000 }));
@@ -2319,7 +1886,6 @@ test('imports with unknown pause locations inspect actual dots but suppress clim
   assert.ok(!ui.render().some(node => /^Review climb \d+$/.test(node.props.label || '')));
 });
 
-
 test('effort parent reuses the retained overall profile and existing history read without caching measurements', () => {
   const store = storage(), climb = effortActivity(), profiles = [];
   companion.saveClimb(store, climb); store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
@@ -2331,11 +1897,10 @@ test('effort parent reuses the retained overall profile and existing history rea
   ui.render(); assert.deepEqual(profiles, [null]); assert.equal(reads, 1);
   ui.click('Inspect effort'); profiles.length = 0; reads = 0;
   ui.render(); assert.deepEqual(profiles, [null]); assert.equal(reads, 1);
-  ui.click('Track · Descent'); profiles.length = 0; reads = 0;
+  ui.click('Effort · Descent'); profiles.length = 0; reads = 0;
   ui.render(); assert.deepEqual(profiles, [null, 'descent']); assert.equal(reads, 1);
   assert.ok(!/samples|bpm|effortPosition/.test(store.getItem('crux.view')));
 });
-
 
 test('watch effort provenance uses existing controls in all modes and explicit phone clearing survives resync', () => {
   for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
@@ -2457,71 +2022,6 @@ test('explicit Journal JSON exports only valid effective effort, while FIT and b
   }
 });
 
-test('matching explicitly transferred session memo is private and directly accessible in every selected mode', () => {
-  for (const mode of ['Indoor', 'Outdoor', 'Boulder', 'Hangboard']) {
-    const store = storage(), climb = smallActivity(1000, mode);
-    companion.saveClimb(store, climb); companion.saveMemo(store, { startedAt: 1000, pin: 0, opus: 'TQ==' });
-    store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
-    const ui = page(store), raw = store.getItem(companion.memoKey);
-    assert.ok(texts(ui).includes('Voice memo'));
-    assert.equal(ui.render().filter(node => node.props.label === 'Voice memo').length, 1);
-    assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
-    ui.click('Voice memo');
-    const copies = ui.render().filter(node => node.props.label === 'Voice memo JSON');
-    assert.equal(copies.length, 1);
-    assert.deepEqual(JSON.parse(copies[0].props.value), { startedAt: 1000, pin: 0, opus: 'TQ==' });
-    assert.ok(texts(ui).some(value => value.includes('private') && value.includes('codec')));
-    ui.click('Open Journal'); ui.click('Copy Journal JSON');
-    const payload = ui.render().find(node => node.props.label === 'Journal JSON').props.value;
-    assert.ok(!payload.includes('opus')); assert.ok(!payload.includes('TQ=='));
-    assert.equal(store.getItem(companion.memoKey), raw);
-    ui.click('Clear memo'); assert.equal(store.getItem(companion.memoKey), undefined);
-    assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
-  }
-});
-
-test('different-session and pin memos are never revealed as the selected session memo and old controls cannot clear replacements', () => {
-  const store = storage(); companion.saveClimb(store, smallActivity(1000)); companion.saveClimb(store, smallActivity(10000));
-  store.setItem('crux.view', JSON.stringify({ selected: 1000, showMemo: true }));
-  const ui = page(store);
-  for (const memo of [{ startedAt: 10000, pin: 0, opus: 'TQ==' }, { startedAt: 1000, pin: 1, opus: 'TQ==' }]) {
-    companion.saveMemo(store, memo);
-    assert.ok(!ui.render().some(node => node.props.label === 'Voice memo' || node.props.label === 'Voice memo JSON'));
-  }
-  companion.saveMemo(store, { startedAt: 1000, pin: 0, opus: 'TQ==' });
-  ui.click('Voice memo');
-  const nodes = ui.render();
-  const clear = nodes.find(node => node.props.label === 'Clear memo').props.onClick;
-  const show = nodes.find(node => node.props.label === 'Voice memo').props.onClick;
-  companion.saveMemo(store, { startedAt: 10000, pin: 0, opus: 'TWFu' });
-  const replacement = store.getItem(companion.memoKey);
-  clear(); show(); assert.equal(store.getItem(companion.memoKey), replacement);
-  assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
-  store.setItem('crux.view', JSON.stringify({ selected: 10000 }));
-  assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
-  ui.click('Voice memo'); assert.equal(JSON.parse(ui.render().find(node => node.props.label === 'Voice memo JSON').props.value).opus, 'TWFu');
-});
-
-
-test('session memo controls reject another selected entry tab and rendered revision', () => {
-  for (const leave of ['entry', 'tab', 'render']) {
-    const store = storage(); companion.saveClimb(store, smallActivity(1000));
-    companion.saveMemo(store, { startedAt: 1000, pin: 0, opus: 'TQ==' });
-    store.setItem('crux.view', JSON.stringify({ selected: 1000 }));
-    const ui = page(store), nodes = ui.render();
-    const show = nodes.find(node => node.props.label === 'Voice memo').props.onClick;
-    const clear = nodes.find(node => node.props.label === 'Clear memo').props.onClick;
-    if (leave === 'entry') store.setItem('crux.view', JSON.stringify({ selected: 2000 }));
-    if (leave === 'tab') store.setItem('crux.view', JSON.stringify({ selected: 1000, tab: 'Areas' }));
-    if (leave === 'render') ui.render();
-    const memo = store.getItem(companion.memoKey), view = store.getItem('crux.view');
-    show(); clear();
-    assert.equal(store.getItem(companion.memoKey), memo);
-    assert.equal(store.getItem('crux.view'), view);
-  }
-});
-
-
 test('same-tree rating input accepts complete decimal typing and still rejects external override changes', () => {
   for (const imported of [false, true]) {
     const store = storage();
@@ -2550,35 +2050,6 @@ test('same-tree rating input accepts complete decimal typing and still rejects e
     assert.equal(companion.readHistory(store)[0].effort, 8.25);
   }
 });
-
-test('opened memo payload is tied to its exact slot contents for selected detail and Logbook home', () => {
-  for (const selected of [false, true]) for (const change of ['audio', 'session', 'pin']) {
-    const store = storage(); companion.saveClimb(store, smallActivity(1000));
-    const original = { startedAt: 1000, pin: 0, opus: 'TQ==' };
-    companion.saveMemo(store, original);
-    store.setItem('crux.view', JSON.stringify(selected ? { selected: 1000 } : {}));
-    const ui = page(store); ui.click('Voice memo');
-    assert.equal(JSON.parse(ui.render().find(node => node.props.label === 'Voice memo JSON').props.value).opus, 'TQ==');
-    const before = ui.render();
-    const oldShow = before.find(node => node.props.label === 'Voice memo').props.onClick;
-    const oldClear = before.find(node => node.props.label === 'Clear memo').props.onClick;
-    const replacement = { ...original, ...(change === 'audio' ? { opus: 'TWFu' } : change === 'session' ? { startedAt: 2000 } : { pin: 1 }) };
-    companion.saveMemo(store, replacement);
-    assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
-    oldShow(); oldClear();
-    assert.deepEqual(companion.readMemo(store), replacement);
-    assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
-    assert.ok(!/opus|TQ==|TWFu/.test(store.getItem('crux.view')));
-    if (selected && change !== 'audio') {
-      companion.saveMemo(store, original);
-      assert.ok(!ui.render().some(node => node.props.label === 'Voice memo JSON'));
-    }
-    ui.click('Voice memo');
-    const expected = selected && change !== 'audio' ? original : replacement;
-    assert.deepEqual(JSON.parse(ui.render().find(node => node.props.label === 'Voice memo JSON').props.value), expected);
-  }
-});
-
 
 function zoneActivity(start, bounds = [90, 110, 130, 150, 170, 190], mode = 'Indoor') {
   const s = session.createSession(mode, start);
@@ -2688,7 +2159,6 @@ test('HR zones are available for all activity modes including all-below Hangboar
     assert.ok(texts(ui).includes('100%'), mode);
   }
 });
-
 
 test('Review climb keeps real detector estimates separate from edited phone fall summaries', () => {
   const store = storage();

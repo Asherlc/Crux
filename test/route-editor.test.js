@@ -27,9 +27,9 @@ function harness(area = fixture()) {
 function enter(h, grades = '5.7, 5.10a/b') {
   h.input('Route name', 'Personal ridge'); h.input('Latitude', '37.75'); h.input('Longitude', '-119.58'); h.input('Pitch grades', grades);
 }
-function save(h) { h.click('Review route'); assert.ok(labels(h.tree).includes('Confirm selected map'), texts(h.tree).join(' ')); h.click('Confirm selected map'); }
+function save(h) { h.click('Review route'); assert.ok(labels(h.tree).includes('Confirm selected area'), texts(h.tree).join(' ')); h.click('Confirm selected area'); }
 
-test('collapsed launcher opens selected map and typing remains ephemeral without forced redraw', () => {
+test('collapsed launcher opens selected area and typing remains ephemeral without forced redraw', () => {
   const h = harness(); assert.deepEqual(labels(h.tree), ['Edit selected routes', 'Create personal routes']);
   h.click('Edit selected routes'); const before = h.refreshed;
   h.input('Route name', 'Typed name'); h.input('Pitch grades', 'invalid draft');
@@ -47,14 +47,14 @@ test('real fixture add then edit then remove preserves all terrain and unedited 
   h.click('Edit selected routes'); h.click('Edit route 3'); h.input('Route name', 'Updated ridge'); h.input('Pitch grades', '5.9'); save(h);
   stored = readArea(h.storage); assert.equal(stored.routes[2].name, 'Updated ridge'); assert.equal(stored.routes[2].pitches.length, 1);
   h.click('Edit selected routes'); h.click('Edit route 3'); h.click('Review removal');
-  assert.equal(readArea(h.storage).routes.length, 3); h.click('Confirm selected map'); assert.deepEqual(readArea(h.storage), area);
+  assert.equal(readArea(h.storage).routes.length, 3); h.click('Confirm selected area'); assert.deepEqual(readArea(h.storage), area);
   assert.ok(h.writes.every(key => [areaKey, 'crux.view'].includes(key)));
 });
 
 test('explicit new pack requires area name and valid route and only writes after confirmation', () => {
   const h = harness(null); h.click('Create personal routes'); enter(h); h.click('Review route');
-  assert.ok(!labels(h.tree).includes('Confirm selected map')); h.input('Area name', 'My area'); h.click('Review route');
-  assert.deepEqual(h.writes, []); h.click('Confirm selected map');
+  assert.ok(!labels(h.tree).includes('Confirm selected area')); h.input('Area name', 'My area'); h.click('Review route');
+  assert.deepEqual(h.writes, []); h.click('Confirm selected area');
   assert.deepEqual(readArea(h.storage), { name: 'My area', source: 'Personal routes', routes: [{ name: 'Personal ridge', point: { lat: 37.75, lon: -119.58 },
     pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.7' }, { discipline: 'rock', system: 'YDS', grade: '5.10a/b' }] }], approach: [], lines: [] });
 });
@@ -92,7 +92,7 @@ test('31 and 64 pitches save through actual validator while 65 and empty middle 
   }
   for (const grades of [Array(65).fill('5.7').join(','), '5.7,,5.9', '5.7\n\n5.9', '5.7,   ,5.9', ',5.7', '5.7,']) {
     const h = harness(); h.click('Edit selected routes'); h.input('Pitch grades', grades); h.click('Review route');
-    assert.equal(labels(h.tree).includes('Confirm selected map'), false); assert.equal(h.field('Pitch grades').props.value, grades); assert.deepEqual(h.writes, []);
+    assert.equal(labels(h.tree).includes('Confirm selected area'), false); assert.equal(h.field('Pitch grades').props.value, grades); assert.deepEqual(h.writes, []);
     assert.ok(texts(h.tree).some(t => t.includes('missing') || t.includes('1–64')));
   }
   const h = harness(); h.click('Edit selected routes'); h.input('Pitch grades', ' \n 5.7 \n5.9 \n '); save(h);
@@ -119,7 +119,7 @@ test('stale callbacks after tab, selection, raw map change, clear, rerender or r
   for (const change of ['tab', 'selection', 'raw', 'clear', 'render', 'reset']) {
     const h = harness(); h.click('Edit selected routes');
     const type = h.field('Route name').props.onChange; h.click('Review route');
-    const confirm = walk(h.tree).find(n => n.type === 'Button' && n.props.label === 'Confirm selected map').props.onClick;
+    const confirm = walk(h.tree).find(n => n.type === 'Button' && n.props.label === 'Confirm selected area').props.onClick;
     if (change === 'tab') h.values.set('crux.view', JSON.stringify({ tab: 'Live' }));
     if (change === 'selection') h.values.set('crux.view', JSON.stringify({ tab: 'Areas', areaName: 'Other' }));
     if (change === 'raw') h.values.set(areaKey, JSON.stringify({ ...fixture(), source: 'Other source' }));
@@ -133,7 +133,7 @@ test('stale callbacks after tab, selection, raw map change, clear, rerender or r
 
 test('typing after review invalidates confirmation without rerendering or losing corrections', () => {
   const h = harness(); h.click('Edit selected routes'); h.click('Review route');
-  const confirm = walk(h.tree).find(n => n.type === 'Button' && n.props.label === 'Confirm selected map').props.onClick;
+  const confirm = walk(h.tree).find(n => n.type === 'Button' && n.props.label === 'Confirm selected area').props.onClick;
   const before = h.refreshed; h.input('Route name', 'Changed after review'); assert.equal(h.refreshed, before);
   confirm(); assert.deepEqual(h.writes, []); assert.equal(h.field('Route name').props.value, 'Changed after review');
   save(h); assert.equal(readArea(h.storage).routes[0].name, 'Changed after review');
@@ -142,10 +142,10 @@ test('typing after review invalidates confirmation without rerendering or losing
 test('bad coordinates, names, corrupt selection and storage failure give correction path without saving', () => {
   for (const [field, value] of [['Latitude', ''], ['Longitude', 'Infinity'], ['Latitude', '91'], ['Route name', ''], ['Route name', 'bad\u0000name']]) {
     const h = harness(); h.click('Edit selected routes'); h.input(field, value); h.click('Review route');
-    assert.equal(labels(h.tree).includes('Confirm selected map'), false); assert.deepEqual(h.writes, []); assert.equal(h.field(field).props.value, value);
+    assert.equal(labels(h.tree).includes('Confirm selected area'), false); assert.deepEqual(h.writes, []); assert.equal(h.field(field).props.value, value);
   }
   const corrupt = harness(); corrupt.values.set(areaKey, '{'); corrupt.render(); corrupt.click('Edit selected routes'); assert.ok(texts(corrupt.tree).length > 0); assert.deepEqual(corrupt.writes, []);
-  const h = harness(); h.click('Edit selected routes'); h.input('Route name', 'Keep this draft'); h.click('Review route'); h.fail(); h.click('Confirm selected map');
+  const h = harness(); h.click('Edit selected routes'); h.input('Route name', 'Keep this draft'); h.click('Review route'); h.fail(); h.click('Confirm selected area');
   assert.equal(h.field('Route name').props.value, 'Keep this draft'); assert.ok(texts(h.tree).includes('Storage unavailable')); assert.deepEqual(h.writes, []);
 });
 
@@ -166,7 +166,7 @@ test('selected area size and route count limits are enforced with terrain left i
 
 test('malformed view state gives a safe unavailable tree and cannot invoke an old save', () => {
   const h = harness(); h.click('Edit selected routes'); h.click('Review route');
-  const old = walk(h.tree).find(n => n.type === 'Button' && n.props.label === 'Confirm selected map').props.onClick;
+  const old = walk(h.tree).find(n => n.type === 'Button' && n.props.label === 'Confirm selected area').props.onClick;
   h.values.set('crux.view', 'null'); assert.doesNotThrow(h.render); old();
   assert.deepEqual(h.writes, []); assert.ok(texts(h.tree).some(t => t.includes('unavailable')));
 });
@@ -182,7 +182,7 @@ test('confirmation shows parsed route coordinates and numbered shared grades fou
   assert.ok(lines.includes('6 pitches')); assert.ok(lines.includes('rock / YDS'));
   assert.ok(lines.includes('1 · 5.7   /   2 · 5.8   /   3 · 5.9   /   4 · 5.10a/b'));
   assert.ok(lines.includes('5 · 5.11+   /   6 · 5.6'));
-  h.click('Confirm selected map'); assert.equal(readArea(h.storage).name, 'Personal pack');
+  h.click('Confirm selected area'); assert.equal(readArea(h.storage).name, 'Personal pack');
 });
 
 test('mixed confirmation includes scales for each pitch and single pitch uses singular copy', () => {
@@ -210,11 +210,11 @@ test('new area name rejects blank or controlled drafts without writing', () => {
 
 test('post-review edits keep focus without redraw and stale confirmation requests review again', () => {
   const h = harness(null); h.click('Create personal routes'); h.input('Area name', 'Initial'); enter(h); h.click('Review route');
-  const confirm = walk(h.tree).find(n => n.type === 'Button' && n.props.label === 'Confirm selected map').props.onClick;
+  const confirm = walk(h.tree).find(n => n.type === 'Button' && n.props.label === 'Confirm selected area').props.onClick;
   const before = h.refreshed;
   h.input('Area name', 'Changed'); h.input('Route name', 'Revised'); assert.equal(h.refreshed, before);
   confirm(); assert.ok(texts(h.tree).includes('Draft changed. Review again before saving.')); assert.deepEqual(h.writes, []);
-  assert.equal(labels(h.tree).includes('Confirm selected map'), false); assert.equal(h.field('Route name').props.value, 'Revised');
+  assert.equal(labels(h.tree).includes('Confirm selected area'), false); assert.equal(h.field('Route name').props.value, 'Revised');
   h.click('Review route'); assert.ok(texts(h.tree).includes('Route · Revised'));
-  h.values.set('crux.view', JSON.stringify({ tab: 'Logbook' })); const writes = h.writes.length; h.click('Confirm selected map'); assert.equal(h.writes.length, writes);
+  h.values.set('crux.view', JSON.stringify({ tab: 'Logbook' })); const writes = h.writes.length; h.click('Confirm selected area'); assert.equal(h.writes.length, writes);
 });

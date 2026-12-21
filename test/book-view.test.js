@@ -1,10 +1,9 @@
-import { mapPoint } from '../common/watch-gps.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validFix, rangeTo } from '../common/outdoor.js';
 import { gradeRank } from '../common/grades.js';
-import { preferCrag, routeSignature, bookGuide, routeMatches } from '../common/watch-gps.js';
+import { routeSignature, bookGuide, routeMatches } from '../common/watch-gps.js';
 
 const source = readFileSync(new URL('../common/book-view.js', import.meta.url), 'utf8');
 const readerSource = readFileSync(new URL('../common/route-book.js', import.meta.url), 'utf8');
@@ -18,15 +17,13 @@ function harness(rows = [reference()], options = {}) {
   const nearbyBook = new Function('nearbySectors', 'validFix', 'rangeTo', 'gradeRank', 'routeMatches',
     readerSource.replace(/^import .*;\n/gm, '').replace('export function nearbyBook', 'function nearbyBook') + '\nreturn nearbyBook;')(
       nearbySectors, validFix, rangeTo, gradeRank, routeMatches);
-  const views = new Function('Geolocation', 'nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature', 'mapPoint',
+  const views = new Function('Geolocation', 'nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'routeSignature',
     source.replace(/^import .*;\n/gm, '').replace('export const bookViews', 'const bookViews') + '\nreturn bookViews;')(
-      options.Geolocation, (point, matches) => { calls.lookups.push({ ...point }); return nearbyBook(point, matches); }, validFix, (a, b) => { calls.ranges++; return rangeTo(a, b); }, (...args) => { calls.ranks++; return gradeRank(...args); }, preferCrag, routeSignature, mapPoint);
+      options.Geolocation || class { onChange(fn) { this.read = fn; } start() { this.read(); } getStatus() { return 'A'; } getLatitude() { return origin.lat; } getLongitude() { return origin.lon; } offChange() {} stop() {} }, (point, matches) => { calls.lookups.push({ ...point }); return nearbyBook(point, matches); }, validFix, (a, b) => { calls.ranges++; return rangeTo(a, b); }, (...args) => { calls.ranks++; return gradeRank(...args); }, routeSignature);
   const p = Object.assign({}, views, {
     alive: true, view: 'sectors', session: null, setup: { mode: 'Outdoor' }, gpsEnabled: false, fix: null,
-    mapArea: { name: 'Saved crag', routes: [{ point: { ...origin } }], approach: [] }, mapTarget: null,
     texts: [], buttons: [], renders: 0, routePrompt: null,
     liveFix() { return this.fix; },
-    readAreaCache() { calls.cache++; },
     prepareRoute(route) { calls.prepared.push(route); this.show('setup'); },
     chooseRoute(route, manual) { calls.chosen.push({ route, manual }); this.show('live'); },
     commitRouteStart(route, switching) { calls.committed.push({ route, switching }); this.show('live'); },
@@ -75,11 +72,11 @@ test('manual setup lookup is explicit offline work and prepares only a confirmed
   const row = reference(), h = harness([row]);
   const before = JSON.stringify(h.p.setup);
   assert.equal(h.p.openBook(), true);
-  assert.equal(h.p.view, 'book'); assert.equal(h.calls.cache, 1); assert.equal(h.calls.opens, 0);
+  assert.equal(h.p.view, 'book'); assert.equal(h.calls.cache, 0); assert.equal(h.calls.opens, 0);
   layout(h.p);
-  h.click('Map · Saved crag');
+  h.click('Use GPS');
   assert.equal(h.calls.opens, 1);
-  assert.match(h.text(), /Map · Saved crag/);
+  assert.match(h.text(), /GPS/);
   assert.deepEqual(h.calls.prepared, []);
   h.pick();
   assert.match(h.text(), /Alpine route[\s\S]*5.9 YDS[\s\S]*Colorado \/ North face/);
@@ -91,20 +88,7 @@ test('manual setup lookup is explicit offline work and prepares only a confirmed
   assert.equal(JSON.stringify(h.p.setup), before);
 });
 
-test('manual locations prefer map target then first route then last approach and retain explicit origins', () => {
-  for (const source of ['target', 'route', 'approach']) {
-    const h = harness();
-    if (source === 'target') h.p.mapTarget = { name: 'Chosen point', point: { ...origin } };
-    if (source === 'approach') h.p.mapArea = { name: 'Approach pack', routes: [], approach: [[-105.1, 40], [-105, 40]] };
-    h.p.openBook();
-    const label = source === 'target' ? 'Target · Chosen point' : source === 'route' ? 'Map · Saved crag' : 'Approach · Approach pack';
-    h.click(label);
-    assert.deepEqual(h.calls.lookups, [origin]);
-    assert.ok(h.p.texts.some(text => text.value === label));
-  }
-});
-
-test('manual live GPS is refreshed on selection, map changes never silently switch origin', () => {
+test('manual live GPS is refreshed on selection, only the current fix is used', () => {
   const h = harness(); h.p.session = { mode: 'Outdoor', phase: 'rest', current: null }; h.p.gpsEnabled = true; h.p.fix = { ...origin };
   h.p.openBook(); h.p.fix = null; h.click('Use GPS');
   assert.match(h.text(), /Waiting for GPS/);
@@ -112,9 +96,6 @@ test('manual live GPS is refreshed on selection, map changes never silently swit
   h.p.fix = { ...origin }; h.click('Use GPS');
   assert.match(h.text(), /Live GPS · opening fix/);
   h.click('Back');
-  h.p.mapArea.routes[0].point.lon = -106;
-  h.click('Map · Saved crag');
-  assert.match(h.text(), /Map point changed/);
   assert.equal(h.calls.lookups.length, 1);
 });
 
@@ -123,7 +104,7 @@ test('manual Outdoor rest uses chooseRoute while other session phases stay read-
     const h = harness();
     h.p.session = { mode: 'Outdoor', phase, current: phase === 'climb' ? {} : null, gps: { pins: [] }, selectedRoute: { keep: true } };
     const before = JSON.stringify(h.p.session);
-    h.p.openBook(); h.click('Map · Saved crag'); h.pick(); layout(h.p);
+    h.p.openBook(); h.click('Use GPS'); h.pick(); layout(h.p);
     if (phase === 'rest') {
       h.click('Use route'); assert.deepEqual(h.calls.chosen, [{ route: summary(reference()), manual: true }]);
     } else {
@@ -191,7 +172,7 @@ test('Back returns to the captured prompt, live or setup and close has no render
     assert.equal(h.p.view, prompt ? 'routePrompt' : 'live');
     assert.equal(h.p.routePrompt, ownerPrompt); assert.equal(h.p.bookPicker, null);
   }
-  const h = harness(); h.p.openBook(); h.click('Map · Saved crag'); h.click('Back');
+  const h = harness(); h.p.openBook(); h.click('Use GPS'); h.click('Back');
   assert.equal(h.p.bookPicker.level, 'origin');
   h.click('Back'); assert.equal(h.p.view, 'setup');
   h.p.openBook(); const renders = h.p.renders; h.p.closeBook();
@@ -200,7 +181,7 @@ test('Back returns to the captured prompt, live or setup and close has no render
 
 test('rows remain hardest-first and all dense results are reachable three at a time', () => {
   const rows = Array.from({ length: 40 }, (_, i) => reference('Route ' + i, i % 2 ? '5.10a' : '5.8'));
-  const h = harness(rows); h.p.openBook(); h.click('Map · Saved crag');
+  const h = harness(rows); h.p.openBook(); h.click('Use GPS');
   assert.equal(h.p.bookPicker.rows[0].grade, '5.10a');
   const names = new Set();
   for (let page = 0; page < 14; page++) {
@@ -213,7 +194,7 @@ test('rows remain hardest-first and all dense results are reachable three at a t
 
 test('native name prefix and exact grade filters combine and reset without new sector reads', () => {
   const h = harness([reference('Alpine route', '5.10a'), reference('Another route', '5.8'), reference('Beta route', '5.10a')]);
-  h.p.openBook(); h.click('Map · Saved crag'); h.click('Name'); layout(h.p);
+  h.p.openBook(); h.click('Use GPS'); h.click('Name'); layout(h.p);
   h.click('ABCDEF'); layout(h.p); h.click('A'); h.click('Done');
   assert.equal(h.p.bookPicker.filter, 'A');
   h.click('Grade'); layout(h.p); h.click('5.10a');
@@ -245,7 +226,7 @@ test('missing locations empty matches and sector errors keep clear paths back wi
   h.p.gpsEnabled = true; h.p.fix = { ...origin }; h.click('Use GPS');
   assert.match(h.text(), /No routes within 150 m/); layout(h.p); h.click('Back'); h.click('Back');
   assert.equal(h.p.view, 'gps');
-  const broken = harness(); broken.damage(); broken.p.openBook(); broken.click('Map · Saved crag');
+  const broken = harness(); broken.damage(); broken.p.openBook(); broken.click('Use GPS');
   assert.match(broken.text(), /Routes unavailable/); layout(broken.p);
   assert.equal(broken.calls.prepared.length, 0);
 });
@@ -274,7 +255,7 @@ test('stale automatic actions reject changed owner phase current prompt focus vi
 
 test('stale manual setup phase and Back callbacks cannot affect a replacement owner', () => {
   for (const change of ['setup', 'session', 'mode']) {
-    const h = harness(); h.p.openBook(); h.click('Map · Saved crag'); h.pick();
+    const h = harness(); h.p.openBook(); h.click('Use GPS'); h.pick();
     const old = h.p.buttons.find(button => button.label === 'Prepare route').action;
     const back = h.p.buttons.find(button => button.label === 'Back').action;
     if (change === 'setup') h.p.setup = { mode: 'Outdoor' };
@@ -287,7 +268,7 @@ test('stale manual setup phase and Back callbacks cannot affect a replacement ow
 
 test('book actions never reuse previous callbacks after reopening and refuse wrong manual entry', () => {
   const h = harness(); h.p.openBook();
-  const old = h.p.buttons.find(button => button.label === 'Map · Saved crag').action;
+  const old = h.p.buttons.find(button => button.label === 'Use GPS').action;
   h.p.backBook(); h.p.openBook(); const renders = h.p.renders; old();
   assert.equal(h.p.renders, renders); assert.equal(h.calls.lookups.length, 0);
   h.p.backBook(); h.p.view = 'home'; assert.equal(h.p.openBook(), false);
@@ -303,11 +284,10 @@ test('long reference names remain complete and every control fits the round disp
   }
 });
 
-
 test('list and grade footer distinguish singular from plural', () => {
   for (const count of [1, 2]) {
     const h = harness(Array.from({ length: count }, (_, i) => reference('Route ' + i, i ? '5.10a' : '5.9')));
-    h.p.openBook(); h.click('Map · Saved crag');
+    h.p.openBook(); h.click('Use GPS');
     assert.ok(h.p.texts.some(text => text.value === count + (count === 1 ? ' route' : ' routes')));
     layout(h.p); h.click('Grade');
     assert.ok(h.p.texts.some(text => text.value === count + (count === 1 ? ' grade' : ' grades') + ' · 1/1'));
@@ -321,13 +301,13 @@ test('the roped finder excludes Boulder and fits the Prepare route button', () =
     assert.equal(h.p.openBook(), false);
     assert.equal(h.calls.lookups.length, 0);
   }
-  const h = harness(); h.p.openBook(); h.click('Map · Saved crag'); h.pick();
+  const h = harness(); h.p.openBook(); h.click('Use GPS'); h.pick();
   assert.equal(h.p.buttons.find(button => button.label === 'Prepare route').size, 20);
 });
 
 test('same-named references show different cached distances beside their grades', () => {
   const rows = [reference('Sun Wall', '5.9'), reference('Sun Wall', '5.9', -105.001)];
-  const h = harness(rows); h.p.openBook(); h.click('Map · Saved crag');
+  const h = harness(rows); h.p.openBook(); h.click('Use GPS');
   assert.equal(h.calls.ranges, 2);
   h.pick();
   const first = h.p.texts.find(text => text.y === 224).value;
@@ -356,16 +336,14 @@ test('word-aware full-name wrapping preserves Unicode and never adds rows', () =
   }
 });
 
-
-test('the route finder offers GPS, maps and offline areas without starting a sensor on entry', () => {
+test('the route finder offers GPS and offline areas without starting a sensor on entry', () => {
   for (const mapArea of [null, { name: 'Saved crag', routes: [{ point: origin }] }]) {
     const h = harness([], { mapArea, openMaps() { this.show('maps'); }, openSectors() { this.show('sectors'); } });
     h.p.openBook(); layout(h.p);
     assert.match(h.text(), /FIND A ROUTE/);
     assert.ok(h.p.buttons.some(b => b.label === 'Use GPS' && b.primary));
-    assert.equal(h.p.buttons.some(b => b.label === 'Map · Saved crag'), !!mapArea);
+    assert.equal(h.p.buttons.some(b => b.label === 'Map · Saved crag'), false);
     assert.equal(h.calls.opens, 0);
-    h.click('Choose on map'); assert.equal(h.p.view, 'maps');
     h.p.openBook(); h.click('Manage offline areas'); assert.equal(h.p.view, 'sectors');
   }
 });
@@ -434,7 +412,6 @@ test('truncated list labels never leave whitespace before the ellipsis', () => {
   layout(h.p);
 });
 
-
 const cragRows = () => [
   reference('Unrelated hard route', '5.13a', -105.0012, 'Other wall, Colorado'),
   reference('Cluster route', '5.11a', -105.0002, 'Other wall, Colorado'),
@@ -442,52 +419,6 @@ const cragRows = () => [
   reference('Sun Wall', '5.7', -105, 'Sun Wall, Colorado'),
   reference('Sun Wall', '5.7', -105, 'Sun Wall, Colorado')
 ];
-
-test('manual book lookup prioritizes the target, preserves exact duplicate references and applies name/grade filters', () => {
-  const target = Object.freeze({ kind: 'Crag', name: 'Sun Wall', point: Object.freeze({ ...origin }), toJSON() { throw Error('Never serialize target'); } });
-  const h = harness(cragRows(), { mapTarget: target });
-  h.p.openBook(); h.click('Target · Sun Wall');
-  assert.deepEqual(h.p.bookPicker.rows.map(row => row.name), ['Sun Wall', 'Sun Wall', 'Cluster route', 'Lower line', 'Unrelated hard route']);
-  assert.equal(h.p.bookPicker.rows.length, 5);
-  h.click('Grade'); h.click('5.10a');
-  h.click('Name'); h.click('GHIJKL'); h.click('L'); h.click('MNOPQR'); h.click('O'); h.click('Done');
-  assert.equal(h.p.bookPicker.filter, 'LO');
-  const shown = h.p.buttons.filter(button => [157, 215, 273].includes(button.y));
-  assert.equal(shown.length, 1); assert.ok(shown[0].label.includes('Lower line'));
-  assert.deepEqual(h.p.bookPicker.rows.map(row => row.name), ['Sun Wall', 'Sun Wall', 'Cluster route', 'Lower line', 'Unrelated hard route']);
-  h.pick(); h.click('Prepare route');
-  assert.equal(h.calls.prepared[0].name, 'Lower line');
-  assert.equal(h.calls.prepared[0].pitches[0].grade, '5.10a');
-  assert.equal(h.p.mapTarget, target);
-});
-
-test('automatic book preference still requires a fresh nearby GPS fix on confirmation', () => {
-  const target = Object.freeze({ kind: 'Crag', name: 'Sun Wall', point: Object.freeze({ ...origin }) });
-  const h = harness(cragRows(), { mapTarget: target });
-  assert.equal(h.auto(true), true);
-  assert.deepEqual(h.p.bookPicker.rows.map(row => row.name), ['Sun Wall', 'Sun Wall', 'Cluster route', 'Lower line', 'Unrelated hard route']);
-  assert.equal(h.calls.committed.length, 0);
-  h.pick(); h.p.fix = { lat: 40.01, lon: -105 }; h.click('Start route');
-  assert.equal(h.calls.committed.length, 0); assert.match(h.text(), /beyond 150 m/);
-  h.p.fix = null; h.click('Start route');
-  assert.equal(h.calls.committed.length, 0); assert.match(h.text(), /Fresh GPS/);
-  h.p.fix = { ...origin }; h.click('Start route');
-  assert.equal(h.calls.committed[0].route.name, 'Sun Wall');
-  assert.equal(h.calls.committed[0].route.pitches[0].grade, '5.7');
-  assert.equal(h.p.mapTarget, target);
-});
-
-test('automatic book ignores non-crag and far targets and never adds a distant matching sector row', () => {
-  const rows = [...cragRows(), reference('Far target', '5.15d', -105.01, 'Far wall, Colorado')];
-  for (const target of [null, { kind: 'Water', name: 'Sun Wall', point: origin }, { kind: 'Crag', name: 'Far target', point: { lat: 40, lon: -105.01 } }]) {
-    const h = harness(rows, { mapTarget: target }); h.auto();
-    assert.deepEqual(h.p.bookPicker.rows.map(row => row.name), ['Unrelated hard route', 'Cluster route', 'Lower line', 'Sun Wall', 'Sun Wall']);
-    assert.ok(h.p.bookPicker.rows.every(row => rangeTo(origin, row.point).metres <= 150));
-    assert.equal(h.calls.opens, 1);
-    assert.equal(h.calls.committed.length, 0);
-  }
-});
-
 
 function localRoute(row, labels = ['5.7', '5.10b']) {
   return { name: row.name, point: { ...row.point },
@@ -515,7 +446,7 @@ test('manual setup, Outdoor rest and automatic selection confirm real local pitc
     if (auto) h.auto(true, entry === 'switch');
     else {
       if (entry === 'rest') h.p.session = { mode: 'Outdoor', phase: 'rest', current: null, startedAt: 1 };
-      h.p.openBook(); h.click('Map · Saved crag');
+      h.p.openBook(); h.click('Use GPS');
     }
     const owner = JSON.stringify(h.p.session || h.p.setup);
     assert.equal(h.calls.guides.length, 0);
@@ -695,7 +626,7 @@ test('preview-only guide details do not expose selection or mutate owner', () =>
     const h = guided();
     h.p.session = { mode: 'Outdoor', phase, current: null };
     const original = JSON.stringify(h.p.session);
-    h.p.openBook(); h.click('Map · Saved crag'); h.pick();
+    h.p.openBook(); h.click('Use GPS'); h.pick();
     assert.match(h.text(), /LOCAL GUIDE[\s\S]*Preview only/);
     assert.ok(!h.p.buttons.some(button => ['Start route', 'Use route', 'Prepare route'].includes(button.label)));
     pitchButton(h).action(); layout(h.p);

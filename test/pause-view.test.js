@@ -46,11 +46,11 @@ function harness(session = paused()) {
   return { p, session, calls, snapshots, text, buttons, errors, click, respond(fn) { respond = fn; } };
 }
 
-test('sharing is off by default and confirmation explains retained stats/GPS before enabling', async () => {
+test('sharing is off by default and confirmation explains retained stats before enabling', async () => {
   const h = harness(); await h.p.sendPause(); assert.equal(h.calls.length, 0); assert.equal(h.p.pauseTransfer, undefined);
   h.click('Share pauses: Off'); assert.equal(h.session.pauseSync, undefined); assert.equal(h.p.persisted, 0);
   const explanation = h.text.map(line => line.value).join(' ');
-  for (const phrase of ['Stats + GPS', 'including pins', 'paired phone', 'after resume', 'finished sync', 'replacement', 'Logbook Clear', 'Separate from Live phone']) assert.ok(explanation.includes(phrase), phrase);
+  for (const phrase of ['Session stats', 'paired phone', 'after resume', 'finished sync', 'replacement', 'Logbook Clear', 'Separate from Live phone']) assert.ok(explanation.includes(phrase), phrase);
   h.respond(() => { assert.equal(h.snapshots.at(-1).pauseSync, true); return { saved: true }; });
   h.click('Enable sharing'); await flush();
   assert.equal(h.session.pauseSync, true); assert.equal(h.calls.length, 1); assert.equal(h.p.pauseNotice, 'Pause saved on phone');
@@ -70,9 +70,8 @@ test('pure compact copy preserves all pause statistics and thinned trace spacing
   assert.equal(result.traceInterval, 10); assert.equal(result.attempts[0].routeName, 'Ridge'); assert.equal(result.current.routeName, 'Next pitch');
   assert.deepEqual(result.hrZones, { range: s.hrZones.range, ms: s.hrZones.ms });
   assert.equal(result.hrCoverageMs, 6000); assert.equal(result.calorieDelta, 12);
-  assert.deepEqual(result.gps.pins[0], { lat: 40.001, lon: 10, at: 10000, name: 'Water', kind: 'Water' });
   assert.equal(result.trace[0].length, 5); assert.deepEqual(getTotals(result, 30000), getTotals(s, 30000));
-  result.current.falls = 99; result.gps.pins[0].lat = 1; result.hrZones.range[0] = 1; result.trace[0][0] = 999;
+  result.current.falls = 99; assert.equal(result.gps, undefined); result.hrZones.range[0] = 1; result.trace[0][0] = 999;
   assert.equal(s.current.falls, 0); assert.equal(s.gps.pins[0].lat, 40.001); assert.equal(s.hrZones.range[0], 90); assert.notEqual(s.trace[0][0], 999);
 });
 
@@ -82,7 +81,7 @@ test('in-flight payload is detached and each pause gets one automatic attempt wi
   const pending = h.p.sendPause(); await h.p.sendPause(); await h.p.sendPause(true);
   assert.equal(h.calls.length, 1); assert.equal(h.calls[0].request.method, 'climbPaused'); assert.deepEqual(h.calls[0].options, { timeout: 8000 });
   const payload = h.calls[0].request.session; h.session.current.falls = 9; h.session.gps.pins[0].lat = 1;
-  assert.equal(payload.current.falls, 0); assert.equal(payload.gps.pins[0].lat, 40.001);
+  assert.equal(payload.current.falls, 0); assert.equal(payload.gps, undefined);
   resolve({ saved: false }); await pending; assert.equal(h.p.pauseNotice, 'Offline · tap Retry');
   await h.p.sendPause(); assert.equal(h.calls.length, 1);
   h.respond(() => ({ saved: true })); await h.click('Retry phone sync');
@@ -154,8 +153,8 @@ test('active opt-in waits for the actual pause and consent callbacks cannot enab
   stale.p.session = paused(); enable(); assert.equal(stale.p.session.pauseSync, undefined); assert.equal(stale.p.persisted, 0);
 });
 
-test('Resume later is offered only for standalone paused Outdoor, invokes the page hook and explains recovery', () => {
-  const h = harness(); assert.ok(h.text.some(line => line.value.includes('Ends HR recovery')));
+test('Resume later is offered only for standalone paused Outdoor, invokes the page hook and explains saving', () => {
+  const h = harness(); assert.ok(h.text.some(line => line.value.includes('Saves the paused session')));
   h.click('Resume later'); assert.equal(h.p.later, 1); assert.equal(h.session.phase, 'paused');
   h.click('Back'); assert.equal(h.p.view, 'menu');
   const extension = harness(); extension.p.isWorkout = true; extension.p.render();
@@ -189,7 +188,6 @@ test('round 480 layouts keep Back comfortably wide, fit buttons and do not overl
   assert.ok(h.buttons.every(button => button.y + 52 <= 448 && button.w >= 200));
 });
 
-
 test('focus reopen cannot overlap a cancelled same-pause flight, and permits retry after it settles', async () => {
   const h = harness(); h.session.pauseSync = true; let resolve;
   h.respond(() => new Promise(r => { resolve = r; }));
@@ -208,14 +206,13 @@ test('focus reopen cannot overlap a cancelled same-pause flight, and permits ret
   h.respond(() => ({ saved: true })); await h.p.sendPause(); assert.equal(h.calls.length, 2);
 });
 
-
 test('Off copy never claims a retained pause and successful acknowledgements alone offer Send again', async () => {
   const h = harness();
   assert.ok(h.text.some(line => line.value === 'No new pauses will be sent'));
   assert.ok(h.text.some(line => line.value === 'Clear old copies in Logbook'));
   assert.equal(h.text.some(line => line.value.includes('Phone keeps')), false);
   h.session.pauseSync = true; h.p.render();
-  assert.ok(h.text.some(line => line.value === 'Sends stats and recorded GPS'));
+  assert.ok(h.text.some(line => line.value === 'Sends session stats'));
   assert.ok(h.text.some(line => line.value === 'Clear in phone Logbook'));
   assert.ok(h.buttons.some(button => button.label === 'Retry phone sync'));
   h.respond(() => ({ saved: false })); await h.p.sendPause();
@@ -230,7 +227,6 @@ test('Off copy never claims a retained pause and successful acknowledgements alo
   assert.equal(h.text.some(line => line.value === 'Pause saved on phone'), false);
   assert.equal(h.buttons.some(button => button.label === 'Send again'), false);
 });
-
 
 test('paused trace source projection preserves aligned labels and drops identities without mutation', () => {
   const s = paused();

@@ -35,7 +35,7 @@ export function pitchGradesView(storage, entry, index, refresh = () => {}) {
     try {
       const view = JSON.parse(storage.getItem('crux.view') || '{}');
       return current === state && revision === state.revision && (!view.tab || view.tab === 'Logbook')
-        && !view.savedPins && view.selected === startedAt && view.editAttemptKey === state.key;
+        && view.selected === startedAt && view.editAttemptKey === state.key;
     } catch (_) { return false; }
   };
   const fresh = () => {

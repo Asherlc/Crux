@@ -7,8 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as activity from '../common/activity.js';
 import * as companion from '../common/companion.js';
-import { journalView, savedPinsView } from '../setting/journal.js';
-import { courseView } from '../setting/course-view.js';
+import { journalView } from '../setting/journal.js';
 import { sessionPerformance, trainingView } from '../setting/performance.js';
 import { cropView } from '../setting/crop-view.js';
 import { inProgressView, savePaused, clearPaused } from '../setting/in-progress.js';
@@ -44,7 +43,7 @@ function nativePage(store, root = false) {
     const connectionDeps = native;
     const connectionsView = new Function(...Object.keys(connectionDeps), source('../setting/connections.js') + '\nreturn connectionsView;')(...Object.values(connectionDeps));
     const fitUploadView = new Function(...Object.keys(native), source('../setting/fit-upload.js') + '\nreturn fitUploadView;')(...Object.values(native));
-    const imports = { fitUploadView, connectionsView, pitchLabels, pitchRanges, pitchGradesView, importView, ...native, ...companion, activityView, journalView, savedPinsView, courseView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, AppSettingsPage: value => { definition = value; } };
+    const imports = { fitUploadView, connectionsView, pitchLabels, pitchRanges, pitchGradesView, importView, ...native, ...companion, activityView, journalView, routeEditor, periodsView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {
@@ -225,26 +224,9 @@ test('numeric drafts preserve typed input and reject nondecimal numbers on Save 
   assert.equal(activity.readActivity(store, 'Outdoor').alerts.lowHr, 0);
 });
 
-test('native shortcut selector respects modes, absent Default and independent saved profiles', () => {
-  const store = storage();
-  const ui = nativePage(store);
-  ui.click('Options');
-  assert.ok(ui.render().some(node => node.props.label === 'Map'));
-  ui.click('Music'); ui.click('Save Climbing');
-  assert.equal(activity.readActivity(store, 'Outdoor').shortcut, 'Music');
-  assert.ok(ui.render().some(node => node.children.some(text => typeof text === 'string' && text.includes('Music asks for confirmation') && text.includes('may interrupt tracking'))));
-  ui.click('Climbing'); ui.click('Options'); ui.click('Map'); ui.click('Save Climbing');
-  assert.equal(activity.readActivity(store, 'Outdoor').shortcut, 'Map');
-  ui.click('Bouldering'); ui.click('Options'); ui.click('Live stats'); ui.click('Save Bouldering');
-  assert.equal(activity.readActivity(store, 'Boulder').shortcut, 'Data');
-  ui.click('Climbing'); ui.click('Options'); ui.click('Default'); ui.click('Save Climbing');
-  assert.equal(Object.hasOwn(activity.readActivity(store, 'Outdoor'), 'shortcut'), false);
-  assert.equal(activity.readActivity(store, 'Boulder').shortcut, 'Data');
-});
-
 test('climbing defaults are optional, preserve explicit false and keep mode drafts and display options independent', () => {
   const store = storage(), ui = nativePage(store);
-  ui.click('Add page'); ui.click('Options'); ui.click('Music'); ui.input(alertLabels.highHr, '150');
+  ui.click('Add page'); ui.click('Options'); ui.input(alertLabels.highHr, '150');
   ui.click('Save Climbing');
   assert.equal(Object.hasOwn(activity.readActivity(store, 'Outdoor'), 'controls'), false);
   ui.click('Climbing defaults');
@@ -260,38 +242,11 @@ test('climbing defaults are optional, preserve explicit false and keep mode draf
   ui.click('Save Climbing');
   const climbing = activity.readActivity(store, 'Outdoor');
   assert.deepEqual(climbing.controls, { autoLock: true });
-  assert.deepEqual(climbing.pages, [['hr']]); assert.equal(climbing.shortcut, 'Music'); assert.equal(climbing.alerts.highHr, 150);
+  assert.deepEqual(climbing.pages, [['hr']]); assert.equal(climbing.shortcut, undefined); assert.equal(climbing.alerts.highHr, 150);
   ui.click('Lead falls · Watch default'); ui.click('Watch default');
   ui.click('Auto lock · On'); ui.click('Watch default'); ui.click('Save Climbing');
   assert.equal(Object.hasOwn(activity.readActivity(store, 'Outdoor'), 'controls'), false);
   assert.deepEqual(activity.readActivity(store, 'Boulder').controls, { auto: true, autoLock: false });
-});
-
-test('Outdoor defaults omit retired phase controls while retaining supported BACK actions and settings', () => {
-  const store = storage(), ui = nativePage(store);
-  ui.click('Climbing'); ui.click('Climbing defaults');
-  assert.ok(!ui.render().some(node => node.props.label?.startsWith('Auto detection ·')));
-  for (const name of ['Auto lock', 'Pitch finish', 'Lead falls']) {
-    ui.click(name + ' · Watch default'); ui.click('Off');
-  }
-  assert.equal(ui.render().some(node => node.props.label?.startsWith('Starting phase')), false);
-  ui.click('Climbing BACK · Watch default');
-  for (const action of activity.backActions) {
-    assert.ok(ui.render().some(node => node.props.label?.replace(/^✓ /, '') === action));
-  }
-  ui.click('Record pitch');
-  ui.click('Other phases BACK · Watch default'); ui.click('Edit last');
-  ui.click('Save Climbing');
-  assert.deepEqual(activity.readActivity(store, 'Outdoor').controls, {
-    autoLock: false, autoPitchFinish: false, leadFalls: false, backClimb: 'Record pitch', backOther: 'Edit last',
-  });
-  const copy = ui.render().flatMap(node => node.children).filter(value => typeof value === 'string').join('\n');
-  assert.match(copy, /Normal passes BACK to the system/); assert.match(copy, /Off disables the shortcut/);
-  assert.match(copy, /GPS pin drops a pin directly/); assert.match(copy, /Pin tools opens its picker/);
-  assert.match(copy, /Record pitch starts the next pitch/); assert.match(copy, /Edit last edits the latest completed pitch/);
-  assert.match(copy, /standalone sessions only/);
-  ui.click('Climbing BACK · Record pitch'); ui.click('Normal'); ui.click('Save Climbing');
-  assert.equal(activity.readActivity(store, 'Outdoor').controls.backClimb, 'Normal');
 });
 
 test('control picker callbacks cannot change a switched mode or overwrite another newer control', () => {
@@ -393,7 +348,7 @@ test('climbActivity returns canonical per-mode saved profile or null, errors onc
   }
   assert.ok(request({ method: 'climbActivity', mode: 'Bouldering' }).error);
   assert.ok(request({ method: 'climbActivity' }).error);
-  for (const value of ['{bad', '{}x', '{"pages":[["fake"]]}', '{"autoScroll":2}', '{"alerts":{"lowHr":200,"highHr":100}}', '{"controls":{"auto":"false"}}', '{"controls":{"gps":true}}', '{"controls":{"backClimb":"Unknown"}}']) {
+  for (const value of ['{bad', '{}x', '{"pages":[["fake"]]}', '{"autoScroll":2}', '{"alerts":{"lowHr":200,"highHr":100}}', '{"controls":{"auto":"false"}}', '{"controls":{"gps":true}}']) {
     service.settings.setItem(activity.activityKey('Outdoor'), value);
     assert.ok(request({ method: 'climbActivity', mode: 'Outdoor' }).error);
     assert.equal(service.settings.getItem(activity.activityKey('Outdoor')), value);
@@ -413,27 +368,6 @@ test('Watch tab mounts native editor and preserves other settings keys', () => {
   assert.equal(store.getItem('crux.history'), '[]');
   assert.ok(!ui.render().some(node => node.children.includes('Saved on this phone.')));
   assert.ok(ui.render().some(node => node.props.label === 'Logbook'));
-});
-
-
-test('phone omits retired Lap and Phase menu actions but preserves supported Outdoor settings', () => {
-  assert.deepEqual(activity.validateActivity({ controls: { auto: false, autoLock: true, autoPitchFinish: false,
-    leadFalls: true, startPhase: 'approach', backOther: 'Lap', backClimb: 'Phase menu' } }).controls,
-  { auto: false, autoLock: true, autoPitchFinish: false, leadFalls: true });
-  const store = storage();
-  const ui = nativePage(store);
-  ui.click('Climbing');
-  ui.click('Climbing defaults');
-  ui.click('Climbing BACK · Watch default');
-  assert.equal(ui.render().some(node => node.props.label === 'Lap'), false);
-  ui.click('Normal');
-  ui.click('Other phases BACK · Watch default');
-  assert.equal(ui.render().some(node => node.props.label === 'Lap' || node.props.label === 'Phase menu'), false);
-  ui.click('Edit last');
-  ui.click('Save Climbing');
-  assert.equal(activity.readActivity(store, 'Outdoor').controls.backOther, 'Edit last');
-  const copy = ui.render().flatMap(node => node.children).join(' ');
-  assert.match(copy, /Edit last edits the latest completed pitch/);
 });
 
 test('nutrition input is Outdoor only, preserves invalid drafts and omits Off without changing other alerts', () => {
@@ -469,7 +403,6 @@ test('nutrition input is Outdoor only, preserves invalid drafts and omits Off wi
     assert.equal(activity.readActivity(store, 'Outdoor').alerts.timeMinutes, 7);
   }
 });
-
 
 const maximumLabel = 'Maximum HR (bpm, 100–240, blank uses watch zones)';
 const restingLabel = 'Resting HR (bpm)';
@@ -632,7 +565,6 @@ test('Reset and Start new draft invalidate retained zone and mode controls witho
   }
 });
 
-
 test('Climbing lead-fall defaults are explicit independent booleans and legacy Watch default remains absent', () => {
   for (const [auto, falls] of [[false, true], [true, false]]) {
     const store = storage(), ui = nativePage(store);
@@ -714,15 +646,16 @@ test('threshold calculator validates rounded starts before applying, keeping raw
   assert.equal(saved.thresholdInput, undefined);
 });
 
-test('Watch Field room keeps GPS and FIT links, rejects non-HTTPS, and removes coach program entry points', () => {
+test('Watch Field room keeps FIT links, rejects non-HTTPS, and removes coach program entry points', () => {
   const store = storage();
   store.setItem('crux.view', JSON.stringify({ tab: 'Watch' }));
   const ui = nativePage(store, true);
   ui.click('Field room');
   const token = 'p'.repeat(43);
-  ui.input('Group position · private link', 'http://test.local/#' + token);
-  ui.click('Enable Group position');
-  assert.equal(store.getItem('crux.connection.member'), undefined);
+  assert.equal(JSON.stringify(ui.render()).includes('Group position'), false);
+  ui.input('FIT partner · private link', 'http://test.local/#' + token);
+  ui.click('Enable FIT partner');
+  assert.equal(store.getItem('crux.connection.webhook'), undefined);
   assert.equal(JSON.stringify(ui.render()).includes('Coach program'), false);
   ui.input('FIT partner · private link', 'https://test.local/#' + token);
   ui.click('Enable FIT partner');

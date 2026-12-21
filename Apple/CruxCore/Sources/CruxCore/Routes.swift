@@ -13,10 +13,6 @@ extension CruxCore {
     public func guideRange(_ json: String) throws -> GuideRange? { try decode(call("guideRange", json)) }
     public func linkGuide(_ json: String, through: Int) throws -> String { try call("linkGuide", json, String(through)) }
 
-    public struct TraceResult: Decodable {
-        public let json: String
-        public let accepted: Bool
-    }
     public struct FilterResult: Decodable {
         public let state: String
         public let accepted: Bool
@@ -26,9 +22,6 @@ extension CruxCore {
     public func routes(areas: [String], latitude: Double? = nil, longitude: Double? = nil, mode: String = "Outdoor") throws -> [RouteChoice] {
         try decode(call("routeRows", "[" + areas.joined(separator: ",") + "]",
                         latitude.map { String($0) } ?? "", longitude.map { String($0) } ?? "", mode))
-    }
-    public func recordTrace(_ json: String, point: String, pin: Bool = false) throws -> TraceResult {
-        try JSONDecoder().decode(TraceResult.self, from: Data(call("trace", json, point, String(pin)).utf8))
     }
     public func filteredLocation(state: String, session: String, latitude: Double, longitude: Double, now: Int64) throws -> FilterResult {
         try JSONDecoder().decode(FilterResult.self, from: Data(call("filteredFix", state, session, "{\"lat\":\(latitude),\"lon\":\(longitude)}", String(now)).utf8))

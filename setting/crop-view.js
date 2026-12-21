@@ -4,7 +4,7 @@ import { getTotals } from '../common/session.js';
 import { phaseSections, localDay } from '../common/analytics.js';
 import { zoneLoad } from '../common/load.js';
 import { formatDistance } from '../common/navigation.js';
-import { trackModel, trackView } from './track.js';
+import { trackModel } from './track.js';
 
 const C = { ink: '#dce5ef', muted: '#9aaaba', lime: '#b9f36b', cyan: '#72dce8', coral: '#ff887a', card: '#172330', plot: '#101a25' };
 const finite = Number.isFinite;
@@ -75,7 +75,7 @@ export function cropView(storage, entry, refresh = () => {}) {
   if (!current || current.storage !== storage || current.startedAt !== session.startedAt || current.end !== session.finishedAt) {
     const changed = current && current.storage === storage && current.startedAt === session.startedAt;
     current = { storage, startedAt: session.startedAt, end: session.finishedAt, open: false, seconds: bounds ? String((Math.max(bounds.start + 1, bounds.end - 1000) - bounds.start) / 1000) : '',
-      elevation: false, map: false, confirm: null, revision: 0, error: changed ? 'Session end changed. Review the current end.' : '' };
+      elevation: false, confirm: null, revision: 0, error: changed ? 'Session end changed. Review the current end.' : '' };
   }
   const state = current, revision = ++state.revision;
   const valid = () => {
@@ -105,7 +105,7 @@ export function cropView(storage, entry, refresh = () => {}) {
       button('Cancel restore', () => change({})));
     else children.push(button('Restore original end', () => act(() => { state.confirm = 'restore'; })));
   } else {
-    children.push(button(state.open ? 'Close trim preview' : 'Review trim', () => change({ open: !state.open, map: false })));
+    children.push(button(state.open ? 'Close trim preview' : 'Review trim', () => change({ open: !state.open })));
     if (state.open) {
       let until = NaN, preview = null, error = '';
       try { until = selectedTime(bounds.start, state.seconds); preview = cropSession(session, until); }
@@ -134,12 +134,7 @@ export function cropView(storage, entry, refresh = () => {}) {
         const checkpoints = session.descentCuts.filter(cut => cut[0] <= until);
         const checkpoint = checkpoints[checkpoints.length - 1];
         children.push(text(`Latest retained measurements · ${time(checkpoint[0])}`, C.muted), text('A cut between checkpoints uses the latest retained measurements.', C.muted),
-          text('Removed HR uses removed samples only. Unknowns stay unavailable. Later pins and data are excluded.', C.muted, { fontSize: '12px' }));
-        const retained = trackModel(preview);
-        if (retained && retained.project) {
-          children.push(button(state.map ? 'Hide retained map' : 'Preview retained map', () => change({ map: !state.map })));
-          if (state.map) { const map = trackView(preview); if (map) children.push(map); }
-        }
+          text('Removed HR uses removed samples only. Unknowns stay unavailable. Later data are excluded.', C.muted, { fontSize: '12px' }));
         if (state.confirm === until) children.push(text('Apply this phone trim? You can restore the original end.'),
           button('Confirm trim', () => act(() => { if (state.confirm !== until) return; cropEntry(storage, state.startedAt, state.end, until); current = null; }, true)),
           button('Cancel trim', () => change({})));

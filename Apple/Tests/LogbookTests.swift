@@ -45,16 +45,11 @@ final class LogbookTests: XCTestCase {
     }
 
     @MainActor
-    func testOutdoorAreaPackValidationAndTrace() async throws {
+    func testOutdoorAreaPackValidation() async throws {
         let core = try CruxCore()
         let area = #"{"name":"Test Crag","source":"test","routes":[{"name":"Line","point":{"lat":37.7,"lon":-119.6},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"}]}],"approach":[],"lines":[]}"#
         let checked = try core.validateArea(area)
         XCTAssertTrue(checked.contains("Test Crag"))
-        let session = try core.start(mode: "Outdoor", now: milliseconds())
-        let point = "{\"lat\":37.7,\"lon\":-119.6,\"at\":\(milliseconds() + 1)}"
-        let trace = try core.recordTrace(session, point: point)
-        XCTAssertTrue(trace.accepted)
-        XCTAssertTrue(trace.json.contains("\"trail\""))
     }
 
     @MainActor
@@ -113,16 +108,13 @@ final class LogbookTests: XCTestCase {
         let saved = try XCTUnwrap(book.history.first)
         book.edit(saved, index: 0, grade: "V4", style: "Flash", route: "Orange wall", beta: "", falls: 0,
                   pitches: 1, effort: 6, climbExcluded: false, ascent: nil, longestFall: nil)
-        book.editNotes(saved, "Good session")
         XCTAssertEqual(try String(contentsOf: originalURL, encoding: .utf8), original)
         XCTAssertEqual(book.history.first?.session.attempts.first?.grade, "V4")
         XCTAssertEqual(book.history.first?.session.attempts.first?.style, "Flash")
-        XCTAssertEqual(book.history.first?.notes, "Good session")
         let reopened = try Logbook(directory: root)
         try reopened.receive(original)
         XCTAssertNil(reopened.error)
         XCTAssertEqual(reopened.history.count, 1)
-        XCTAssertEqual(reopened.history.first?.notes, "Good session")
         XCTAssertEqual(reopened.history.first?.session.attempts.first?.grade, "V4")
         XCTAssertEqual(reopened.history.first?.totals.sends, 1)
     }

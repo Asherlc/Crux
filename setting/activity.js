@@ -1,4 +1,4 @@
-import { profileNames, currentActivityFields, activityKey, readActivity, validateActivity, shortcutActions, backActions, controlDefaults, profileZoneRange } from '../common/activity.js';
+import { profileNames, currentActivityFields, activityKey, readActivity, validateActivity, controlDefaults, profileZoneRange } from '../common/activity.js';
 
 const stateKey = 'crux-activity-editor';
 const modes = ['Outdoor', 'Boulder'];
@@ -120,18 +120,14 @@ export function activityView(storage) {
     const controls = controlDefaults(mode, draft.controls);
     const fields = mode === 'Outdoor' ? [
       ['autoLock', 'Auto lock'], ['autoPitchStart', 'Pitch start'], ['autoPitchFinish', 'Pitch finish'], ['leadFalls', 'Lead falls'],
-      ['backClimb', 'Climbing BACK'], ['backOther', 'Other phases BACK'],
     ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock']];
-    const values = field => field.startsWith('back') ? ['Watch default', ...backActions] : ['Watch default', 'On', 'Off'];
+    const values = field => ['Watch default', 'On', 'Off'];
     const label = field => controls[field] === undefined ? 'Watch default' : typeof controls[field] === 'boolean' ? controls[field] ? 'On' : 'Off' : controls[field];
     body = [
       title('Climbing defaults'),
       text('Optional starting settings for this mode. Watch default leaves a setting unspecified. Save, then use Display > Load phone on the watch.'),
-      text('Auto lock engages after 10 seconds. Auto lock and BACK choices apply to standalone sessions only.'),
-      ...(mode === 'Outdoor' ? [
-        text('Normal passes BACK to the system. Off disables the shortcut. GPS pin drops a pin directly and Pin tools opens its picker.'),
-        text('Record pitch starts the next pitch. Edit last edits the latest completed pitch without changing the current one.'),
-      ] : [text('Auto detection uses motion estimates. Review detected climbs and use Manual when needed.')]),
+      text('Auto lock engages after 10 seconds. Auto lock applies to standalone sessions only.'),
+      ...(mode === 'Outdoor' ? [] : [text('Auto detection uses motion estimates. Review detected climbs and use Manual when needed.')]),
       ...fields.flatMap(([field, name]) => [
         button(`${name} · ${label(field)}`, () => setState({ controlField: state.controlField === field ? null : field })),
         ...(state.controlField === field ? [choices(values(field), label(field), value => act(latestState => {
@@ -204,11 +200,6 @@ export function activityView(storage) {
       ]),
       text(zonePreview),
       button('Use watch zones', () => switchZones('watch')),
-      title('Native watch shortcut'),
-      choices(shortcutActions, draft.shortcut || 'Default', action => update({ shortcut: action === 'Default' ? undefined : action }),
-        action => action === 'Data' ? 'Live stats' : action),
-      text('Requires a supported shortcut key on the normal app live page. BACK, SELECT and tracking shortcuts keep their existing actions.'),
-      text('Map opens the Maps menu for Climbing or Bouldering without enabling GPS. Music asks for confirmation before opening the watch Music app and may interrupt tracking.'),
     ];
   } else if (state.section === 'Fields' && fields.length) {
     const available = currentActivityFields.filter(field => mode === 'Outdoor' || field.group !== 'Daylight' || mode === 'Boulder');
