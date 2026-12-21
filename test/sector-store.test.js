@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync as readSource } from 'node:fs';
-import { validateArea } from '../common/areas.js';
+import { validateArea, validatePath } from '../common/areas.js';
 import { validFix, rangeTo } from '../common/outdoor.js';
+import { saveSectors, readSectors, readSector as readPhoneSector, sectorsKey } from '../setting/areas.js';
 const source = readSource(new URL('../common/sector-store.js', import.meta.url), 'utf8');
 const KEY = 'climb-sectors';
 const route = (name = 'Route', lat = 40, lon = 10) => ({ name, point: { lat, lon }, pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.9' }] });
@@ -37,9 +38,9 @@ function device(files = new Map(), values = new Map()) {
       if (fail.afterIndex) throw Error('Index write reported failure after saving');
     }
   };
-  const api = new Function('readFileSync', 'writeFileSync', 'rmSync', 'storage', 'validateArea', 'validFix', 'rangeTo',
+  const api = new Function('readFileSync', 'writeFileSync', 'rmSync', 'storage', 'validateArea', 'validatePath', 'validFix', 'rangeTo',
     source.replace(/^import .*;\n/gm, '').replace(/export /g, '') + '\nreturn {listSectors,saveSector,readSector,deleteSector,clearSectors,nearbySectors,nearbySectorNames,listCourses,readCourse,saveCourse,deleteCourse,clearCourses};')(
-      readFileSync, writeFileSync, rmSync, storage, validateArea, validFix, rangeTo);
+      readFileSync, writeFileSync, rmSync, storage, validateArea, validatePath, validFix, rangeTo);
   return { ...api, files, values, calls, fail };
 }
 
@@ -364,4 +365,94 @@ test('ambiguous course index commit keeps both files and never invalidates the c
   assert.equal(d.readCourse('Course').source, 'Committed replacement');
   assert.equal(d.files.size, 2);
   d.fail.afterIndex = false; d.clearCourses(); assert.equal(d.files.size, 0);
+});
+
+
+test('path roundtrips through the watch file and the small list manifest without listing reads', () => {
+  const d = device();
+  const expected = ['Europe', 'France', 'Verdon'];
+  d.saveSector({ ...pack('Nested'), path: ['  Europe  ', 'France', 'Verdon'] });
+  assert.deepEqual(d.readSector('Nested').path, expected);
+  assert.deepEqual(JSON.parse(d.files.get('crux-sector-0.json')).path, expected);
+  d.calls.length = 0;
+  assert.deepEqual(d.listSectors(), [{ name: 'Nested', count: 1, path: expected }]);
+  assert.equal(d.calls.filter(call => call[0] === 'read').length, 0);
+  const reloaded = device(d.files, d.values);
+  assert.deepEqual(reloaded.readSector('Nested').path, expected);
+  assert.deepEqual(reloaded.listSectors(), [{ name: 'Nested', count: 1, path: expected }]);
+});
+
+test('unsafe area paths are rejected before any file or manifest write', () => {
+  const d = device();
+  const long = 'X'.repeat(120);
+  const bad = [
+    [], 'Europe/France', null, {},
+    [1, 2], ['', 'France'], ['  '], ['Europe', null], [undefined],
+    [long + 'X'],
+    ['Europe\nFrance'],
+    [long, long, long, 'X'.repeat(108)] // JSON.stringify length 481 > 480
+  ];
+  for (const path of bad) {
+    assert.throws(() => d.saveSector({ ...pack('Nested'), path }), /path/);
+    assert.equal(d.files.size, 0);
+    assert.equal(d.values.size, 0);
+  }
+  // Boundary: a trimmed 120-char component and a path serialized to exactly 480 are valid.
+  d.saveSector({ ...pack('Ok'), path: [long] });
+  assert.deepEqual(d.readSector('Ok').path, [long]);
+  const edge = [long, long, long, 'X'.repeat(107)];
+  d.saveSector({ ...pack('Edge'), path: edge });
+  assert.deepEqual(d.readSector('Edge').path, edge);
+});
+
+test('old shapes without path stay unchanged on write, read, list and reload', () => {
+  const d = device();
+  d.saveSector(pack('Legacy'));
+  assert.deepEqual(d.listSectors(), [{ name: 'Legacy', count: 1 }]);
+  const saved = d.readSector('Legacy');
+  assert.deepEqual(Object.keys(saved), ['name', 'source', 'routes', 'approach', 'lines']);
+  assert.equal(saved.path, undefined);
+  assert.deepEqual(Object.keys(JSON.parse(d.files.get('crux-sector-0.json'))), ['name', 'source', 'routes', 'approach', 'lines']);
+  assert.deepEqual(JSON.parse(d.values.get(KEY)), [{ name: 'Legacy', count: 1, slot: 0, center: { lat: 40, lon: 10 }, radius: 0 }]);
+  const reloaded = device(d.files, d.values);
+  assert.deepEqual(reloaded.readSector('Legacy'), saved);
+  assert.deepEqual(reloaded.listSectors(), [{ name: 'Legacy', count: 1 }]);
+});
+
+test('a tampered oversized path manifest is unreadable and cannot be committed', () => {
+  const d = device(); d.saveSector(pack('Nested'));
+  const index = JSON.parse(d.values.get(KEY));
+  const long = 'X'.repeat(120);
+  index[0].path = [long, long, long, long]; // JSON.stringify length 493 > 480
+  d.values.set(KEY, JSON.stringify(index));
+  assert.deepEqual(d.listSectors(), []);
+  assert.throws(() => d.saveSector(pack('Another')), /index unavailable/);
+  assert.equal(d.files.size, 1);
+  d.clearSectors();
+  d.saveSector({ ...pack('Fresh'), path: ['Europe', 'France'] });
+  assert.deepEqual(d.listSectors(), [{ name: 'Fresh', count: 1, path: ['Europe', 'France'] }]);
+});
+
+test('phone sector projection preserves path through storage and reload', () => {
+  const store = new Map();
+  const storage = { getItem: key => store.get(key), setItem: (key, value) => { store.set(key, value); } };
+  const expected = ['Europe', 'France', 'Verdon'];
+  saveSectors(storage, [{ ...pack('Nested'), path: [' Europe ', 'France', 'Verdon'] }]);
+  assert.deepEqual(JSON.parse(store.get(sectorsKey))[0].path, expected);
+  assert.deepEqual(Object.keys(JSON.parse(store.get(sectorsKey))[0]), ['name', 'source', 'routes', 'approach', 'lines', 'path']);
+  assert.deepEqual(readSectors(storage)[0].path, expected);
+  assert.deepEqual(readPhoneSector(storage, 'Nested').path, expected);
+  const legacy = new Map();
+  const legacyStorage = { getItem: key => legacy.get(key), setItem: (key, value) => { legacy.set(key, value); } };
+  saveSectors(legacyStorage, [pack('Legacy')]);
+  assert.deepEqual(Object.keys(JSON.parse(legacy.get(sectorsKey))[0]), ['name', 'source', 'routes', 'approach', 'lines']);
+});
+
+test('course files preserve path while listCourses stays metadata-only', () => {
+  const d = device();
+  d.saveCourse({ ...course(), path: ['Europe', 'France'] });
+  assert.deepEqual(d.readCourse('Course').path, ['Europe', 'France']);
+  d.calls.length = 0;
+  assert.deepEqual(d.listCourses(), [{ name: 'Course', count: 3 }]);
+  assert.deepEqual(d.calls, []);
 });

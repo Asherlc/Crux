@@ -41,9 +41,23 @@ function mapRows(area, source) {
   });
   return rows;
 }
-function sectors() {
-  return listSectors().slice().sort((a, b) => a.name.toUpperCase() < b.name.toUpperCase() ? -1 : a.name.toUpperCase() > b.name.toUpperCase() ? 1 : 0)
-    .map(item => ({ name: item.name, count: item.count, type: 'sector' }));
+function sectors(state) {
+  const items = listSectors().slice().sort((a, b) => a.name.toUpperCase() < b.name.toUpperCase() ? -1 : a.name.toUpperCase() > b.name.toUpperCase() ? 1 : 0);
+  if (!state.returnTo) return items.map(item => ({ ...item, type: 'sector' }));
+  const children = new Map();
+  state.areas = items.filter(item => {
+    const path = item.path || [item.name];
+    if (!state.path.every((part, i) => path[i] === part)) return false;
+    const name = path[state.path.length];
+    if (name) {
+      if (!children.has(name)) children.set(name, { name, items: [] });
+      const child = children.get(name);
+      child.items.push(item);
+      if (path.length > state.path.length + 1) child.branch = true;
+    }
+    return true;
+  });
+  return [...children.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
 function sector(state) {
   if (!listSectors().some(item => item.name === state.sector && item.count === state.sectorCount)) throw Error('Sector changed');
@@ -62,7 +76,7 @@ function startList(page, state, source) {
   state.source = source; state.page = 0; state.filter = ''; state.notice = ''; state.level = 'list'; state.selected = null; state.rows = [];
   const fix = source !== 'sectors' && state.session && page.gpsEnabled === true && !['paused', 'finished'].includes(page.session.phase) ? page.liveFix() : null;
   state.fix = validFix(fix) ? { lat: fix.lat, lon: fix.lon } : null;
-  if (source === 'sectors') state.rows = sectors();
+  if (source === 'sectors') state.rows = sectors(state);
   else {
     const rows = source === 'sectorRoutes' ? mapRows(sector(state), 'crags').filter(row => row.type === 'route').map(row => ({ ...row, type: 'sectorRoute' })) : mapRows(page.mapArea, source);
     const unique = source === 'crags' ? rows.filter((row, index) => rows.findIndex(other => same(other, row)) === index) : rows;
@@ -72,15 +86,16 @@ function startList(page, state, source) {
 }
 
 export const placesViews = {
-  openPlaces(source) {
-    const fromBook = this.view === 'book' && source === 'sectors';
+  openPlaces(source, path = []) {
+    const fromBook = ['book', 'sectors'].includes(this.view) && source === 'sectors';
     if ((!fromBook && this.view !== 'maps') || !ready(this)) return false;
     this.cancelAreaLoad();
     this.closePlaces();
     this.placesPicker = { session: this.session || null, setup: this.setup, mode: (this.session || this.setup).mode,
       area: this.mapArea, level: 'menu', source: '', rows: [], selected: null, filter: '', page: 0, notice: '', revision: 0 };
     if (fromBook || this.mapForRoutes) {
-      this.placesPicker.returnTo = this.view;
+      this.placesPicker.returnTo = fromBook && this.session?.mode === 'Boulder' ? 'sectors' : this.view;
+      this.placesPicker.path = path;
       try { startList(this, this.placesPicker, source); }
       catch (_) { this.placesPicker.notice = 'Could not read saved areas'; }
     }
@@ -92,9 +107,13 @@ export const placesViews = {
     const state = this.placesPicker;
     if (!current(this, state, false)) { this.closePlaces(); return; }
     state.notice = '';
+    if (state.path?.length && state.level === 'list' && this.mapArea === state.area) {
+      state.path.pop();
+      startList(this, state, 'sectors'); this.render(); return;
+    }
     if (state.returnTo && (this.mapArea !== state.area || state.level === 'list')) {
       if (state.returnTo === 'book') this.openBook();
-      else this.show('maps');
+      else this.show(state.returnTo);
       return;
     }
     if (this.mapArea !== state.area || state.level === 'menu') { this.closePlaces(); this.show('maps'); return; }
@@ -197,20 +216,26 @@ export const placesViews = {
     let hint = state.fix ? 'Nearest to opening fix' : 'Browse offline';
     if (approximate) hint = (state.fix ? 'Nearest · ' : '') + '≈ route reference';
     if (byArea) hint = 'Alphabetical sectors';
-    if (state.returnTo) hint = byArea ? 'Downloaded on watch' : 'Find routes within 150 m';
+    const browsing = state.returnTo && byArea;
+    const parent = browsing && state.path[state.path.length - 1];
+    if (state.returnTo) hint = byArea ? parent ? label(parent) : 'Downloaded on watch' : 'Find routes within 150 m';
     this.text(state.filter ? 'Prefix · ' + state.filter : hint, 76, 17);
-    button('Filter' + (state.filter ? ' · ' + state.filter : ''), 112, () => { state.level = 'groups'; this.render(); });
+    const search = browsing && state.areas?.length;
+    button(search ? 'Filter' : 'Filter' + (state.filter ? ' · ' + state.filter : ''), 112, () => { state.level = 'groups'; this.render(); }, false, 78, search ? 120 : 324);
+    if (search) button(state.mode === 'Boulder' ? 'All problems' : 'All routes', 112, () => {
+      this.openBook({ areas: state.areas, path: state.path, origin: parent || 'All areas' });
+    }, false, 205, 197);
     filtered.slice(state.page * 3, state.page * 3 + 3).forEach((item, i) => {
       const distance = item.metres != null ? ' · ' + formatDistance(item.metres) : '';
       const approximate = item.type === 'route' || item.type === 'sectorRoute';
-      button((approximate ? '≈ ' : '') + label(item.name, distance ? 14 : 23) + distance, 173 + i * 58, () => {
-        if (!member(this, state, item)) throw Error('Point changed');
-        if (state.returnTo) {
-          if (item.type !== 'sector') return this.openBook({ location: item });
-          const area = readSector(item.name);
-          if (!area || area.name !== item.name || area.routes.length !== item.count) throw Error('Area changed');
-          return this.openBook({ area });
+      button((approximate ? '≈ ' : '') + label(item.name, distance ? 14 : 23) + distance + (item.branch ? ' ›' : ''), 173 + i * 58, () => {
+        if (browsing) {
+          if (!item.branch) return this.openBook({ areas: item.items, path: state.path, origin: item.name });
+          state.path.push(item.name);
+          startList(this, state, 'sectors'); this.render(); return;
         }
+        if (!member(this, state, item)) throw Error('Point changed');
+        if (state.returnTo) return this.openBook({ location: item });
         if (item.type === 'sector') {
           state.sectors = state.rows; state.sectorPage = state.page; state.sectorFilter = state.filter;
           state.sector = item.name; state.sectorCount = item.count;

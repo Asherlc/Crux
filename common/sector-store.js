@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, rmSync } from '@zos/fs';
 import { storage } from './store.js';
-import { validateArea } from './areas.js';
+import { validateArea, validatePath } from './areas.js';
 import { validFix, rangeTo } from './outdoor.js';
 
 const KEY = 'climb-sectors';
@@ -11,29 +11,33 @@ function path(slot, course = false) {
   if (!Number.isInteger(slot) || slot < 0 || slot > limit) throw new Error('Invalid saved slot');
   return `crux-${course ? 'course' : 'sector'}-${slot}.json`;
 }
-function manifest(strict = false, course = false) {
+function decode(raw, course = false) {
+  if (typeof raw !== 'string' || raw.length > 20000) throw new Error('Invalid sector index');
+  const values = JSON.parse(raw);
   const limit = course ? COURSE_LIMIT : LIMIT;
+  if (!Array.isArray(values) || values.length > limit) throw new Error('Invalid sector index');
+  const result = [];
+  for (const item of values) {
+    if (!item || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 120 ||
+        !Number.isInteger(item.count) || item.count < (course ? 2 : 1) || item.count > (course ? 160 : 30) ||
+        !Number.isInteger(item.slot) || item.slot < 0 || item.slot > limit ||
+        (!course && (!validFix(item.center) || !Number.isFinite(item.radius) || item.radius < 0 || item.radius > 20015116)) ||
+        result.some(other => other.name === item.name || other.slot === item.slot)) throw new Error('Invalid sector index');
+    const entry = { name: item.name, count: item.count, slot: item.slot };
+    if (item.path !== undefined) entry.path = validatePath(item.path);
+    if (!course) {
+      entry.center = { lat: item.center.lat, lon: item.center.lon };
+      entry.radius = item.radius;
+    }
+    result.push(entry);
+  }
+  return result;
+}
+function manifest(strict = false, course = false) {
   try {
     const raw = storage.getItem(course ? 'climb-courses' : KEY);
     if (!raw) return [];
-    if (typeof raw !== 'string' || raw.length > 20000) throw new Error('Invalid sector index');
-    const values = JSON.parse(raw);
-    if (!Array.isArray(values) || values.length > limit) throw new Error('Invalid sector index');
-    const result = [];
-    for (const item of values) {
-      if (!item || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 120 ||
-          !Number.isInteger(item.count) || item.count < (course ? 2 : 1) || item.count > (course ? 160 : 30) ||
-          !Number.isInteger(item.slot) || item.slot < 0 || item.slot > limit ||
-          (!course && (!validFix(item.center) || !Number.isFinite(item.radius) || item.radius < 0 || item.radius > 20015116)) ||
-          result.some(other => other.name === item.name || other.slot === item.slot)) throw new Error('Invalid sector index');
-      const entry = { name: item.name, count: item.count, slot: item.slot };
-      if (!course) {
-        entry.center = { lat: item.center.lat, lon: item.center.lon };
-        entry.radius = item.radius;
-      }
-      result.push(entry);
-    }
-    return result;
+    return decode(raw, course);
   } catch (_) {
     if (strict) throw new Error(course ? 'Course index unavailable; clear to recover' : 'Sector index unavailable; clear to recover');
     return [];
@@ -46,7 +50,9 @@ function canonical(value, course = false) {
     return area;
   }
   if (!area.routes.length) throw new Error('Sector needs routes');
-  return { name: area.name, source: area.source, routes: area.routes, approach: [], lines: [] };
+  const sector = { name: area.name, source: area.source, routes: area.routes, approach: [], lines: [] };
+  if (area.path !== undefined) sector.path = area.path;
+  return sector;
 }
 function read(item, course = false) {
   try {
@@ -59,6 +65,9 @@ function read(item, course = false) {
 function commit(items, course = false) {
   const key = course ? 'climb-courses' : KEY;
   const raw = JSON.stringify(items);
+  // Refuse to persist an index that decode() cannot read back, so a write can
+  // never strand an oversized or malformed (e.g. bad path) manifest in storage.
+  decode(raw, course);
   storage.setItem(key, raw);
   if (storage.getItem(key) !== raw) throw new Error(course ? 'Course index write failed' : 'Sector index write failed');
 }
@@ -68,7 +77,8 @@ function remove(slot, course = false) {
 }
 
 export function listSectors() {
-  return manifest().map(item => ({ name: item.name, count: item.count }));
+  return manifest().map(item => item.path === undefined ?
+    { name: item.name, count: item.count } : { name: item.name, count: item.count, path: item.path });
 }
 export function readSector(name) {
   const item = manifest().find(entry => entry.name === name);
@@ -82,6 +92,7 @@ function save(value, course = false) {
   let slot = 0;
   while (items.some(item => item.slot === slot)) slot++;
   const next = { name: area.name, count: course ? area.approach.length : area.routes.length, slot };
+  if (area.path !== undefined) next.path = area.path;
   if (!course) {
     next.center = area.routes[0].point;
     next.radius = area.routes.reduce((maximum, route) => Math.max(maximum, rangeTo(next.center, route.point).metres), 0);

@@ -1472,9 +1472,9 @@ function page(audio = {}) {
   const createHeart = audio.createHeart || realHeart;
   const guideViews = audio.guideViews || realGuideViews;
   const nearbyBook = audio.nearbyBook || (() => []);
-  const bookViews = new Function('Geolocation', 'nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature', 'mapPoint',
+  const bookViews = new Function('Geolocation', 'nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'preferCrag', 'routeSignature', 'mapPoint', 'readSector', 'usableProblem',
     bookSource.replace(/^import .*;\n/gm, '').replace('export const bookViews', 'const bookViews') + '\nreturn bookViews;')(
-      audio.Geolocation, nearbyBook, validFix, rangeTo, gradeRank, preferCrag, routeSignature, mapPoint);
+      audio.Geolocation, nearbyBook, validFix, rangeTo, gradeRank, preferCrag, routeSignature, mapPoint, audio.readSector, usableProblem);
   const actualSectors = new Function('listSectors', 'saveSector', 'readSector', 'deleteSector', 'clearSectors', 'usableProblem',
     sectorSource.replace(/^import .*;\n/gm, '').replace('export const sectorViews', 'const sectorViews') + '\nreturn sectorViews;')(
       audio.listSectors || (() => audio.nearbyBook ? [{ name: 'Offline', count: 1 }] : []), audio.saveSector || (() => {}), audio.readSector || (() => null), audio.deleteSector || (() => {}), audio.clearSectors || (() => {}), usableProblem);
@@ -4270,6 +4270,54 @@ test('choose a downloaded crag from the route finder and prepare a top-rope clim
     assert.equal(p.preparedRoute.route.name, route.name);
     p.onDestroy();
   }
+});
+
+test('nested browsing searches direct and descendant climbs and returns to the same parent', () => {
+  const packs = [
+    ['Valley'], ['Valley', 'West', 'Wall'], ['Valley', 'East', 'Wall'], ['Elsewhere', 'Wall']
+  ].map((path, i) => {
+    const name = ['Base', 'Arch', 'Ramp', 'Other'][i];
+    const route = bookRoute(bookRow(name));
+    return validateArea({ name, path, source: 'Catalogue', routes: [route, {
+      name: name + ' block', point: route.point, pitches: [{ discipline: 'boulder', system: 'V', grade: 'V' + (i + 2) }]
+    }] });
+  });
+  for (const extension of [false, true]) {
+    const { p } = inputDevice({ extension, realSectors: true, realMaps: true,
+      listSectors: () => packs.map(({ name, path }) => ({ name, path, count: 2 })),
+      readSector: name => packs.find(pack => pack.name === name) });
+    click(p, 'Climbing'); click(p, 'Routes'); click(p, 'Browse areas'); click(p, 'Valley ›');
+    click(p, 'West ›'); click(p, 'Wall');
+    assert.deepEqual(p.bookPicker.rows.map(r => r.name), ['Arch']);
+    p.back(); p.back(); click(p, 'All routes');
+    assert.deepEqual(p.bookPicker.rows.map(r => r.name).sort(), ['Arch', 'Base', 'Ramp']);
+    click(p, 'Name'); click(p, 'ABCDEF'); click(p, 'A'); click(p, 'Done');
+    assert.ok(!p.widgets.some(w => w.spec.text?.startsWith('Base ·')));
+    click(p, 'Arch · 5.10b/c'); click(p, 'Prepare route');
+    assert.equal(p.preparedRoute.route.name, 'Arch');
+    p.onDestroy();
+  }
+  const { p } = inputDevice({ realSectors: true, realMaps: true,
+    listSectors: () => packs.map(({ name, path }) => ({ name, path, count: 2 })),
+    readSector: name => packs.find(pack => pack.name === name) });
+  p.session = createSession('Boulder', 1000, { system: 'V', grade: 'V2' });
+  p.show('gps');
+  function browse() {
+    click(p, 'Problems');
+    if (p.view === 'problems') click(p, 'Saved');
+    click(p, 'Browse areas'); click(p, 'Valley ›'); click(p, 'All problems');
+    assert.deepEqual(p.bookPicker.rows.map(r => r.name).sort(), ['Arch block', 'Base block', 'Ramp block']);
+  }
+  browse(); click(p, 'Grade'); click(p, 'V3'); click(p, 'Arch block · V3'); click(p, 'Use problem');
+  assert.equal(p.session.selectedProblem.name, 'Arch block');
+  startAttempt(p.session, 2000, { grade: p.session.grade });
+  finishAttempt(p.session, 5000).unreviewed = true;
+  p.openEdit(0, 'routes');
+  browse(); click(p, 'Ramp block · V4'); click(p, 'Use problem');
+  assert.equal(p.view, 'edit');
+  assert.equal(p.session.attempts[0].routeName, 'Ramp block');
+  assert.equal(p.session.selectedProblem.name, 'Arch block');
+  p.onDestroy();
 });
 
 test('route search from a saved map point leaves the navigation target and recording untouched', () => {

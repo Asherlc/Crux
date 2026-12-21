@@ -32,6 +32,55 @@ test('phone download uses both catalogue adapters and retains distinct attribute
   assert.equal(partial.routes[0].name, 'Pebble');
 });
 
+test('named downloads keep the parent climbs, follow empty branches and visit each provider ID once', async () => {
+  const visits = [];
+  const packs = await downloadAreas('Garden', req => {
+    if (!req.url.includes('mountainproject')) return { status: 503 };
+    if (req.url.includes('/search')) return fixture(req);
+    const id = Number(req.url.split('/').pop());
+    visits.push(id);
+    const parent = fixture({ url: '/areas/42' }).body;
+    const child = id => ({ type: 'Area', id });
+    if (id === 42) return { body: { ...parent, is_leaf: false, children: [...parent.children, child(43), child(43)] } };
+    if (id === 43) return { body: { ...parent, id, title: 'West', is_leaf: false, children: [child(42), child(44)] } };
+    return { body: { ...parent, id, title: 'Wall', children: [
+      { type: 'Route', id: 3, title: 'Face', difficulty: '5.9', route_types: ['Sport'] }
+    ] } };
+  });
+  assert.deepEqual(visits, [42, 43, 44]);
+  assert.deepEqual(packs.map(pack => pack.path), [['Garden'], ['Garden', 'West', 'Wall']]);
+  assert.deepEqual(packs.map(pack => pack.routes[0].name), ['Pebble', 'Face']);
+});
+
+test('a non-leaf catalogue area downloads supported descendants even without direct climbs', async () => {
+  const child = '26a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const packs = await downloadAreas('Garden', req => {
+    if (req.url.includes('mountainproject')) return { status: 503 };
+    const { query, variables } = JSON.parse(req.body);
+    if (query.includes('areas(')) return fixture(req);
+    if (variables.uuid === area.uuid) {
+      if (!query.includes('children')) return { status: 400 };
+      return { body: { data: { area: { ...area, metadata: { ...area.metadata, leaf: false }, children: [{ uuid: child }] } } } };
+    }
+    return { body: { data: { area: { ...area, uuid: child, area_name: 'Arch', pathTokens: ['Garden', 'Arch'],
+      ancestors: [area.uuid, child], climbs: [climb], children: [] } } } };
+  });
+  assert.deepEqual(packs.map(pack => pack.path), [['Garden', 'Arch']]);
+  assert.equal(packs[0].routes[0].name, 'Ramp');
+});
+
+test('overlarge trees stop with an actionable error before requesting every child', async () => {
+  let calls = 0;
+  await assert.rejects(downloadAreas('Garden', req => {
+    if (!req.url.includes('mountainproject')) return { status: 503 };
+    if (req.url.includes('/search')) return fixture(req);
+    calls++;
+    return { body: { ...fixture(req).body, is_leaf: false,
+      children: Array.from({ length: 70 }, (_, i) => ({ type: 'Area', id: i + 100 })) } };
+  }), /smaller area/);
+  assert.equal(calls, 1);
+});
+
 test('regional downloads use catalogue radius discovery and check inputs before sending', async () => {
   const [pack] = await downloadAreas('', fixture, center, 1000);
   assert.equal(pack.routes[0].name, 'Ramp');

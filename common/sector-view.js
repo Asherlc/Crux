@@ -128,11 +128,22 @@ export const sectorViews = {
     const routeCount = this.sectorOffline.reduce((n, item) => n + item.count, 0);
     this.text((this.sectorNotice || `${count(this.sectorOffline.length, 'sector')} · ${count(routeCount, 'route')} offline`).slice(0, 36), 315, 16);
     if (!offline && items.length) this.button('Get all', 345, () => this.confirmSectorDownload(items), true, pages > 1 ? 80 : 140, pages > 1 ? 155 : 200);
-    if (pages > 1) this.button('More', 345, () => { this.sectorPage = (page + 1) % pages; this.render(); }, false, offline ? 140 : 245, offline ? 200 : 155);
+    const browse = offline && items.length && this.session?.mode === 'Boulder';
+    if (browse) this.button('Browse areas', 345, () => this.openPlaces('sectors'), true, pages > 1 ? 80 : 140, pages > 1 ? 170 : 200, 21);
+    if (pages > 1) this.button('More', 345, () => { this.sectorPage = (page + 1) % pages; this.render(); }, false, browse ? 260 : offline ? 140 : 245, browse ? 140 : offline ? 200 : 155);
     if (offline) {
       this.button('Sync region', 402, () => this.loadSectorList(true), false, 135, 110, 17);
     }
     this.button('Back', 402, () => this.backSectors(), false, offline ? 255 : 140, offline ? 90 : 200, 20);
+  },
+  useSavedProblem(route, attempt) {
+    if (this.session?.mode !== 'Boulder' || this.session.phase !== 'rest' || !usableProblem(route)) return;
+    if (this.sectorsOrigin === 'edit') {
+      if (!attempt || this.attempt() !== attempt) return;
+      attempt.routeName = route.name; attempt.system = route.pitches[0].system; attempt.grade = route.pitches[0].grade;
+      this.persist(true); this.show('edit'); return;
+    }
+    if (this.sectorsOrigin === 'gps') this.chooseRoute(route, true);
   },
   sectorRoutesView() {
     const boulder = this.session && this.session.mode === 'Boulder';
@@ -156,11 +167,7 @@ export const sectorViews = {
         if (canPreview) {
           this.previewGuide(route, 'sectors'); return;
         }
-        if (canEdit) {
-          if (session.phase !== 'rest' || !attempt || this.attempt() !== attempt || !usableProblem(route)) return;
-          attempt.routeName = route.name; attempt.system = route.pitches[0].system; attempt.grade = route.pitches[0].grade;
-          this.persist(true); this.show('edit'); return;
-        }
+        if (canEdit || (boulder && canChoose)) return this.useSavedProblem(route, attempt);
         if (!canChoose || session.phase !== 'rest') {
           this.sectorNotice = 'Choose at rest from GPS'; this.render(); return;
         }

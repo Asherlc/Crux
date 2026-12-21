@@ -2,14 +2,32 @@ import { Geolocation } from '@zos/sensor';
 import { nearbyBook } from './route-book.js';
 import { validFix, rangeTo } from './outdoor.js';
 import { gradeRank } from './grades.js';
-import { preferCrag, routeSignature, mapPoint } from './watch-gps.js';
+import { preferCrag, routeSignature, mapPoint, usableProblem } from './watch-gps.js';
+import { readSector } from './sector-store.js';
 
 const GROUPS = ['ABCDEF', 'GHIJKL', 'MNOPQR', 'STUVWX', 'YZ', '01234', '56789', ' ()-./'];
 function short(value, max = 25) {
   const chars = Array.from(value);
   return chars.length > max ? chars.slice(0, max - 1).join('').trimEnd() + '…' : value;
 }
-function rowGrade(row) { return row.system ? `${row.system} ${row.grade}` : row.grade; }
+function rowGrade(row) { return row.system && row.system !== 'V' ? `${row.system} ${row.grade}` : row.grade; }
+function areaRows(page, items, boulder) {
+  return items.flatMap(item => {
+    const area = readSector(item.name);
+    if (!area || area.name !== item.name || area.routes.length !== item.count ||
+        JSON.stringify(item.path) !== JSON.stringify(area.path)) throw Error('Area changed');
+    if (boulder) return area.routes.filter(usableProblem).map(route => ({
+      name: route.name, location: item.name, grade: route.pitches[0].grade, system: route.pitches[0].system, route
+    }));
+    return page.rockRoutes(area.routes).flatMap(({ name, point, pitches }) => {
+      const system = pitches[0].system;
+      if (system !== 'YDS' && (pitches.length < 2 || !['UIAA', 'French'].includes(system))) return [];
+      if (pitches.some(p => p.system !== system)) return [];
+      const hardest = pitches.reduce((a, b) => gradeRank(system, a.grade, 'rock') > gradeRank(system, b.grade, 'rock') ? a : b);
+      return [{ name, point, location: item.name, grade: hardest.grade, ...(system === 'YDS' ? {} : { system }) }];
+    });
+  });
+}
 function ready(page) {
   const owner = page.session || page.setup;
   return page.alive && !page.focusLost && (typeof page.foreground !== 'function' || page.foreground()) &&
@@ -168,6 +186,9 @@ export const bookViews = {
       if (!point) return false;
       rows = preferCrag(copyRows(options.rows, point), this.mapTarget);
       if (!rows.length) return false;
+    } else if (options.areas) {
+      if (this.view !== 'places') return false;
+      rows = areaRows(this, options.areas, s?.mode === 'Boulder');
     } else if ((s || this.setup).mode !== 'Outdoor' ||
         !['setup', 'gps', 'sectors', 'maps', 'places'].includes(this.view)) return false;
     this.closeBook();
@@ -181,16 +202,11 @@ export const bookViews = {
       try { this.readAreaCache(); } catch (_) { state.notice = 'Saved map unavailable'; }
       state.map = mapPoint(this);
       state.empty = this.refreshSectors?.() && !this.sectorOffline.length;
-      if (options.area) {
+      if (options.areas) {
         state.level = 'list';
-        state.origin = options.area.name;
-        state.rows = this.rockRoutes(options.area.routes).flatMap(({ name, point, pitches }) => {
-          const system = pitches[0].system;
-          if (system !== 'YDS' && (pitches.length < 2 || !['UIAA', 'French'].includes(system))) return [];
-          if (pitches.some(p => p.system !== system)) return [];
-          const hardest = pitches.reduce((a, b) => gradeRank(system, a.grade, 'rock') > gradeRank(system, b.grade, 'rock') ? a : b);
-          return [{ name, point, location: options.area.name, grade: hardest.grade, ...(system === 'YDS' ? {} : { system }) }];
-        });
+        state.origin = options.origin;
+        state.path = options.path;
+        if (state.mode === 'Boulder' && this.sectorsOrigin === 'edit') state.attempt = this.attempt();
       }
     }
     this.show('book');
@@ -210,7 +226,7 @@ export const bookViews = {
       state.level = 'list'; state.selected = null; reviewGuide(state, null);
     }
     else if (!state.auto && state.level === 'list') {
-      if (!state.point) { this.openPlaces('sectors'); return; }
+      if (!state.point) { this.openPlaces('sectors', state.path); return; }
       state.level = 'origin';
     }
     else {
@@ -281,6 +297,16 @@ export const bookViews = {
     }
     if (state.level === 'detail') {
       const row = state.selected;
+      if (state.mode === 'Boulder') {
+        this.text('SAVED PROBLEM', 40, 23);
+        this.routeTitle(row.name);
+        this.text(rowGrade(row), 224, 22);
+        this.text(short(row.location, 32), 264, 14);
+        if (state.phase === 'rest') button('Use problem', 328, () => this.useSavedProblem(row.route, state.attempt), true);
+        else this.text('Choose at rest', 328, 16);
+        button('Back', 388, () => this.backBook(), false, 140, 200);
+        return;
+      }
       const distance = Number.isFinite(row.metres) ? ' · ≈' + Math.round(row.metres) + ' m' : '';
       this.text(state.guide ? 'LOCAL GUIDE' : 'ROUTE REFERENCE', 40, 23);
       this.routeTitle(row.name);
@@ -323,19 +349,21 @@ export const bookViews = {
       (!state.grade || rowGrade(row) === state.grade));
     const pages = Math.max(1, Math.ceil(rows.length / 3));
     state.page = Math.max(0, Math.min(state.page, pages - 1));
-    this.text(state.point ? 'NEARBY ROUTES' : 'AREA ROUTES', 30, 22);
+    const boulder = state.mode === 'Boulder';
+    this.text(state.point ? 'NEARBY ROUTES' : boulder ? 'AREA PROBLEMS' : 'AREA ROUTES', 30, 22);
     this.text(short(state.origin, 34), 68, 13);
     button('Name' + (state.filter ? ' · ' + short(state.filter, 4) : ''), 99, () => { state.level = 'groups'; this.render(); }, false, 80, 155);
     button(state.grade || 'Grade', 99, () => { state.level = 'grades'; this.render(); }, false, 245, 155);
     rows.slice(state.page * 3, state.page * 3 + 3).forEach((row, index) => button(short(row.name, Math.max(8, 24 - rowGrade(row).length - 3)) + ' · ' + rowGrade(row),
       157 + index * 58, () => {
+        if (boulder) { state.selected = row; state.level = 'detail'; this.render(); return; }
         const guide = this.localBookGuide?.(row) || null;
         if (!current(this, state)) return;
         state.sharedPoint = state.rows.some(other => other !== row && other.point.lat === row.point.lat && other.point.lon === row.point.lon);
         state.selected = row; reviewGuide(state, guide); state.level = 'detail'; state.notice = ''; this.render();
       }, false, 78, 324, 21, true));
-    if (!rows.length) this.text(state.filter || state.grade ? 'No filter matches' : state.point ? 'No routes within 150 m' : 'No roped routes in this area', 220, 21);
-    this.text(state.notice || `${rows.length} ${rows.length === 1 ? 'route' : 'routes'}${pages > 1 ? ' · ' + (state.page + 1) + '/' + pages : ''}`, 329, 12);
+    if (!rows.length) this.text(state.filter || state.grade ? 'No filter matches' : state.point ? 'No routes within 150 m' : boulder ? 'No problems in this area' : 'No roped routes in this area', 220, 21);
+    this.text(state.notice || `${rows.length} ${boulder ? 'problem' : 'route'}${rows.length === 1 ? '' : 's'}${pages > 1 ? ' · ' + (state.page + 1) + '/' + pages : ''}`, 329, 12);
     footer(pages > 1 ? () => { state.page = (state.page + 1) % pages; this.render(); } : null);
   }
 };

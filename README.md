@@ -341,11 +341,15 @@ The local server uses the [Dofek climbing catalogue](https://github.com/Asherlc/
 
 ### Route library
 
+Search by area name on your phone to download its climbs and the climbs in its subareas. Open the named area to browse its children or search the entire branch by name or grade. Climbing shows roped routes and Bouldering shows problems. On iPhone and Apple Watch, use the up arrow to return to the parent. Older downloads still work as individual areas. Download them again to get the hierarchy.
+
+Named downloads follow up to 64 area IDs per catalogue and can return up to 24 sectors in total. For a larger tree, search for a smaller subarea. Coverage depends on the source. Coordinate searches stay within the chosen radius. Custom area packs can supply an optional `"path": ["Valley", "West", "Wall"]` from the top area through the pack's own area.
+
 Both Zepp apps use sectors downloaded to the watch; neither ships the catalogue database. Phone saved sectors stay separate from the selected navigation map. Review routes and confirm before replacing a sector or the active region destination.
 
 On the watch, open **Climbing → Routes** before starting or **GPS → Routes** during a session. A route is optional. To record without one, go back to setup and tap **Begin session**.
 
-- **Get areas from phone** appears when the watch is empty. Once downloaded, tap **Browse areas** to choose a climb by name or grade without GPS.
+- **Get areas from phone** appears when the watch is empty. Use **Add all results** on the phone, then **Get all** on the watch to transfer a whole tree. Tap **Browse areas** and choose **All routes** or **All problems** at any level to search the whole branch without GPS.
 - **Manage offline areas → From phone** lists areas you saved in the Zepp phone app. Download an area or tap **Get all**. Use **Sync region** to refresh a saved destination. **Remove all** clears downloaded areas on this watch after confirmation. It keeps phone copies, the selected map and the logbook.
 - **Use GPS** looks for routes in downloaded areas within 150 m. A one-time lookup leaves GPS recording settings unchanged.
 - **Choose on map** lets you search around a saved location without changing your navigation target. The named shortcut uses the selected target, the first route on the saved map or the last approach point.

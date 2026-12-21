@@ -22,7 +22,9 @@ function resetAreaView(storage, area = null) {
 function sector(area) {
   const validated = validateArea(area);
   if (!validated.routes.length) throw new Error('A saved sector needs at least one route');
-  return { name: validated.name, source: validated.source, routes: validated.routes, approach: [], lines: [] };
+  const result = { name: validated.name, source: validated.source, routes: validated.routes, approach: [], lines: [] };
+  if (validated.path !== undefined) result.path = validated.path;
+  return result;
 }
 
 export function readSectors(storage) {

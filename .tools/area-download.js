@@ -1,6 +1,6 @@
 import 'core-js/actual/atob.js';
 import 'core-js/web/url.js';
-import { catalogueSearch } from './catalogue-search.js';
+import { catalogueBranch, catalogueSearch } from './catalogue-search.js';
 import { validFix, maxRoutePitches, rangeTo } from '../common/outdoor.js';
 import { usableRoute, usableProblem, countLabel } from '../common/watch-gps.js';
 import { MAX_BYTES, bytes, validateArea } from '../common/areas.js';
@@ -74,11 +74,13 @@ function sectors(result, sectorLimit, oversized, radiusM) {
     supported.push({ route, fallback: exact ? 0 : 1, inferred: climb.kind === 'route' && !pitches.length ? 1 : 0 });
   }
   if (!supported.length) return [];
-  const regions = (area.ancestors || []).filter(n => n && n !== area.name).slice(-2);
+  const regions = (area.ancestors || []).slice(-2);
+  const path = [...(result.parents || area.ancestors || []), area.name].map(n => n.trim().slice(0, 120)).filter(Boolean);
   const suffix = ' [' + providerId + ']';
   const name = (area.name.trim() + (regions.length ? ' (' + regions.join(', ') + ')' : '')).slice(0, 120 - suffix.length) + suffix;
   const sector = (entries, sectorName) => ({
     name: sectorName,
+    path,
     source: providerId + (result.complete ? ' approximate' : ' partial, approximate') + (radiusM ? ' within ' + radiusM + ' m' : '') + '. Area total ' + countLabel(omitted, 'unsupported climb') + ' omitted. ' +
       oversizedNotice(oversized) + ' This sector has ' +
       countLabel(entries.reduce((n, entry) => n + entry.fallback, 0), 'climb') + ' using area coordinates. ' +
@@ -124,17 +126,16 @@ export function cataloguePacks(results, center = null, radiusM = 250) {
   return packs;
 }
 
-function phoneCatalogue(fetchFn) {
-  const send = async (url, options) => {
+function catalogueRequest(fetchFn) {
+  return async (url, options) => {
     const body = await request(fetchFn, { url: String(url), method: 'GET', ...options });
     return { ok: true, json: async () => body };
   };
-  return catalogueSearch(send);
 }
 
 // Review suggestions are transient. Do not create packs or send a recording.
 export async function findProblems({ name, center }, fetchFn) {
-  const catalogue = phoneCatalogue(fetchFn);
+  const catalogue = catalogueSearch(catalogueRequest(fetchFn));
   const problems = new Map();
   const distance = point => rangeTo(center, point)?.metres ?? Infinity;
   function add(climb, source, area) {
@@ -177,6 +178,32 @@ export async function findProblems({ name, center }, fetchFn) {
   return [...problems.values()].sort((a, b) => score(a) - score(b)).slice(0, 10);
 }
 
+async function namedAreas(source, input, send) {
+  const query = input.toLowerCase();
+  const exact = source.areas.filter(area => area.name.toLowerCase() === query);
+  const matches = a => a.name.toLowerCase().includes(query);
+  const roots = exact.length ? exact : source.areas.slice().sort((a, b) => Number(matches(b)) - Number(matches(a)));
+  const pending = new Map();
+  const results = [];
+  let partial = !source.complete;
+  for (const area of roots.slice(0, 6)) pending.set(area.externalId, { ancestors: area.ancestors, parents: [] });
+  // Map iteration includes appended descendants. IDs are unique per provider,
+  // including when discovery returns both an ancestor and the same child.
+  for (const [id, { ancestors, parents }] of pending) {
+    const result = await catalogueBranch(send, source.providerId, id);
+    if (result.status !== 'ok') { partial = true; continue; }
+    const searchArea = { ...result.searchArea, ancestors };
+    if (result.candidates.length) results.push({ ...result, searchArea, parents });
+    for (const child of result.children) {
+      if (!child || pending.has(child)) continue;
+      if (pending.size >= 64) fail('Too many subareas. Try a smaller area name.');
+      pending.set(child, { ancestors: [...ancestors, searchArea.name], parents: [...parents, searchArea.name] });
+    }
+  }
+  if (partial) for (const result of results) result.complete = false;
+  return results;
+}
+
 export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
   if (typeof input !== 'string' || typeof fetchFn !== 'function') fail('Supply an area name or HTTPS URL and fetch');
   input = input.trim();
@@ -191,22 +218,17 @@ export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
     if (!validFix(center)) fail('Invalid region center');
     if (![250, 1000, 5000].includes(radiusM)) fail('Region radius must be 250, 1000, or 5000 m');
   } else if (/^[a-z][a-z0-9+.-]*:/i.test(input) || input.length < 3 || input.length > 60) fail('Area name must be 3–60 characters');
-  const catalogue = phoneCatalogue(fetchFn);
+  const send = catalogueRequest(fetchFn);
+  const catalogue = catalogueSearch(send);
   const sources = center ? await discoverNearby(catalogue, center, radiusM) : await catalogue.searchAreas(input);
   if (!sources.some(s => s.status === 'ok')) fail('Catalogue unavailable. Try again later.');
   // Fetch one area per source at a time and retain the catalogue's source order.
   const results = await Promise.all(sources.filter(s => s.status === 'ok').map(async source => {
+    if (!center) return namedAreas(source, input, send);
     const packs = [];
     const distance = area => rangeTo(center, position(area.coordinates))?.metres ?? Infinity;
-    const areas = center
-      ? source.areas.filter(a => distance(a) <= radiusM).sort((a, b) => distance(a) - distance(b))
-      : source.areas.slice();
-    if (!center) {
-      const matches = a => a.name.toLowerCase().includes(input.toLowerCase());
-      areas.sort((a, b) => Number(matches(b)) - Number(matches(a)));
-    }
-    const exact = center ? [] : areas.filter(area => area.name.toLowerCase() === input.toLowerCase());
-    for (const area of (exact.length ? exact : areas).slice(0, center ? 24 : 6)) {
+    const areas = source.areas.filter(a => distance(a) <= radiusM).sort((a, b) => distance(a) - distance(b));
+    for (const area of areas.slice(0, 24)) {
       const result = await catalogue.getAreaRoutes(source.providerId, area.externalId);
       if (result.status === 'ok') packs.push({ ...result, searchArea: area, complete: result.complete && source.complete });
     }

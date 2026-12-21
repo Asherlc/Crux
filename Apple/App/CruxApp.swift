@@ -664,13 +664,14 @@ private struct RouteList: View {
     var onSelect: ((RouteChoice) -> Void)? = nil
     private var bouldering: Bool { book.active?.session.mode == "Boulder" }
     @Environment(\.dismiss) private var dismiss
-    @State private var area = 0
+    @State private var path: [String] = []
     @State private var query = ""
     @State private var routes: [RouteChoice] = []
     @State private var search = ""
     @State private var matches: [RouteChoice] = []
     @State private var status = ""
     private var name: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var searchAll: Bool { path.isEmpty && !name.isEmpty }
 
     var body: some View {
         List {
@@ -688,21 +689,30 @@ private struct RouteList: View {
                 Section("Nearby") { choices(book.nearbyRoutes) }
             }
             if !book.areaPacks.isEmpty {
-                if book.areaNames.indices.contains(area) {
-                    Text(book.areaNames[area]).font(.footnote).foregroundStyle(.secondary)
-                }
-                if book.areaPacks.count > 1 {
-                    Picker("Area", selection: $area) {
-                        ForEach(Array(book.areaNames.enumerated()), id: \.offset) { index, name in
-                            Text(name).tag(index)
+                Section("Areas") {
+                    if !path.isEmpty {
+                        Button { path.removeLast() } label: {
+                            Label("Up to \(path.dropLast().last ?? "Areas")", systemImage: "arrow.up")
+                        }
+                        Text(path.joined(separator: " › ")).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(book.areaChildren(of: path), id: \.self) { child in
+                        Button { path = child } label: {
+                            HStack {
+                                Label(child.last ?? "Area", systemImage: "folder")
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
-                Section(bouldering ? "Saved problems" : "Saved routes") {
-                    if routes.isEmpty {
-                        Text(bouldering ? "No problems in this area" : "No routes in this area")
+                if !path.isEmpty || searchAll {
+                    Section(bouldering ? "Saved problems" : "Saved routes") {
+                        if routes.isEmpty {
+                            Text(bouldering ? "No problems in this area" : "No routes in this area")
+                        }
+                        choices(routes)
                     }
-                    choices(routes)
                 }
             }
             #if os(iOS)
@@ -738,13 +748,16 @@ private struct RouteList: View {
                 search = ""
             }
         }
-        .navigationTitle(bouldering ? "Problems" : "Routes")
-        .onChange(of: book.areaPacks.count) { _, count in area = max(0, count - 1) }
-        .task(id: book.areaPacks.indices.contains(area) ? book.areaPacks[area] : "") {
-            guard book.areaPacks.indices.contains(area) else { return }
-            do { routes = try book.core.routes(areas: [book.areaPacks[area]], mode: bouldering ? "Boulder" : "Outdoor") }
-            catch { book.error = error.localizedDescription }
-        }
+        .navigationTitle(path.last ?? (bouldering ? "Problems" : "Routes"))
+        .task(id: path) { loadRoutes() }
+        .onChange(of: searchAll) { loadRoutes() }
+        .onChange(of: book.areaPacks) { loadRoutes() }
+    }
+
+    private func loadRoutes() {
+        guard !path.isEmpty || searchAll else { routes = []; return }
+        do { routes = try book.routes(inSubtree: path, mode: bouldering ? "Boulder" : "Outdoor") }
+        catch { routes = []; book.error = error.localizedDescription }
     }
 
     private func choices(_ rows: [RouteChoice], filter: Bool = true) -> some View {
