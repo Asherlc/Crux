@@ -81,7 +81,7 @@ function sportIcon(canvas, sport) {
   }
 }
 
-export function climbPage(workout = null) {
+export function climbPage() {
 return BasePage({
   ...dataViews,
   ...sectorViews,
@@ -118,13 +118,10 @@ return BasePage({
     this.stopInputs();
     if (this.buttonFocus) this.buttonFocus.reset();
     this.homeIndex = 0;
-    this.buttonFocus = !workout ? createButtonFocus(ui) : null;
+    this.buttonFocus = createButtonFocus(ui);
     this.closeGuide();
     this.liveGuideLabel = '';
     this.alive = true;
-    this.isWorkout = Boolean(workout);
-    this.drawEffect = workout && workout.drawEffect ? () => workout.drawEffect(this, ui) : null;
-    this.workoutForeground = false;
     this.detector = {};
     this.locked = false;
     this.gpsEnabled = false;
@@ -144,7 +141,7 @@ return BasePage({
     this.gpsEnabled = Boolean(this.session && this.session.gpsEnabled);
     if (!this.session || this.session.phase !== 'finished') {
       if (this.session && this.session.mode === 'Hangboard') this.recoverHang();
-      else if (!workout) this.recoverBackground();
+      else this.recoverBackground();
     }
     this.lastInteraction = Date.now();
     this.initializeNutrition();
@@ -169,20 +166,18 @@ return BasePage({
     try {
       this.barometer = new Barometer();
     } catch (_) { this.sensorNotice = 'Altitude: use manual'; }
-    if (!workout) {
-      try { display.setWakeUpRelaunch({ relaunch: true }); } catch (_) {}
-      const token = {};
-      this.inputToken = token;
-      try {
-        onKey({ callback: (key, event) => this.inputToken === token && this.alive && this.foreground() ? this.handleKey(key, event) : false });
-        this.keyRegistered = true;
-      } catch (_) {}
-      try {
-        onDigitalCrown({ callback: (key, degree) => this.inputToken === token && this.alive && this.foreground() ? this.handleCrown(key, degree) : false });
-        this.crownRegistered = true;
-      } catch (_) {}
-      this.timer = setInterval(() => this.tick(), 1000);
-    }
+    try { display.setWakeUpRelaunch({ relaunch: true }); } catch (_) {}
+    const token = {};
+    this.inputToken = token;
+    try {
+      onKey({ callback: (key, event) => this.inputToken === token && this.alive && this.foreground() ? this.handleKey(key, event) : false });
+      this.keyRegistered = true;
+    } catch (_) {}
+    try {
+      onDigitalCrown({ callback: (key, degree) => this.inputToken === token && this.alive && this.foreground() ? this.handleCrown(key, degree) : false });
+      this.crownRegistered = true;
+    } catch (_) {}
+    this.timer = setInterval(() => this.tick(), 1000);
     this.render();
     this.sendPause();
   },
@@ -210,7 +205,7 @@ return BasePage({
       this.dirty = true;
     }
   },
-  foreground() { return this.alive !== false && !this.focusLost && (!workout || this.workoutForeground === true); },
+  foreground() { return this.alive !== false && !this.focusLost; },
   stopHeart() { try { if (this.heart) this.heart.stop(); } catch (_) {} },
   heartText(now, hr, at) {
     const fresh = Number.isFinite(at) && now >= at && now - at <= 5000 && Number.isFinite(hr) && hr > 0;
@@ -259,8 +254,6 @@ return BasePage({
     this.resetActivityAlerts();
     this.cancelSectors();
     this.closeData();
-    this.workoutForeground = false;
-    if (workout) workout.reset();
     clearInterval(this.timer);
     this.timer = null;
     this.stopMotion();
@@ -276,11 +269,10 @@ return BasePage({
   },
   onResume() {
     if (!this.alive) return;
-    if (this.focusLost === false && this.workoutForeground === true && this.timer != null) return;
+    if (this.focusLost === false && this.timer != null) return;
     this.stopMotion();
     this.stopTrackingSensors();
     this.focusLost = false;
-    this.workoutForeground = Boolean(workout);
     this.hrAt = null;
     this.altAt = null;
     this.motionWindow = {};
@@ -360,7 +352,6 @@ return BasePage({
     if (this.session) { delete this.session.backgroundAt; this.persist(); }
   },
   confirmBackground() {
-    if (workout) return;
     const session = this.session;
     if (this.backgroundRequest || !session || session.mode === 'Hangboard' || ['paused', 'finished'].includes(session.phase)) return;
     this.stopVoice();
@@ -458,7 +449,7 @@ return BasePage({
     return this.buttonFocus.move(delta);
   },
   handleCrown(key, degree) {
-    if (workout || !this.alive || !this.foreground() || this.locked || key !== KEY_HOME || !Number.isFinite(degree) || degree === 0) return false;
+    if (!this.alive || !this.foreground() || this.locked || key !== KEY_HOME || !Number.isFinite(degree) || degree === 0) return false;
     const now = Date.now();
     if (Number.isFinite(this.crownAt) && now >= this.crownAt && now - this.crownAt < 90) return true;
     this.crownAt = now;
@@ -467,7 +458,6 @@ return BasePage({
     try { return this.moveFocus(degree > 0 ? -1 : 1); } catch (_) { return false; }
   },
   handleKey(key, event) {
-    if (workout) return false;
     if (!this.alive || !this.foreground()) return false;
     const now = Date.now();
     this.lastInteraction = now;
@@ -572,7 +562,7 @@ return BasePage({
         try { if (this.vibrator) { this.vibrator.stop(); this.vibrator.start(); } } catch (_) {}
       }
     }
-    if (!workout && s.autoLock && this.view === 'live' && !this.locked && now - this.lastInteraction >= 10000) this.lockWrist('auto');
+    if (s.autoLock && this.view === 'live' && !this.locked && now - this.lastInteraction >= 10000) this.lockWrist('auto');
   },
   persist(savedEdit = false) {
     this.refreshPitchPrefill();
@@ -581,7 +571,6 @@ return BasePage({
     }
     if (this.session && ['paused', 'finished'].includes(this.session.phase)) this.resetActivityAlerts();
     if (this.session && ['paused', 'finished'].includes(this.session.phase)) this.closeData();
-    if (workout && this.session && ['paused', 'finished'].includes(this.session.phase)) workout.reset();
     if (this.session && this.session.pressureAlert === false) {
       delete this.session.pressure; this.pressurePollAt = null; this.pressureNoticeUntil = 0;
     }
@@ -605,7 +594,6 @@ return BasePage({
       this.session.planFinishPaused = true;
       this.pauseTracking(Date.now());
       this.closeData();
-      if (workout) workout.reset();
       this.screenPower();
       this.dirty = true;
     }
@@ -646,14 +634,12 @@ return BasePage({
     this.syncMotion();
     this.syncGps();
     const active = this.foreground() && this.session && !this.backgroundRequest && !this.backgroundLeaving && !['paused', 'finished'].includes(this.session.phase);
-    if (workout && !active) workout.reset();
     if (!active) { this.hrAt = null; this.hrSource = null; this.altAt = null; }
     if (Boolean(active) !== Boolean(this.sensorsActive)) {
       if (!active) this.resetActivityAlerts();
       if (active) this.startTrackingSensors();
       else this.stopTrackingSensors();
     }
-    if (workout) return;
     try {
       if (active) {
         display.setPageBrightTime({ brightTime: 60000 });
@@ -775,7 +761,6 @@ return BasePage({
     this.closeData();
     this.initDataSensors({ Battery, BodyTemperature, Calorie, Workout });
     this.dataBattery = null;
-    if (workout) workout.reset();
     this.pressurePollAt = null;
     this.pressureNoticeUntil = 0;
     this.stopMotion();
@@ -819,10 +804,6 @@ return BasePage({
     if (this.session && !['paused', 'finished'].includes(this.session.phase)) this.sampleData(Date.now());
     else this.closeData();
     if (this.view === 'data') this.updateData(Date.now());
-    if (workout) {
-      if (this.session && !['paused', 'finished'].includes(this.session.phase)) workout(this);
-      else workout.reset();
-    }
     this.pollPressure();
     const previousPhase = this.session && this.session.phase;
     this.advanceWorkout();
@@ -890,7 +871,6 @@ return BasePage({
       color: primary ? C.bg : C.white, click_func: () => {
         if (!this.alive || this.focusLost || this.locked || this.view !== view || !this.widgets.includes(button)) return;
         this.clearButtonFocus();
-        if (workout && !this.workoutForeground) this.onResume();
         this.lastInteraction = Date.now();
         action();
       } };
@@ -1252,7 +1232,7 @@ return BasePage({
   setupExtra() {
     const s = this.setup;
     this.text('MORE CONTROLS', 48, 24, C.cyan);
-    if (!workout) this.button(`Auto lock: ${s.autoLock ? '10s' : 'Off'}`, 105, () => { s.autoLock = !s.autoLock; this.render(); });
+    this.button(`Auto lock: ${s.autoLock ? '10s' : 'Off'}`, 105, () => { s.autoLock = !s.autoLock; this.render(); });
     if (s.mode === 'Outdoor') {
       this.button(`Pitch start: ${s.autoPitchStart === true ? 'On' : 'Off'}`, 167, () => { s.autoPitchStart = s.autoPitchStart !== true; this.render(); });
       this.button('Pressure alert', 291, () => this.openPressure(s, 'setupExtra'));
@@ -1617,7 +1597,7 @@ return BasePage({
       this.button('Options', 318, () => this.show('menu'), false, 245, 155);
     }
     this.add(ui.widget.FILL_RECT, { x: 100, y: 374, w: 280, h: 1, color: 0x444444 });
-    this.text('', 378, workout ? 17 : 19, C.muted, 'session');
+    this.text('', 378, 19, C.muted, 'session');
     this.text('', 411, 18, C.lime, 'plan');
     this.updateLive();
   },
@@ -1661,7 +1641,7 @@ return BasePage({
     if (this.liveBelay) detectorLabel = 'Belay estimate';
     const values = { clock: clock(elapsed), stats: `${heart}   ·   ${height} m   ·   ${countText}`,
       detail: this.liveGuideComplete ? this.nextPitch ? `Manual next · ${grade}` : 'Guide complete · New route' : `${progress && progress.target.category ? progress.target.category + ' · ' : ''}${this.dynamic.liveGrade ? '' : grade + '  '}${title(discipline)}${this.nextPitch ? ' · next pitch' : ''}${detectorLabel ? ' · ' + detectorLabel : ''}`, falls,
-      session: this.reminderText() || (workout ? 'Finish Crux + native log separately' : '') || (Date.now() < (this.backgroundNoticeUntil || 0) ? this.backgroundNotice : '') || this.sensorNotice || `Session ${clock(totals.totalDuration)}`,
+      session: this.reminderText() || (Date.now() < (this.backgroundNoticeUntil || 0) ? this.backgroundNotice : '') || this.sensorNotice || `Session ${clock(totals.totalDuration)}`,
       plan: progress ? progress.complete ? `${progress.done}/${progress.goal} · Complete${progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
         `R${progress.round}/${progress.rounds} S${progress.step} · ${progress.repDone}/${progress.target.reps}${progress.awaiting ? progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ' · Awaiting' : progress.target.open ? ' · Manual' : progress.climbRemaining !== null ? ' · Climb ' + clock(progress.climbRemaining) : progress.remaining !== null ? ' · Rest ' + clock(progress.remaining) : ''}` :
         s.selectedRoute ? this.liveGuideLabel || s.selectedRoute.route.name : s.selectedProblem ? s.selectedProblem.name.slice(0, 24) : '' };
@@ -1676,7 +1656,7 @@ return BasePage({
       ['Climb setup', () => { this.setup = { mode: this.session.mode, discipline: this.session.discipline, system: this.session.system, grade: this.session.grade, plan: this.session.plan }; this.show('setup'); }],
       ['Previous climbs', () => { this.routePage = 0; this.show('routes'); }],
       [this.session.mode === 'Outdoor' ? 'Climbing phases' : 'Finish session', () => this.show(this.session.mode === 'Outdoor' ? 'outdoor' : 'finish')],
-      [workout ? 'Tracking controls' : 'Auto / wrist lock', () => this.show('controls')],
+      ['Auto / wrist lock', () => this.show('controls')],
       ['Back', () => this.show('live')]
     ];
     actions.forEach(([label, fn], i) => {
@@ -1691,13 +1671,13 @@ return BasePage({
   },
   takeBreak() {
     const s = this.session;
-    if (workout || !this.alive || !this.foreground() || this.locked || !s || s.mode !== 'Outdoor' || s.phase !== 'paused' || s.finishedAt != null || this.breakExiting) return;
+    if (!this.alive || !this.foreground() || this.locked || !s || s.mode !== 'Outdoor' || s.phase !== 'paused' || s.finishedAt != null || this.breakExiting) return;
     this.breakExitId = String(s.startedAt); this.breakExitMessage = '';
     this.show('breakExit');
   },
   breakExitView() {
     const s = this.session;
-    if (workout || !s || s.mode !== 'Outdoor' || s.phase !== 'paused' || String(s.startedAt) !== this.breakExitId) { this.show('menu'); return; }
+    if (!s || s.mode !== 'Outdoor' || s.phase !== 'paused' || String(s.startedAt) !== this.breakExitId) { this.show('menu'); return; }
     this.text('RESUME LATER?', 66, 27, C.cyan);
     this.text('Keep this session paused', 126, 22);
     this.text('Reopen Crux to resume', 165, 21, C.muted);
@@ -1707,7 +1687,7 @@ return BasePage({
   },
   confirmBreakExit() {
     const s = this.session;
-    if (workout || !this.alive || !this.foreground() || this.view !== 'breakExit' || this.breakExiting ||
+    if (!this.alive || !this.foreground() || this.view !== 'breakExit' || this.breakExiting ||
         !s || s.mode !== 'Outdoor' || s.phase !== 'paused' || s.finishedAt != null || String(s.startedAt) !== this.breakExitId) return;
     this.breakExiting = true;
     let stored;
@@ -1747,17 +1727,15 @@ return BasePage({
       s.lowTraverse = !s.lowTraverse;
       this.stopMotion(); this.resetDetector(); this.persist(); this.render();
     }, false, 245, 155, 18);
-    if (!workout) {
-      this.button('Lock wrist', 141, () => this.lockWrist('manual'), true);
-      this.button(`Lock: ${this.session.autoLock ? '10s' : 'Off'}`, 197, () => this.toggleAutoLock(), false, 80, 150);
-    }
+    this.button('Lock wrist', 141, () => this.lockWrist('manual'), true);
+    this.button(`Lock: ${this.session.autoLock ? '10s' : 'Off'}`, 197, () => this.toggleAutoLock(), false, 80, 150);
     if (this.session.mode === 'Boulder') this.button('Nearby', 253, () => this.show('gps'), false, 80, 150);
     else if (this.session.mode === 'Outdoor') this.button('Pitch / route', 253, () => this.show('pitchControls'), false, 80, 150);
     if (s.mode === 'Indoor') this.button(`Lead falls: ${s.leadFalls === undefined ? 'Auto' : s.leadFalls ? 'On' : 'Off'}`, 253,
       () => this.cycleLeadFalls(s), false, 80, 150, 18);
     this.button('Live phone', 253, () => this.show('phone'), false, 245, 155);
     if (this.planAtRest()) this.button('Workout', 309, () => this.show('planControls'), false, 80, 150);
-    if (!workout && !['paused', 'finished'].includes(this.session.phase)) this.button('Background', 309, () => {
+    if (!['paused', 'finished'].includes(this.session.phase)) this.button('Background', 309, () => {
       this.backgroundMessage = ''; this.show('background');
     }, false, this.planAtRest() ? 245 : 78, this.planAtRest() ? 155 : 324);
     this.button('Display', 371, () => this.openDisplay(), false, 90, 140);
@@ -1787,7 +1765,7 @@ return BasePage({
     this.text('CLIMBING CONTROLS', 48, 23, C.cyan);
     this.button('More controls', 105, () => this.show('outdoorMore'));
     this.button(`Nutrition: ${s.nutritionMinutes ? s.nutritionMinutes + ' min' : 'Off'}`, 167, () => this.editNutrition());
-    if (!workout) this.button(`Auto lock: ${s.autoLock ? '10s' : 'Off'}`, 229, () => this.toggleAutoLock());
+    this.button(`Auto lock: ${s.autoLock ? '10s' : 'Off'}`, 229, () => this.toggleAutoLock());
     this.button('Back', 365, () => this.show('outdoor'), false, 140, 200);
   },
   outdoor() {
@@ -2055,7 +2033,7 @@ return BasePage({
     const session = this.session;
     this.text('DISCARD SESSION?', 73, 26, C.coral);
     this.text(this.discardError ? 'Could not discard · retry' : 'Lose all climbs in session', 127, 21);
-    this.text(workout ? 'Zepp workout stays separate' : 'This cannot be undone', 163, 18, C.muted);
+    this.text('This cannot be undone', 163, 18, C.muted);
     this.button('Keep tracking', 306, () => this.show('live'), true, 78, 324, 24, true);
     this.button('Discard session', 222, () => {
       if (!session || session !== this.session || session.phase === 'finished') return;
@@ -2404,9 +2382,7 @@ return BasePage({
     this.resetActivityAlerts();
     this.cancelSectors();
     this.closeData();
-    this.workoutForeground = false;
-    if (workout) workout.reset();
-    if (!workout && !this.backgroundLeaving) this.cancelBackground();
+    if (!this.backgroundLeaving) this.cancelBackground();
     this.stopMotion();
     this.stopGps();
     clearInterval(this.timer);
@@ -2414,7 +2390,6 @@ return BasePage({
     this.stopHeart();
     try { if (this.vibrator) this.vibrator.stop(); } catch (_) {}
     try { if (this.session) saveCurrent(this.session); } catch (_) {}
-    if (workout) return;
     try {
       display.resetPageBrightTime();
     } catch (_) {}

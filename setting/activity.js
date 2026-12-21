@@ -242,7 +242,6 @@ export function activityView(storage) {
         title(`Page ${pageIndex + 1} preview`),
         View({ style: { display: 'flex', flexDirection: 'column', backgroundColor: '#0b1420', borderRadius: '12px', padding: '12px' } }, fields.map(id => View({ style: { width: '100%', padding: '8px', boxSizing: 'border-box' } }, [text(label(id)), text('—')]))),
         text('Layout preview. Values come from the watch while tracking.'),
-        text('Vertical speed, Speed, Avg speed and Native distance require Crux Workout focus.'),
         text('Fields on this page'),
         choices(['1', '2', '3', '4', '5', '6'], String(fields.length), value => updatePage(Array.from({ length: Number(value) }, (_, index) => fields[index] || 'hr'))),
         ...fields.map((id, index) => button(`Edit field ${index + 1} · ${label(id)}`, () => setState({ field: index, section: 'Fields', group: null, groupPage: 0, pickerPage: 0 }))),

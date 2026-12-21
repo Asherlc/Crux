@@ -81,7 +81,6 @@ test('inert JSON blocks closing scripts, HTML and separators without changing da
 
 test('OpenBeta snapshot lives only in the desktop tools directory', () => {
   assert.equal(existsSync(new URL('../assets/round480/raw/openbeta.dat', import.meta.url)), false);
-  assert.equal(existsSync(new URL('../.workout/assets/round480/raw/openbeta.dat', import.meta.url)), false);
   assert.equal(existsSync(new URL('../.tools/openbeta.dat', import.meta.url)), true);
 });
 

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 const semver = value => {
@@ -36,25 +36,17 @@ const latestCode = latest ? Number(JSON.parse(git('show', `${latest.tag}:app.jso
 const code = Math.max(currentCode, latestCode) + 1;
 
 execFileSync('npm', ['version', versionName, '--no-git-tag-version', '--ignore-scripts'], { stdio: 'inherit' });
-const optionalFiles = existsSync('.workout/package.json') ? ['.workout/package.json', '.workout/app.json'] : [];
-if (optionalFiles.length) {
-  const workout = json('.workout/package.json');
-  workout.version = versionName;
-  writeFileSync('.workout/package.json', `${JSON.stringify(workout, null, 2)}\n`);
-}
-for (const path of ['app.json', ...optionalFiles.filter(path => path.endsWith('app.json'))]) {
-  const sourceText = readFileSync(path, 'utf8');
-  const next = sourceText.replace(/("version"\s*:\s*\{)([^}]*)(\})/, (match, start, body, end) => {
-    const updated = body
-      .replace(/("code"\s*:\s*)\d+/, `$1${code}`)
-      .replace(/("name"\s*:\s*)"[^"]*"/, `$1"${versionName}"`);
-    if (updated === body) return match;
-    return `${start}${updated}${end}`;
-  });
-  if (next === sourceText) throw new Error(`Could not update app version in ${path}`);
-  writeFileSync(path, next);
-}
-execFileSync('git', ['add', 'package.json', 'package-lock.json', 'app.json', ...optionalFiles]);
+const sourceText = readFileSync('app.json', 'utf8');
+const next = sourceText.replace(/("version"\s*:\s*\{)([^}]*)(\})/, (match, start, body, end) => {
+  const updated = body
+    .replace(/("code"\s*:\s*)\d+/, `$1${code}`)
+    .replace(/("name"\s*:\s*)"[^"]*"/, `$1"${versionName}"`);
+  if (updated === body) return match;
+  return `${start}${updated}${end}`;
+});
+if (next === sourceText) throw new Error('Could not update app version in app.json');
+writeFileSync('app.json', next);
+execFileSync('git', ['add', 'package.json', 'package-lock.json', 'app.json']);
 execFileSync('git', ['commit', '-m', `Release ${versionName}`], { stdio: 'inherit' });
 git('tag', `v${versionName}`);
 console.log(`Created v${versionName} at ${git('rev-parse', 'HEAD')}`);

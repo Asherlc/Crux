@@ -23,7 +23,7 @@ Compared with [COROS Outdoor Climb](https://support.coros.com/hc/en-us/articles/
 
 | Task | Assessment | Experience in Crux |
 | --- | --- | --- |
-| Start at the wall and track pitches | Ready | Climbing and Climbing Workout sessions begin at rest/belay. Lead and Top rope detect pitch starts by default, with manual starts and an independent opt-out. Track climbing and rest/belay with pause and finish. Optional lowering detection can finish a single pitch. |
+| Start at the wall and track pitches | Ready | Climbing sessions begin at rest/belay. Lead and Top rope detect pitch starts by default, with manual starts and an independent opt-out. Track climbing and rest/belay with pause and finish. Optional lowering detection can finish a single pitch. |
 | Find a crag and route offline | Partial | Fresh GPS finds candidates within 150 m. The watch lets you browse saved areas and filter suggestions by first grade. Full names, estimated range and shared-point warnings aid selection. Identical coordinates still need your judgment. |
 | Get names and grades without a phone | Partial | Downloaded sectors are available offline. Use **Climbing → Routes → Sync region** for the saved destination; manually downloaded sectors remain available too. Single-grade personal references remain YDS. |
 | Locate a route against a steep wall | Field check | Jump filtering helps with isolated bad fixes. Reflections can still move the apparent position. Crux can display a supported host GPS mode but cannot switch it automatically. |

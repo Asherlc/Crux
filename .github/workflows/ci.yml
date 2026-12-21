@@ -72,18 +72,15 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - run: npm run workout
       - name: Stage release files
         shell: bash
         run: |
           set -euo pipefail
           mkdir release-files
-          cp dist/*.zab .workout/dist/*.zab release-files/
+          cp dist/*.zab release-files/
           files=(release-files/*)
-          test "${#files[@]}" -eq 2
-          for file in "${files[@]}"; do
-            test -s "$file"
-          done
+          test "${#files[@]}" -eq 1
+          test -s "${files[0]}"
       - uses: actions/upload-artifact@v7
         with:
           name: crux-release

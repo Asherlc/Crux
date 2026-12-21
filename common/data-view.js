@@ -144,8 +144,6 @@ export const dataViews = {
       zone: validZoneStats(s) && Number.isFinite(freshHr) && freshHr >= s.hrZones.range[0]
         ? `Zone ${Math.min(recordedZoneTimes(s).length, s.hrZones.range.filter(boundary => freshHr >= boundary).length)}` : '—',
       zoneLoad: calculatedZoneLoad === null ? '—' : `${number(calculatedZoneLoad)} AU`,
-      approach: clock(totals.approach), descent: clock(totals.descent), vertSpeed: this.nativeValue('vertical_speed'),
-      nativeDistance: this.nativeValue('distance'), speed: this.nativeValue('speed'), avgSpeed: this.nativeValue('avg_speed'),
     };
     const pages = [
       ['time', 'day', 'active', 'climb', 'rest'],
@@ -185,14 +183,9 @@ export const dataViews = {
   dataPageFields(now) {
     return this.dataPages(now)[this.standardPageIndex()];
   },
-  nativeValue(key) {
-    const value = this.session && this.session.nativeWorkout && this.session.nativeWorkout[key];
-    return typeof value === 'string' && value ? value : '—';
-  },
   phonePageCount() { return this.activityProfile ? this.activityProfile.pages.length : 0; },
-  nativePageCount() { return this.workoutForeground === true ? 2 + (typeof this.drawEffect === 'function' ? 1 : 0) : 0; },
   standardPageIndex() {
-    return this.dataState.page - this.phonePageCount() - this.nativePageCount();
+    return this.dataState.page - this.phonePageCount();
   },
   hasDaylightPage() {
     return this.gpsEnabled === true && !!this.session && ['Outdoor', 'Boulder'].includes(this.session.mode);
@@ -202,7 +195,7 @@ export const dataViews = {
     const oldSun = this.dataSunShown === undefined ? sun : this.dataSunShown;
     this.dataSunShown = sun;
     if (oldSun === sun) return false;
-    const base = this.phonePageCount() + this.nativePageCount() + PAGE_COUNT + (validZoneStats(this.session) ? 1 : 0);
+    const base = this.phonePageCount() + PAGE_COUNT + (validZoneStats(this.session) ? 1 : 0);
     const page = this.dataState.page;
     if (page === base + Number(oldSun)) this.dataState.page = base + Number(sun);
     else if (oldSun && page === base) this.dataState.page = sun ? base : 0;
@@ -214,24 +207,15 @@ export const dataViews = {
   },
   displayedDataFields(now = Date.now(), data) {
     const result = data || this.dataPages(now);
-    const nativeCount = this.nativePageCount();
-    const nativeIndex = this.dataState.page - this.phonePageCount();
-    if (this.workoutForeground === true && nativeIndex >= 0 && nativeIndex < nativeCount) {
-      if (nativeIndex === 0) return [field('Native duration', this.nativeValue('duration')), field('Native calories', this.nativeValue('calories')),
-        field('Native altitude', this.nativeValue('altitude')), field('Native ascent', this.nativeValue('total_up_altitude')), 'Finish both logs separately'];
-      if (nativeIndex === 1) return ['Native distance: ' + this.nativeValue('distance'), 'Native speed: ' + this.nativeValue('speed'),
-        'Native avg speed: ' + this.nativeValue('avg_speed'), 'Native vertical speed: ' + this.nativeValue('vertical_speed')];
-      return [];
-    }
     const phoneIndex = this.dataState.page;
     if (phoneIndex >= 0 && phoneIndex < this.phonePageCount()) return this.activityProfile.pages[phoneIndex].map(id =>
       this.row(id, Object.prototype.hasOwnProperty.call(this.dataValues, id) ? this.dataValues[id] : '—'));
-    const customIndex = this.phonePageCount() + nativeCount + this.standardPageCount(now);
+    const customIndex = this.phonePageCount() + this.standardPageCount(now);
     if (this.dataState.page === customIndex) {
       const pool = this.customFieldPool(now, result);
       return this.customDataFields.map(index => this.customFieldLabel(pool[index] || pool[0]) + ' ›');
     }
-    return result[this.dataState.page - nativeCount - this.phonePageCount()] || result[0];
+    return result[this.dataState.page - this.phonePageCount()] || result[0];
   },
   customFieldLabel(value) {
     return String(value).replace('Session HR avg/max', 'HR avg/max').replace('Route distance', 'Dist')
@@ -258,33 +242,27 @@ export const dataViews = {
     const status = this.dataState && this.dataState.workout;
     return status ? `${number(status.trainingLoad)} / ${number(status.vo2Max)}` : '—';
   },
-  dataEffectPage() {
-    return this.workoutForeground === true && this.dataState.page === this.phonePageCount() + 2 && typeof this.drawEffect === 'function';
-  },
   dataHeading(now) {
     if (this.activityNotice && this.activityNoticeUntil > now) return this.activityNotice;
-    const page = this.dataState.page, phone = this.phonePageCount(), native = this.nativePageCount();
+    const page = this.dataState.page, phone = this.phonePageCount();
     if (page < phone) return `PAGE ${page + 1} / ${phone}`;
-    const index = page - phone - native;
+    const index = page - phone;
     const sun = this.hasDaylightPage();
     const last = PAGE_COUNT + (validZoneStats(this.session) ? 1 : 0) - 1;
     if (index === last + 1 && sun) return 'DAYLIGHT';
     if (index === last + 1 + Number(sun)) return 'TAP TO CHANGE';
-    if (this.workoutForeground === true && native > 2 && page === phone + 2) return 'ZEPP EFFECT';
     return 'LIVE STATS';
   },
   dataView() {
     const now = Date.now();
     this.syncDataPages(now);
     this.dataState.lastScroll = now;
-    const customPage = this.nativePageCount() + this.phonePageCount() + this.standardPageCount(now);
+    const customPage = this.phonePageCount() + this.standardPageCount(now);
     const custom = this.dataState.page === customPage;
-    const effectPage = this.dataEffectPage();
     this.text(this.dataHeading(now), 42, 27, undefined, 'dataHeading');
     const pages = this.dataPages(now);
     const fields = this.displayedDataFields(now, pages);
     const configured = this.dataState.page < this.phonePageCount();
-    if (effectPage) this.drawEffect();
     fields.forEach((item, index) => {
       if (custom) {
         this.button(item, 84 + index * 60, () => {
@@ -323,7 +301,7 @@ export const dataViews = {
     if (!this.dataState || !Number.isFinite(delta)) return;
     const now = Date.now();
     this.syncDataPages(now);
-    const count = this.nativePageCount() + this.phonePageCount() + this.standardPageCount(now) + 1;
+    const count = this.phonePageCount() + this.standardPageCount(now) + 1;
     this.dataState.page = ((this.dataState.page + (delta >= 0 ? 1 : -1)) % count + count) % count;
     this.dataState.lastScroll = Date.now();
     this.render();
@@ -332,12 +310,6 @@ export const dataViews = {
     if (this.view !== 'data' || !this.dataState) return;
     if (this.syncDataPages(now)) { this.render(); return; }
     const pages = this.dataPages(now);
-    const effectPage = this.dataEffectPage();
-    if (effectPage) {
-      const heading = this.dynamic && this.dynamic.dataHeading;
-      if (heading && this.dataTextProperty !== undefined) try { heading.setProperty(this.dataTextProperty, this.dataHeading(now)); } catch (_) {}
-      return;
-    }
     if (this.activityProfile && this.activityProfile.autoScroll > 0 && this.view === 'data' && !['paused', 'finished'].includes(this.session.phase)
       && this.phonePageCount() > 1 && this.dataState.page < this.phonePageCount()
       && now - this.dataState.lastScroll >= this.activityProfile.autoScroll * 1000) {
