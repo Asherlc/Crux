@@ -11,7 +11,6 @@ import { zoneLoad as load } from '../common/load.js';
 import { validFix } from '../common/outdoor.js';
 import { courseGuidance } from './guidance.js';
 export * from './logbook.js';
-export { fitBytes } from './transfer.js';
 export * from './training.js';
 import { validateArea } from '../common/areas.js';
 import { wallFix, rememberFix, addPin, nextRoutePitch, mergedRouteMatches, usableRoute, usableProblem, routeKey } from '../common/watch-gps.js';

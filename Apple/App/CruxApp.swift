@@ -63,7 +63,7 @@ struct Recorder: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 if book.starting || book.workout.busy { ProgressView() }
-                if let entry = book.active {
+                if let entry = book.recorderEntry {
                     session(entry)
                 } else {
                     home
@@ -74,9 +74,9 @@ struct Recorder: View {
             .padding(20)
             #endif
         }
-        .id(book.active?.session.phase)
+        .id(book.recorderEntry?.session.phase)
         .background(Color(red: 0.035, green: 0.05, blue: 0.063).ignoresSafeArea())
-        .navigationTitle(book.active?.title ?? "Crux")
+        .navigationTitle(book.recorderEntry?.title ?? "Crux")
         .sensoryFeedback(.warning, trigger: book.metricAlert) { _, new in new != nil }
         .onChange(of: lowMoves) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
         .onChange(of: leadFalls) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
@@ -222,11 +222,11 @@ struct Recorder: View {
                 Text("\(progress?.done ?? 0) / \(progress?.goal ?? 0) holds · \(Duration.milliseconds(progress?.hangMs ?? 0).formatted(.time(pattern: .minuteSecond))) hanging")
                     .font(.footnote).foregroundStyle(.secondary)
                 if entry.session.phase == "paused" {
-                    action("Resume", "play.fill", primary: true) { book.save { try $0.resume(entry.json, now: $1) } }
+                    action("Resume", "play.fill", primary: true) { book.save(entry) { try book.core.resume($0, now: $1) } }
                 } else {
-                    action("Pause", "pause.fill", primary: true) { book.save { try $0.pause(entry.json, now: $1) } }
+                    action("Pause", "pause.fill", primary: true) { book.save(entry) { try book.core.pause($0, now: $1) } }
                 }
-                action("Finish", "flag.checkered") { book.save { try $0.finish(entry.json, now: $1) } }
+                action("Finish", "flag.checkered") { book.save(entry) { try book.core.finish($0, now: $1) } }
             }
         }
     }
@@ -261,7 +261,7 @@ struct Recorder: View {
 
         if paused {
             action("Resume", "play.fill", primary: true) {
-                book.save { try $0.resume(entry.json, now: $1) }
+                book.save(entry) { try book.core.resume($0, now: $1) }
             }
         } else {
             if record.current == nil {
@@ -294,7 +294,7 @@ struct Recorder: View {
                     .font(.footnote).foregroundStyle(lime)
                 if let guide = try? book.core.guideRange(entry.json) {
                     Picker("Link from P\(guide.first) through", selection: Binding(get: { guide.last }, set: { through in
-                        book.save { core, _ in try core.linkGuide(entry.json, through: through) }
+                        book.save(entry) { json, _ in try book.core.linkGuide(json, through: through) }
                     })) {
                         ForEach(guide.first...guide.total, id: \.self) { pitch in
                             Text("P\(pitch)").tag(pitch)
@@ -325,7 +325,7 @@ struct Recorder: View {
                 }
                 ForEach(book.styles, id: \.self) { style in
                     action(style, style == "Attempt" ? "arrow.uturn.backward" : "checkmark", primary: style == "Flash") {
-                        book.save { try $0.finishAttempt(entry.json, style: style, now: $1) }
+                        book.save(entry) { try book.core.finishAttempt($0, style: style, now: $1) }
                     }
                 }
             } else {
@@ -371,13 +371,13 @@ struct Recorder: View {
                 }
             }
             action("Pause", "pause.fill") {
-                book.save { try $0.pause(entry.json, now: $1) }
+                book.save(entry) { try book.core.pause($0, now: $1) }
             }
             if pending.isEmpty && record.current == nil {
                 action("Finish", "flag.checkered") { confirming = true }
                     .confirmationDialog("Finish session?", isPresented: $confirming) {
                         Button("Save session") {
-                            guard let latest = book.active, latest.session.phase == "rest",
+                            guard let latest = book.active, latest.id == entry.id, latest.session.phase == "rest",
                                   !latest.session.attempts.contains(where: { $0.unreviewed == true }) else { return }
                             book.save { try $0.finish(latest.json, now: $1) }
                         }
@@ -412,7 +412,7 @@ struct Recorder: View {
             Button { book.metricAlert = nil } label: { Label(alert, systemImage: "bell.badge.fill").foregroundStyle(.orange) }
         }
         TimelineView(.periodic(from: .now, by: 1)) { _ in
-            ForEach(Array(book.metrics(entry).enumerated()), id: \.offset) { _, row in
+            ForEach(Array(book.metrics(book.active ?? entry).enumerated()), id: \.offset) { _, row in
                 Text(row).monospacedDigit()
             }
         }
@@ -425,13 +425,13 @@ struct Recorder: View {
             if record.phase == "rest" {
                 HStack {
                     if (progress.done ?? 0) > 0 {
-                        action("Back", "backward.fill") { book.save { try $0.trainingMove(entry.json, now: $1, action: "back").session } }
+                        action("Back", "backward.fill") { book.save(entry) { try book.core.trainingMove($0, now: $1, action: "back").session } }
                     }
                     if progress.complete != true {
-                        action("Next", "forward.fill") { book.save { try $0.trainingMove(entry.json, now: $1, action: "next").session } }
+                        action("Next", "forward.fill") { book.save(entry) { try book.core.trainingMove($0, now: $1, action: "next").session } }
                     }
                     if progress.canUndo == true {
-                        action("Undo", "arrow.uturn.backward") { book.save { try $0.trainingMove(entry.json, now: $1, action: "undo").session } }
+                        action("Undo", "arrow.uturn.backward") { book.save(entry) { try book.core.trainingMove($0, now: $1, action: "undo").session } }
                     }
                 }
             }
@@ -610,11 +610,12 @@ private struct NearbyProblems: View {
 private struct RouteList: View {
     let book: Logbook
     var onSelect: ((RouteChoice) -> Void)? = nil
-    private var bouldering: Bool { book.active?.session.mode == "Boulder" }
+    private var bouldering: Bool { book.recorderEntry?.session.mode == "Boulder" }
     @Environment(\.dismiss) private var dismiss
     @State private var path: [String] = []
     @State private var query = ""
     @State private var routes: [RouteChoice] = []
+    @State private var nearby: [RouteChoice] = []
     @State private var search = ""
     @State private var matches: [RouteChoice] = []
     @State private var status = ""
@@ -633,8 +634,8 @@ private struct RouteList: View {
                     choices(matches, filter: false)
                 }
             }
-            if !book.nearbyRoutes.isEmpty && onSelect == nil {
-                Section("Nearby") { choices(book.nearbyRoutes) }
+            if !nearby.isEmpty && onSelect == nil {
+                Section("Nearby") { choices(nearby) }
             }
             if !book.areaPacks.isEmpty {
                 Section("Areas") {
@@ -699,7 +700,12 @@ private struct RouteList: View {
         .navigationTitle(path.last ?? (bouldering ? "Problems" : "Routes"))
         .task(id: path) { loadRoutes() }
         .onChange(of: searchAll) { loadRoutes() }
-        .onChange(of: book.areaPacks) { loadRoutes() }
+        .onChange(of: book.acceptedFix, initial: true) { loadNearby() }
+        .onChange(of: book.areaPacks) { loadRoutes(); loadNearby() }
+    }
+
+    private func loadNearby() {
+        if onSelect == nil { nearby = book.nearbyRoutes() }
     }
 
     private func loadRoutes() {

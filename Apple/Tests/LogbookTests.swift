@@ -199,4 +199,41 @@ final class LogbookTests: XCTestCase {
         XCTAssertNil(book.active?.session.selectedRoute)
         XCTAssertFalse(book.gpsEnabled)
     }
+
+    @MainActor
+    func testRecorderControlsStayStableWhileActionsUseLatestSamples() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let now = milliseconds() - 10000
+        book.save { core, _ in try core.start(mode: "Boulder", now: now) }
+        let displayed = try XCTUnwrap(book.recorderEntry)
+        book.sample(heartRate: 134)
+        XCTAssertEqual(book.recorderEntry?.json, displayed.json)
+        XCTAssertNotEqual(book.active?.json, displayed.json)
+        book.startAttempt(displayed, grade: "V3")
+        XCTAssertEqual(book.active?.totals.heartRateAvg, 134)
+        XCTAssertEqual(book.recorderEntry?.session.phase, "climb")
+        let restored = try Logbook(directory: root)
+        let climb = try XCTUnwrap(restored.recorderEntry)
+        XCTAssertEqual(climb.json, book.active?.json)
+        restored.save(climb) { try restored.core.finishAttempt($0, style: "Flash", now: $1) }
+        let rest = try XCTUnwrap(restored.recorderEntry)
+        restored.save(rest) { try restored.core.finish($0, now: $1) }
+        XCTAssertNil(restored.recorderEntry)
+        XCTAssertEqual(restored.history.first?.totals.heartRateAvg, 134)
+    }
+
+    @MainActor
+    func testStartAttemptIgnoresOldEntryFromDifferentSession() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let now = milliseconds() - 10000
+        let old = try Entry(book.core.start(mode: "Boulder", now: now - 10000), core: book.core)
+        book.save { core, _ in try core.start(mode: "Boulder", now: now) }
+        let current = try XCTUnwrap(book.active)
+        book.startAttempt(old, grade: "V3")
+        XCTAssertEqual(book.active?.json, current.json)
+    }
 }

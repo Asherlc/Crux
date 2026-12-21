@@ -8,6 +8,7 @@ sha256 := 28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd
 prepare: $(core)/QuickJS-LICENSE.txt
 	../node_modules/.bin/esbuild ../.tools/area-download.js --bundle --platform=browser --target=es2020 --minify --format=iife --global-name=Catalogue --outfile=catalogue.js
 	../node_modules/.bin/esbuild core.js --bundle --platform=neutral --main-fields=main --format=iife --global-name=CruxBridge --outfile=$(core)/core.js
+	../node_modules/.bin/esbuild transfer.js --bundle --platform=neutral --main-fields=main --format=iife --global-name=CruxTransfer --outfile=$(core)/transfer.js
 
 # Compile just the engine. The optional OS module uses APIs unavailable on watchOS.
 $(core)/QuickJS-LICENSE.txt: Makefile
