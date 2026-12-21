@@ -8,6 +8,24 @@ import XCTest
 
 final class LogbookTests: XCTestCase {
     @MainActor
+    func testNestedAreasAfterReload() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let pack = #"{"name":"West Wall","path":["Valley","West","Wall"],"source":"test","routes":[{"name":"Arch","point":{"lat":37.7,"lon":-119.6},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"}]},{"name":"Block","point":{"lat":37.7,"lon":-119.6},"pitches":[{"discipline":"boulder","system":"V","grade":"V3"}]}]}"#
+        try book.importAreaData(pack)
+        try book.importAreaData(pack.replacingOccurrences(of: "West", with: "East").replacingOccurrences(of: "Arch", with: "Ramp"))
+        let saved = try Logbook(directory: root)
+        XCTAssertEqual(saved.areaChildren(of: []), [["Valley"]])
+        XCTAssertEqual(saved.areaChildren(of: ["Valley"]), [["Valley", "East"], ["Valley", "West"]])
+        let routes = try saved.routes(inSubtree: ["Valley"], mode: "Outdoor")
+        XCTAssertEqual(routes.map(\.name).sorted(), ["Arch", "Ramp"])
+        XCTAssertEqual(routes.compactMap(\.area).sorted(), ["Valley › East › Wall", "Valley › West › Wall"])
+        XCTAssertEqual(try saved.routes(inSubtree: ["Valley", "West"], mode: "Boulder").map(\.name), ["Block"])
+        XCTAssertEqual(try saved.routes(inSubtree: ["Valley", "East"], mode: "Outdoor").first?.area, "Valley › East › Wall")
+    }
+
+    @MainActor
     func testTrainingTitleRequiresAPlannedSession() throws {
         let core = try CruxCore()
         let plan = #"{"discipline":"lead","system":"YDS","grade":"5.8","reps":2,"restSeconds":5}"#

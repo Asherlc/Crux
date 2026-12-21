@@ -1,14 +1,33 @@
+import { Geolocation } from '@zos/sensor';
 import { nearbyBook } from './route-book.js';
 import { validFix, rangeTo } from './outdoor.js';
 import { gradeRank } from './grades.js';
-import { preferCrag, routeSignature, mapPoint } from './watch-gps.js';
+import { preferCrag, routeSignature, mapPoint, usableProblem } from './watch-gps.js';
+import { readSector } from './sector-store.js';
 
 const GROUPS = ['ABCDEF', 'GHIJKL', 'MNOPQR', 'STUVWX', 'YZ', '01234', '56789', ' ()-./'];
 function short(value, max = 25) {
   const chars = Array.from(value);
   return chars.length > max ? chars.slice(0, max - 1).join('').trimEnd() + '…' : value;
 }
-function rowGrade(row) { return row.system ? `${row.system} ${row.grade}` : row.grade; }
+function rowGrade(row) { return row.system && row.system !== 'V' ? `${row.system} ${row.grade}` : row.grade; }
+function areaRows(page, items, boulder) {
+  return items.flatMap(item => {
+    const area = readSector(item.name);
+    if (!area || area.name !== item.name || area.routes.length !== item.count ||
+        JSON.stringify(item.path) !== JSON.stringify(area.path)) throw Error('Area changed');
+    if (boulder) return area.routes.filter(usableProblem).map(route => ({
+      name: route.name, location: item.name, grade: route.pitches[0].grade, system: route.pitches[0].system, route
+    }));
+    return page.rockRoutes(area.routes).flatMap(({ name, point, pitches }) => {
+      const system = pitches[0].system;
+      if (system !== 'YDS' && (pitches.length < 2 || !['UIAA', 'French'].includes(system))) return [];
+      if (pitches.some(p => p.system !== system)) return [];
+      const hardest = pitches.reduce((a, b) => gradeRank(system, a.grade, 'rock') > gradeRank(system, b.grade, 'rock') ? a : b);
+      return [{ name, point, location: item.name, grade: hardest.grade, ...(system === 'YDS' ? {} : { system }) }];
+    });
+  });
+}
 function ready(page) {
   const owner = page.session || page.setup;
   return page.alive && !page.focusLost && (typeof page.foreground !== 'function' || page.foreground()) &&
@@ -25,6 +44,50 @@ function current(page, state) {
 function livePoint(page) {
   const point = page.gpsEnabled !== false && typeof page.liveFix === 'function' ? page.liveFix() : null;
   return validFix(point) ? { lat: point.lat, lon: point.lon } : null;
+}
+function stopLookup(state) {
+  const request = state?.locating;
+  if (!request) return;
+  state.locating = null;
+  clearTimeout(request.timer);
+  try { request.geo.offChange(request.read); } catch (_) {}
+  try { request.geo.stop(); } catch (_) {}
+}
+
+// A single fix for a route search must never enable trail recording.
+function locate(page, state) {
+  if (page.session && page.session.phase !== 'paused' && page.gpsEnabled) {
+    const point = livePoint(page);
+    if (point) return lookup(page, state, point, 'Live GPS · opening fix');
+    state.notice = 'Waiting for GPS · try again';
+    page.render();
+    return;
+  }
+  const request = state.locating = {};
+  state.notice = '';
+  const finish = point => {
+    if (state.locating !== request) return;
+    stopLookup(state);
+    if (!current(page, state)) return;
+    if (point) return lookup(page, state, point, 'GPS');
+    state.notice = 'No GPS signal · try again';
+    page.render();
+  };
+  try {
+    const geo = request.geo = new Geolocation();
+    request.read = () => {
+      if (state.locating !== request) return;
+      try {
+        if (geo.getStatus() !== 'A') return;
+        const point = { lat: geo.getLatitude({ format: 'DD' }), lon: geo.getLongitude({ format: 'DD' }) };
+        if (validFix(point)) finish(point);
+      } catch (_) { finish(); }
+    };
+    request.timer = setTimeout(() => finish(), 30000);
+    page.render();
+    geo.onChange(request.read);
+    if (state.locating === request) geo.start();
+  } catch (_) { finish(); }
 }
 function copyRows(rows, point) {
   if (!Array.isArray(rows)) throw Error('Invalid route book');
@@ -73,7 +136,7 @@ function lookup(page, state, point, origin) {
   reviewGuide(state, null);
   state.level = 'list'; state.point = { ...point }; state.origin = origin; state.notice = '';
   try { state.rows = preferCrag(copyRows(nearbyBook(point), point), page.mapTarget); }
-  catch (_) { state.notice = 'Route book unavailable · go Back'; }
+  catch (_) { state.notice = 'Routes unavailable · go Back'; }
   page.render();
 }
 function choose(page, state, row) {
@@ -123,8 +186,13 @@ export const bookViews = {
       if (!point) return false;
       rows = preferCrag(copyRows(options.rows, point), this.mapTarget);
       if (!rows.length) return false;
-    } else if (this.view !== 'sectors') return false;
+    } else if (options.areas) {
+      if (this.view !== 'places') return false;
+      rows = areaRows(this, options.areas, s?.mode === 'Boulder');
+    } else if ((s || this.setup).mode !== 'Outdoor' ||
+        !['setup', 'gps', 'sectors', 'maps', 'places'].includes(this.view)) return false;
     this.closeBook();
+    this.mapForRoutes = false;
     const state = this.bookPicker = { session: s, setup: this.setup, mode: (s || this.setup).mode,
       phase: s && s.phase, current: s && s.current, startedAt: s && s.startedAt, auto, prompt,
       ownerPrompt: this.routePrompt || null, switching: options.switching === true,
@@ -132,12 +200,23 @@ export const bookViews = {
       page: 0, gradePage: 0, filter: '', grade: '', selected: null, guide: null, guideSignature: null, guidePitch: 0, guideGrade: null, notice: '', revision: 0 };
     if (!auto) {
       try { this.readAreaCache(); } catch (_) { state.notice = 'Saved map unavailable'; }
-      state.map = mapPoint(this); state.live = s && s.phase !== 'paused' ? livePoint(this) : null;
+      state.map = mapPoint(this);
+      state.empty = this.refreshSectors?.() && !this.sectorOffline.length;
+      if (options.areas) {
+        state.level = 'list';
+        state.origin = options.origin;
+        state.path = options.path;
+        if (state.mode === 'Boulder' && this.sectorsOrigin === 'edit') state.attempt = this.attempt();
+      }
     }
     this.show('book');
+    if (options.location && !state.empty) lookup(this, state, options.location.point, options.location.name);
     return true;
   },
-  closeBook() { this.bookPicker = null; },
+  closeBook() {
+    stopLookup(this.bookPicker);
+    this.bookPicker = null;
+  },
   backBook() {
     const state = this.bookPicker;
     if (!current(this, state)) { this.closeBook(); return; }
@@ -146,10 +225,13 @@ export const bookViews = {
     else if (['groups', 'grades', 'detail'].includes(state.level)) {
       state.level = 'list'; state.selected = null; reviewGuide(state, null);
     }
-    else if (!state.auto && state.level === 'list') state.level = 'origin';
+    else if (!state.auto && state.level === 'list') {
+      if (!state.point) { this.openPlaces('sectors', state.path); return; }
+      state.level = 'origin';
+    }
     else {
       this.closeBook();
-      this.show(state.auto ? state.prompt ? 'routePrompt' : 'live' : 'sectors');
+      this.show(state.auto ? state.prompt ? 'routePrompt' : 'live' : state.session ? 'gps' : 'setup');
       return;
     }
     this.render();
@@ -171,27 +253,30 @@ export const bookViews = {
       else button('Back', 360, () => this.backBook(), false, next ? 245 : 140, next ? 155 : 200);
     };
     if (state.level === 'origin') {
-      this.text('ROUTE BOOK', 40, 24);
-      this.text('Offline · choose lookup origin', 84, 18);
-      const canGPS = this.session && this.session.phase !== 'paused' && this.gpsEnabled !== false;
-      if (canGPS) button(state.live ? 'Live GPS' : 'Check GPS', 153, () => {
-        const point = livePoint(this);
-        if (!point) { state.notice = 'Use GPS or select a map point'; this.render(); return; }
-        lookup(this, state, point, 'Live GPS · opening fix');
-      }, !state.map);
-      if (state.map) button(short(state.map.label), canGPS ? 215 : 153, () => {
+      this.text('FIND A ROUTE', 34, 25);
+      if (state.empty) {
+        this.text('No areas on watch', 94, 23);
+        this.text('Download an area to find routes', 135, 17);
+        button('Get areas from phone', 188, () => this.openSectors(true), true);
+        button('Manage offline areas', 252, () => this.openSectors());
+        button('Back', 325, () => this.backBook(), false, 140, 200);
+        return;
+      }
+      this.text(state.notice || (state.locating ? 'Finding GPS signal…' : 'Search within 150 m'), 73, 18);
+      button('Use GPS', 110, () => { if (!state.locating) locate(this, state); }, true);
+      button('Browse areas', 167, () => this.openPlaces('sectors'));
+      button('Choose on map', 224, () => this.openMaps());
+      if (state.map) button(short(state.map.label), 281, () => {
         const latest = mapPoint(this);
         if (!latest || latest.label !== state.map.label || latest.point.lat !== state.map.point.lat || latest.point.lon !== state.map.point.lon) {
-          state.notice = 'Map point changed · reopen book'; this.render(); return;
+          state.notice = 'Map point changed · go Back'; this.render(); return;
         }
+        stopLookup(state);
         lookup(this, state, latest.point, latest.label);
-      }, true);
-      if (!state.map && !canGPS) {
-        this.text(this.session ? 'Choose a map in Controls → Maps' : 'Controls → Maps before starting', 170, 17);
-        this.text(this.session ? 'Or use GPS while recording' : 'Or use GPS during a session', 210, 17);
-      }
-      this.text(state.notice || (state.map ? '150 m around the chosen point' : canGPS ? 'Use GPS or select a saved map' : ''), 290, 17);
-      button('Back', 365, () => this.backBook(), false, 140, 200);
+      }, false, 78, 324, 19);
+      const manageY = state.map ? 338 : 281;
+      button('Manage offline areas', manageY, () => this.openSectors(), false, 78, 324, 22);
+      button('Back', manageY + 57, () => this.backBook(), false, 140, 200);
       return;
     }
     if (state.level === 'groups' || state.level === 'letters') {
@@ -212,6 +297,17 @@ export const bookViews = {
     }
     if (state.level === 'detail') {
       const row = state.selected;
+      if (state.mode === 'Boulder') {
+        this.text('SAVED PROBLEM', 40, 23);
+        this.routeTitle(row.name);
+        this.text(rowGrade(row), 224, 22);
+        this.text(short(row.location, 32), 264, 14);
+        if (state.phase === 'rest') button('Use problem', 328, () => this.useSavedProblem(row.route, state.attempt), true);
+        else this.text('Choose at rest', 328, 16);
+        button('Back', 388, () => this.backBook(), false, 140, 200);
+        return;
+      }
+      const distance = Number.isFinite(row.metres) ? ' · ≈' + Math.round(row.metres) + ' m' : '';
       this.text(state.guide ? 'LOCAL GUIDE' : 'ROUTE REFERENCE', 40, 23);
       this.routeTitle(row.name);
       const canUse = state.auto || (this.session ? this.session.mode === 'Outdoor' && this.session.phase === 'rest' : this.setup.mode === 'Outdoor');
@@ -220,12 +316,12 @@ export const bookViews = {
         const system = pitches[0].system;
         this.text(canUse ? `${pitches.length} pitches · hardest ${system} ${state.guideGrade.grade}`
           : `Preview only · ${pitches.length} pitches · ${state.guideGrade.grade} ${system}`, 224, canUse ? 16 : 14);
-        this.text(state.notice || `${state.sharedPoint ? 'Shared GPS' : 'Book'} · ≈${row.grade} ${row.system || 'YDS'} overall · ≈${Math.round(row.metres)} m`, 258, 13);
+        this.text(state.notice || `${state.sharedPoint ? 'Shared GPS' : 'Offline'} · ≈${row.grade} ${row.system || 'YDS'} overall${distance}`, 258, 13);
         button(`P${state.guidePitch + 1}/${pitches.length} · ${pitch.system} ${pitch.grade} · Next`, 294, () => {
           state.guidePitch = (state.guidePitch + 1) % pitches.length; this.render();
         }, false, 78, 324, 18);
       } else {
-        this.text(row.grade + ' ' + (row.system || 'YDS') + ' · ≈' + Math.round(row.metres) + ' m', 224, 22);
+        this.text(row.grade + ' ' + (row.system || 'YDS') + distance, 224, 22);
         this.text(short(row.location || state.origin, 32), 264, 14);
         this.text(state.notice || (canUse ? 'From ' + short(state.origin, 32) : 'Preview only · Climbing setup or rest'), 296, 13);
         this.text(state.sharedPoint ? 'Shared GPS · overall grade only' : 'Approximate · overall grade only', 326, 13);
@@ -253,19 +349,21 @@ export const bookViews = {
       (!state.grade || rowGrade(row) === state.grade));
     const pages = Math.max(1, Math.ceil(rows.length / 3));
     state.page = Math.max(0, Math.min(state.page, pages - 1));
-    this.text('ROUTE BOOK', 30, 22);
+    const boulder = state.mode === 'Boulder';
+    this.text(state.point ? 'NEARBY ROUTES' : boulder ? 'AREA PROBLEMS' : 'AREA ROUTES', 30, 22);
     this.text(short(state.origin, 34), 68, 13);
     button('Name' + (state.filter ? ' · ' + short(state.filter, 4) : ''), 99, () => { state.level = 'groups'; this.render(); }, false, 80, 155);
     button(state.grade || 'Grade', 99, () => { state.level = 'grades'; this.render(); }, false, 245, 155);
     rows.slice(state.page * 3, state.page * 3 + 3).forEach((row, index) => button(short(row.name, Math.max(8, 24 - rowGrade(row).length - 3)) + ' · ' + rowGrade(row),
       157 + index * 58, () => {
+        if (boulder) { state.selected = row; state.level = 'detail'; this.render(); return; }
         const guide = this.localBookGuide?.(row) || null;
         if (!current(this, state)) return;
         state.sharedPoint = state.rows.some(other => other !== row && other.point.lat === row.point.lat && other.point.lon === row.point.lon);
         state.selected = row; reviewGuide(state, guide); state.level = 'detail'; state.notice = ''; this.render();
       }, false, 78, 324, 21, true));
-    if (!rows.length) this.text(state.filter || state.grade ? 'No filter matches' : 'No nearby book references', 220, 21);
-    this.text(state.notice || `${rows.length} ${rows.length === 1 ? 'reference' : 'references'}${pages > 1 ? ' · ' + (state.page + 1) + '/' + pages : ''}`, 329, 12);
+    if (!rows.length) this.text(state.filter || state.grade ? 'No filter matches' : state.point ? 'No routes within 150 m' : boulder ? 'No problems in this area' : 'No roped routes in this area', 220, 21);
+    this.text(state.notice || `${rows.length} ${boulder ? 'problem' : 'route'}${rows.length === 1 ? '' : 's'}${pages > 1 ? ' · ' + (state.page + 1) + '/' + pages : ''}`, 329, 12);
     footer(pages > 1 ? () => { state.page = (state.page + 1) % pages; this.render(); } : null);
   }
 };

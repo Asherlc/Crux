@@ -37,6 +37,20 @@ function shortName(value) {
   if (!name || name.length > 40) fail('Invalid label');
   return name;
 }
+// Optional hierarchical location: root-to-leaf, inclusive. Bounded so the
+// serialized path stays small enough for the watch sector index.
+export function validatePath(value) {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || !value.length) fail('Invalid area path');
+  const result = value.map(component => {
+    if (typeof component !== 'string' || /[\x00-\x1f\x7f]/.test(component)) fail('Invalid area path');
+    const name = component.trim();
+    if (!name || name.length > 120) fail('Invalid area path');
+    return name;
+  });
+  if (JSON.stringify(result).length > 480) fail('Area path exceeds manifest limit');
+  return result;
+}
 function coordinate(value, elevation) {
   if (!Array.isArray(value) || value.length < 2 || value.length > 3 ||
     !validFix({ lon: value[0], lat: value[1] })) fail('Invalid coordinate');
@@ -98,6 +112,8 @@ export function validateArea(value) {
   if (!record(value)) fail('Invalid area');
   if (value.type === 'FeatureCollection') value = fromGeoJSON(value);
   const area = { name: label(value.name, 120), source: label(value.source, 500), routes: [], approach: [], lines: [] };
+  const areaPath = validatePath(value.path);
+  if (areaPath !== undefined) area.path = areaPath;
   const routes = value.routes === undefined ? [] : value.routes;
   const approach = value.approach === undefined ? [] : value.approach;
   const lines = value.lines === undefined ? [] : value.lines;

@@ -289,7 +289,7 @@ AppSettingsPage({
           }
           content = card([
             heading('Areas'),
-            text('Find an area by name or download a JSON/GeoJSON pack from an HTTPS URL.'),
+            text('Find an area by name or download a JSON/GeoJSON pack from an HTTPS URL. Name searches include subareas. Use Add all results to save them together.'),
             TextInput({ label: 'Area name or HTTPS pack URL', value: storage.getItem(inputKey) || '', onChange: value => {
               destinationConfirmation = null;
               cancelDownload(storage); storage.setItem(inputKey, value);

@@ -30,6 +30,7 @@ struct AreaDownloadView: View {
                 } else {
                     TextField("Crag or area name", text: $name)
                         .textInputAutocapitalization(.words)
+                    Text("Includes subareas. For large regions, search for a smaller area.").font(.footnote)
                 }
             }
             Section {

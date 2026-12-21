@@ -4,7 +4,7 @@ import Foundation
 import Observation
 
 // Decode just the fields needed for display. Always write the complete core record.
-private struct AreaPack: Decodable { let name: String; let approach: [[Double?]] }
+private struct AreaPack: Decodable { let name: String; let approach: [[Double?]]; let path: [String]? }
 struct Session: Decodable {
     struct Attempt: Decodable {
         let grade, system, discipline: String?
@@ -164,6 +164,33 @@ final class Logbook {
         return fix
     }
     var areaNames: [String] { areaPacks.compactMap { (try? JSONDecoder().decode(AreaPack.self, from: Data($0.utf8)))?.name } }
+    private var areaPaths: [[String]] {
+        areaPacks.map { raw in
+            let pack = try? JSONDecoder().decode(AreaPack.self, from: Data(raw.utf8))
+            let path = pack?.path?.filter { !$0.isEmpty } ?? []
+            return path.isEmpty ? [pack?.name ?? ""] : path
+        }
+    }
+
+    // Direct children of a path prefix, as full child paths. Leaf packs without
+    // a path stay flat: their name is the single component.
+    func areaChildren(of path: [String]) -> [[String]] {
+        let names = Set(areaPaths.compactMap { candidate -> String? in
+            guard candidate.count > path.count, candidate.starts(with: path) else { return nil }
+            return candidate[path.count]
+        })
+        return names.sorted().map { path + [$0] }
+    }
+
+    private func areaPacks(inSubtree path: [String]) -> [String] {
+        guard !path.isEmpty else { return areaPacks }
+        return zip(areaPacks, areaPaths).filter { $0.1.starts(with: path) }.map { $0.0 }
+    }
+
+    func routes(inSubtree path: [String], mode: String) throws -> [RouteChoice] {
+        try core.routes(areas: areaPacks(inSubtree: path), mode: mode)
+    }
+
     var guidanceCourseIndices: [Int] {
         areaPacks.indices.filter { index in
             guard let pack = try? JSONDecoder().decode(AreaPack.self, from: Data(areaPacks[index].utf8)) else { return false }

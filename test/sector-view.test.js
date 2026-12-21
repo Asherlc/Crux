@@ -30,7 +30,7 @@ function harness(saved=[], origin='setup') {
   });
   return {p,api,records,calls,writes,removed,click(label) {const b=p.buttons.find(b => b.label===label);assert.ok(b,label);return b.action();},values:() => p.texts.map(t => t.value)};
 }
-async function phone(h) {h.p.openSectors();await h.click('Phone list');}
+async function phone(h) {h.p.openSectors();await h.click('From phone');}
 async function single(h,name='Phone') {await phone(h);h.click(name+' · 3');h.click('Download');return h.click('Download');}
 
 function noOverlap(p) {
@@ -55,38 +55,19 @@ test('offline browsing before a session uses no network, pages all sectors/route
   p.backSectors();assert.equal(p.view,'setup');assert.equal(h.calls.length,0);
 });
 
-test('Route book is centered when alone, shares the offline More row, and never replaces phone controls', async () => {
+test('offline areas keeps removal out of the empty and phone lists and returns to the route finder', async () => {
   for (const size of [0, 1, 4]) {
-    const h = harness(Array.from({ length: size }, (_, i) => area('Sector ' + i)));
+    const h = harness(Array.from({ length: size }, (_, i) => area('Sector ' + i)), 'book');
     const { p } = h;
     p.openSectors();
-    if (size === 0) assert.ok(h.values().includes('Save routes in phone Areas'));
-    const book = p.buttons.find(b => b.label === 'Route book');
-    assert.ok(book);
-    assert.equal(book.y, 345);
-    assert.deepEqual([book.x, book.w], size > 3 ? [245, 155] : [140, 200]);
+    if (!size) assert.ok(h.values().includes('Tap From phone to download'));
+    assert.equal(p.buttons.some(b => b.label === 'Remove all'), size > 0);
+    assert.equal(p.buttons.some(b => b.label === 'More'), size > 3);
     noOverlap(p);
-    if (size > 3) assert.deepEqual(p.buttons.filter(b => b.y === 345).map(b => [b.label, b.x, b.w]),
-      [['More', 80, 155], ['Route book', 245, 155]]);
-    h.click('Route book');
+    await h.click('From phone');
+    assert.equal(p.buttons.some(b => b.label === 'Remove all'), false);
+    h.click('On watch'); h.click('Back');
     assert.deepEqual(p.bookCalls, [[]]);
-    await h.click('Phone list');
-    assert.equal(p.buttons.some(b => b.label === 'Route book'), false);
-  }
-});
-
-test('stale Route book entries reject changed setup, session, phase and current attempt', () => {
-  for (const change of ['setup', 'session', 'phase', 'current']) {
-    const { p } = harness([area()], 'gps');
-    p.session = { mode: 'Outdoor', phase: 'rest', current: null };
-    p.openSectors();
-    const action = p.buttons.find(b => b.label === 'Route book').action;
-    if (change === 'setup') p.setup = { ...p.setup };
-    if (change === 'session') p.session = { ...p.session };
-    if (change === 'phase') p.session.phase = 'climb';
-    if (change === 'current') p.session.current = {};
-    action();
-    assert.equal(p.bookCalls, undefined, change);
   }
 });
 
@@ -143,7 +124,7 @@ test('single download requires confirmation, checks replacement and preserves un
 
 test('get all downloads sequentially, reports partial results and stops at the first failure', async () => {
   const h=harness([area('Keep')]),{p}=h;const pending=[];
-  p.openSectors();p.request=async () => ({sectors:['A','B','C'].map(name => ({name,count:3}))});await h.click('Phone list');
+  p.openSectors();p.request=async () => ({sectors:['A','B','C'].map(name => ({name,count:3}))});await h.click('From phone');
   h.click('Get all');assert.equal(h.writes.length,0);
   p.request=data => {h.calls.push(data);return new Promise((resolve,reject) => pending.push({resolve,reject}));};
   const download=h.click('Download');assert.equal(pending.length,1);pending[0].resolve({area:area('A')});
@@ -155,7 +136,7 @@ test('get all downloads sequentially, reports partial results and stops at the f
 test('get all success is bounded and never silently removes unrelated downloads', async () => {
   const h=harness([area('Keep')]),{p}=h;
   p.openSectors();p.request=async data => data.method==='climbSectors'?{sectors:['A','B'].map(name => ({name,count:3}))}:{area:area(data.name)};
-  await h.click('Phone list');h.click('Get all');assert.ok(h.values().includes('2 selected · 0 replacements'));await h.click('Download');
+  await h.click('From phone');h.click('Get all');assert.ok(h.values().includes('2 selected · 0 replacements'));await h.click('Download');
   assert.deepEqual(h.writes,['A','B']);assert.equal(h.records.size,3);assert.equal(p.sectorNotice,'Saved 2 sectors of 2');assert.deepEqual(h.removed,[]);
 });
 
@@ -177,7 +158,7 @@ test('download mismatches, empty sectors, invalid canonical content and storage 
 });
 
 test('cancel while downloading keeps completed sectors and ignores outstanding replies', async () => {
-  const h=harness(),{p}=h;p.openSectors();p.request=async () => ({sectors:[{name:'A',count:3},{name:'B',count:3}]});await h.click('Phone list');h.click('Get all');
+  const h=harness(),{p}=h;p.openSectors();p.request=async () => ({sectors:[{name:'A',count:3},{name:'B',count:3}]});await h.click('From phone');h.click('Get all');
   const replies=[];p.request=() => new Promise(resolve => replies.push(resolve));const pending=h.click('Download');
   replies[0]({area:area('A')});await new Promise(resolve => setImmediate(resolve));assert.equal(h.writes.length,1);
   h.click('Back · cancel');assert.match(p.sectorNotice,/Saved 1\/2 · canceled/);replies[1]({area:area('B')});await pending;
@@ -188,9 +169,9 @@ test('stale list and download replies cannot write or render after context, life
   for(const kind of ['list','download']) for(const change of ['session','start','setup','view','dead','cancel','reopen']) {
     const h=harness([area('Keep')]),{p}=h;p.openSectors();
     if(change==='session') p.session={mode:'Outdoor',phase:'rest'};
-    if(kind==='download') {p.request=async () => ({sectors:[{name:'Phone',count:3}]});await h.click('Phone list');h.click('Phone · 3');h.click('Download');}
+    if(kind==='download') {p.request=async () => ({sectors:[{name:'Phone',count:3}]});await h.click('From phone');h.click('Phone · 3');h.click('Download');}
     let resolve;p.request=() => new Promise(r => {resolve=r;});
-    const pending=kind==='list'?h.click('Phone list'):h.click('Download');
+    const pending=kind==='list'?h.click('From phone'):h.click('Download');
     if(change==='session') p.session={...p.session};
     if(change==='start') p.session={mode:'Outdoor',phase:'rest'};
     if(change==='setup') p.setup={...p.setup};
@@ -206,7 +187,7 @@ test('stale list and download replies cannot write or render after context, life
 
 test('cancelSectors has no rendering side effect and canceled refresh cannot clear a newer result', async () => {
   const h=harness(),{p}=h;p.openSectors();const replies=[];p.request=() => new Promise(r => replies.push(r));
-  const first=h.click('Phone list');const before=p.renders;p.cancelSectors();assert.equal(p.renders,before);
+  const first=h.click('From phone');const before=p.renders;p.cancelSectors();assert.equal(p.renders,before);
   const second=p.loadSectorList();replies[0]({sectors:[{name:'Old',count:1}]});await first;assert.ok(p.sectorRequest);
   replies[1]({sectors:[{name:'New',count:1}]});await second;assert.deepEqual(p.sectorPhone,[{name:'New',count:1}]);
 });
@@ -214,9 +195,9 @@ test('cancelSectors has no rendering side effect and canceled refresh cannot cle
 test('delete and clear require explicit confirmation, preserve files on cancel and recover damaged indexes', async () => {
   const h=harness([area('A'),area('B')]),{p}=h;p.openSectors();h.click('A · 3');h.click('Delete sector');
   assert.equal(h.records.size,2);h.click('Back');assert.equal(h.records.size,2);h.click('Delete sector');await h.click('Delete');assert.equal(h.records.has('A'),false);assert.equal(h.records.has('B'),true);
-  h.click('Clear all');h.click('Back');assert.equal(h.records.size,1);h.click('Clear all');await h.click('Clear all');assert.equal(h.records.size,0);
+  h.click('Remove all');h.click('Back');assert.equal(h.records.size,1);h.click('Remove all');await h.click('Remove all');assert.equal(h.records.size,0);
   h.api.listSectors=() => {throw Error('Damaged');};p.openSectors();assert.match(p.sectorNotice,/unavailable/);
-  h.api.clearSectors=() => {h.records.clear();h.api.listSectors=() => [];};h.click('Clear all');await h.click('Clear all');assert.equal(p.sectorNotice,'Downloads cleared');
+  h.api.clearSectors=() => {h.records.clear();h.api.listSectors=() => [];};h.click('Remove all');await h.click('Remove all');assert.equal(p.sectorNotice,'Downloads cleared');
 });
 
 test('delete failures and missing saved sectors leave a clear recovery action', async () => {
@@ -245,7 +226,7 @@ test('multipart names retain numbered endings everywhere, singular nouns and sma
 
 test('phone multipart labels, confirmation and progress retain suffixes and never overlap controls', async () => {
   const names=['(d) Aggro Gully (Central Oregon, Smith Rock) [1/2]','(d) Aggro Gully (Central Oregon, Smith Rock) [2/2]'];
-  const h=harness(),{p}=h;p.openSectors();p.request=async () => ({sectors:names.map(name => ({name,count:1}))});await h.click('Phone list');
+  const h=harness(),{p}=h;p.openSectors();p.request=async () => ({sectors:names.map(name => ({name,count:1}))});await h.click('From phone');
   const buttons=p.buttons.filter(b => b.label.includes('Aggro'));assert.ok(buttons[1].label.includes('[2/2]'));noOverlap(p);
   h.click(buttons[1].label);h.click('Download');assert.ok(h.values().some(v => v.endsWith('[2/2]')));noOverlap(p);
   let resolve;p.request=() => new Promise(r => {resolve=r;});const pending=h.click('Download');
@@ -256,7 +237,7 @@ test('phone multipart labels, confirmation and progress retain suffixes and neve
 test('maximum phone list is paged three at once and Get all downloads all 24 in order', async () => {
   const h=harness(),{p}=h;const names=Array.from({length:24},(_,i) => 'Phone '+i);p.openSectors();
   p.request=async data => {h.calls.push(data);return data.method==='climbSectors'?{sectors:names.map(name => ({name,count:1}))}:{area:area(data.name,1)};};
-  await h.click('Phone list');for(let i=0;i<7;i++) h.click('More');assert.ok(p.buttons.some(b => b.label==='Phone 23 · 1'));noOverlap(p);
+  await h.click('From phone');for(let i=0;i<7;i++) h.click('More');assert.ok(p.buttons.some(b => b.label==='Phone 23 · 1'));noOverlap(p);
   h.click('Get all');await h.click('Download');assert.deepEqual(h.writes,names);assert.equal(h.records.size,24);assert.equal(h.calls.length,25);
 });
 
@@ -324,8 +305,8 @@ test('Sync region validates destination metadata, confirms replacements, and dow
   p.openSectors();
   const syncButton = p.buttons.find(button => button.label === 'Sync region');
   const backButton = p.buttons.find(button => button.label === 'Back');
-  assert.deepEqual([syncButton.x, syncButton.w, syncButton.y, syncButton.size], [135, 100, 402, 17]);
-  assert.deepEqual([backButton.x, backButton.w, backButton.y, backButton.size], [245, 100, 402, 20]);
+  assert.deepEqual([syncButton.x, syncButton.w, syncButton.y, syncButton.size], [135, 110, 402, 17]);
+  assert.deepEqual([backButton.x, backButton.w, backButton.y, backButton.size], [255, 90, 402, 20]);
   for (const button of [syncButton, backButton]) {
     for (const x of [button.x, button.x + button.w]) for (const y of [button.y, button.y + 52]) {
       assert.ok(Math.hypot(x - 240, y - 240) <= 240, 'Button corner exceeds round display');

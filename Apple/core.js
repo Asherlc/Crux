@@ -280,7 +280,8 @@ export function nearby(json, lat, lon, mode = 'Outdoor') {
 // Return the same validated pitch data for offline and GPS-based selection.
 export function routeRows(json, lat, lon, mode = 'Outdoor') {
   if ((lat === '') !== (lon === '')) throw new Error('Route lookup needs both coordinates or neither');
-  const rows = lat === '' ? JSON.parse(json).flatMap(area => area.routes || []) : JSON.parse(nearby(json, lat, lon, mode));
+  const rows = lat === '' ? JSON.parse(json).flatMap(area =>
+    (area.routes || []).map(route => ({ area: area.path?.join(' › ') || area.name, ...route }))) : JSON.parse(nearby(json, lat, lon, mode));
   const unique = new Map();
   for (const route of rows) {
     if (!(mode === 'Boulder' ? usableProblem(route) : usableRoute(route))) continue;
