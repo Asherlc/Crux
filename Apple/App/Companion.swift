@@ -137,6 +137,13 @@ final class Companion: NSObject, WCSessionDelegate {
         connection.transferFile(file, metadata: ["kind": "area"])
     }
 
+    func cancelArea(_ file: URL) {
+        pendingAreas.remove(file)
+        connection?.outstandingFileTransfers
+            .filter { $0.file.fileURL.standardizedFileURL == file.standardizedFileURL }
+            .forEach { $0.cancel() }
+    }
+
     private func enqueue(_ file: URL) {
         guard let connection else { pending.insert(file); return }
         if !connection.outstandingFileTransfers.contains(where: { $0.file.fileURL == file }) {

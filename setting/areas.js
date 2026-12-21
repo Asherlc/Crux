@@ -6,7 +6,6 @@ export const requestKey = 'crux.areaRequest';
 export const resultsKey = 'crux.areaResults';
 export const statusKey = 'crux.areaStatus';
 export const inputKey = 'crux.areaInput';
-export const pasteKey = 'crux.areaPaste';
 export const sectorsKey = 'crux.sectors';
 export const destinationKey = 'crux.destination';
 export const regionDownloadedAtKey = 'crux.areaRegionDownloadedAt';
@@ -144,7 +143,7 @@ export function importArea(storage, json) {
   cancelDownload(storage);
   storage.setItem(resultsKey, JSON.stringify([area]));
   resetAreaView(storage, area);
-  storage.setItem(statusKey, 'Pack validated. Select it for the watch.');
+  storage.setItem(statusKey, 'Pack validated for review.');
 }
 
 export function clearAreas(storage) {
@@ -155,7 +154,6 @@ export function clearAreas(storage) {
   storage.setItem(areaKey, 'null');
   storage.setItem(resultsKey, '[]');
   storage.setItem(inputKey, '');
-  storage.setItem(pasteKey, '');
   storage.setItem(destinationKey, '');
   storage.setItem(regionDownloadedAtKey, '');
   resetAreaView(storage);

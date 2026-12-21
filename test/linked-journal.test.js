@@ -58,8 +58,8 @@ test('Outdoor Logbook searches individual valid linked grades alongside harder o
   for (const query of ['YDS 5.9+', '5.9+', 'YDS 5.11a']) {
     tree = search(query);
     assert.ok(texts(tree).includes('1 of 2 activities'), query);
-    assert.ok(flatten(tree).some(node => node.type === 'Button' && node.props.label.includes('Linked ridge')));
-    assert.ok(!flatten(tree).some(node => node.type === 'Button' && node.props.label.includes('Other crag')));
+    assert.ok(texts(tree).includes('Linked ridge'));
+    assert.ok(!texts(tree).includes('Other crag'));
   }
   assert.ok(texts(search('5.8')).includes('1 of 2 activities'));
   assert.equal(JSON.stringify(history), before);

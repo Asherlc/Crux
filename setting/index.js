@@ -1,23 +1,20 @@
 import { fitUploadView } from './fit-upload.js';
 import { connectionsView } from './connections.js';
-import { recordedMetrics, zoneDistributionView } from './zones.js';
+import { recordedMetrics } from './zones.js';
 import { pitchLabels, pitchRanges } from '../common/pitch-grades.js';
 import { pitchGradesView } from './pitch-grades.js';
-import { importView } from './import.js';
 import { grades, boulderGrades, outdoorGrades } from '../common/grades.js';
-import { heartBuckets, analyze, localDay, phaseSections, difficultyRows, travelDistanceSummary } from '../common/analytics.js';
+import { heartBuckets, phaseSections, difficultyRows, travelDistanceSummary } from '../common/analytics.js';
 import { attemptKeys, editAttempt, resetAttempt } from '../common/companion.js';
 import { styles } from '../common/session.js';
 import { trackPhases, effortProfile } from './track.js';
 import { effortView } from './effort.js';
 import { gradeBreakdown } from '../common/breakdown.js';
-import { periodsView } from './periods.js';
 import { attemptView } from './attempt.js';
 import { activityView } from './activity.js';
 import { liveView } from './live.js';
 import { journalView } from './journal.js';
-import { routeEditor } from './route-editor.js';
-import { sessionPerformance, trainingView } from './performance.js';
+import { sessionPerformance } from './performance.js';
 import { cropView } from './crop-view.js';
 import { inProgressView } from './in-progress.js';
 import { logbookView, activityDetails } from './logbook.js';
@@ -26,15 +23,16 @@ import { lapsView, motionSummary } from './laps.js';
 import { inspectorView } from './inspector.js';
 import { pitchProfile } from './pitch-profile.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
-import { validateRange } from '../common/companion.js';
 import { validateArea } from '../common/areas.js';
-import { nearbyQueryKey, nearbyResultKey, readArea, selectArea, cancelDownload, requestArea, importArea, clearAreas, resultsKey, statusKey, inputKey, pasteKey, areaKey, readSectors, saveSectors, removeSector, clearSectors, readDestination, saveDestination, removeDestination, setDestinationAutoRefresh, regionDownloadedAtKey } from './areas.js';
-import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, zoneDistribution, getTotals } from '../common/companion.js';
+import { nearbyQueryKey, nearbyResultKey, readArea, cancelDownload, requestArea, resultsKey, statusKey, inputKey, areaKey, sectorsKey, readSectors, saveSectors, removeSector, readDestination, saveDestination, setDestinationAutoRefresh, regionDownloadedAtKey } from './areas.js';
+import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, getTotals } from '../common/companion.js';
 
 const viewKey = 'crux.view';
 const messageKey = 'crux.message';
 let detailTools = null;
 let destinationConfirmation = null;
+let pendingDeletion = null;
+let pendingSectorSave = null;
 function resetDetailTools(storage) {
   compareView(storage, null, []);
   lapsView(storage, null);
@@ -42,30 +40,18 @@ function resetDetailTools(storage) {
   activityDetails(storage, null);
   detailTools = null;
 }
-const names = { all: 'All', week: 'This week', month: 'This month', year: 'This year', lead: 'Lead', 'top-rope': 'Top rope', boulder: 'Bouldering', Climbing: 'Climbing', Indoor: 'Climbing', Boulder: 'Bouldering', Outdoor: 'Climbing', Hangboard: 'Hangboard' };
+const names = { all: 'All', week: 'This week', month: 'This month', year: 'This year', lead: 'Lead', 'top-rope': 'Top rope', boulder: 'Bouldering', Climbing: 'Climbing', Indoor: 'Climbing', Boulder: 'Bouldering', Outdoor: 'Climbing', Hangboard: 'Hangboard', Watch: 'Settings' };
 const human = value => names[value] || value;
 const text = value => Text({ style: { color: '#dce5ef', fontSize: '14px', lineHeight: '1.6' } }, [String(value)]);
-const heading = value => Text({ style: { color: '#b9f36b', fontSize: '22px', fontWeight: 'bold', marginBottom: '12px' } }, [value]);
-const card = children => View({ style: { backgroundColor: '#172330', borderRadius: '16px', padding: '18px', marginBottom: '14px' } }, children);
-const row = children => View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' } }, children);
+const heading = value => Text({ style: { color: '#f6f8fb', fontSize: '20px', fontWeight: 'bold', marginBottom: '12px' } }, [value]);
+const card = children => View({ style: { backgroundColor: '#19212a', borderRadius: '16px', padding: '14px', marginBottom: '14px' } }, children);
+const row = children => View({ style: { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' } }, children);
 const duration = ms => {
   const seconds = Math.max(0, Math.round((ms || 0) / 1000));
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 };
 const measure = (value, unit) => Number.isFinite(value) ? `${Math.round(value)} ${unit}` : 'Unavailable';
 const ascent = (value, count = 0, attempts = 0) => attempts > 0 && count === 0 ? 'Unavailable' : measure(value, 'm') + (count < attempts ? ' (partial)' : '');
-const trendMode = mode => ['Indoor', 'Outdoor'].includes(mode) ? 'Climbing' : mode || 'all';
-const volume = stats => `${stats.attempts} climb entries · ${stats.outdoorPitches} pitches`;
-const sendRate = stats => stats.attempts ? `${Math.round(stats.sends / stats.attempts * 100)}%` : '—';
-const hangTotals = entries => entries.reduce((total, { session }) => {
-  if (session.mode !== 'Hangboard') return total;
-  const progress = hangProgress(session, session.finishedAt ?? Date.now());
-  total.sessions++;
-  if (progress) { total.holds += progress.done; total.hangMs += progress.hangMs; }
-  else total.unavailable++;
-  return total;
-}, { sessions: 0, holds: 0, hangMs: 0, unavailable: 0 });
-const hangLabel = total => total.sessions && total.sessions === total.unavailable ? 'Hangboard timing unavailable' : `${total.holds} completed timed holds · ${duration(total.hangMs)} hanging${total.unavailable ? ` · ${total.unavailable} sessions unavailable` : ''}`;
 const coordinates = point => point && Number.isFinite(point.lat) && Number.isFinite(point.lon) ? `${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}` : null;
 const loadExplanation = 'Session load = effort × active minutes. Active minutes include climbing and rest, plus any travel and preparation in older sessions. Pauses are excluded. Measured in arbitrary units (AU). Unrated sessions are omitted.';
 const loadText = value => value === null ? 'Not rated' : `${Math.round(value * 10) / 10} AU`;
@@ -105,32 +91,10 @@ function startNearby(storage, radiusM = 1000, center, reuse) {
 }
 
 function nearbyView(storage, view, setView, button, action) {
-  const enabled = storage.getItem('crux.nearbyGPS') === 'true';
   const query = JSON.parse(storage.getItem(nearbyQueryKey) || 'null');
   const result = JSON.parse(storage.getItem(nearbyResultKey) || 'null');
   const radius = query?.radiusM || 1000;
-  const controls = [
-    heading('Nearby'),
-    text('Open Crux on your watch for a single GPS fix when you open Areas. The phone sends coordinates rounded to three decimal places to OpenBeta. No trail is recorded.'),
-    row([button(enabled ? 'Turn off watch GPS lookup' : 'Use watch GPS', () => {
-      storage.setItem('crux.nearbyGPS', String(!enabled));
-      if (!enabled) startNearby(storage);
-      else {
-        storage.setItem(nearbyQueryKey, '');
-        storage.setItem(nearbyResultKey, '');
-      }
-    }), ...(enabled ? [button('Refresh GPS', () => startNearby(storage, radius))] : []),
-    button(view.areaCoordinates ? 'Hide coordinates' : 'Coordinates', () => setView({ areaCoordinates: !view.areaCoordinates }))]),
-  ];
-  if (view.areaCoordinates) {
-    controls.push(TextInput({ label: 'Latitude, longitude', value: storage.getItem('crux.areaCoordinates') || '',
-      onChange: value => storage.setItem('crux.areaCoordinates', value) }),
-    button('Search coordinates', () => action(() => {
-      const parts = (storage.getItem('crux.areaCoordinates') || '').split(',').map(s => s.trim());
-      if (parts.length !== 2 || parts.some(s => !s || !Number.isFinite(Number(s)))) throw Error('Enter latitude, longitude.');
-      startNearby(storage, radius, { lat: Number(parts[0]), lon: Number(parts[1]) });
-    })));
-  }
+  const controls = [];
   if (!query) return controls;
   const current = () => JSON.parse(storage.getItem(viewKey) || '{}').tab === 'Areas' &&
     JSON.parse(storage.getItem(nearbyQueryKey) || 'null')?.nonce === query.nonce;
@@ -148,7 +112,6 @@ function nearbyView(storage, view, setView, button, action) {
     if (current()) requestArea(storage, areas[index].name, undefined, undefined, { nonce: query.nonce, index });
   });
   const label = (area, i) => (i + 1) + '. ' + area.name + ' · ' + area.metres + ' m';
-  controls.push(text('Downloads save to this phone and sync to the open watch app. Existing sectors require review.'));
   controls.push(button(view.nearbyMap ? 'Show list' : 'Show map', () => setView({ nearbyMap: !view.nearbyMap })));
   if (view.nearbyMap) {
     const selected = view.nearbySnapshot === query.nonce && areas[view.nearbySelected] ? view.nearbySelected : 0;
@@ -172,12 +135,29 @@ function nearbyView(storage, view, setView, button, action) {
   return controls;
 }
 
+function nearbyControls(storage, button) {
+  const enabled = storage.getItem('crux.nearbyGPS') === 'true';
+  const query = JSON.parse(storage.getItem(nearbyQueryKey) || 'null');
+  const radius = query?.radiusM || 1000;
+  return row([button(enabled ? 'Turn off watch GPS lookup' : 'Use watch GPS', () => {
+    storage.setItem('crux.nearbyGPS', String(!enabled));
+    if (!enabled) startNearby(storage);
+    else {
+      storage.setItem(nearbyQueryKey, '');
+      storage.setItem(nearbyResultKey, '');
+    }
+  }), ...(enabled ? [button('Refresh GPS', () => startNearby(storage, radius))] : [])]);
+}
+
 AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
-      if (view.tab && !['Logbook', 'Trends', 'Areas', 'Watch', 'Live'].includes(view.tab)) {
+      if (pendingDeletion && (pendingDeletion.storage !== storage || view.tab !== 'Areas' || pendingDeletion.page !== (view.sectorPage || 0))) pendingDeletion = null;
+      if (pendingSectorSave && (pendingSectorSave.storage !== storage || view.tab !== 'Areas')) pendingSectorSave = null;
+      if (view.tab && !['Logbook', 'Areas', 'Watch', 'Live'].includes(view.tab)) {
         view.tab = 'Logbook';
+        view.selected = null;
         storage.setItem(viewKey, JSON.stringify(view));
       }
       if (view.tab === 'Areas' && !areasOpen) {
@@ -188,16 +168,23 @@ AppSettingsPage({
         storage.setItem(nearbyQueryKey, '');
         storage.setItem(nearbyResultKey, '');
       }
-      if ((view.tab && view.tab !== 'Logbook') || view.selected != null) importView(storage, null);
-      if (view.tab !== 'Trends' || !view.periods) periodsView(storage, null);
-      if (view.tab !== 'Areas') routeEditor(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) resetDetailTools(storage);
       if ((view.tab && view.tab !== 'Logbook')) logbookView(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) cropView(storage, null);
       if (view.selected == null || view.editAttemptKey == null || (view.tab && view.tab !== 'Logbook')) pitchGradesView(storage, null);
       if (view.selected == null || (view.tab && view.tab !== 'Logbook')) journalView(storage, null);
       const setView = changes => {
-        storage.setItem(viewKey, JSON.stringify({ ...view, reviewAttemptKey: null, confirmExcludeKey: null, setEnd: null, setRuns: null, ...changes }));
+        let latest;
+        try { latest = JSON.parse(storage.getItem(viewKey) || '{}'); } catch { return; }
+        if (changes.tab !== undefined && changes.tab !== latest.tab) {
+          if (pendingDeletion?.storage === storage) pendingDeletion = null;
+          if (pendingSectorSave?.storage === storage) pendingSectorSave = null;
+        }
+        if (Object.keys(changes).some(key => /Page$/.test(key) && changes[key] !== latest[key]) && pendingDeletion?.storage === storage) pendingDeletion = null;
+        storage.setItem(viewKey, JSON.stringify({ ...latest, reviewAttemptKey: null, confirmExcludeKey: null, setEnd: null, setRuns: null, ...changes }));
+      };
+      const redraw = key => {
+        try { setView({ [key]: !JSON.parse(storage.getItem(viewKey) || '{}')[key] }); } catch {}
       };
       const refreshJournal = changes => setView({ ...changes, journalRedraw: !JSON.parse(storage.getItem(viewKey) || '{}').journalRedraw });
       const refreshLogbook = selectedAt => () => {
@@ -211,8 +198,11 @@ AppSettingsPage({
         try { action(); storage.setItem(messageKey, 'Saved on this phone.'); }
         catch (error) { storage.setItem(messageKey, error.message); }
       };
-      const button = (label, onClick) => Button({ label, color: 'primary', onClick });
-      const chips = (values, selected, onChange) => row(values.map(value => button(`${value === selected ? '✓ ' : ''}${human(value)}`, () => onChange(value))));
+      const button = (label, onClick, primary = false) => Button({ label, ...(primary ? { color: 'primary' } : {}), onClick });
+      const chips = (values, selected, onChange, markSelected = true) => row(values.map(value => Button({
+        label: `${markSelected && value === selected ? '✓ ' : ''}${human(value)}`,
+        ...(value === selected ? { color: 'primary' } : {}), onClick: () => onChange(value),
+      })));
       const paginate = (items, key) => {
         const page = Math.max(0, Math.min(view[key] || 0, Math.ceil(items.length / 5) - 1));
         return { offset: page * 5, items: items.slice(page * 5, page * 5 + 5), controls: row([
@@ -221,10 +211,13 @@ AppSettingsPage({
           ...((page + 1) * 5 < items.length ? [button('Next', () => setView({ [key]: page + 1 }))] : []),
         ]) };
       };
-      const tabs = ['Logbook', 'Trends', 'Areas', 'Watch', 'Live'];
-      if (view.tab === 'Live') return Section({ style: { backgroundColor: '#0b1420', padding: '16px' } }, [
-        heading('CRUX'), chips(tabs, 'Live', tab => setView({ tab, selected: null })), liveView(storage),
+      const tabs = ['Logbook', 'Areas', 'Watch', 'Live'];
+      const screen = content => Section({ style: { backgroundColor: '#0e1319', padding: '12px' } }, [
+        Text({ style: { color: '#b9f36b', fontSize: '16px', fontWeight: 'bold', letterSpacing: '3px', marginBottom: '10px' } }, ['CRUX']),
+        chips(tabs, view.tab || 'Logbook', tab => setView({ tab, selected: null }), false),
+        ...content,
       ]);
+      if (view.tab === 'Live') return screen([liveView(storage)]);
       const history = readHistory(storage);
       if ((!view.tab || view.tab === 'Logbook') && view.selected != null && !history.some(entry => entry.session.startedAt === view.selected)) {
         view.selected = null; setView({ selected: null });
@@ -247,6 +240,12 @@ AppSettingsPage({
           button(view.connections ? 'Hide Field room' : 'Field room', () => setView({ connections: !view.connections })),
           ...(view.connections ? [connectionsView(storage)] : [])]);
       } else if (view.tab === 'Areas') {
+        const rawAreaInput = storage.getItem(inputKey) || '';
+        const isUrl = value => /^[a-z][a-z0-9+.-]*:\/\//i.test(String(value).trim());
+        const areaNameDraft = isUrl(rawAreaInput) ? '' : rawAreaInput;
+        const areaAction = action => {
+          try { action(); } catch (error) { storage.setItem(statusKey, error.message || String(error)); }
+        };
         try {
           const selected = readArea(storage);
           const destination = readDestination(storage);
@@ -254,323 +253,209 @@ AppSettingsPage({
           const selectedSnapshot = storage.getItem(areaKey);
           const destinationSnapshot = storage.getItem('crux.destination');
           const regionRequestSnapshot = storage.getItem('crux.areaRequest');
-          let catalogueResults = false;
-          let regionNonce = null;
           let regionRequest = null;
+          let regionNonce = null;
           try {
-            const request = JSON.parse(regionRequestSnapshot || 'null');
-            regionRequest = request;
-            if (request && Number.isFinite(request.nonce)) regionNonce = request.nonce;
-            catalogueResults = regionNonce !== null && !/^https:\/\//i.test(request.input) &&
-              storage.getItem('crux.areaRegionNonce') === String(regionNonce);
+            regionRequest = JSON.parse(regionRequestSnapshot || 'null');
+            if (regionRequest && Number.isFinite(regionRequest.nonce)) regionNonce = regionRequest.nonce;
           } catch {}
+          const catalogueResults = regionNonce !== null && !isUrl(regionRequest.input) &&
+            storage.getItem('crux.areaRegionNonce') === String(regionNonce);
+          const results = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
           const verifiedRegion = catalogueResults && regionRequest?.center && [250, 1000, 5000].includes(regionRequest.radiusM) &&
             Number.isFinite(Number(storage.getItem(regionDownloadedAtKey))) && Number(storage.getItem(regionDownloadedAtKey)) > 0;
           if (destinationConfirmation && (destinationConfirmation.storage !== storage || destinationConfirmation.request !== regionRequestSnapshot ||
               destinationConfirmation.results !== resultsSnapshot || destinationConfirmation.nonce !== regionNonce ||
               destinationConfirmation.revision !== (destination?.revision || null))) destinationConfirmation = null;
           const destinationConfirming = Boolean(destinationConfirmation);
-          const results = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
           const resultPage = paginate(results, 'areaResultsPage');
-          const shown = selected && !view.areaReviewResult ? selected : results.find(area => area.name === view.areaName && area.source === view.areaSource) || selected;
-          const routes = paginate(shown ? shown.routes : [], 'areaRoutePage');
-          const pitchRows = routes.items.flatMap(route => route.pitches.map((pitch, index) => ({ route, pitch, index })));
-          const pitches = paginate(pitchRows, 'areaPitchPage');
-          const areaAction = action => {
-            try { action(); } catch (error) { storage.setItem(statusKey, error.message || String(error)); }
-          };
+          const phoneSectorsSnapshot = storage.getItem(sectorsKey);
+          if (pendingSectorSave && (pendingSectorSave.storage !== storage || pendingSectorSave.results !== resultsSnapshot || pendingSectorSave.library !== phoneSectorsSnapshot)) pendingSectorSave = null;
+          const pendingSectorSaveForView = pendingSectorSave;
+          const selectedReview = view.areaReviewResult && selected && selected.name === view.areaName && selected.source === view.areaSource;
+          const resultReview = view.areaReviewResult && results.find(area => area.name === view.areaName && area.source === view.areaSource);
+          const reviewedArea = resultReview || (selectedReview ? selected : null);
+          const reviewedRoutes = paginate(reviewedArea?.routes || [], 'areaRoutePage');
+          const reviewPitchRows = reviewedRoutes.items.flatMap(route => route.pitches.map((pitch, index) => ({ route, pitch, index })));
+          const reviewedPitches = paginate(reviewPitchRows, 'areaPitchPage');
           const reviewed = action => areaAction(() => {
             const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-            if (latest.tab !== 'Areas' || Boolean(latest.areaReviewResult) !== Boolean(view.areaReviewResult) || latest.areaName !== view.areaName || latest.areaSource !== view.areaSource || latest.sectorConfirm !== view.sectorConfirm) throw new Error('Area review changed. Review the current area before saving.');
+            if (latest.tab !== 'Areas' || latest.areaName !== view.areaName || latest.areaSource !== view.areaSource) throw new Error('Area review changed. Review the current area before saving.');
             if (storage.getItem(resultsKey) !== resultsSnapshot || storage.getItem(areaKey) !== selectedSnapshot) throw new Error('Area results changed. Review the current results before saving.');
             action();
           });
-          const saveReviewed = replace => {
-            saveSectors(storage, [shown], replace);
-            setView({ sectorConfirm: null, sectorPage: 0 });
-            storage.setItem(statusKey, 'Route sector saved. Selected area kept.');
-          };
-          content = card([
+          content = View({}, [
             heading('Areas'),
-            ...nearbyView(storage, view, setView, button, areaAction),
-            ...(regionRequest?.nearby ? [text(storage.getItem(statusKey) || '')] : []),
-            heading('Area name or pack'),
-            text('Find an area by name or download a JSON/GeoJSON pack from an HTTPS URL. Name searches include subareas. Use Add all results to save them together.'),
-            TextInput({ label: 'Area name or HTTPS pack URL', value: storage.getItem(inputKey) || '', onChange: value => {
-              destinationConfirmation = null;
-              cancelDownload(storage); storage.setItem(inputKey, value);
-            } }),
-            button('Download', () => areaAction(() => { destinationConfirmation = null; requestArea(storage, storage.getItem(inputKey) || ''); })),
-            text('Name searches send the name to Mountain Project and OpenBeta. HTTPS pack downloads contact the URL you provide.'),
-            TextInput({ label: 'Paste area pack JSON (offline)', multiline: true, value: storage.getItem(pasteKey) || '', onChange: value => {
-              destinationConfirmation = null;
-              cancelDownload(storage); storage.setItem(pasteKey, value);
-            } }),
-            button('Validate pasted pack', () => areaAction(() => { destinationConfirmation = null; importArea(storage, storage.getItem(pasteKey) || ''); })),
-            ...(!regionRequest?.nearby ? [text(storage.getItem(statusKey) || '')] : []),
-            text(selected ? `Selected for watch offline copy: ${selected.name} · ${selected.source}` : 'No area selected for the watch.'),
-            ...(selected?.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
-            ...(selected && view.areaReviewResult ? [button('Review selected area', () => setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null }))] : []),
-            heading('Results'),
-            ...(catalogueResults && !regionRequest?.center ? [
-              button(view.regionDownloadOpen ? 'Hide Download region' : 'Download region', () => setView({ regionDownloadOpen: !view.regionDownloadOpen })),
-              ...(view.regionDownloadOpen ? [text('Choose a public crag point and radius to discover nearby areas. Catalogue coverage may be incomplete.')] : []),
-            ] : []),
-            ...(results.length ? [button('Add all results', () => reviewed(() => {
-              saveSectors(storage, results);
-              setView({ sectorConfirm: null, sectorPage: 0 });
-              storage.setItem(statusKey, 'All route sectors saved. Selected area kept.');
-            }))] : []),
-            ...resultPage.items.map(area => View({ style: { marginBottom: '12px' } }, [
-              text(area.name), text(`Source: ${area.source}`),
-              row([
-                button('Details', () => setView({ areaReviewResult: true, areaName: area.name, areaSource: area.source, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null })),
-                button('Select for watch', () => areaAction(() => {
-                  selectArea(storage, area);
-                  setView({ areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null });
-                  storage.setItem(statusKey, 'Selected. Load the area on the watch while connected.');
-                })),
-              ]),
-              ...(catalogueResults && !regionRequest?.center && view.regionDownloadOpen && area.routes.length ? [
-                text('Region around ' + area.name),
-                row([[250, '250 m'], [1000, '1 km'], [5000, '5 km']].map(([radius, label]) => button(label, () => reviewed(() => {
-                  if (storage.getItem('crux.areaRequest') !== regionRequestSnapshot ||
-                    storage.getItem('crux.areaRegionNonce') !== String(regionNonce)) {
-                    throw new Error('Catalogue results changed. Review the current results before downloading a region.');
-                  }
-                  destinationConfirmation = null;
-                  requestArea(storage, area.name, area.routes[0].point, radius);
-                })))),
+            card([
+              heading('Find a climbing area'),
+              TextInput({ label: 'Area name', value: areaNameDraft, onChange: value => {
+                destinationConfirmation = null;
+                cancelDownload(storage);
+                storage.setItem(inputKey, value);
+              } }),
+              button('Search', () => areaAction(() => {
+                destinationConfirmation = null;
+                const name = storage.getItem(inputKey) || '';
+                if (isUrl(name)) throw Error('Enter an area name, not a URL.');
+                requestArea(storage, name);
+              }), true),
+              nearbyControls(storage, button),
+              text('Search shares the area name with climbing catalogues.'),
+              text('With watch GPS on, opening Areas shares a rounded location with nearby search. No trail is recorded.'),
+              ...nearbyView(storage, view, setView, button, areaAction),
+              ...(storage.getItem(statusKey) ? [text(storage.getItem(statusKey))] : []),
+              ...(reviewedArea ? [
+                text(`Reviewing ${reviewedArea.name} · ${reviewedArea.source}`),
+                ...(reviewedArea.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
+                text(`${reviewedArea.routes.length} routes`),
+                button('Close details', () => setView({ areaReviewResult: false, areaName: null, areaSource: null })),
+                ...reviewedRoutes.items.map(route => text(`${route.name} · approximately ${route.point.lat.toFixed(5)}, ${route.point.lon.toFixed(5)} · ${route.pitches.length} pitch entries`)),
+                ...(reviewedArea.routes.length > 5 ? [reviewedRoutes.controls] : []),
+                ...reviewedPitches.items.map(({ route, pitch, index }) => text(`${route.name} · pitch ${index + 1} · ${human(pitch.discipline)} · ${pitch.system} ${pitch.grade}`)),
+                ...(reviewPitchRows.length > 5 ? [reviewedPitches.controls] : []),
               ] : []),
-            ])),
-            ...(verifiedRegion && results.length ? [
-              text(`Verified region: ${regionRequest.input} · ${regionRequest.radiusM >= 1000 ? regionRequest.radiusM / 1000 + ' km' : regionRequest.radiusM + ' m'} · ${results.length} sectors`),
-              ...(destination ? [text(`Saved destination: ${destination.name} · ${destination.radiusM >= 1000 ? destination.radiusM / 1000 + ' km' : destination.radiusM + ' m'} · ${destination.sectors.length} sectors. Saving replaces it.`)] : []),
-              ...(!destinationConfirming ? [button(destination ? 'Replace destination' : 'Save destination', () => areaAction(() => {
-                if (storage.getItem('crux.areaRequest') !== regionRequestSnapshot || storage.getItem(resultsKey) !== resultsSnapshot ||
-                    storage.getItem('crux.areaRegionNonce') !== String(regionNonce) || !Number.isFinite(Number(storage.getItem(regionDownloadedAtKey))) || Number(storage.getItem(regionDownloadedAtKey)) <= 0) throw Error('Verified region results changed. Review the current results.');
-                if (destination) {
-                  destinationConfirmation = { storage, request: regionRequestSnapshot, results: resultsSnapshot, nonce: regionNonce, revision: destination.revision };
-                  setView({ destinationConfirming: true }); return;
-                }
-                saveDestination(storage, regionRequest.input, regionRequest.center, regionRequest.radiusM, results, Number(storage.getItem(regionDownloadedAtKey)), null);
-                destinationConfirmation = null;
-                storage.setItem(statusKey, 'Destination saved. On watch, open Sector library → Sync region.');
-              }))] : []),
-              ...(destinationConfirming ? [text('This replaces the active destination. Personal saved sectors stay separate.'), button('Confirm destination replacement', () => areaAction(() => {
-                const confirmed = destinationConfirmation;
-                if (!confirmed || confirmed.storage !== storage || storage.getItem('crux.areaRequest') !== confirmed.request || storage.getItem(resultsKey) !== confirmed.results ||
-                    confirmed.nonce !== regionNonce || storage.getItem('crux.areaRegionNonce') !== String(regionNonce) ||
-                    (readDestination(storage)?.revision || null) !== confirmed.revision) throw Error('Destination or verified results changed. Review again.');
-                saveDestination(storage, regionRequest.input, regionRequest.center, regionRequest.radiusM, results, Number(storage.getItem(regionDownloadedAtKey)), confirmed.revision);
-                destinationConfirmation = null;
-                storage.setItem(statusKey, 'Destination saved. On watch, open Sector library → Sync region.');
-              }))] : []),
-            ] : []),
-            ...(destination ? [
-              text(`Watch destination ${destination.name} · ${destination.radiusM >= 1000 ? destination.radiusM / 1000 + ' km' : destination.radiusM + ' m'} · ${destination.sectors.length} sectors. On watch, open Sector library → Sync region. Auto refresh runs only during Sync region after 24 hours, sends the public crag point to the configured catalogues, and uses the saved cache if refresh fails.`),
-              button(destination.autoRefresh ? 'Turn off Auto refresh' : 'Opt in to Auto refresh', () => areaAction(() => setDestinationAutoRefresh(storage, !destination.autoRefresh, destination.revision, destinationSnapshot))),
-              button('Remove destination', () => areaAction(() => { removeDestination(storage, destination.revision); destinationConfirmation = null; })),
-            ] : []),
-            ...(!results.length ? [text('No results yet. Download or validate a pasted pack.')] : []),
-            resultPage.controls,
-            ...(shown ? [
-              heading(shown.name), text(`Source: ${shown.source}`),
-              ...(shown.routes.length ? [
-                button('Save reviewed routes', () => reviewed(() => {
-                  if (readSectors(storage).some(area => area.name === shown.name)) setView({ sectorConfirm: JSON.stringify([shown.name, shown.source]) });
-                  else saveReviewed(false);
-                })),
-                ...(view.sectorConfirm === JSON.stringify([shown.name, shown.source]) ? [
-                  text(`Replace saved routes for ${shown.name}? The selected area stays unchanged.`),
-                  button('Confirm sector replacement', () => reviewed(() => saveReviewed(true))),
-                  button('Keep saved sector', () => setView({ sectorConfirm: null })),
+              ...(selected ? [button(selectedReview ? 'Hide area review' : 'Review selected area', () => {
+                setView({ areaReviewResult: !selectedReview, areaName: selected.name, areaSource: selected.source });
+              })] : []),
+            ]),
+            ...(results.length ? [card([
+              heading('Results'),
+              button('Add all results', () => areaAction(() => {
+                const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+                if (latest.tab !== 'Areas' || storage.getItem(resultsKey) !== resultsSnapshot || storage.getItem(sectorsKey) !== phoneSectorsSnapshot) return;
+                const current = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
+                if (JSON.stringify(current) !== JSON.stringify(results)) return;
+                saveSectors(storage, results);
+                setView({ sectorPage: 0 });
+                storage.setItem(statusKey, 'All results downloaded to phone.');
+              })),
+              ...(catalogueResults && !regionRequest?.center ? [
+                button(view.regionDownloadOpen ? 'Hide Download region' : 'Download region', () => setView({ regionDownloadOpen: !view.regionDownloadOpen })),
+                ...(view.regionDownloadOpen ? [text('Choose a public crag point and radius to discover nearby areas. Catalogue coverage may be incomplete.')] : []),
+              ] : []),
+              ...resultPage.items.map(area => View({ style: { marginBottom: '12px' } }, [
+                text(area.name), text(`Source: ${area.source}`),
+                button('Details', () => setView({ areaReviewResult: true, areaName: area.name, areaSource: area.source })),
+                ...(pendingSectorSaveForView?.storage === storage && pendingSectorSaveForView.area.name === area.name && pendingSectorSaveForView.area.source === area.source ? [
+                  text(`Replace the downloaded phone sector ${area.name}?`),
+                  button('Confirm replacement', () => areaAction(() => {
+                    const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+                    const confirmation = pendingSectorSaveForView;
+                    const current = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea).find(item => item.name === area.name && item.source === area.source);
+                    if (confirmation !== pendingSectorSave || confirmation.storage !== storage || latest.tab !== 'Areas' || confirmation.results !== storage.getItem(resultsKey) || confirmation.library !== storage.getItem(sectorsKey) || JSON.stringify(current) !== JSON.stringify(confirmation.area)) return;
+                    pendingSectorSave = null;
+                    saveSectors(storage, [confirmation.area], true);
+                    setView({ sectorPage: 0, sectorSaveRedraw: !latest.sectorSaveRedraw });
+                    storage.setItem(statusKey, `${area.name} downloaded to phone.`);
+                  })),
+                  button('Cancel', () => {
+                    if (pendingSectorSave !== pendingSectorSaveForView || pendingSectorSaveForView.storage !== storage) return;
+                    pendingSectorSave = null;
+                    redraw('sectorSaveRedraw');
+                  }),
+                ] : [button('Download to phone', () => areaAction(() => {
+                  const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+                  const current = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea).find(item => item.name === area.name && item.source === area.source);
+                  if (latest.tab !== 'Areas' || storage.getItem(resultsKey) !== resultsSnapshot || storage.getItem(sectorsKey) !== phoneSectorsSnapshot || JSON.stringify(current) !== JSON.stringify(area)) return;
+                  if (readSectors(storage).some(saved => saved.name === area.name)) {
+                    pendingSectorSave = { storage, area, results: resultsSnapshot, library: phoneSectorsSnapshot };
+                    redraw('sectorSaveRedraw');
+                  }
+                  else {
+                    saveSectors(storage, [area]);
+                    setView({ sectorPage: 0 });
+                    storage.setItem(statusKey, `${area.name} downloaded to phone.`);
+                  }
+                }))]),
+                ...(catalogueResults && !regionRequest?.center && view.regionDownloadOpen && area.routes.length ? [
+                  text('Region around ' + area.name),
+                  row([[250, '250 m'], [1000, '1 km'], [5000, '5 km']].map(([radius, label]) => button(label, () => reviewed(() => {
+                    if (storage.getItem('crux.areaRequest') !== regionRequestSnapshot || storage.getItem('crux.areaRegionNonce') !== String(regionNonce)) throw new Error('Catalogue results changed. Review the current results before downloading a region.');
+                    destinationConfirmation = null;
+                    requestArea(storage, area.name, area.routes[0].point, radius);
+                  })))),
                 ] : []),
-              ] : [text('This area has no routes to save as a sector.')]),
-              text(`${shown.routes.length} routes`),
-              text('Approximate coordinates and grades require review. Catalogue results may use area coordinates and overall route grades. Omitted or truncated climbs are described in the source. Bouldering problems support V and Font grades.'),
-              text('Each pack supports up to 30 routes and 64 pitch entries per route within 22 KiB.'),
-              ...routes.items.map(route => text(`${route.name} · approximately ${route.point.lat.toFixed(5)}, ${route.point.lon.toFixed(5)} · ${route.pitches.length} pitch entries`)),
-              routes.controls,
-              ...pitches.items.map(({ route, pitch, index }) => text(`${route.name} · pitch ${index + 1} · ${human(pitch.discipline)} · ${pitch.system} ${pitch.grade}`)),
-              pitches.controls,
-            ] : []),
-            button('Clear stored areas', () => areaAction(() => { destinationConfirmation = null; clearAreas(storage); })),
-            text('Clear stored areas removes the selected area, results, destination and private inputs. Saved route sectors are kept.'),
+              ])),
+              ...(results.length > 5 ? [resultPage.controls] : []),
+            ])] : []),
+            ...(verifiedRegion || destination ? [card([
+              ...(verifiedRegion ? [
+                text(`Verified region: ${regionRequest.input} · ${regionRequest.radiusM >= 1000 ? regionRequest.radiusM / 1000 + ' km' : regionRequest.radiusM + ' m'} · ${results.length} sectors`),
+                ...(destination ? [text(`Saved destination: ${destination.name} · ${destination.radiusM >= 1000 ? destination.radiusM / 1000 + ' km' : destination.radiusM + ' m'} · ${destination.sectors.length} sectors. Saving replaces it.`)] : []),
+                ...(!destinationConfirming ? [button(destination ? 'Replace destination' : 'Save destination', () => areaAction(() => {
+                  if (storage.getItem('crux.areaRequest') !== regionRequestSnapshot || storage.getItem(resultsKey) !== resultsSnapshot || storage.getItem('crux.areaRegionNonce') !== String(regionNonce) || !Number.isFinite(Number(storage.getItem(regionDownloadedAtKey))) || Number(storage.getItem(regionDownloadedAtKey)) <= 0) throw Error('Verified region results changed. Review the current results.');
+                  if (destination) {
+                    destinationConfirmation = { storage, request: regionRequestSnapshot, results: resultsSnapshot, nonce: regionNonce, revision: destination.revision };
+                    setView({ destinationConfirming: true });
+                    return;
+                  }
+                  saveDestination(storage, regionRequest.input, regionRequest.center, regionRequest.radiusM, results, Number(storage.getItem(regionDownloadedAtKey)), null);
+                  destinationConfirmation = null;
+                  storage.setItem(statusKey, 'Destination saved. On watch, open Sector library → Sync region.');
+                }))] : []),
+                ...(destinationConfirming ? [text('This replaces the active destination. Personal saved sectors stay separate.'), button('Confirm destination replacement', () => areaAction(() => {
+                  const confirmed = destinationConfirmation;
+                  if (!confirmed || confirmed.storage !== storage || storage.getItem('crux.areaRequest') !== confirmed.request || storage.getItem(resultsKey) !== confirmed.results || confirmed.nonce !== regionNonce || storage.getItem('crux.areaRegionNonce') !== String(regionNonce) || (readDestination(storage)?.revision || null) !== confirmed.revision) throw Error('Destination or verified results changed. Review again.');
+                  saveDestination(storage, regionRequest.input, regionRequest.center, regionRequest.radiusM, results, Number(storage.getItem(regionDownloadedAtKey)), confirmed.revision);
+                  destinationConfirmation = null;
+                  storage.setItem(statusKey, 'Destination saved. On watch, open Sector library → Sync region.');
+                }))] : []),
+              ] : []),
+              ...(destination ? [
+                text(`Watch destination ${destination.name} · ${destination.sectors.length} sectors.`),
+                button(destination.autoRefresh ? 'Turn off Auto refresh' : 'Opt in to Auto refresh', () => areaAction(() => setDestinationAutoRefresh(storage, !destination.autoRefresh, destination.revision, destinationSnapshot))),
+              ] : []),
+            ])] : []),
           ]);
         } catch (error) {
-          content = card([
-            heading('Areas'),
-            text(`Stored area data could not be read: ${error.message || String(error)}`),
-            text('Clear the selected area, results and private inputs to recover. Saved sectors and session history are kept.'),
-            button('Clear stored areas', () => clearAreas(storage)),
-          ]);
+          content = card([heading('Areas'), text(`Stored area data could not be read: ${error.message || String(error)}`)]);
         }
         let sectorPanel;
-        const sectorAction = action => {
-          try { action(); } catch (error) { storage.setItem(statusKey, error.message || String(error)); }
-        };
-        const clearSectorControls = () => view.clearSectorsConfirm ? [
-          text('Clear all saved route sectors? The selected area stays unchanged.'),
-          button('Confirm clear saved sectors', () => sectorAction(() => {
-            clearSectors(storage); setView({ clearSectorsConfirm: false, sectorConfirm: null, sectorPage: 0 });
-            storage.setItem(statusKey, 'Saved sectors cleared. Selected area kept.');
-          })),
-          button('Cancel clear saved sectors', () => setView({ clearSectorsConfirm: false })),
-        ] : [button('Clear saved sectors', () => setView({ clearSectorsConfirm: true }))];
         try {
           const library = readSectors(storage);
+          if (pendingDeletion?.storage === storage) {
+            const current = library.find(item => item.name === pendingDeletion.area.name);
+            if (pendingDeletion.page !== (view.sectorPage || 0) || !current || JSON.stringify(current) !== JSON.stringify(pendingDeletion.area)) pendingDeletion = null;
+          }
           const sectors = paginate(library, 'sectorPage');
-          sectorPanel = card([
-            heading('Saved route sectors'),
-            text(`${library.length}/24 sectors · unique case-sensitive names · independent of the selected area`),
-            text('Only route names, pitches, coordinates and source are saved here.'),
-            text(storage.getItem(statusKey) || ''),
-            ...sectors.items.map(area => View({ style: { marginBottom: '12px' } }, [
-              text(`${area.name} · ${area.routes.length} ${area.routes.length === 1 ? 'route' : 'routes'}`), text(`Source: ${area.source}`),
-              button('Remove sector ' + (area.name.length > 24 ? area.name.slice(0, 23) + '…' : area.name), () => sectorAction(() => {
-                removeSector(storage, area.name); setView({ sectorConfirm: null });
-                storage.setItem(statusKey, 'Sector removed. Selected area kept.');
-              })),
-            ])),
-            ...(!library.length ? [text('No saved sectors. Review a result above and save its routes, or add all route results.')] : []),
-            sectors.controls,
-            ...clearSectorControls(),
+          sectorPanel = View({}, [
+            card([
+              heading('Downloaded to phone'),
+              text(`${library.length}/24 sectors`),
+              ...sectors.items.map(area => {
+                const deleteConfirmation = pendingDeletion?.storage === storage && pendingDeletion.page === (view.sectorPage || 0) && pendingDeletion.area.name === area.name ? pendingDeletion : null;
+                const confirming = deleteConfirmation && pendingDeletion === deleteConfirmation;
+                const confirmDelete = () => areaAction(() => {
+                  const latest = JSON.parse(storage.getItem(viewKey) || '{}');
+                  if (!deleteConfirmation || pendingDeletion !== deleteConfirmation || latest.tab !== 'Areas' || (latest.sectorPage || 0) !== deleteConfirmation.page) return;
+                  const current = readSectors(storage).find(item => item.name === area.name);
+                  if (!current || JSON.stringify(current) !== JSON.stringify(deleteConfirmation.area)) return;
+                  removeSector(storage, area.name);
+                  pendingDeletion = null;
+                  const remaining = readSectors(storage);
+                  setView({ sectorPage: Math.min(latest.sectorPage || 0, Math.max(0, Math.ceil(remaining.length / 5) - 1)), sectorDeleteRedraw: !latest.sectorDeleteRedraw });
+                  storage.setItem(statusKey, `${area.name} deleted from phone. The watch copy stays.`);
+                });
+                return View({ style: { marginBottom: '12px' } }, [
+                  text(`${area.name} · ${area.routes.length} ${area.routes.length === 1 ? 'route' : 'routes'}`),
+                  ...(confirming ? [text(`Delete ${area.name} from phone? The downloaded watch copy stays.`), button('Confirm delete', confirmDelete), button('Cancel', () => {
+                    if (pendingDeletion !== deleteConfirmation) return;
+                    pendingDeletion = null;
+                    redraw('sectorDeleteRedraw');
+                  })] : [button('Delete from phone', () => {
+                    pendingDeletion = { storage, area, page: view.sectorPage || 0 };
+                    redraw('sectorDeleteRedraw');
+                  })]),
+                ]);
+              }),
+              ...(library.length > 5 ? [sectors.controls] : []),
+            ]),
+            card([heading('Download to watch'), text('On your watch, open Settings → Offline areas → From phone. Choose an area and tap Download.')]),
           ]);
         } catch (error) {
-          sectorPanel = card([heading('Saved route sectors'), text('Sector library could not be read: ' + error.message),
-            ...clearSectorControls(),
-          ]);
+          sectorPanel = View({}, [card([heading('Downloaded to phone'), text('Sector library could not be read: ' + error.message)]), card([heading('Download to watch'), text('On your watch, open Settings → Offline areas → From phone. Choose an area and tap Download.')])]);
         }
-        const editingAreaSnapshot = storage.getItem(areaKey);
-        const refreshAreas = () => {
-          const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-          if (latest.tab === 'Areas') storage.setItem(viewKey, JSON.stringify({
-            ...latest, areasRedraw: !latest.areasRedraw,
-            ...(storage.getItem(areaKey) !== editingAreaSnapshot ? { areaReviewResult: false, areaName: null, areaSource: null, areaRoutePage: 0, areaPitchPage: 0, sectorConfirm: null } : {}),
-          }));
-        };
-        const routesEditor = routeEditor(storage, refreshAreas);
-        content = View({}, [content, ...(routesEditor ? [card([
-          text('Route edits update the selected area only. Saved sectors keep their existing copies. After editing, save the reviewed routes and download the sector again on the watch.'),
-          routesEditor,
-        ])] : []), sectorPanel]);
-      } else if (view.tab === 'Trends') {
-        const mode = trendMode(view.mode);
-        const changeTrend = changes => {
-          const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-          if (latest.tab !== 'Trends' || trendMode(latest.mode) !== mode || Boolean(latest.periods) !== Boolean(view.periods) || Boolean(latest.rollingTraining) !== Boolean(view.rollingTraining)) return;
-          storage.setItem(viewKey, JSON.stringify({ ...latest, ...changes }));
-        };
-        const changeZones = changes => {
-          try {
-            const latest = JSON.parse(storage.getItem(viewKey) || '{}');
-            if (latest.tab !== 'Trends' || trendMode(latest.mode) !== mode || (latest.period || 'all') !== (view.period || 'all') ||
-                JSON.stringify(latest.dateRange || null) !== JSON.stringify(view.dateRange || null) || latest.periods || latest.rollingTraining ||
-                Boolean(latest.hrZonesOpen) !== Boolean(view.hrZonesOpen) || latest.zoneSet !== view.zoneSet || latest.selected !== view.selected) return;
-            storage.setItem(viewKey, JSON.stringify({ ...latest, ...changes }));
-          } catch (_) {}
-        };
-        const trendControls = [
-          heading('Trends'),
-          text('Excluded activities still count toward activity totals. Their load and effort are omitted.'),
-          chips(['all', 'Climbing', 'Boulder', ...(history.some(entry => entry.session.mode === 'Hangboard') ? ['Hangboard'] : [])], mode, mode => changeTrend({ mode, trendPage: 0, zoneSet: -1 })),
-          ...(view.periods || view.rollingTraining ? [button('Back to activity trends', () => changeTrend({ periods: false, rollingTraining: false }))] : []),
-          ...(!view.periods ? [button('Compare periods', () => changeTrend({ periods: true, rollingTraining: false }))] : []),
-          ...(!view.rollingTraining ? [button('Show rolling load', () => changeTrend({ periods: false, rollingTraining: true }))] : []),
-        ];
-        if (view.periods) {
-          const comparison = periodsView(storage, history, mode, () => {
-            changeTrend({ periodsRedraw: !JSON.parse(storage.getItem(viewKey) || '{}').periodsRedraw });
-          });
-          content = card([...trendControls, ...(comparison ? [comparison] : [])]);
-        } else if (view.rollingTraining) {
-          const rolling = trainingView(history, mode, Date.now());
-          content = card([
-            ...trendControls,
-            text('Rolling load · 7 and 42 days ending today, scoped to the selected mode. Calendar periods and custom date ranges do not apply. Separate from effort × time session load (sRPE).'),
-            ...(rolling ? [rolling] : []),
-          ]);
-        } else {
-          let range = null;
-          let rangeError = '';
-          try { range = validateRange(view.dateRange); } catch (error) { rangeError = error.message; }
-          const now = Date.now();
-          const stats = aggregate(history, view.period || 'all', mode, now, range);
-          const hanging = hangTotals(stats.entries);
-          const hangOnly = view.mode === 'Hangboard';
-          const days = paginate(Object.keys(stats.trend).sort().reverse(), 'trendPage');
-          const analysis = analyze(stats.entries);
-          const systems = Object.keys(analysis.pyramids);
-          const scale = systems.includes(view.analysisScale) ? view.analysisScale : systems[0];
-          const pyramid = paginate(analysis.pyramids[scale] || [], 'pyramidPage');
-          const progression = paginate(analysis.progression[scale] || [], 'progressPage');
-          const progressionLadder = (scale === 'YDS' ? outdoorGrades : boulderGrades)[scale] || [];
-          const pyramidCounts = {};
-          (analysis.pyramids[scale] || []).forEach(item => { pyramidCounts[item.grade] = item.count; });
-          const record = (label, value, unit) => text(value ? `${label}: ${unit === 'time' ? duration(value.value) : `${value.value} ${unit}`} · ${value.day || localDay(value.at)}` : `${label}: No data`);
-          content = card([
-            ...trendControls,
-            chips(['week', 'month', 'year', 'all'], view.period || 'all', period => setView({ period, trendPage: 0, zoneSet: -1 })),
-            TextInput({ label: 'From local date (YYYY-MM-DD, optional)', value: view.rangeFrom || '', onChange: rangeFrom => setView({ rangeFrom }) }),
-            TextInput({ label: 'To local date (YYYY-MM-DD, optional)', value: view.rangeTo || '', onChange: rangeTo => setView({ rangeTo }) }),
-            row([
-              button('Apply date range', () => act(() => setView({ dateRange: validateRange({ from: (view.rangeFrom || '').trim(), to: (view.rangeTo || '').trim() }), trendPage: 0, pyramidPage: 0, progressPage: 0, zoneSet: -1 }))),
-              button('Clear date range', () => setView({ dateRange: null, rangeFrom: '', rangeTo: '', trendPage: 0, pyramidPage: 0, progressPage: 0, zoneSet: -1 })),
-            ]),
-            text(rangeError ? `Invalid saved date range ignored: ${rangeError}. Clear or reapply it.` : range ? `Inclusive local range: ${range.from || 'earliest'} through ${range.to || 'latest'}, intersected with the selected calendar period.` : 'No custom date range. Blank bounds are unlimited.'),
-            button(view.hrZonesOpen ? 'Hide HR zones' : 'Show HR zones', () => changeZones({ hrZonesOpen: !view.hrZonesOpen, zoneSet: -1 })),
-            ...(view.hrZonesOpen ? [zoneDistributionView(zoneDistribution(history, view.period || 'all', mode, now, range), view.zoneSet,
-              group => changeZones({ zoneSet: group }))] : []),
-            text(hangOnly ? `${stats.entries.length} Hangboard sessions` : `${stats.entries.length} sessions · ${stats.sends} sends · ${sendRate(stats)} send rate`),
-            ...(!hangOnly ? [text(volume(stats)), text(`${duration(stats.climbMs)} climbing · ${ascent(stats.ascentM, stats.ascentCount, stats.attempts)} ascent`)] : []),
-            ...(hanging.sessions || hangOnly ? [text(hangLabel(hanging)), text('Counts and hanging time follow each saved plan’s fixed timeline, excluding pauses and including partial holds in hanging time.')] : []),
-            text(`Session load: ${loadText(stats.sessionLoad)} · ${stats.ratedSessions} rated sessions`),
-            text(loadExplanation),
-            ...(!hangOnly ? [
-            text('Send rate is sends per recorded attempt or pitch entry. Weeks begin Monday; dates use local time.'),
-            text(`Onsights: ${analysis.attempts ? Math.round(analysis.onsights / analysis.attempts * 100) + '%' : '—'} · ${analysis.onsights} of ${analysis.attempts} recorded attempts/pitch entries`),
-            text('Records and pyramids cover retained sessions within the selected period and mode. Each recorded entry counts once, including a linked-pitch entry.'),
-            heading('Send-only grade pyramid'),
-            chips(systems, scale, analysisScale => setView({ analysisScale, pyramidPage: 0, progressPage: 0 })),
-            text(scale || 'No graded sends in this selection.'),
-            text(analysis.mostSent[scale] ? `Most sent (${scale}): ${analysis.mostSent[scale].map(item => `${item.grade} · ${item.count}`).join(' / ')}` : 'No most-sent grade.'),
-            ...bars(pyramidCounts, pyramid.items.map(item => item.grade)), pyramid.controls,
-            heading('Redpoint personal bests'),
-            text('Chronological improvements within this period, mode and scale. Bar position follows the recorded grade ladder.'),
-            ...progression.items.map(item => {
-              const rank = progressionLadder.indexOf(item.grade);
-              return View({ style: { margin: '3px 0', padding: '5px 7px', borderRadius: '6px', backgroundColor: '#172330' } }, [
-                text(`${localDay(item.at)} · ${scale} ${item.grade}`, '#dce5ef'),
-                ...(rank < 0 ? [text('Grade position unavailable')] : [View({ style: { height: '6px', borderRadius: '3px', backgroundColor: '#304253' } }, [
-                  View({ style: { height: '6px', borderRadius: '3px', width: `${100 * (rank + 1) / progressionLadder.length}%`, backgroundColor: '#c7f06b' } }, []),
-                ])]),
-              ]);
-            }),
-            ...(!progression.items.length ? [text('No Redpoints in this scale.')] : []), progression.controls,
-            heading('Personal records · selected scope'),
-            record('Most sends in a local day', analysis.maxDailySends, 'sends'),
-            record('Longest climb', analysis.longestClimb, 'time'),
-            record('Greatest single-entry ascent', analysis.greatestAscent, 'm'),
-            text(analysis.hardestFlash[scale] ? `Hardest Flash: ${scale} ${analysis.hardestFlash[scale].grade} · ${localDay(analysis.hardestFlash[scale].at)}` : 'No Flash in this scale.'),
-            text(analysis.hardestOnsight[scale] ? `Hardest Onsight: ${scale} ${analysis.hardestOnsight[scale].grade} · ${localDay(analysis.hardestOnsight[scale].at)}` : 'No Onsight in this scale.'),
-            heading('Hardest sent'),
-            ...(Object.keys(stats.hardest).length ? Object.keys(stats.hardest).map(system => text(`${system} ${stats.hardest[system]}`)) : [text('No sends in this period.')]),
-            heading('Grades · all attempts'), ...bars(stats.grades),
-            heading('Styles'), ...bars(stats.styles),
-            ] : []),
-            heading('Daily activity'),
-            ...days.items.map(day => {
-              const daily = stats.trend[day];
-              const dailyHang = hangTotals(stats.entries.filter(({ session }) => localDay(session.startedAt) === day));
-              return View({ style: { marginBottom: '12px' } }, [text(day),
-                ...(!hangOnly ? [text(`${volume(daily)} · ${daily.sends} sends · ${sendRate(daily)}`), text(`${duration(daily.climbMs)} climbing · ${ascent(daily.ascentM, daily.ascentCount, daily.attempts)} ascent`)] : []),
-                ...(dailyHang.sessions ? [text(hangLabel(dailyHang))] : []),
-              ]);
-            }),
-            days.controls,
-          ]);
-        }
+        content = View({}, [content, sectorPanel]);
       } else {
         const selected = history.find(entry => entry.session.startedAt === view.selected);
         if (selected) {
@@ -769,7 +654,7 @@ AppSettingsPage({
               row([...(breakdownPage ? [button('Previous grades', () => changeDetail({ breakdownPage: breakdownPage - 1 }))] : []),
                 ...((breakdownPage + 1) * 5 < breakdown.length ? [button('Next grades', () => changeDetail({ breakdownPage: breakdownPage + 1 }))] : [])]),
             ] : []),
-            text('Pitch edits here are phone-only. They update this logbook, trends, route suggestions and exported JSON. Watch originals are preserved. Reset to watch version removes an entry’s phone edits.'),
+            text('Pitch edits here are phone-only. They update this logbook, route suggestions and exported JSON. Watch originals are preserved. Reset to watch version removes an entry’s phone edits.'),
             text('Not a climb hides an entry from phone totals and exported attempts. The raw trace, watch data and route notes are kept. Restore it below to retain its prior phone edits.'),
             ...(['Outdoor', 'Boulder'].includes(session.mode) ? [
               ...(session.mode === 'Outdoor' ? [text('Naming a route with GPS makes it available for nearby matching on the watch.')] : []),
@@ -882,17 +767,14 @@ AppSettingsPage({
           ]);
         } else {
           const paused = inProgressView(storage, refreshLogbook(null));
-          content = card([
+          content = View({}, [
             heading('Logbook'),
-            importView(storage, refreshLogbook(null)),
             ...(paused ? [paused] : []),
             logbookView(storage, history, refreshLogbook(view.selected ?? null), startedAt => setView({ selected: startedAt, attemptPage: 0, holdPage: 0, excludedPage: 0, routePage: 0, editAttemptKey: null, editRoute: null })),
           ]);
         }
       }
-      return Section({ style: { backgroundColor: '#0b1420', padding: '16px' } }, [
-        heading('CRUX'),
-        chips(tabs, view.tab || 'Logbook', tab => setView({ tab, selected: null })),
+      return screen([
         ...(!['Areas', 'Watch'].includes(view.tab) && storage.getItem(messageKey) ? [text(storage.getItem(messageKey))] : []),
         content,
       ]);
