@@ -376,10 +376,6 @@ struct Recorder: View {
                 book.save(entry) { try book.core.pause($0, now: $1) }
             }
             if record.current == nil {
-                if let last = record.attempts.last, last.unreviewed != true {
-                    Text("\(last.routeName ?? "Last climb") · \(last.grade ?? "Ungraded") · \(last.style)")
-                        .font(.footnote.bold()).foregroundStyle(lime)
-                }
                 if autoStart {
                     Label(book.altitudeUnavailable ? "Auto on · No altitude" : "Auto-detect on", systemImage: "waveform")
                         .font(.footnote.bold()).foregroundStyle(book.altitudeUnavailable ? Color.orange : lime)
