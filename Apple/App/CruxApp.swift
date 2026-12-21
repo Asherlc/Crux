@@ -60,10 +60,10 @@ struct Recorder: View {
     @State private var healthError: String?
     @State private var showingLowMovesHelp = false
     #if os(iOS)
-    @State private var phoneTab = "Logbook"
+    @State private var phoneTab = "Record"
     @State private var logbookFilter = "All"
     @State private var logbookQuery = ""
-    private let phoneTabs = ["Logbook", "Areas", "Settings", "Live"]
+    private let phoneTabs = ["Record", "Logbook", "Areas", "Settings"]
     #endif
     @AppStorage("automaticClimbs") private var automatic = true
     @AppStorage("healthWorkouts") private var health = false
@@ -71,6 +71,10 @@ struct Recorder: View {
     @AppStorage("leadFalls") private var leadFalls = false
     @AppStorage("pitchAutoFinish") private var pitchAutoFinish = false
     @AppStorage("autoPitchStart") private var autoPitchStart = true
+    #if os(iOS)
+    @AppStorage("boulderGradeSystem") private var boulderGradeSystem = "V"
+    @AppStorage("climbingGradeSystem") private var climbingGradeSystem = "YDS"
+    #endif
 
     private var sessionSettings: String {
         "{\"lowMoves\":\(lowMoves),\"leadFalls\":\(leadFalls),\"pitchAutoFinish\":\(pitchAutoFinish),\"autoPitchStart\":\(autoPitchStart)}"
@@ -139,7 +143,7 @@ struct Recorder: View {
             switch phoneTab {
             case "Areas": AreaDownloadView(book: book)
             case "Settings": settings
-            case "Live": liveTab
+            case "Record": liveTab
             default: logbookTab
             }
         }
@@ -150,17 +154,22 @@ struct Recorder: View {
     private var liveTab: some View {
         ScrollView {
             VStack(spacing: 12) {
+                action("Bouldering", "figure.climbing", primary: true) { startPhone("Boulder") }
+                action("Climbing", "mountain.2.fill") { startPhone("Outdoor") }
                 if let status = book.companion.status { Text(status).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
                 if let live = book.companion.remote {
                     TimelineView(.periodic(from: .now, by: 5)) { context in RemoteLivePanel(live: live, now: context.date) }
                 } else {
                     Text("No active session from your paired watch.").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text("Start a session on this phone").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-                action("Bouldering", "figure.climbing", primary: true) { Task { await book.start("Boulder", automatic: automatic, health: health, settings: sessionSettings) } }
-                action("Climbing", "mountain.2.fill") { Task { await book.start("Outdoor", automatic: false, health: health, settings: sessionSettings) } }
             }.padding(20)
         }
+    }
+
+    private func startPhone(_ mode: String) {
+        let preferred = mode == "Boulder" ? boulderGradeSystem : climbingGradeSystem
+        Task { await book.start(mode, automatic: mode == "Boulder" ? automatic : false, health: health,
+                                settings: sessionSettings, preferredSystem: preferred) }
     }
 
     private var logbookTab: some View {
@@ -262,6 +271,14 @@ struct Recorder: View {
             }
             NavigationLink("Alerts and zones") { MetricsSettings() }
             #if os(iOS)
+            Section("Recording grades") {
+                Picker("Bouldering", selection: $boulderGradeSystem) {
+                    ForEach((try? book.core.choices(mode: "Boulder", discipline: "boulder").systems) ?? [], id: \.self) { Text($0).tag($0) }
+                }
+                Picker("Climbing", selection: $climbingGradeSystem) {
+                    ForEach((try? book.core.choices(mode: "Outdoor", discipline: "lead").systems) ?? [], id: \.self) { Text($0).tag($0) }
+                }
+            }
             NavigationLink("FIT sync") { FITSettings(transfer: book.fitTransfer) }
             #endif
             Text("Roped climbing detects pitch starts by default. Turn pitch auto-start off to start manually.")
@@ -435,6 +452,9 @@ struct Recorder: View {
                         book.save(entry) { try book.core.finishAttempt($0, style: style, now: $1) }
                     }
                 }
+                #if os(iOS)
+                .labelStyle(.titleOnly)
+                #endif
             } else {
                 if record.selectedRoute == nil && record.selectedProblem == nil && record.nextPitch != true && !(record.mode == "Boulder" && autoStart && !pending.isEmpty) {
                     if book.disciplines.count > 1 {
@@ -444,11 +464,10 @@ struct Recorder: View {
                             }
                         }
                     }
+                    #if os(watchOS)
                     Picker("Grade system", selection: Binding(get: { record.system ?? "" }, set: book.setSystem)) {
                         ForEach(book.systems, id: \.self) { Text($0).tag($0) }
-                    }
-                    #if os(watchOS)
-                    .pickerStyle(.navigationLink)
+                    }.pickerStyle(.navigationLink)
                     #endif
                     Picker("Grade", selection: $book.grade) {
                         ForEach(book.grades, id: \.self) { Text($0).tag($0) }
@@ -615,6 +634,7 @@ private struct PausedSessionControls: View {
                         .font(.headline.monospacedDigit())
                 }
                 .accessibilityElement(children: .combine)
+                #endif
                 if entry.session.mode == "Outdoor", entry.session.current != nil {
                     PossibleBelayPrompt(record: entry.session)
                 }
@@ -623,18 +643,6 @@ private struct PausedSessionControls: View {
                     action("End pitch", "flag") { book.endPitch(entry) }
                 }
                 action("Finish", "flag.checkered") { showingChoices = true }
-                #else
-                if entry.session.mode == "Outdoor", entry.session.current != nil {
-                    PossibleBelayPrompt(record: entry.session)
-                }
-                HStack {
-                    action("Resume", "play.fill", primary: true) { resume() }
-                    if entry.session.mode == "Outdoor", entry.session.current != nil {
-                        action("End pitch", "flag") { book.endPitch(entry) }
-                    }
-                    action("Finish", "flag.checkered") { showingChoices = true }
-                }
-                #endif
             }
         }
     }
@@ -658,6 +666,7 @@ private struct DetectedReview: View {
     @Environment(\.dismiss) private var dismiss
     @State private var grade = ""
     @State private var problem: RouteChoice?
+    @State private var gradeOnly = false
 
     var body: some View {
         let attempt = entry.session.attempts[index]
@@ -665,7 +674,8 @@ private struct DetectedReview: View {
         let system = problem?.system ?? attempt.system ?? entry.session.system ?? ""
         let choices = try? book.core.choices(mode: mode, discipline: attempt.discipline ?? entry.session.discipline)
         let grades = choices?.grades[system] ?? []
-        let selected = grade.isEmpty ? attempt.grade ?? "" : grade
+        let fallback = attempt.grade.flatMap { grades.contains($0) ? $0 : nil } ?? ""
+        let selected = grade.isEmpty ? fallback : grade
         List {
             Section("Detected climb \(index + 1)") {
                 if mode == "Boulder" {
@@ -675,14 +685,28 @@ private struct DetectedReview: View {
                         Label(problem?.name ?? attempt.routeName ?? "Find problem", systemImage: "magnifyingglass")
                     }
                     if problem != nil {
-                        Button(attempt.routeName == nil ? "Grade only" : "Undo selection") {
+                        #if os(iOS)
+                        let title = "Undo selection"
+                        #else
+                        let title = attempt.routeName == nil ? "Grade only" : "Undo selection"
+                        #endif
+                        Button(title) {
                             problem = nil
                             grade = ""
+                            gradeOnly = false
                         }
                     }
+                    #if os(iOS)
+                    if problem == nil, attempt.routeName == nil, attempt.point != nil {
+                        Button(gradeOnly ? "Show nearby problems" : "Grade only") { gradeOnly.toggle() }
+                    }
+                    #endif
                 } else if let name = attempt.routeName { Text(name) }
-                Picker("Grade", selection: Binding(get: { selected }, set: { grade = $0 })) {
-                    ForEach(grades, id: \.self) { Text($0).tag($0) }
+                if !grades.isEmpty || (fallback.isEmpty && problem == nil) {
+                    Picker("Grade", selection: Binding(get: { selected }, set: { grade = $0 })) {
+                        if fallback.isEmpty && problem == nil { Text("Ungraded").tag("") }
+                        ForEach(grades, id: \.self) { Text($0).tag($0) }
+                    }
                 }
                 if let suggested = problem?.grades.first {
                     Text("Problem grade · \(suggested)").font(.caption).foregroundStyle(.secondary)
@@ -694,13 +718,23 @@ private struct DetectedReview: View {
                     }
                 }
             }
-            if mode == "Boulder", problem == nil, let point = attempt.point {
+            if mode == "Boulder", problem == nil, !gradeOnly, let point = attempt.point {
                 NearbyProblems(book: book, point: point, choose: choose)
             }
             Section("Save result") {
+                #if os(iOS)
+                ForEach(book.styles, id: \.self) { style in
+                    action(style, style == "Attempt" ? "arrow.uturn.backward" : "checkmark", primary: style == "Flash") {
+                        save(style, grade: selected)
+                    }
+                }
+                .labelStyle(.titleOnly)
+                .buttonStyle(.plain)
+                #else
                 ForEach(book.styles, id: \.self) { style in
                     Button(style) { save(style, grade: selected) }
                 }
+                #endif
             }
             Button("Review later") { dismiss() }
             Button("Discard", role: .destructive) { save("discard", grade: selected) }
@@ -711,6 +745,7 @@ private struct DetectedReview: View {
     private func choose(_ row: RouteChoice) {
         problem = row
         grade = row.grades[0]
+        gradeOnly = false
     }
 
     private func save(_ style: String, grade: String) {
