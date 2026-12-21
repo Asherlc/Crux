@@ -287,7 +287,7 @@ test('Settings can preview a downloaded route without creating setup or a sessio
   h.click('Garden · 1'); h.click('Browse routes'); h.click('Route 0');
   assert.equal(p.view, 'guide');
   assert.equal(p.setup, null); assert.equal(p.session, null);
-  assert.ok(h.values().some(value => /PITCH GUIDE/.test(value)));
+  assert.ok(h.values().some(value => /Grade · YDS 5\.9/.test(value)));
   h.click('Back');
   assert.equal(p.view, 'sectors');
   assert.equal(p.sectorsOrigin, 'settings');

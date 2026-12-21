@@ -95,6 +95,21 @@ test('paused belay end backdates the pitch and preserves the pause interval', ()
   assert.deepEqual(restored.pauses, [[184000, 250000]]);
 });
 
+test('confirmed belay excludes small post-stop altitude drift from pitch ascent and loss', () => {
+  const s = createSession('Outdoor', 0); startAttempt(s, 1000);
+  s.current.startAltitude = 100; s.current.highestAltitude = 108;
+  recordSample(s, { altitude: 108 }); trackBelay(s, 2000, 108);
+  recordSample(s, { altitude: 109 }); trackBelay(s, 7000, 109);
+  recordSample(s, { altitude: 108 }); trackBelay(s, 12000, 108);
+  for (let at = 17000; at <= 182000; at += 5000) trackBelay(s, at, 108);
+  pauseSession(s, 184000);
+  const attempt = endPitch(s, 185000);
+  assert.equal(attempt.ascentM, 8);
+  assert.equal(attempt.lossM, 0);
+  assert.equal(s.phaseStats.rest.gainM, 1);
+  assert.equal(s.phaseStats.rest.lossM, 1);
+});
+
 test('paused belay end falls back to the manual pause time and rejects wrong contexts', () => {
   const s = createSession('Outdoor', 0); startAttempt(s, 1000); pauseSession(s, 5000);
   const attempt = endPitch(s, 7000);

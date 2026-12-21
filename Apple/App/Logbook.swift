@@ -305,7 +305,7 @@ final class Logbook {
         fitTransfer.retryPending()
         #endif
         guard let active else { return }
-        if active.session.phase != "paused" { startSensors(active); startLocation(active) }
+        if active.session.phase != "paused" { startSensors(active) }
         if active.session.appleHealth == true {
             starting = true
             Task {
@@ -317,12 +317,7 @@ final class Logbook {
 
     func setForeground(_ isForeground: Bool) {
         foreground = isForeground
-        guard let active else { return }
-        if isForeground {
-            startLocation(active)
-        } else {
-            stopLocation()
-        }
+        if !isForeground { stopLocation() }
     }
 
     func start(_ mode: String, automatic: Bool, health: Bool, settings: String = "{}") async {
@@ -434,11 +429,6 @@ final class Logbook {
         altitudeUnavailable = false
         sensorStatus = "Recording altitude…"
         sensors.start(previousAltitude: entry.session.appleAltitude)
-    }
-
-    private func startLocation(_ entry: Entry) {
-        guard foreground, ["Outdoor", "Boulder"].contains(entry.session.mode), entry.session.phase != "paused" else { return }
-        location.start()
     }
 
     func requestNearbyLocation() {
@@ -574,7 +564,6 @@ final class Logbook {
                     workout.setPaused(true)
                 } else if oldPhase == nil || oldPhase == "paused" {
                     startSensors(entry)
-                    startLocation(entry)
                     if oldPhase != nil { workout.setPaused(false) }
                 }
             }

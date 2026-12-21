@@ -74,6 +74,8 @@ export function trackBelay(session, now, altitude) {
       state.hrSum = attempt.hrSum || 0;
       state.hrCount = attempt.hrCount || 0;
       state.hrMax = attempt.hrMax || 0;
+      state.highestAltitude = attempt.highestAltitude;
+      state.lossM = attempt.lossM || 0;
       state.postHrMax = 0;
     }
   }

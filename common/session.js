@@ -310,6 +310,8 @@ export function endPitch(session, now) {
     session.current.hrSum = stopState.hrSum;
     session.current.hrCount = stopState.hrCount;
     session.current.hrMax = stopState.hrMax || null;
+    if (Number.isFinite(stopState.highestAltitude)) session.current.highestAltitude = stopState.highestAltitude;
+    if (Number.isFinite(stopState.lossM) && stopState.lossM >= 0) session.current.lossM = stopState.lossM;
   }
   resumeSession(session, pauseAt);
   const attempt = finishAttempt(session, split);
