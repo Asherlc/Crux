@@ -10,6 +10,8 @@ const position = coords => coords && { lat: coords.latitude, lon: coords.longitu
 // Rounding both axes can shift the center by up to 79 m. Use a fixed
 // margin for discovery, then apply the requested radius locally.
 function discoverNearby(catalogue, center, radiusM) {
+  if (!validFix(center)) fail('Invalid region center');
+  if (![250, 1000, 5000].includes(radiusM)) fail('Region radius must be 250, 1000, or 5000 m');
   return catalogue.searchNearby(+center.lat.toFixed(3), +center.lon.toFixed(3), radiusM + 80);
 }
 
@@ -207,6 +209,30 @@ async function namedAreas(source, input, send) {
   return results;
 }
 
+// Preview only. Fetch routes for the selected provider ID after a tap.
+export async function discoverNearbyAreas({ center, radiusM = 1000 }, fetchFn) {
+  const catalogue = catalogueSearch(catalogueRequest(fetchFn));
+  const sources = await discoverNearby(catalogue, center, radiusM);
+  const available = sources.filter(s => s.status === 'ok');
+  if (!available.length) fail('Catalogue unavailable. Try again later.');
+  const areas = [];
+  for (const source of available) {
+    for (const area of source.areas) {
+      const distance = rangeTo(center, position(area.coordinates));
+      if (!distance || distance.metres > radiusM) continue;
+      areas.push({ ...area, providerId: source.providerId, metres: distance.metres, complete: source.complete });
+    }
+  }
+  return areas.sort((a, b) => a.metres - b.metres).slice(0, 24);
+}
+
+export async function downloadSelectedArea(area, fetchFn) {
+  const catalogue = catalogueSearch(catalogueRequest(fetchFn));
+  const result = await catalogue.getAreaRoutes(area.providerId, area.externalId);
+  if (result.status !== 'ok') fail('Catalogue unavailable. Try again later.');
+  return cataloguePacks([{ ...result, searchArea: area, complete: result.complete && area.complete }]);
+}
+
 export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
   if (typeof input !== 'string' || typeof fetchFn !== 'function') fail('Supply an area name or HTTPS URL and fetch');
   input = input.trim();
@@ -217,13 +243,10 @@ export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
     if (!pack.length || pack.length > 6) fail('Pack must contain 1–6 areas');
     return pack.map(validateArea);
   }
-  if (center !== undefined) {
-    if (!validFix(center)) fail('Invalid region center');
-    if (![250, 1000, 5000].includes(radiusM)) fail('Region radius must be 250, 1000, or 5000 m');
-  } else if (/^[a-z][a-z0-9+.-]*:/i.test(input) || input.length < 3 || input.length > 60) fail('Area name must be 3–60 characters');
+  if (center === undefined && (/^[a-z][a-z0-9+.-]*:/i.test(input) || input.length < 3 || input.length > 60)) fail('Area name must be 3–60 characters');
   const send = catalogueRequest(fetchFn);
   const catalogue = catalogueSearch(send);
-  const sources = center ? await discoverNearby(catalogue, center, radiusM) : await catalogue.searchAreas(input);
+  const sources = center !== undefined ? await discoverNearby(catalogue, center, radiusM) : await catalogue.searchAreas(input);
   if (!sources.some(s => s.status === 'ok')) fail('Catalogue unavailable. Try again later.');
   // Fetch one area per source at a time and retain the catalogue's source order.
   const results = await Promise.all(sources.filter(s => s.status === 'ok').map(async source => {

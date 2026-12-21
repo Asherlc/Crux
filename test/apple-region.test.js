@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { downloadAreas, findProblems } from '../.tools/area-download.js';
+import { downloadAreas, findProblems, discoverNearbyAreas, downloadSelectedArea } from '../.tools/area-download.js';
 
 const center = { lat: 38, lon: -120 };
 const area = { uuid: '06a4e59a-2992-45a8-9eab-2edaf723ca47', area_name: 'Garden', pathTokens: ['Garden'],
@@ -180,4 +180,39 @@ test('problem name search works without a location and invalid or conflicting qu
   }
   await assert.rejects(findProblems({ name: 'Pebble', center }, unused));
   await assert.rejects(findProblems({ center: { lat: 91, lon: -120 } }, unused));
+});
+
+test('nearby preview rounds the lookup, filters locally and sorts without fetching routes', async () => {
+  const near = { ...area, pathTokens: ['Valley', 'Garden'], ancestors: [climb.uuid, area.uuid] };
+  const other = (uuid, name, lat) => ({ ...area, uuid, area_name: name, pathTokens: [name],
+    ancestors: [uuid], metadata: { ...area.metadata, lat } });
+  const calls = [];
+  const matches = await discoverNearbyAreas({ center: { lat: 38.0004, lon: -120 }, radiusM: 250 }, req => {
+    calls.push(JSON.parse(req.body));
+    return { body: { data: { cragsWithin: [
+      other('26a4e59a-2992-45a8-9eab-2edaf723ca47', 'West', 38.0025),
+      other('36a4e59a-2992-45a8-9eab-2edaf723ca47', 'Outside', 37.9980), near
+    ] } } };
+  });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].query, /cragsWithin/);
+  const { bbox } = calls[0].variables;
+  assert.ok(Math.abs((bbox[1] + bbox[3]) / 2 - 38) < 1e-9);
+  assert.deepEqual(matches.map(a => [a.name, Math.round(a.metres)]), [['Garden', 44], ['West', 234]]);
+  const requests = [];
+  const [pack] = await downloadSelectedArea(matches[0], req => {
+    requests.push(JSON.parse(req.body).variables.uuid);
+    return fixture(req);
+  });
+  assert.deepEqual([...new Set(requests)], [area.uuid]);
+  assert.deepEqual(pack.path, ['Valley', 'Garden']);
+  assert.equal(pack.routes[0].name, 'Ramp');
+});
+
+test('nearby preview distinguishes empty results, unavailable catalogue and invalid input', async () => {
+  assert.deepEqual(await discoverNearbyAreas({ center }, () => ({ body: { data: { cragsWithin: [] } } })), []);
+  await assert.rejects(discoverNearbyAreas({ center }, () => ({ status: 503 })), /unavailable/);
+  const unused = () => assert.fail('Invalid request must not reach the network');
+  await assert.rejects(discoverNearbyAreas({ center, radiusM: 100 }, unused), /radius must be/);
+  await assert.rejects(discoverNearbyAreas({ center: { lat: 100, lon: 0 } }, unused), /Invalid region center/);
 });
