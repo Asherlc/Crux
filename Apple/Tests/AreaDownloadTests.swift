@@ -1,0 +1,127 @@
+#if os(iOS)
+import CruxCore
+import XCTest
+@testable import Crux
+
+final class AreaDownloadTests: XCTestCase {
+    private func pack(_ name: String, provider: String, path: [String], routes routeNames: [String],
+                      note: String? = nil) -> String {
+        let routes: [[String: Any]] = routeNames.map { route in
+            ["name": route, "point": ["lat": 37.7, "lon": -119.6],
+             "pitches": [["discipline": "rock", "system": "YDS", "grade": "5.8"]]]
+        }
+        let object: [String: Any] = [
+            "name": "\(name) [\(provider)]",
+            "source": note ?? "\(provider) partial, approximate. Area total 0 unsupported climbs omitted.",
+            "path": path,
+            "routes": routes,
+            "approach": [],
+            "lines": []
+        ]
+        return String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+    }
+
+    func testGroupingPathUsesFirstCaseInsensitiveMatchThenFallsBackToLeaf() {
+        let path = ["California", "San Francisco Bay Area", "Boy Scout Rocks", "Lower Tier"]
+        XCTAssertEqual(AreaCatalogue.groupingPath(for: path, query: "  boy scout  "),
+                       ["California", "San Francisco Bay Area", "Boy Scout Rocks"])
+        XCTAssertEqual(AreaCatalogue.groupingPath(for: path, query: "BOY SCOUT ROCKS"),
+                       ["California", "San Francisco Bay Area", "Boy Scout Rocks"])
+        XCTAssertEqual(AreaCatalogue.groupingPath(for: path, query: "rocks"),
+                       ["California", "San Francisco Bay Area", "Boy Scout Rocks"])
+        XCTAssertEqual(AreaCatalogue.groupingPath(for: path, query: "no such area"), path)
+    }
+
+    func testResultsGroupByProviderAndMatchedPath() {
+        let counts = ["Lower Tier": 19, "Middle Tier": 9, "Upper Tier": 5]
+        let diablo = counts.map { tier, routes in
+            pack(tier, provider: "mountain-project",
+                 path: ["California", "East Bay", "Mount Diablo", "Boy Scout Rocks", tier],
+                 routes: (0..<routes).map { "\(tier)-\($0)" })
+        }
+        let alaska = pack("Upper Boy Scout Rock", provider: "openbeta",
+                          path: ["USA", "Alaska", "Seward", "Boy Scout Rocks", "Upper Boy Scout Rock"],
+                          routes: ["Tallest", "Shortest", "Middle"])
+        let groups = AreaCatalogue.groups(from: diablo + [alaska], query: "boy scout rocks")
+
+        XCTAssertEqual(groups.count, 2)
+        let project = try! XCTUnwrap(groups.first { $0.provider == .mountainProject })
+        XCTAssertEqual(project.path, ["California", "East Bay", "Mount Diablo", "Boy Scout Rocks"])
+        XCTAssertEqual(project.name, "Boy Scout Rocks")
+        XCTAssertEqual(project.ancestors, "California › East Bay › Mount Diablo")
+        XCTAssertEqual(project.childNames, ["Lower Tier", "Middle Tier", "Upper Tier"])
+        XCTAssertEqual(project.childCount, 3)
+        XCTAssertEqual(project.routeCount, 33)
+        XCTAssertEqual(project.summary, "3 subareas · 33 routes · Mountain Project")
+
+        let openBeta = try! XCTUnwrap(groups.first { $0.provider == .openBeta })
+        XCTAssertEqual(openBeta.path, ["USA", "Alaska", "Seward", "Boy Scout Rocks"])
+        XCTAssertEqual(openBeta.routeCount, 3)
+    }
+
+    func testSplitPacksWithSamePathCombineRoutesInOneGroup() {
+        let first = pack("Mega Wall [1/2]", provider: "openbeta", path: ["USA", "Mega Wall"], routes: ["A", "B"])
+        let second = pack("Mega Wall [2/2]", provider: "openbeta", path: ["USA", "Mega Wall"], routes: ["C"])
+        let groups = AreaCatalogue.groups(from: [first, second], query: "mega")
+
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0].packs.count, 2)
+        XCTAssertEqual(groups[0].childCount, 0)
+        XCTAssertEqual(groups[0].routeCount, 3)
+        XCTAssertEqual(groups[0].directRoutes.map(\.name), ["A", "B", "C"])
+        XCTAssertFalse(groups[0].summary.contains("subarea"))
+    }
+
+    func testDrillDownHandlesArbitraryDepthAndMixedRoutesWithChildren() {
+        let zone = pack("Zone", provider: "mountain-project", path: ["Park", "Zone"], routes: ["Front"])
+        let north = pack("North", provider: "mountain-project", path: ["Park", "Zone", "North"], routes: ["Mid"])
+        let pinnacle = pack("Pinnacle", provider: "mountain-project",
+                            path: ["Park", "Zone", "North", "Pinnacle"], routes: ["Deep1", "Deep2"])
+        let group = try! XCTUnwrap(AreaCatalogue.groups(from: [zone, north, pinnacle], query: "zone").first)
+
+        XCTAssertEqual(group.routeCount, 4)
+        XCTAssertEqual(group.childNames, ["North"])
+        XCTAssertEqual(group.directRoutes.map(\.name), ["Front"])
+
+        let northGroup = group.child("North")
+        XCTAssertEqual(northGroup.path, group.path + ["North"])
+        XCTAssertEqual(northGroup.childNames, ["Pinnacle"])
+        XCTAssertEqual(northGroup.directRoutes.map(\.name), ["Mid"])
+        XCTAssertEqual(northGroup.routeCount, 3)
+        XCTAssertEqual(northGroup.child("Pinnacle").directRoutes.map(\.name), ["Deep1", "Deep2"])
+    }
+
+    @MainActor
+    func testDownloadScopeCountsSavedStateAndDeletion() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+
+        // Catalogue packs arrive validated; validate fixtures so raw equality holds.
+        let lower = try book.core.validateArea(pack("Lower Tier", provider: "mountain-project",
+            path: ["California", "Mount Diablo", "Boy Scout Rocks", "Lower Tier"], routes: ["A", "B"]))
+        let middle = try book.core.validateArea(pack("Middle Tier", provider: "mountain-project",
+            path: ["California", "Mount Diablo", "Boy Scout Rocks", "Middle Tier"], routes: ["C"]))
+        let group = try XCTUnwrap(AreaCatalogue.groups(from: [lower, middle], query: "boy scout rocks").first)
+        XCTAssertEqual(group.routeCount, 3)
+
+        let child = group.child("Lower Tier")
+        XCTAssertEqual(child.rawPacks.count, 1)
+        XCTAssertEqual(child.routeCount, 2)
+
+        XCTAssertEqual(try book.saveDownloads(group.rawPacks), 2)
+        XCTAssertEqual(book.downloadedAreas.count, 2)
+        XCTAssertEqual(try book.saveDownloads(group.rawPacks), 0)
+
+        var saved = Set(book.areaPacks)
+        XCTAssertEqual(Set(group.rawPacks).subtracting(saved).count, 0)
+
+        let file = try XCTUnwrap(book.downloadedAreas.first(where: { $0.path.contains("Lower Tier") })?.file)
+        try book.deleteArea(file: file)
+        XCTAssertEqual(book.downloadedAreas.count, 1)
+        saved = Set(book.areaPacks)
+        XCTAssertFalse(saved.contains(child.rawPacks[0]))
+        XCTAssertTrue(saved.contains(group.rawPacks[1]))
+    }
+}
+#endif
