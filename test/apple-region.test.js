@@ -44,7 +44,7 @@ test('named downloads keep the parent climbs, follow empty branches and visit ea
     const id = Number(req.url.split('/').pop());
     visits.push(id);
     const parent = fixture({ url: '/areas/42' }).body;
-    const child = id => ({ type: 'Area', id });
+    const child = id => ({ type: 'Area', id, title: id === 43 ? 'West' : 'Wall' });
     if (id === 42) return { body: { ...parent, is_leaf: false, children: [...parent.children, child(43), child(43)] } };
     if (id === 43) return { body: { ...parent, id, title: 'West', is_leaf: false, children: [child(42), child(44)] } };
     return { body: { ...parent, id, title: 'Wall', children: [
@@ -78,7 +78,10 @@ test('a non-leaf catalogue area downloads supported descendants even without dir
     if (query.includes('areas(')) return fixture(req);
     if (variables.uuid === area.uuid) {
       if (!query.includes('children')) return { status: 400 };
-      return { body: { data: { area: { ...area, metadata: { ...area.metadata, leaf: false }, children: [{ uuid: child }] } } } };
+      return { body: { data: { area: { ...area, metadata: { ...area.metadata, leaf: false }, children: [{
+        uuid: child, area_name: 'Arch', pathTokens: ['Garden', 'Arch'], ancestors: [area.uuid, child],
+        metadata: { leaf: true, lat: 38, lng: -120 }, totalClimbs: 1,
+      }] } } } };
     }
     return { body: { data: { area: { ...area, uuid: child, area_name: 'Arch', pathTokens: ['Garden', 'Arch'],
       ancestors: [area.uuid, child], climbs: [climb], children: [] } } } };
@@ -94,7 +97,7 @@ test('overlarge trees stop with an actionable error before requesting every chil
     if (req.url.includes('/search')) return fixture(req);
     calls++;
     return { body: { ...fixture(req).body, is_leaf: false,
-      children: Array.from({ length: 70 }, (_, i) => ({ type: 'Area', id: i + 100 })) } };
+      children: Array.from({ length: 70 }, (_, i) => ({ type: 'Area', id: i + 100, title: `Area ${i + 100}` })) } };
   }), /smaller area/);
   assert.equal(calls, 1);
 });

@@ -266,7 +266,7 @@ After `npm ci`, run `npm run catalogue` from this checkout and open the printed 
 
 Use **Add to map** for rock routes with a supported YDS grade. Area points may be shared by several routes. Review the position and any published OpenBeta pitches in **Your route map** before exporting. Catalogue route guides use supported YDS grades. Phone OpenBeta and synced route guides can retain other published scales for complete multi-pitch sequences. Verify the last pitch against a current guidebook. Copy or download the map and import it into phone **Areas**, then validate and save the reviewed routes for download on the watch. Exports include selected names, coordinates, grades and source labels. Treat them as private. **Reopen route map** supports exports from the bundled snapshot only.
 
-The local server uses the [Dofek climbing catalogue](https://github.com/Asherlc/dofek/tree/27a8bcc35a35d32149c9d8be1b92770aea920d4f/packages/climbing-catalogue). The development dependency in `.tools/vendor` is its unmodified `pnpm pack` archive, including the MIT license. The registry's 0.1.6 build predates discovery.
+The local server uses the [Dofek climbing catalogue](https://www.npmjs.com/package/@dofek/climbing-catalogue), pinned to npm version **0.1.7** as a development dependency. The published package includes the MIT license, area discovery and theCrag logbook client.
 
 ### Route library
 

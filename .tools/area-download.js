@@ -1,6 +1,6 @@
 import 'core-js/actual/atob.js';
 import 'core-js/web/url.js';
-import { catalogueBranch, catalogueSearch } from './catalogue-search.js';
+import { catalogueSearch } from './catalogue-search.js';
 import { validFix, maxRoutePitches, rangeTo } from '../common/outdoor.js';
 import { usableRoute, usableProblem, countLabel } from '../common/watch-gps.js';
 import { MAX_BYTES, bytes, validateArea } from '../common/areas.js';
@@ -181,7 +181,7 @@ export async function findProblems({ name, center }, fetchFn) {
   return [...problems.values()].sort((a, b) => score(a) - score(b)).slice(0, 10);
 }
 
-async function namedAreas(source, input, send) {
+async function namedAreas(source, input, catalogue) {
   const query = input.toLowerCase();
   const exact = source.areas.filter(area => area.name.toLowerCase() === query);
   const matches = a => a.name.toLowerCase().includes(query);
@@ -195,14 +195,14 @@ async function namedAreas(source, input, send) {
   // Map iteration includes appended descendants. IDs are unique per provider,
   // including when discovery returns both an ancestor and the same child.
   for (const [id, ancestors] of pending) {
-    const result = await catalogueBranch(send, source.providerId, id);
+    const result = await catalogue.getAreaRoutes(source.providerId, id, { includeChildren: true });
     if (result.status !== 'ok') { partial = true; continue; }
     const searchArea = { ...result.searchArea, ancestors };
     if (result.candidates.length) results.push({ ...result, searchArea });
-    for (const child of result.children) {
-      if (!child || pending.has(child)) continue;
+    for (const child of result.childAreas?.areas ?? []) {
+      if (!child?.externalId || pending.has(child.externalId)) continue;
       if (pending.size >= 64) fail('Too many subareas. Try a smaller area name.');
-      pending.set(child, [...ancestors, searchArea.name]);
+      pending.set(child.externalId, [...ancestors, searchArea.name]);
     }
   }
   if (partial) for (const result of results) result.complete = false;
@@ -250,7 +250,7 @@ export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
   if (!sources.some(s => s.status === 'ok')) fail('Catalogue unavailable. Try again later.');
   // Fetch one area per source at a time and retain the catalogue's source order.
   const results = await Promise.all(sources.filter(s => s.status === 'ok').map(async source => {
-    if (!center) return namedAreas(source, input, send);
+    if (!center) return namedAreas(source, input, catalogue);
     const packs = [];
     const distance = area => rangeTo(center, position(area.coordinates))?.metres ?? Infinity;
     const areas = source.areas.filter(a => distance(a) <= radiusM).sort((a, b) => distance(a) - distance(b));
