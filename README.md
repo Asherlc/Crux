@@ -250,7 +250,7 @@ Tap a crag in the list to download it, or tap **Show map**, pick a numbered pin 
 
 The phone keeps one active region destination separately from downloaded sectors. Opt in to **Auto refresh** for watch-initiated updates. App and phone area discovery uses `@dofek/climbing-catalogue` for both climbing and bouldering, with Mountain Project and OpenBeta adapters. Name searches use both. Nearby searches use adapters that support them, currently OpenBeta. Packs contain both climbing routes and bouldering problems, including V and Font grades. Re-download older areas for bouldering problems. Synced route guides can retain complete multi-pitch sequences in their published YDS, French or UIAA scale. Personal saved history retains its recorded scale. Grades are not converted or guessed.
 
-For name searches, use **Details** to review routes and pitch grades. Choose **Download to phone** for one result or **Add all results** for the batch. **Downloaded to phone** holds up to 24 sectors with up to 30 routes each. Choose **Delete from phone** on a sector and confirm to free its slot. Copies already on the watch stay there.
+For name searches, use **Details** to review routes and pitch grades. Unified results can include both providers and retain source attribution. Choose **Download to phone** for one result or **Add all results** for the batch. **Downloaded to phone** holds up to 24 sectors with up to 30 routes each. Choose **Delete from phone** on a sector and confirm to free its slot. Copies already on the watch stay there.
 
 At a climbing start with several nearby matches, choose a sector or **History**. Check the route name and first grade, especially when several routes share coordinates.
 
@@ -266,13 +266,13 @@ After `npm ci`, run `npm run catalogue` from this checkout and open the printed 
 
 Use **Add to map** for rock routes with a supported YDS grade. Area points may be shared by several routes. Review the position and any published OpenBeta pitches in **Your route map** before exporting. Catalogue route guides use supported YDS grades. Phone OpenBeta and synced route guides can retain other published scales for complete multi-pitch sequences. Verify the last pitch against a current guidebook. Copy or download the map and import it into phone **Areas**, then validate and save the reviewed routes for download on the watch. Exports include selected names, coordinates, grades and source labels. Treat them as private. **Reopen route map** supports exports from the bundled snapshot only.
 
-The local server uses the [Dofek climbing catalogue](https://github.com/Asherlc/dofek/tree/27a8bcc35a35d32149c9d8be1b92770aea920d4f/packages/climbing-catalogue). The development dependency in `.tools/vendor` is its unmodified `pnpm pack` archive, including the MIT license. The registry's 0.1.6 build predates discovery.
+The local server keeps its provider-specific explorer. Phone area search uses the published [`@dofek/climbing-catalogue` 0.1.7 package](https://www.npmjs.com/package/@dofek/climbing-catalogue) to unify matching areas, discover child areas and retain source attribution in downloaded packs.
 
 ### Route library
 
 Search by area name on your phone to download its climbs and the climbs in its subareas. Saved areas keep each catalogue's full path, so the same crag can appear under different regional folders. Open any folder to browse its children or search the entire branch by name or grade. Climbing shows roped routes and Bouldering shows problems. On iPhone and Apple Watch, use the up arrow to return to the parent. Older downloads still work as individual areas. Download them again to get the hierarchy.
 
-Named downloads follow up to 64 area IDs per catalogue and can return up to 24 sectors in total. For a larger tree, search for a smaller subarea. Coverage depends on the source. Coordinate searches stay within the chosen radius. Custom area packs can supply an optional `"path": ["Valley", "West", "Wall"]` from the top area through the pack's own area.
+Named downloads retain up to six starting areas per provider, prioritizing returned ancestors, then follow up to 64 native source IDs and can return up to 24 sectors in total. For a larger tree, search for a smaller subarea. Coverage depends on the source. Coordinate searches stay within the chosen radius. Custom area packs can supply an optional `"path": ["Valley", "West", "Wall"]` from the top area through the pack's own area.
 
 Crux uses sectors downloaded to the watch; the app does not ship the catalogue database. Phone saved sectors stay separate from the selected area. Review routes and confirm before replacing a sector or the active region destination.
 

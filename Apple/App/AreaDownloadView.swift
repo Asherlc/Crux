@@ -14,10 +14,12 @@ struct AreaCatalogue {
     enum Provider: String, Equatable {
         case mountainProject = "Mountain Project"
         case openBeta = "OpenBeta"
+        case combined = "Mountain Project + OpenBeta"
         case other = "Catalogue"
 
         static func detect(_ name: String, _ source: String) -> Provider {
             let text = (name + " " + source).lowercased()
+            if text.contains("mountain project") && text.contains("openbeta") { return .combined }
             if text.contains("mountain-project") || text.contains("mountain project") { return .mountainProject }
             if text.contains("openbeta") { return .openBeta }
             return .other

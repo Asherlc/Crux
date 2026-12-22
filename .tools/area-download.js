@@ -1,6 +1,6 @@
 import 'core-js/actual/atob.js';
 import 'core-js/web/url.js';
-import { catalogueBranch, catalogueSearch } from './catalogue-search.js';
+import { catalogueMatcher, catalogueSearch } from './catalogue-search.js';
 import { validFix, maxRoutePitches, rangeTo } from '../common/outdoor.js';
 import { usableRoute, usableProblem, countLabel } from '../common/watch-gps.js';
 import { MAX_BYTES, bytes, validateArea } from '../common/areas.js';
@@ -14,6 +14,15 @@ function discoverNearby(catalogue, center, radiusM) {
   if (![250, 1000, 5000].includes(radiusM)) fail('Region radius must be 250, 1000, or 5000 m');
   return catalogue.searchNearby(+center.lat.toFixed(3), +center.lon.toFixed(3), radiusM + 80);
 }
+
+function catalogueUnavailable(result) {
+  return !result.areas.length && !result.complete && result.issues.length > 0 &&
+    result.issues.every(issue => issue.status === 'failed' || issue.status === 'unsupported');
+}
+const attributionLabel = sources => {
+  const unique = [...new Map(sources.map(source => [source.attribution.providerId, source])).values()];
+  return unique.length === 1 ? unique[0].attribution.providerId : unique.map(source => source.attribution.sourceLabel).join(' + ');
+};
 
 async function request(fetchFn, options) {
   const response = await fetchFn(options);
@@ -138,7 +147,8 @@ function catalogueRequest(fetchFn) {
 
 // Review suggestions are transient. Do not create packs or send a recording.
 export async function findProblems({ name, center }, fetchFn) {
-  const catalogue = catalogueSearch(catalogueRequest(fetchFn));
+  const requestFn = catalogueRequest(fetchFn);
+  const matcher = catalogueMatcher(requestFn);
   const problems = new Map();
   const distance = point => rangeTo(center, point)?.metres ?? Infinity;
   function add(climb, source, area) {
@@ -156,21 +166,20 @@ export async function findProblems({ name, center }, fetchFn) {
   if (center !== undefined) {
     if (name !== undefined || !validFix(center)) fail('Supply only a valid center');
     // Round before discovery. Keep the original fix on the phone for local ranking.
-    const sources = await discoverNearby(catalogue, center, 250);
-    const available = sources.filter(s => s.status === 'ok');
+    const sources = await discoverNearby(matcher, center, 250);
+    const available = sources.filter(source => source.status === 'ok');
     if (!available.length) fail('Catalogue unavailable');
-    const areas = available.flatMap(s => s.areas.map(area => ({ area, source: s.providerId,
+    const areas = available.flatMap(source => source.areas.map(area => ({ area, source: source.providerId,
       metres: distance(position(area.coordinates)) }))).filter(a => a.metres <= 250);
     const nearest = areas.sort((a, b) => a.metres - b.metres).slice(0, 5);
-    const results = await Promise.all(nearest.map(a => catalogue.getAreaRoutes(a.source, a.area.externalId)));
-    if (results.length && !results.some(r => r.status === 'ok')) fail('Catalogue unavailable');
+    const results = await Promise.all(nearest.map(a => matcher.getAreaRoutes(a.source, a.area.externalId)));
     results.forEach((result, i) => {
-      if (result.status === 'ok') result.candidates.forEach(c => add(c, nearest[i].source, nearest[i].area));
+      if (result.status === 'ok') result.candidates.forEach(climb => add(climb, nearest[i].source, nearest[i].area));
     });
   } else {
     name = typeof name === 'string' ? name.trim() : '';
     if (name.length < 3 || name.length > 60 || /^[a-z][a-z0-9+.-]*:/i.test(name)) fail('Problem name must be 3–60 characters');
-    const sources = await catalogue.search({ providerId: 'crux', externalId: null, sourceUrl: null,
+    const sources = await matcher.search({ providerId: 'crux', externalId: null, sourceUrl: null,
       kind: 'boulder', name, setting: null, locations: [] }).catch(error => error.sources || []);
     if (!sources.length) fail('Catalogue unavailable');
     for (const source of sources) {
@@ -181,30 +190,51 @@ export async function findProblems({ name, center }, fetchFn) {
   return [...problems.values()].sort((a, b) => score(a) - score(b)).slice(0, 10);
 }
 
-async function namedAreas(source, input, send) {
-  const query = input.toLowerCase();
-  const exact = source.areas.filter(area => area.name.toLowerCase() === query);
-  const matches = a => a.name.toLowerCase().includes(query);
-  const roots = exact.length ? exact : source.areas.slice().sort((a, b) => Number(matches(b)) - Number(matches(a)));
-  const pending = new Map();
-  const results = [];
-  let partial = !source.complete;
-  for (const area of roots.slice(0, 6)) {
-    pending.set(area.externalId, area.ancestors.filter(n => n.trim() !== area.name.trim()));
+const routeResult = (item, result, sourceLabel, ancestors = item.area.ancestors) => ({
+  status: 'ok', searchArea: { ...item.area, ancestors }, providerId: sourceLabel, complete: result.complete,
+  candidates: result.climbs.map(climb => climb.climb)
+});
+
+async function namedAreas(catalogue, discovery, input) {
+  const roots = discovery.areas;
+  const selected = new Set();
+  for (const providerId of new Set(roots.flatMap(item => item.sources.map(s => s.attribution.providerId)))) {
+    const providerAreas = roots.filter(item => item.sources.some(s => s.attribution.providerId === providerId));
+    const exact = providerAreas.filter(item => item.area.name.toLowerCase() === input.toLowerCase());
+    const rootsForProvider = exact.length ? exact : providerAreas.slice().sort((a, b) =>
+      Number(b.area.name.toLowerCase().includes(input.toLowerCase())) - Number(a.area.name.toLowerCase().includes(input.toLowerCase())));
+    const descendants = new Set(providerAreas.flatMap(item => item.area.ancestors || []).map(name => name.toLowerCase()));
+    const preferred = rootsForProvider.slice().sort((a, b) => Number(descendants.has(b.area.name.toLowerCase())) - Number(descendants.has(a.area.name.toLowerCase())));
+    preferred.slice(0, 6).forEach(item => selected.add(item));
   }
-  // Map iteration includes appended descendants. IDs are unique per provider,
-  // including when discovery returns both an ancestor and the same child.
-  for (const [id, ancestors] of pending) {
-    const result = await catalogueBranch(send, source.providerId, id);
-    if (result.status !== 'ok') { partial = true; continue; }
-    const searchArea = { ...result.searchArea, ancestors };
-    if (result.candidates.length) results.push({ ...result, searchArea });
-    for (const child of result.children) {
-      if (!child || pending.has(child)) continue;
-      if (pending.size >= 64) fail('Too many subareas. Try a smaller area name.');
-      pending.set(child, [...ancestors, searchArea.name]);
+  const pending = [];
+  const admitted = new Set();
+  const enqueue = (item, ancestors, label) => {
+    const keys = item.sources.map(source => source.attribution.providerId + ':' + source.attribution.externalId);
+    if (keys.some(key => admitted.has(key))) return;
+    if (admitted.size + keys.length > 64) fail('Too many subareas. Try a smaller area name.');
+    keys.forEach(key => admitted.add(key));
+    pending.push({ item, ancestors, label });
+  };
+  for (const item of selected) enqueue(item, (item.area.ancestors || []).filter(name => name.trim() !== item.area.name.trim()), attributionLabel(item.sources));
+  const results = [];
+  let partial = !discovery.complete;
+  let attemptedRead = false;
+  let successfulRead = false;
+  while (pending.length) {
+    const entry = pending.shift();
+    const { item, label } = entry;
+    const area = item.area;
+    attemptedRead = true;
+    const result = await catalogue.getAreaRoutes(item);
+    if (!result.complete) partial = true;
+    if (result.complete || result.climbs.length || result.issues.some(issue => issue.status === 'incomplete')) successfulRead = true;
+    if (result.climbs.length) results.push(routeResult(item, result, label, entry.ancestors));
+    for (const child of result.childAreas) {
+      enqueue(child, [...entry.ancestors, area.name], label);
     }
   }
+  if (attemptedRead && !successfulRead && results.length === 0) fail('Catalogue unavailable. Try again later.');
   if (partial) for (const result of results) result.complete = false;
   return results;
 }
@@ -212,25 +242,23 @@ async function namedAreas(source, input, send) {
 // Preview only. Fetch routes for the selected provider ID after a tap.
 export async function discoverNearbyAreas({ center, radiusM = 1000 }, fetchFn) {
   const catalogue = catalogueSearch(catalogueRequest(fetchFn));
-  const sources = await discoverNearby(catalogue, center, radiusM);
-  const available = sources.filter(s => s.status === 'ok');
-  if (!available.length) fail('Catalogue unavailable. Try again later.');
+  const result = await discoverNearby(catalogue, center, radiusM);
+  if (catalogueUnavailable(result)) fail('Catalogue unavailable. Try again later.');
   const areas = [];
-  for (const source of available) {
-    for (const area of source.areas) {
-      const distance = rangeTo(center, position(area.coordinates));
-      if (!distance || distance.metres > radiusM) continue;
-      areas.push({ ...area, providerId: source.providerId, ...distance, complete: source.complete });
-    }
+  for (const item of result.areas) {
+    const area = item.area;
+    const distance = rangeTo(center, position(area.coordinates));
+    if (!distance || distance.metres > radiusM) continue;
+    areas.push({ ...area, item, ...distance, complete: result.complete });
   }
   return areas.sort((a, b) => a.metres - b.metres).slice(0, 24);
 }
 
 export async function downloadSelectedArea(area, fetchFn) {
   const catalogue = catalogueSearch(catalogueRequest(fetchFn));
-  const result = await catalogue.getAreaRoutes(area.providerId, area.externalId);
-  if (result.status !== 'ok') fail('Catalogue unavailable. Try again later.');
-  return cataloguePacks([{ ...result, searchArea: area, complete: result.complete && area.complete }]);
+  const result = await catalogue.getAreaRoutes(area.item);
+  const normalized = routeResult(area.item, result, attributionLabel(area.item.sources));
+  return cataloguePacks([{ ...normalized, complete: result.complete && area.complete }]);
 }
 
 export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
@@ -246,19 +274,16 @@ export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
   if (center === undefined && (/^[a-z][a-z0-9+.-]*:/i.test(input) || input.length < 3 || input.length > 60)) fail('Area name must be 3–60 characters');
   const send = catalogueRequest(fetchFn);
   const catalogue = catalogueSearch(send);
-  const sources = center !== undefined ? await discoverNearby(catalogue, center, radiusM) : await catalogue.searchAreas(input);
-  if (!sources.some(s => s.status === 'ok')) fail('Catalogue unavailable. Try again later.');
-  // Fetch one area per source at a time and retain the catalogue's source order.
-  const results = await Promise.all(sources.filter(s => s.status === 'ok').map(async source => {
-    if (!center) return namedAreas(source, input, send);
-    const packs = [];
-    const distance = area => rangeTo(center, position(area.coordinates))?.metres ?? Infinity;
-    const areas = source.areas.filter(a => distance(a) <= radiusM).sort((a, b) => distance(a) - distance(b));
-    for (const area of areas.slice(0, 24)) {
-      const result = await catalogue.getAreaRoutes(source.providerId, area.externalId);
-      if (result.status === 'ok') packs.push({ ...result, searchArea: area, complete: result.complete && source.complete });
-    }
-    return packs;
-  }));
-  return cataloguePacks(results.flat(), center, radiusM);
+  const discovery = center !== undefined ? await discoverNearby(catalogue, center, radiusM) : await catalogue.searchAreas(input);
+  if (catalogueUnavailable(discovery)) fail('Catalogue unavailable. Try again later.');
+  if (!center) return cataloguePacks(await namedAreas(catalogue, discovery, input));
+  const packs = [];
+  const distance = item => rangeTo(center, position(item.area.coordinates))?.metres ?? Infinity;
+  const areas = discovery.areas.filter(item => distance(item) <= radiusM).sort((a, b) => distance(a) - distance(b));
+  for (const item of areas.slice(0, 24)) {
+    const result = await catalogue.getAreaRoutes(item);
+    const normalized = routeResult(item, result, attributionLabel(item.sources));
+    if (result.climbs.length) packs.push({ ...normalized, complete: result.complete && discovery.complete });
+  }
+  return cataloguePacks(packs, center, radiusM);
 }

@@ -21,7 +21,7 @@ final class AreaDownloadTests: XCTestCase {
         return String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
     }
 
-    func testGroupingPathUsesFirstCaseInsensitiveMatchThenFallsBackToLeaf() {
+    func testGroupingPathUsesQueryPrefixForRootNavigation() {
         let path = ["California", "San Francisco Bay Area", "Boy Scout Rocks", "Lower Tier"]
         XCTAssertEqual(AreaCatalogue.groupingPath(for: path, query: "  boy scout  "),
                        ["California", "San Francisco Bay Area", "Boy Scout Rocks"])
@@ -32,7 +32,7 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertEqual(AreaCatalogue.groupingPath(for: path, query: "no such area"), path)
     }
 
-    func testResultsGroupByProviderAndMatchedPath() {
+    func testResultsKeepUnrelatedCanonicalPathsDistinct() {
         let counts = ["Lower Tier": 19, "Middle Tier": 9, "Upper Tier": 5]
         let diablo = counts.map { tier, routes in
             pack(tier, provider: "mountain-project",
@@ -57,6 +57,18 @@ final class AreaDownloadTests: XCTestCase {
         let openBeta = try! XCTUnwrap(groups.first { $0.provider == .openBeta })
         XCTAssertEqual(openBeta.path, ["USA", "Alaska", "Seward", "Boy Scout Rocks"])
         XCTAssertEqual(openBeta.routeCount, 3)
+    }
+
+    func testUnifiedHierarchyCombinesBothSourcesAndRecursiveRouteCounts() {
+        let root = pack("Garden", provider: "Mountain Project + OpenBeta", path: ["Park", "Garden"], routes: ["Root", "Root 2"], note: "Mountain Project + OpenBeta")
+        let child = pack("West", provider: "Mountain Project + OpenBeta", path: ["Park", "Garden", "West"], routes: ["West 1", "West 2"], note: "Mountain Project + OpenBeta · child")
+        let groups = AreaCatalogue.groups(from: [root, child], query: "Garden")
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0].provider, .combined)
+        XCTAssertEqual(groups[0].path, ["Park", "Garden"])
+        XCTAssertEqual(groups[0].routeCount, 4)
+        XCTAssertEqual(groups[0].sources.count, 2)
+        XCTAssertEqual(groups[0].child("West").routeCount, 2)
     }
 
     func testSplitPacksWithSamePathCombineRoutesInOneGroup() {

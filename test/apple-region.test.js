@@ -3,36 +3,70 @@ import assert from 'node:assert/strict';
 import { downloadAreas, findProblems, discoverNearbyAreas, downloadSelectedArea } from '../.tools/area-download.js';
 
 const center = { lat: 38, lon: -120 };
-const area = { uuid: '06a4e59a-2992-45a8-9eab-2edaf723ca47', area_name: 'Garden', pathTokens: ['Garden'],
-  ancestors: ['06a4e59a-2992-45a8-9eab-2edaf723ca47'], metadata: { leaf: true, lat: 38, lng: -120 }, totalClimbs: 1 };
+const countryId = '36a4e59a-2992-45a8-9eab-2edaf723ca47';
+const valleyId = '46a4e59a-2992-45a8-9eab-2edaf723ca47';
+const area = { uuid: '06a4e59a-2992-45a8-9eab-2edaf723ca47', area_name: 'Garden', pathTokens: ['Country', 'Valley', 'Garden'],
+  ancestors: [countryId, valleyId, '06a4e59a-2992-45a8-9eab-2edaf723ca47'], metadata: { leaf: true, lat: 38, lng: -120, mp_id: '42' }, totalClimbs: 1 };
 const climb = { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca47', name: 'Ramp',
-  type: { trad: true }, grades: { yds: '5.9' }, metadata: area.metadata };
+  type: { trad: true }, grades: { yds: '5.9' }, metadata: area.metadata,
+  parent: { uuid: area.uuid, area_name: area.area_name, metadata: area.metadata } };
 
 function fixture({ url, body }) {
   if (url.includes('mountainproject.com/api/v2/search')) {
     return { body: { total: { value: 1, relation: 'eq' }, hits: [{ _source: {
-      id: 'areas.42', title: 'Garden', type: 'Area', location: [-120, 38], url: 'https://www.mountainproject.com/area/42/garden'
+      id: 'areas.42', title: 'Garden', type: 'Area', location: [-120, 38], breadcrumbs: 'Country > Valley', url: 'https://www.mountainproject.com/area/42/garden'
     } }] } };
   }
-  if (url.endsWith('/areas/42')) return { body: { id: 42, title: 'Garden', coordinates: [-120, 38], sections: [], access_notes: [],
-    route_type_counts: { total: 1 }, is_leaf: true, children: [{ type: 'Route', id: 2, title: 'Pebble', difficulty: 'V4', route_types: ['Boulder'] }] } };
+  if (url.endsWith('/areas/42')) return { body: { id: 42, title: 'Garden', breadcrumbs: 'Country > Valley', coordinates: [-120, 38], sections: [], access_notes: [],
+    route_type_counts: { total: 1 }, child_areas_count: 0, is_leaf: true, children: [{ type: 'Route', id: 2, title: 'Pebble', difficulty: 'V4', route_types: ['Boulder'] }] } };
   const { query } = JSON.parse(body);
-  const data = query.includes('cragsWithin') ? { cragsWithin: [area] } : query.includes('areas(') ? { areas: [area] } : { area: { ...area, climbs: [climb] } };
+  const data = query.includes('cragsWithin') ? { cragsWithin: [area] } : query.includes('areas(') ? { areas: [area] }
+    : { area: { ...area, children: [], climbs: [climb] } };
   return { body: JSON.stringify({ data }) };
 }
 
-test('phone download uses both catalogue adapters and retains distinct attributed packs', async () => {
+test('phone download merges matching provider areas and retains combined attribution', async () => {
   const packs = await downloadAreas('Garden', fixture);
-  assert.equal(packs.length, 2);
-  assert.deepEqual(packs.find(p => p.name.includes('[mountain-project]')).routes[0].pitches,
+  assert.equal(packs.length, 1);
+  assert.match(packs[0].name, /\[Mountain Project \+ OpenBeta\]/);
+  assert.deepEqual(packs[0].routes.find(route => route.name === 'Pebble').pitches,
     [{ discipline: 'boulder', system: 'V', grade: 'V4' }]);
-  assert.deepEqual(packs.find(p => p.name.includes('[openbeta]')).routes[0].pitches,
+  assert.deepEqual(packs[0].routes.find(route => route.name === 'Ramp').pitches,
     [{ discipline: 'rock', system: 'YDS', grade: '5.9' }]);
   const [partial] = await downloadAreas('Garden', req => req.url.includes('mountainproject') ? fixture(req) : { status: 503 });
   assert.equal(partial.routes[0].name, 'Pebble');
 });
 
 test('named downloads keep the parent climbs, follow empty branches and visit each provider ID once', async () => {
+  const visits = [];
+  const westId = '26a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const wallId = '56a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const node = (uuid, name, pathTokens, ancestors, leaf, children = [], climbs = []) => ({
+    uuid, area_name: name, pathTokens, ancestors, totalClimbs: climbs.length,
+    metadata: { lat: 38, lng: -120, leaf }, children, climbs
+  });
+  const packs = await downloadAreas('Garden', req => {
+    if (req.url.includes('mountainproject')) return { status: 503 };
+    const { query, variables } = JSON.parse(req.body);
+    if (query.includes('areas(')) return fixture(req);
+    const root = node(area.uuid, 'Garden', area.pathTokens, area.ancestors, false,
+      [node(westId, 'West', [...area.pathTokens, 'West'], [...area.ancestors, westId], false)]);
+    const west = node(westId, 'West', [...area.pathTokens, 'West'], [...area.ancestors, westId], false,
+      [node(area.uuid, 'Garden', area.pathTokens, area.ancestors, false), node(wallId, 'Wall', [...area.pathTokens, 'West', 'Wall'], [...area.ancestors, westId, wallId], true,
+        [], [{ ...climb, uuid: '66a4e59a-2992-45a8-9eab-2edaf723ca47', name: 'Face', type: { sport: true }, grades: { yds: '5.9' }, parent: { uuid: wallId, area_name: 'Wall', metadata: area.metadata } }])]);
+    const current = variables.uuid === area.uuid ? root : variables.uuid === westId ? west
+      : node(wallId, 'Wall', [...area.pathTokens, 'West', 'Wall'], [...area.ancestors, westId, wallId], true,
+        [], [{ ...climb, uuid: '66a4e59a-2992-45a8-9eab-2edaf723ca47', name: 'Face', type: { sport: true }, grades: { yds: '5.9' }, parent: { uuid: wallId, area_name: 'Wall', metadata: area.metadata } }]);
+    if (query.includes('CatalogueParentContext')) visits.push(variables.uuid);
+    return { body: { data: { area: current } } };
+  });
+  assert.deepEqual(visits, [area.uuid, westId, wallId]);
+  assert.deepEqual(packs.map(pack => pack.path), [['Country', 'Valley', 'Garden', 'West', 'Wall']]);
+  assert.equal(packs[0].name, 'Wall (Garden, West) [openbeta]');
+  assert.deepEqual(packs[0].routes.map(route => route.name), ['Face']);
+});
+
+test('Mountain Project keeps parent climbs and carried ancestry through deep subareas', async () => {
   const visits = [];
   const packs = await downloadAreas('Garden', req => {
     if (!req.url.includes('mountainproject')) return { status: 503 };
@@ -43,19 +77,24 @@ test('named downloads keep the parent climbs, follow empty branches and visit ea
     }
     const id = Number(req.url.split('/').pop());
     visits.push(id);
-    const parent = fixture({ url: '/areas/42' }).body;
-    const child = id => ({ type: 'Area', id });
-    if (id === 42) return { body: { ...parent, is_leaf: false, children: [...parent.children, child(43), child(43)] } };
-    if (id === 43) return { body: { ...parent, id, title: 'West', is_leaf: false, children: [child(42), child(44)] } };
-    return { body: { ...parent, id, title: 'Wall', children: [
+    const areaResponse = (areaId, title, breadcrumbs, children) => ({ body: {
+      id: areaId, title, breadcrumbs, coordinates: [-120, 38], sections: [], access_notes: [],
+      route_type_counts: { total: 1 }, child_areas_count: children.filter(child => child.type === 'Area').length,
+      is_leaf: !children.some(child => child.type === 'Area'), children
+    } });
+    const child = (childId, title) => ({ type: 'Area', id: childId, title });
+    if (id === 42) return areaResponse(42, 'Garden', 'Country > Valley > Garden', [
+      { type: 'Route', id: 2, title: 'Pebble', difficulty: 'V4', route_types: ['Boulder'] }, child(43, 'West')
+    ]);
+    if (id === 43) return areaResponse(43, 'West', 'Garden > West', [child(44, 'Wall')]);
+    return areaResponse(44, 'Wall', 'West > Wall', [
       { type: 'Route', id: 3, title: 'Face', difficulty: '5.9', route_types: ['Sport'] }
-    ] } };
+    ]);
   });
   assert.deepEqual(visits, [42, 43, 44]);
   assert.deepEqual(packs.map(pack => pack.path), [
     ['Country', 'Valley', 'Garden'], ['Country', 'Valley', 'Garden', 'West', 'Wall']
   ]);
-  assert.equal(packs[0].name, 'Garden (Country, Valley) [mountain-project]');
   assert.deepEqual(packs.map(pack => pack.routes[0].name), ['Pebble', 'Face']);
 });
 
@@ -66,7 +105,7 @@ test('malformed child lists leave the other catalogue available', async () => {
       if (req.url.endsWith('/areas/42')) response.body.children = children;
       return response;
     });
-    assert.deepEqual(packs.map(pack => pack.name), ['Garden [openbeta]']);
+    assert.deepEqual(packs.map(pack => pack.name), ['Garden (Country, Valley) [Mountain Project + OpenBeta]']);
   }
 });
 
@@ -78,23 +117,28 @@ test('a non-leaf catalogue area downloads supported descendants even without dir
     if (query.includes('areas(')) return fixture(req);
     if (variables.uuid === area.uuid) {
       if (!query.includes('children')) return { status: 400 };
-      return { body: { data: { area: { ...area, metadata: { ...area.metadata, leaf: false }, children: [{ uuid: child }] } } } };
+      const arch = { ...area, uuid: child, area_name: 'Arch', pathTokens: ['Garden', 'Arch'], ancestors: [area.uuid, child], metadata: { ...area.metadata, leaf: true } };
+      return { body: { data: { area: { ...area, metadata: { ...area.metadata, leaf: false }, children: [arch], climbs: [] } } } };
     }
-    return { body: { data: { area: { ...area, uuid: child, area_name: 'Arch', pathTokens: ['Garden', 'Arch'],
-      ancestors: [area.uuid, child], climbs: [climb], children: [] } } } };
+    return { body: { data: { area: { ...area, uuid: child, area_name: 'Arch', pathTokens: ['Garden', 'Arch'], ancestors: [area.uuid, child],
+      metadata: { ...area.metadata, leaf: true }, climbs: [{ ...climb, parent: { uuid: child, area_name: 'Arch', metadata: area.metadata } }], children: [] } } } };
   });
-  assert.deepEqual(packs.map(pack => pack.path), [['Garden', 'Arch']]);
+  assert.deepEqual(packs.map(pack => pack.path), [['Country', 'Valley', 'Garden', 'Arch']]);
   assert.equal(packs[0].routes[0].name, 'Ramp');
 });
 
 test('overlarge trees stop with an actionable error before requesting every child', async () => {
   let calls = 0;
   await assert.rejects(downloadAreas('Garden', req => {
-    if (!req.url.includes('mountainproject')) return { status: 503 };
-    if (req.url.includes('/search')) return fixture(req);
+    if (req.url.includes('mountainproject')) return { status: 503 };
+    const { query } = JSON.parse(req.body);
+    if (query.includes('areas(')) return fixture(req);
     calls++;
-    return { body: { ...fixture(req).body, is_leaf: false,
-      children: Array.from({ length: 70 }, (_, i) => ({ type: 'Area', id: i + 100 })) } };
+    return { body: { data: { area: { ...area, metadata: { ...area.metadata, leaf: false }, children: Array.from({ length: 70 }, (_, i) => ({
+      uuid: (i + 100).toString(16).padStart(8, '0') + '-2992-45a8-9eab-2edaf723ca47', area_name: 'Subarea ' + i,
+      pathTokens: [...area.pathTokens, 'Subarea ' + i], ancestors: [...area.ancestors, (i + 100).toString(16).padStart(8, '0') + '-2992-45a8-9eab-2edaf723ca47'],
+      metadata: { leaf: true, lat: 38, lng: -120 }
+    })), climbs: [] } } } };
   }), /smaller area/);
   assert.equal(calls, 1);
 });
