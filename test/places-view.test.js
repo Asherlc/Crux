@@ -56,3 +56,16 @@ test('empty areas offer Back and stale controls cannot choose a route for a new 
   const q = harness([{ name: 'Arch' }]);
   q.session = { mode: 'Outdoor' }; q.click('Arch'); assert.equal(q.chosen, undefined);
 });
+
+test('deep locations paginate independently of the area picker', () => {
+  const path = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'Wall'];
+  const p = harness([{ name: 'Wall', path }]);
+  for (const name of path.slice(0, -1)) p.click(name + ' ›');
+  p.click('G ⓘ');
+  assert.ok(p.texts.includes('1. A'));
+  p.click('Next');
+  assert.ok(p.texts.includes('7. G'));
+  p.click('Back');
+  p.click('Wall');
+  assert.deepEqual(p.chosen.path, path.slice(0, -1));
+});

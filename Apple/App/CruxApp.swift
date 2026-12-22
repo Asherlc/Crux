@@ -334,7 +334,7 @@ struct Recorder: View {
                     Button("Clear route") { book.selectRoute(nil) }.buttonStyle(.bordered)
                 }
             } else if ["Boulder", "Outdoor"].contains(record.mode), record.current == nil {
-                NavigationLink { RouteList(book: book) } label: {
+                RoutePickerLink(book: book) {
                     Label(record.mode == "Boulder" ? "Choose problem" : "Choose route", systemImage: "map").foregroundStyle(lime)
                 }
             }
@@ -591,9 +591,7 @@ private struct DetectedReview: View {
         List {
             Section("Detected climb \(index + 1)") {
                 if mode == "Boulder" {
-                    NavigationLink {
-                        RouteList(book: book, onSelect: choose)
-                    } label: {
+                    RoutePickerLink(book: book, onSelect: choose) {
                         Label(problem?.name ?? attempt.routeName ?? "Find problem", systemImage: "magnifyingglass")
                     }
                     if problem != nil {
@@ -651,11 +649,20 @@ private struct ProblemLabel: View {
     let row: RouteChoice
 
     var body: some View {
+        #if os(watchOS)
+        HStack {
+            Text(row.name).lineLimit(1)
+            Spacer(minLength: 4)
+            Text(row.grades.first ?? "").font(.subheadline.bold()).foregroundStyle(lime)
+                .lineLimit(1).layoutPriority(1)
+        }
+        #else
         VStack(alignment: .leading) {
             Text(row.name).foregroundStyle(.primary)
             Text(row.grades.joined(separator: " · ")).font(.subheadline.bold()).foregroundStyle(lime)
             if let area = row.area, !area.isEmpty { Text(area).font(.caption).foregroundStyle(.secondary) }
         }
+        #endif
     }
 }
 
@@ -698,12 +705,42 @@ private struct NearbyProblems: View {
     }
 }
 
+private struct RoutePickerLink<Label: View>: View {
+    let book: Logbook
+    var onSelect: ((RouteChoice) -> Void)?
+    @ViewBuilder let label: () -> Label
+    #if os(watchOS)
+    @State private var presented = false
+    #endif
+
+    var body: some View {
+        #if os(watchOS)
+        Button { presented = true } label: { label() }
+            .sheet(isPresented: $presented) {
+                NavigationStack {
+                    RouteList(book: book, onSelect: onSelect, finish: { row in
+                        presented = false
+                        if let onSelect { onSelect(row) } else { book.selectRoute(row) }
+                    })
+                }.background(Color.black.ignoresSafeArea())
+            }
+        #else
+        NavigationLink { RouteList(book: book, onSelect: onSelect) } label: { label() }
+        #endif
+    }
+}
+
 private struct RouteList: View {
     let book: Logbook
     var onSelect: ((RouteChoice) -> Void)? = nil
     private var bouldering: Bool { book.recorderEntry?.session.mode == "Boulder" }
     @Environment(\.dismiss) private var dismiss
+    #if os(watchOS)
+    var path: [String] = []
+    let finish: (RouteChoice) -> Void
+    #else
     @State private var path: [String] = []
+    #endif
     @State private var query = ""
     @State private var routes: [RouteChoice] = []
     @State private var nearby: [RouteChoice] = []
@@ -713,9 +750,17 @@ private struct RouteList: View {
     private var name: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var searchAll: Bool { path.isEmpty && !name.isEmpty }
 
+    private var showRootControls: Bool {
+        #if os(watchOS)
+        path.isEmpty
+        #else
+        true
+        #endif
+    }
+
     var body: some View {
         List {
-            if bouldering {
+            if showRootControls && bouldering {
                 Section("Catalogue") {
                     TextField("Problem name", text: $query)
                         .onSubmit { if (3...60).contains(name.count) { search = name } }
@@ -725,7 +770,7 @@ private struct RouteList: View {
                     choices(matches, filter: false)
                 }
             }
-            if onSelect == nil, ["Outdoor", "Boulder"].contains(book.recorderEntry?.session.mode ?? "") {
+            if showRootControls, onSelect == nil, ["Outdoor", "Boulder"].contains(book.recorderEntry?.session.mode ?? "") {
                 Section("Nearby") {
                     if !book.nearbyLocationReady {
                         Button("Find nearby climbs") { book.requestNearbyLocation() }
@@ -736,6 +781,33 @@ private struct RouteList: View {
                 }
             }
             if !book.areaPacks.isEmpty {
+                #if os(watchOS)
+                if let title = path.last {
+                    NavigationLink {
+                        List(path.indices, id: \.self) { Text(path[$0]) }
+                            .navigationTitle("Location")
+                    } label: {
+                        HStack {
+                            Text(title).lineLimit(1).minimumScaleFactor(0.75)
+                            Spacer()
+                            Image(systemName: "info.circle")
+                        }.foregroundStyle(lime)
+                    }.listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))
+                }
+                ForEach(book.areaChildren(of: path), id: \.self) { child in
+                    NavigationLink {
+                        RouteList(book: book, path: child, finish: finish)
+                    } label: {
+                        Label(child.last ?? "Area", systemImage: "folder")
+                    }
+                }
+                if !path.isEmpty || searchAll {
+                    if routes.isEmpty && book.areaChildren(of: path).isEmpty {
+                        Text(bouldering ? "No problems in this area" : "No routes in this area")
+                    }
+                    choices(routes)
+                }
+                #else
                 Section("Areas") {
                     if !path.isEmpty {
                         Button { path.removeLast() } label: {
@@ -761,6 +833,7 @@ private struct RouteList: View {
                         choices(routes)
                     }
                 }
+                #endif
             }
             #if os(iOS)
             Section("Offline") {
@@ -795,7 +868,12 @@ private struct RouteList: View {
                 search = ""
             }
         }
+        #if os(watchOS)
+        .environment(\.defaultMinListRowHeight, 40)
+        .navigationTitle(path.isEmpty ? (bouldering ? "Problems" : "Routes") : "")
+        #else
         .navigationTitle(path.last ?? (bouldering ? "Problems" : "Routes"))
+        #endif
         .task(id: path) { loadRoutes() }
         .onChange(of: searchAll) { loadRoutes() }
         .onChange(of: book.acceptedFix, initial: true) { loadNearby() }
@@ -820,16 +898,29 @@ private struct RouteList: View {
             !filter || query.isEmpty || rowNameMatches($0, query) || $0.grades.contains { $0.localizedCaseInsensitiveContains(query) }
             #endif
         }) { row in
-            Button {
-                if let onSelect {
-                    onSelect(row)
-                } else {
-                    book.selectRoute(row)
+            #if os(watchOS)
+            NavigationLink {
+                List {
+                    VStack(alignment: .leading) {
+                        Text(row.name).font(.headline)
+                        Text(row.grades.joined(separator: " · ")).foregroundStyle(lime)
+                    }
+                    Button(bouldering ? "Select problem" : "Select route") {
+                        finish(row)
+                    }.tint(lime)
+                    if let area = row.area, !area.isEmpty {
+                        Text(area).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                dismiss()
             } label: {
                 ProblemLabel(row: row)
             }
+            #else
+            Button {
+                if let onSelect { onSelect(row) } else { book.selectRoute(row) }
+                dismiss()
+            } label: { ProblemLabel(row: row) }
+            #endif
         }
     }
 }
