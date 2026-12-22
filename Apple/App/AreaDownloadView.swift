@@ -3,10 +3,181 @@ import SwiftUI
 #if os(iOS)
 import CoreLocation
 import MapKit
+
+private let areaSlate = Color(red: 0.14, green: 0.20, blue: 0.25)
+
+// MARK: - Search model
+
+// Pure transformations over raw catalogue packs. Kept free of view and IO state
+// so grouping, depth and count behaviour can be tested directly.
+struct AreaCatalogue {
+    enum Provider: String, Equatable {
+        case mountainProject = "Mountain Project"
+        case openBeta = "OpenBeta"
+        case combined = "Mountain Project + OpenBeta"
+        case other = "Catalogue"
+
+        static func detect(_ value: String) -> Provider {
+            let text = value.lowercased()
+            if text.contains("mountain project") && text.contains("openbeta") { return .combined }
+            if text.contains("mountain-project") || text.contains("mountain project") { return .mountainProject }
+            if text.contains("openbeta") { return .openBeta }
+            return .other
+        }
+    }
+
+    struct Route {
+        let name, grade: String
+    }
+
+    struct Pack {
+        let raw: String
+        let path: [String]
+        let provider, groupingProvider: Provider
+        let routes: [Route]
+
+        init?(raw: String) {
+            guard let data = raw.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            let name = object["name"] as? String ?? "Area"
+            let parts = (object["path"] as? [String] ?? []).filter { !$0.isEmpty }
+            let source = object["source"] as? String ?? "Catalogue"
+            let rows = object["routes"] as? [[String: Any]] ?? []
+            let routes: [Route] = rows.compactMap { row in
+                guard let name = row["name"] as? String else { return nil }
+                let grades = (row["pitches"] as? [[String: Any]] ?? []).compactMap { $0["grade"] as? String }
+                return Route(name: name, grade: grades.filter { !$0.isEmpty }.joined(separator: " · "))
+            }
+            self.raw = raw
+            self.path = parts.isEmpty ? [name] : parts
+            self.provider = Provider.detect(source)
+            self.groupingProvider = Provider.detect(name)
+            self.routes = routes
+        }
+    }
+
+    // Full path through the first component matching the query (case insensitive).
+    // Falls back to the whole path (the leaf) when no component matches.
+    static func groupingPath(for path: [String], query: String) -> [String] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return path }
+        if let index = path.firstIndex(where: { $0.lowercased().contains(needle) }) {
+            return Array(path[...index])
+        }
+        return path
+    }
+
+    static func groups(from raw: [String], query: String) -> [AreaGroup] {
+        var order: [String] = []
+        var buckets: [String: [Pack]] = [:]
+        for json in raw {
+            guard let pack = Pack(raw: json) else { continue }
+            let path = groupingPath(for: pack.path, query: query)
+            let key = pack.groupingProvider.rawValue + "|" + path.joined(separator: "›")
+            if buckets[key] == nil { order.append(key) }
+            buckets[key, default: []].append(pack)
+        }
+        return order.compactMap { key in
+            guard let packs = buckets[key], let first = packs.first else { return nil }
+            let providers = Set(packs.map(\.provider))
+            let scopedProvider = providers.count > 1 ? Provider.combined : first.provider
+            return AreaGroup(provider: scopedProvider, groupingProvider: first.groupingProvider,
+                             path: groupingPath(for: first.path, query: query), packs: packs)
+        }
+    }
+
+    static func children(of path: [String], in packs: [Pack]) -> [String] {
+        Set(packs.filter { $0.path.count > path.count && $0.path.starts(with: path) }
+            .map { $0.path[path.count] }).sorted()
+    }
+
+    static func directRoutes(at path: [String], in packs: [Pack]) -> [Route] {
+        packs.filter { $0.path == path }.flatMap(\.routes)
+    }
+
+    static func subtreePacks(from path: [String], in packs: [Pack]) -> [Pack] {
+        packs.filter { $0.path.starts(with: path) }
+    }
+
+    static func recursiveRouteCount(from path: [String], in packs: [Pack]) -> Int {
+        subtreePacks(from: path, in: packs).reduce(0) { $0 + $1.routes.count }
+    }
+
+}
+
+struct AreaGroup: Identifiable {
+    let provider: AreaCatalogue.Provider
+    let groupingProvider: AreaCatalogue.Provider
+    let path: [String]
+    let packs: [AreaCatalogue.Pack]
+
+    var id: String { groupingProvider.rawValue + "|" + path.joined(separator: "›") }
+    var name: String { path.last ?? "Area" }
+    var ancestors: String { path.dropLast().joined(separator: " › ") }
+    var childNames: [String] { AreaCatalogue.children(of: path, in: packs) }
+    var childCount: Int { childNames.count }
+    var routeCount: Int { AreaCatalogue.recursiveRouteCount(from: path, in: packs) }
+    var directRoutes: [AreaCatalogue.Route] { AreaCatalogue.directRoutes(at: path, in: packs) }
+    var rawPacks: [String] { packs.map(\.raw) }
+
+    func child(_ name: String) -> AreaGroup {
+        let path = path + [name]
+        let scopedPacks = AreaCatalogue.subtreePacks(from: path, in: packs)
+        let providers = Set(scopedPacks.map(\.provider))
+        let scopedProvider = providers.count > 1 ? AreaCatalogue.Provider.combined : scopedPacks.first?.provider ?? provider
+        return AreaGroup(provider: scopedProvider, groupingProvider: groupingProvider, path: path,
+                         packs: scopedPacks)
+    }
+}
+
+// MARK: - Shared result row (root results and detail subareas)
+
+private struct AreaRow: View {
+    let book: Logbook
+    let group: AreaGroup
+    let saved: Set<String>
+    @Binding var status: String?
+    var compact: Bool = false
+
+    private var isSaved: Bool { !group.rawPacks.isEmpty && group.rawPacks.allSatisfy { saved.contains($0) } }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            NavigationLink { AreaDetailView(book: book, group: group) } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(group.name).font(.headline)
+                    if !compact && !group.ancestors.isEmpty {
+                        Text(group.ancestors).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Button { download() } label: {
+                Image(systemName: isSaved ? "checkmark.circle.fill" : "arrow.down.to.line")
+                    .font(.title3)
+                    .foregroundStyle(isSaved ? lime.opacity(0.85) : lime)
+                    .frame(width: 44, height: 44)
+                    .background(Color.green.opacity(0.18), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isSaved)
+            .accessibilityLabel(isSaved ? "\(group.name) downloaded" : "Download \(group.name)")
+        }
+    }
+
+    private func download() {
+        do {
+            let count = try book.saveDownloads(group.rawPacks)
+            status = count == 0 ? "\(group.name) is already on your phone." : "Downloaded to phone."
+        } catch { status = error.localizedDescription }
+    }
+}
+
+// MARK: - Search screen
+
 struct AreaDownloadView: View {
     let book: Logbook
     @State private var name = ""
-    @State private var results: [String] = []
+    @State private var groups: [AreaGroup] = []
     @State private var loading = false
     @State private var message: String?
     @State private var deleting: (file: URL, name: String)?
@@ -14,36 +185,33 @@ struct AreaDownloadView: View {
     @State private var radius = 1000
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var validQuery: Bool { !trimmedName.isEmpty && !trimmedName.contains("://") }
+    private var saved: Set<String> { Set(book.areaPacks) }
 
     var body: some View {
         Form {
-            Section("Find a climbing area") {
-                TextField("Area name", text: $name).textInputAutocapitalization(.words)
-                Button("Search") { search() }.disabled(loading || trimmedName.isEmpty || trimmedName.contains("://"))
-                Button(nearby ? "Hide nearby" : "Use phone GPS") { nearby.toggle() }
-                Text("Search shares the area name with climbing catalogues. Nearby search shares a rounded location.").font(.footnote).foregroundStyle(.secondary)
-            }
+            Section { searchCard }
             if nearby {
                 Picker("Radius", selection: $radius) {
                     Text("250 m").tag(250); Text("1 km").tag(1000); Text("5 km").tag(5000)
                 }
                 NearbyAreas(radius: radius) { area in
-                    Task { do { let packs = try await CatalogueDownload.download(area); save(packs) } catch { message = error.localizedDescription } }
+                    Task {
+                        do { let packs = try await CatalogueDownload.download(area); save(packs) }
+                        catch { message = error.localizedDescription }
+                    }
                 }
             }
             if loading { ProgressView("Searching catalogue…") }
-            if let message { Text(message).font(.footnote) }
-            if !results.isEmpty {
-                Section("Results") {
-                    Button("Add all results") { save(results) }.disabled(loading)
-                    ForEach(Array(results.enumerated()), id: \.offset) { _, raw in
-                        if let summary = summary(raw) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(summary.name).font(.headline)
-                                Text("\(summary.count) routes · \(summary.source)").font(.footnote).foregroundStyle(.secondary)
-                                Button("Download to phone") { save([raw]) }.disabled(loading)
-                            }
-                        }
+            if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+            if !groups.isEmpty {
+                Section {
+                    ForEach(groups) { AreaRow(book: book, group: $0, saved: saved, status: $message) }
+                } header: {
+                    HStack {
+                        Text("Results")
+                        Spacer()
+                        Button("Download all") { save(groups.flatMap(\.rawPacks)) }.disabled(loading)
                     }
                 }
             }
@@ -52,7 +220,6 @@ struct AreaDownloadView: View {
                 ForEach(book.downloadedAreas, id: \.file) { area in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(area.path).font(.headline)
-                        Text("\(area.routes) routes").font(.footnote).foregroundStyle(.secondary)
                         Button("Delete from phone", role: .destructive) { deleting = (area.file, area.path) }
                     }
                 }
@@ -61,13 +228,12 @@ struct AreaDownloadView: View {
                 Text("New downloads transfer automatically to your paired watch. If a transfer is pending, you can retry it here.")
                     .font(.footnote).foregroundStyle(.secondary)
                 ForEach(book.downloadedAreas, id: \.file) { area in
-                    Button("Retry transfer · \(area.name)") { book.companion.sendArea(area.file) }
+                    Button("Retry transfer · \(area.path)") { book.companion.sendArea(area.file) }
                 }
             }
         }
         .disabled(loading)
         .scrollContentBackground(.hidden)
-        .navigationTitle("Areas")
         .confirmationDialog("Delete \(deleting?.name ?? "area") from phone? The watch copy stays.", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             Button("Delete from phone", role: .destructive) {
                 guard let deleting else { return }
@@ -79,30 +245,148 @@ struct AreaDownloadView: View {
         }
     }
 
+    private var searchCard: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Area name", text: $name)
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.search)
+                        .onSubmit { search() }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 44)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                Button { search() } label: {
+                    Text("Search")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(validQuery && !loading ? Color.black : lime.opacity(0.85))
+                        .frame(height: 44)
+                        .padding(.horizontal, 16)
+                        .background(lime.opacity(validQuery && !loading ? 1 : 0.3), in: RoundedRectangle(cornerRadius: 10))
+                }
+                .disabled(!validQuery || loading)
+            }
+            HStack(spacing: 10) {
+                rule
+                Text("or").font(.footnote).foregroundStyle(.secondary)
+                rule
+            }
+            Button { withAnimation { nearby.toggle() } } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "location.fill")
+                    Text(nearby ? "Hide nearby" : "Use phone GPS")
+                }
+                .font(.subheadline.bold())
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(areaSlate, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            Text("Search shares the area name with climbing catalogues. Nearby search shares only a rounded location.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private var rule: some View {
+        Rectangle().fill(Color.secondary.opacity(0.3)).frame(height: 1).frame(maxWidth: .infinity)
+    }
+
     private func search() {
         let query = trimmedName
         guard !query.isEmpty, !query.contains("://") else { message = "Enter an area name, not a URL."; return }
-        loading = true; message = nil; results = []
+        loading = true; message = nil; groups = []
         Task {
             defer { loading = false }
-            do { results = try await CatalogueDownload.search(name: query); if results.isEmpty { message = "No areas found." } }
-            catch { message = error.localizedDescription }
+            do {
+                let raw = try await CatalogueDownload.search(name: query)
+                guard !Task.isCancelled else { return }
+                groups = AreaCatalogue.groups(from: raw, query: query)
+                if groups.isEmpty { message = "No areas found." }
+            } catch {
+                if !Task.isCancelled { message = error.localizedDescription }
+            }
         }
     }
 
     private func save(_ packs: [String]) {
         do {
             let count = try book.saveDownloads(packs)
-            message = "Downloaded \(count) new area pack\(count == 1 ? "" : "s") to phone."
+            message = count == 0 ? "Those areas are already on your phone." : "Downloaded to phone."
         } catch { message = error.localizedDescription }
     }
+}
 
-    private func summary(_ raw: String) -> (name: String, count: Int, source: String)? {
-        guard let data = raw.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        let routes = object["routes"] as? [[String: Any]] ?? []
-        return (object["name"] as? String ?? "Area", routes.count, object["source"] as? String ?? "Catalogue")
+// MARK: - Native drill-down
+
+struct AreaDetailView: View {
+    let book: Logbook
+    let group: AreaGroup
+    @State private var error: String?
+
+    private var saved: Set<String> { Set(book.areaPacks) }
+    private var isSaved: Bool { !group.rawPacks.isEmpty && group.rawPacks.allSatisfy { saved.contains($0) } }
+
+    var body: some View {
+        let label = isSaved ? "Downloaded to phone" : group.childCount == 0 ? "Download to phone" : "Download entire area"
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !group.ancestors.isEmpty {
+                        Text(group.ancestors).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Text(group.name).font(.title2.bold())
+                }
+                Button { download(group.rawPacks) } label: {
+                    Text(label)
+                        .font(.subheadline.bold())
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(isSaved ? Color.secondary : Color.black)
+                        .background(isSaved ? Color.white.opacity(0.08) : lime, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(isSaved)
+                if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
+            }
+            if group.childCount > 0 {
+                Section("Subareas") {
+                    ForEach(group.childNames, id: \.self) { child in
+                        AreaRow(book: book, group: group.child(child), saved: saved, status: $error, compact: true)
+                    }
+                }
+            }
+            if !group.directRoutes.isEmpty {
+                Section("Routes") {
+                    ForEach(Array(group.directRoutes.enumerated()), id: \.offset) { _, route in
+                        HStack {
+                            Text(route.name).multilineTextAlignment(.leading)
+                            Spacer()
+                            if !route.grade.isEmpty {
+                                Text(route.grade).font(.caption.bold()).foregroundStyle(lime)
+                                    .padding(.horizontal, 8).padding(.vertical, 4)
+                                    .background(Color.white.opacity(0.08), in: Capsule())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color(red: 0.035, green: 0.05, blue: 0.063))
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func download(_ packs: [String]) {
+        do {
+            _ = try book.saveDownloads(packs)
+            self.error = nil
+        } catch { self.error = error.localizedDescription }
     }
 }
+
+// MARK: - Nearby areas (GPS)
 
 private struct NearbyAreas: View {
     private struct Query: Equatable { let fix: CLLocation?; let radius: Int }

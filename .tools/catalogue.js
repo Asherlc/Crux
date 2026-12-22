@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { catalogueSearch } from './catalogue-search.js';
+import { catalogueMatcher as catalogueSearch } from './catalogue-search.js';
 import { TheCragAccessError, TheCragLogbookClient } from '@dofek/climbing-catalogue/thecrag';
 import { outdoorGrades } from '../common/grades.js';
 import { pitchResult } from '../common/pitch-grades.js';
