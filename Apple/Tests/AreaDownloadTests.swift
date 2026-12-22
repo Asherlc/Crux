@@ -69,7 +69,6 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertEqual(groups[0].path, ["Park", "Garden"])
         XCTAssertEqual(groups[0].routeCount, 4)
         XCTAssertEqual(groups[0].summary, "1 subarea · 4 routes")
-        XCTAssertEqual(groups[0].sources.count, 2)
         let west = groups[0].child("West")
         XCTAssertEqual(west.routeCount, 2)
         XCTAssertEqual(west.provider, .openBeta)

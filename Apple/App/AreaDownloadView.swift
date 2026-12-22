@@ -31,7 +31,7 @@ struct AreaCatalogue {
     }
 
     struct Pack {
-        let raw, source: String
+        let raw: String
         let path: [String]
         let provider, groupingProvider: Provider
         let routes: [Route]
@@ -50,7 +50,6 @@ struct AreaCatalogue {
             }
             self.raw = raw
             self.path = parts.isEmpty ? [name] : parts
-            self.source = source
             self.provider = Provider.detect(source)
             self.groupingProvider = Provider.detect(name)
             self.routes = routes
@@ -104,9 +103,6 @@ struct AreaCatalogue {
         subtreePacks(from: path, in: packs).reduce(0) { $0 + $1.routes.count }
     }
 
-    static func sourceNotes(in packs: [Pack]) -> [String] {
-        Array(Set(packs.map(\.source))).sorted()
-    }
 }
 
 struct AreaGroup: Identifiable {
@@ -122,7 +118,6 @@ struct AreaGroup: Identifiable {
     var childCount: Int { childNames.count }
     var routeCount: Int { AreaCatalogue.recursiveRouteCount(from: path, in: packs) }
     var directRoutes: [AreaCatalogue.Route] { AreaCatalogue.directRoutes(at: path, in: packs) }
-    var sources: [String] { AreaCatalogue.sourceNotes(in: packs) }
     var rawPacks: [String] { packs.map(\.raw) }
 
     var summary: String {
@@ -383,13 +378,6 @@ struct AreaDetailView: View {
                                     .background(Color.white.opacity(0.08), in: Capsule())
                             }
                         }
-                    }
-                }
-            }
-            Section("Catalogue details") {
-                DisclosureGroup("Source notes") {
-                    ForEach(Array(group.sources.enumerated()), id: \.offset) { _, note in
-                        Text(note).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }
