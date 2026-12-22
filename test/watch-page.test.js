@@ -3183,7 +3183,12 @@ test('nested browsing searches direct and descendant climbs and returns to the s
       listSectors: () => packs.map(({ name, path }) => ({ name, path, count: 2 })),
       readSector: name => packs.find(pack => pack.name === name) });
     click(p, 'Climbing'); click(p, 'Choose route'); click(p, 'Browse areas'); click(p, 'Valley ›');
-    click(p, 'West ›'); click(p, 'Wall');
+    click(p, 'West ›'); click(p, 'West ⓘ');
+    assert.ok(p.widgets.some(w => w.spec.text === '2. West'));
+    p.back(); click(p, 'Wall');
+    click(p, 'Wall ⓘ');
+    assert.ok(p.widgets.some(w => w.spec.text === '3. Wall'));
+    click(p, 'Back');
     assert.deepEqual(p.bookPicker.rows.map(r => r.name), ['Arch']);
     p.back(); p.back(); click(p, 'All routes');
     assert.deepEqual(p.bookPicker.rows.map(r => r.name).sort(), ['Arch', 'Base', 'Ramp']);
@@ -3203,6 +3208,10 @@ test('nested browsing searches direct and descendant climbs and returns to the s
     if (p.view === 'problems') click(p, 'Saved');
     assert.equal(p.view, 'places');
     click(p, 'Valley ›'); click(p, 'All problems');
+    click(p, 'Valley ⓘ');
+    assert.ok(p.widgets.some(w => w.spec.text === '1. Valley'));
+    assert.ok(!p.widgets.some(w => w.spec.text === '2. Valley'));
+    p.back();
     assert.deepEqual(p.bookPicker.rows.map(r => r.name).sort(), ['Arch block', 'Base block', 'Ramp block']);
   }
   browse(); click(p, 'Arch block · V3'); click(p, 'Use problem');

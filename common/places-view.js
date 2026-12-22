@@ -60,6 +60,9 @@ export const placesViews = {
   backPlaces() {
     const state = this.placesPicker;
     if (!current(this, state)) { this.closePlaces(); return; }
+    if (state.locationPage != null) {
+      state.locationPage = null; this.render(); return;
+    }
     state.notice = '';
     if (state.path?.length && state.level === 'list') {
       state.path.pop();
@@ -89,6 +92,17 @@ export const placesViews = {
     button('Reset', 353, () => { state.filter = ''; state.page = 0; this.render(); }, false, 245, 155);
     button('Done', 411, done, true, 180, 120);
   },
+  areaLocation(state, path, button, back) {
+    const lines = path.flatMap((name, index) => ((index + 1) + '. ' + name).match(/.{1,18}/gu));
+    const pages = Math.ceil(lines.length / 6);
+    this.text('Location' + (pages > 1 ? ' · ' + (state.locationPage + 1) + '/' + pages : ''), 40, 22);
+    const start = state.locationPage * 6;
+    lines.slice(start, start + 6).forEach((line, i) => this.text(line, 93 + i * 43, 17));
+    if (pages > 1) button('Next', 365, () => {
+      state.locationPage = (state.locationPage + 1) % pages; this.render();
+    }, false, 100, 135);
+    button('Back', 365, back, false, pages > 1 ? 245 : 140, pages > 1 ? 135 : 200);
+  },
   placesView() {
     const state = this.placesPicker;
     if (!current(this, state)) return;
@@ -98,7 +112,8 @@ export const placesViews = {
       try { return callback(); }
       catch (_) { state.notice = 'Saved data changed · go Back'; this.render(); }
     };
-    const button = (text, y, callback, primary = false, x = 78, w = 324) => this.button(text, y, act(callback), primary, x, w);
+    const button = (text, y, callback, primary = false, x = 78, w = 324, size = 24) => this.button(text, y, act(callback), primary, x, w, size);
+    if (state.locationPage != null) return this.areaLocation(state, state.path, button, () => this.backPlaces());
     const back = (y = 389, x = 140, w = 200) => this.button('Back', y, () => {
       if (current(this, state) && state.revision === revision) this.backPlaces();
     }, false, x, w);
@@ -111,24 +126,26 @@ export const placesViews = {
     const filtered = state.rows.filter(item => item.name.toUpperCase().startsWith(state.filter.toUpperCase()));
     const pages = Math.max(1, Math.ceil(filtered.length / 3));
     state.page = Math.max(0, Math.min(state.page, pages - 1));
-    this.text('CHOOSE AN AREA', 35, 23);
+    const parent = state.path[state.path.length - 1];
+    if (parent) button(label(parent, 21) + ' ⓘ', 44, () => {
+      state.locationPage = 0; this.render();
+    }, false, 78, 324, 18);
+    else this.text('CHOOSE AN AREA', 35, 23);
     if (!state.areas?.length && !state.path.length && !state.notice) {
       this.text('No areas on watch', 183, 20);
       this.text('Settings → Offline areas', 211, 18);
       back(389);
       return;
     }
-    const parent = state.path[state.path.length - 1];
-    const hint = parent ? label(parent) : 'Downloaded on watch';
-    this.text(state.filter ? 'Prefix · ' + state.filter : hint, 76, 17);
+    if (!parent) this.text(state.filter ? 'Prefix · ' + state.filter : 'Downloaded on watch', 76, 17);
     const search = state.areas?.length;
-    button(search ? 'Filter' : 'Filter' + (state.filter ? ' · ' + state.filter : ''), 112, () => { state.level = 'groups'; this.render(); }, false, 78, search ? 120 : 324);
+    button(state.filter ? 'Filter · ' + state.filter.slice(0, 2) : 'Filter', 112, () => { state.level = 'groups'; this.render(); }, false, 78, search ? 120 : 324, state.filter ? 17 : 24);
     if (search) button(state.mode === 'Boulder' ? 'All problems' : 'All routes', 112, () => {
       this.openBook({ areas: state.areas, path: state.path, origin: parent || 'All areas', returnTo: state.returnTo });
     }, false, 205, 197);
     filtered.slice(state.page * 3, state.page * 3 + 3).forEach((item, i) => {
       button(label(item.name, 23) + (item.branch ? ' ›' : ''), 173 + i * 58, () => {
-          if (!item.branch) return this.openBook({ areas: item.items, path: state.path, origin: item.name, returnTo: state.returnTo });
+          if (!item.branch) return this.openBook({ areas: item.items, path: state.path, origin: item.name, leaf: true, returnTo: state.returnTo });
           state.path.push(item.name);
           startList(this, state, 'sectors'); this.render(); return;
       });
