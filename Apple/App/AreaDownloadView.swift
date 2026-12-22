@@ -124,7 +124,6 @@ struct AreaGroup: Identifiable {
         var parts: [String] = []
         if childCount > 0 { parts.append("\(childCount) subarea\(childCount == 1 ? "" : "s")") }
         parts.append("\(routeCount) route\(routeCount == 1 ? "" : "s")")
-        parts.append(provider.rawValue)
         return parts.joined(separator: " · ")
     }
 
@@ -351,7 +350,7 @@ struct AreaDetailView: View {
                         Text(group.ancestors).font(.footnote).foregroundStyle(.secondary)
                     }
                     Text(group.name).font(.title2.bold())
-                    Text(group.summary).font(.subheadline).foregroundStyle(.secondary)
+                    Text("\(group.summary) · \(group.provider.rawValue)").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Button { download(group.rawPacks) } label: {
                     Text(label)
