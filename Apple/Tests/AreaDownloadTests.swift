@@ -62,7 +62,7 @@ final class AreaDownloadTests: XCTestCase {
 
     func testUnifiedHierarchyCombinesBothSourcesAndRecursiveRouteCounts() {
         let root = pack("Garden", provider: "Mountain Project + OpenBeta", path: ["Park", "Garden"], routes: ["Root", "Root 2"], note: "Mountain Project + OpenBeta")
-        let child = pack("West", provider: "Mountain Project + OpenBeta", path: ["Park", "Garden", "West"], routes: ["West 1", "West 2"], note: "Mountain Project + OpenBeta · child")
+        let child = pack("West", provider: "Mountain Project + OpenBeta", path: ["Park", "Garden", "West"], routes: ["West 1", "West 2"], note: "openbeta partial, approximate · child")
         let groups = AreaCatalogue.groups(from: [root, child], query: "Garden")
         XCTAssertEqual(groups.count, 1)
         XCTAssertEqual(groups[0].provider, .combined)
@@ -70,7 +70,10 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertEqual(groups[0].routeCount, 4)
         XCTAssertEqual(groups[0].summary, "1 subarea · 4 routes")
         XCTAssertEqual(groups[0].sources.count, 2)
-        XCTAssertEqual(groups[0].child("West").routeCount, 2)
+        let west = groups[0].child("West")
+        XCTAssertEqual(west.routeCount, 2)
+        XCTAssertEqual(west.provider, .openBeta)
+        XCTAssertEqual(west.groupingProvider, .combined)
     }
 
     func testSplitPacksWithSamePathCombineRoutesInOneGroup() {

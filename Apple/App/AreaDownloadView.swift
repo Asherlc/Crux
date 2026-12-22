@@ -17,8 +17,8 @@ struct AreaCatalogue {
         case combined = "Mountain Project + OpenBeta"
         case other = "Catalogue"
 
-        static func detect(_ name: String, _ source: String) -> Provider {
-            let text = (name + " " + source).lowercased()
+        static func detect(_ value: String) -> Provider {
+            let text = value.lowercased()
             if text.contains("mountain project") && text.contains("openbeta") { return .combined }
             if text.contains("mountain-project") || text.contains("mountain project") { return .mountainProject }
             if text.contains("openbeta") { return .openBeta }
@@ -33,7 +33,7 @@ struct AreaCatalogue {
     struct Pack {
         let raw, source: String
         let path: [String]
-        let provider: Provider
+        let provider, groupingProvider: Provider
         let routes: [Route]
 
         init?(raw: String) {
@@ -51,7 +51,8 @@ struct AreaCatalogue {
             self.raw = raw
             self.path = parts.isEmpty ? [name] : parts
             self.source = source
-            self.provider = Provider.detect(name, source)
+            self.provider = Provider.detect(source)
+            self.groupingProvider = Provider.detect(name)
             self.routes = routes
         }
     }
@@ -73,13 +74,16 @@ struct AreaCatalogue {
         for json in raw {
             guard let pack = Pack(raw: json) else { continue }
             let path = groupingPath(for: pack.path, query: query)
-            let key = pack.provider.rawValue + "|" + path.joined(separator: "›")
+            let key = pack.groupingProvider.rawValue + "|" + path.joined(separator: "›")
             if buckets[key] == nil { order.append(key) }
             buckets[key, default: []].append(pack)
         }
         return order.compactMap { key in
             guard let packs = buckets[key], let first = packs.first else { return nil }
-            return AreaGroup(provider: first.provider, path: groupingPath(for: first.path, query: query), packs: packs)
+            let providers = Set(packs.map(\.provider))
+            let scopedProvider = providers.count > 1 ? Provider.combined : first.provider
+            return AreaGroup(provider: scopedProvider, groupingProvider: first.groupingProvider,
+                             path: groupingPath(for: first.path, query: query), packs: packs)
         }
     }
 
@@ -107,10 +111,11 @@ struct AreaCatalogue {
 
 struct AreaGroup: Identifiable {
     let provider: AreaCatalogue.Provider
+    let groupingProvider: AreaCatalogue.Provider
     let path: [String]
     let packs: [AreaCatalogue.Pack]
 
-    var id: String { provider.rawValue + "|" + path.joined(separator: "›") }
+    var id: String { groupingProvider.rawValue + "|" + path.joined(separator: "›") }
     var name: String { path.last ?? "Area" }
     var ancestors: String { path.dropLast().joined(separator: " › ") }
     var childNames: [String] { AreaCatalogue.children(of: path, in: packs) }
@@ -129,8 +134,11 @@ struct AreaGroup: Identifiable {
 
     func child(_ name: String) -> AreaGroup {
         let path = path + [name]
-        return AreaGroup(provider: provider, path: path,
-                         packs: AreaCatalogue.subtreePacks(from: path, in: packs))
+        let scopedPacks = AreaCatalogue.subtreePacks(from: path, in: packs)
+        let providers = Set(scopedPacks.map(\.provider))
+        let scopedProvider = providers.count > 1 ? AreaCatalogue.Provider.combined : scopedPacks.first?.provider ?? provider
+        return AreaGroup(provider: scopedProvider, groupingProvider: groupingProvider, path: path,
+                         packs: scopedPacks)
     }
 }
 
@@ -152,12 +160,6 @@ private struct AreaRow: View {
                     Text(group.name).font(.headline)
                     if !compact && !group.ancestors.isEmpty {
                         Text(group.ancestors).font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if compact {
-                        Text("\(group.routeCount) route\(group.routeCount == 1 ? "" : "s")")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text(group.summary).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -220,7 +222,7 @@ struct AreaDownloadView: View {
                     ForEach(groups) { AreaRow(book: book, group: $0, saved: saved, status: $message) }
                 } header: {
                     HStack {
-                        Text("\(groups.count) area\(groups.count == 1 ? "" : "s")")
+                        Text("Results")
                         Spacer()
                         Button("Download all") { save(groups.flatMap(\.rawPacks)) }.disabled(loading)
                     }
@@ -231,7 +233,6 @@ struct AreaDownloadView: View {
                 ForEach(book.downloadedAreas, id: \.file) { area in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(area.path).font(.headline)
-                        Text("\(area.routes) routes").font(.footnote).foregroundStyle(.secondary)
                         Button("Delete from phone", role: .destructive) { deleting = (area.file, area.path) }
                     }
                 }

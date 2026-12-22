@@ -98,6 +98,47 @@ test('Mountain Project keeps parent climbs and carried ancestry through deep sub
   assert.deepEqual(packs.map(pack => pack.routes[0].name), ['Pebble', 'Face']);
 });
 
+test('overlapping queued native sources merge without dropping the unseen provider', async () => {
+  const stateId = '76a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const rootId = '86a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const childId = '96a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const requests = [];
+  const leaf = { uuid: childId, area_name: 'Shared', pathTokens: ['State', 'Garden West', 'Shared'],
+    ancestors: [stateId, rootId, childId], totalClimbs: 1, metadata: { lat: 38, lng: -121, leaf: true } };
+  const leafClimb = { uuid: 'a6a4e59a-2992-45a8-9eab-2edaf723ca47', name: 'Face OpenBeta', type: { sport: true },
+    grades: { yds: '5.9' }, metadata: leaf.metadata, parent: { uuid: childId, area_name: 'Shared', metadata: leaf.metadata } };
+  const packs = await downloadAreas('Garden', async req => {
+    requests.push(req);
+    if (req.url.includes('mountainproject.com/api/v2/search')) return { body: { total: { value: 2, relation: 'eq' }, hits: [
+      { _source: { id: 'areas.42', title: 'Garden East', type: 'Area', location: [-120, 38], breadcrumbs: 'State', url: 'https://www.mountainproject.com/area/42/garden-east' } },
+      { _source: { id: 'areas.45', title: 'Garden West', type: 'Area', location: [-121, 38], breadcrumbs: 'State', url: 'https://www.mountainproject.com/area/45/garden-west' } }
+    ] } };
+    if (req.url.includes('mountainproject.com/api/v2/areas/')) {
+      const id = Number(req.url.split('/').pop());
+      const title = id === 42 ? 'Garden East' : id === 45 ? 'Garden West' : 'Shared';
+      const coords = id === 42 ? [-120, 38] : [-121, 38];
+      const children = id === 50 ? [{ type: 'Route', id: 500, title: 'Face Mountain Project', difficulty: '5.9', route_types: ['Sport'] }]
+        : [{ type: 'Area', id: 50, title: 'Shared', coordinates: [-121, 38], breadcrumbs: 'State > Garden West' }];
+      return { body: { id, title, breadcrumbs: id === 50 ? 'State > Garden West' : 'State', coordinates: coords,
+        sections: [], access_notes: [], route_type_counts: { total: id === 50 ? 1 : 0 }, child_areas_count: id === 50 ? 0 : 1,
+        is_leaf: id === 50, children } };
+    }
+    const { query, variables } = JSON.parse(req.body);
+    if (query.includes('areas(')) return { body: { data: { areas: [{ uuid: rootId, area_name: 'Garden West',
+      pathTokens: ['State', 'Garden West'], ancestors: [stateId, rootId], metadata: { lat: 38, lng: -121, mp_id: '45', leaf: false }, totalClimbs: 0 }] } } };
+    const openRoot = { uuid: rootId, area_name: 'Garden West', pathTokens: ['State', 'Garden West'], ancestors: [stateId, rootId],
+      metadata: { lat: 38, lng: -121, mp_id: '45', leaf: false }, totalClimbs: 0 };
+    const current = variables.uuid === rootId ? { ...openRoot, children: [leaf], climbs: [] }
+      : { ...leaf, children: [], climbs: [leafClimb] };
+    return { body: { data: { area: current } } };
+  });
+  const routeNames = packs.flatMap(pack => pack.routes.map(route => route.name));
+  assert.ok(routeNames.includes('Face Mountain Project'));
+  assert.ok(routeNames.includes('Face OpenBeta'));
+  assert.equal(requests.filter(req => req.url.endsWith('/areas/50')).length, 1);
+  assert.equal(requests.filter(req => req.url === 'https://api.openbeta.io' && JSON.parse(req.body).variables.uuid === childId && JSON.parse(req.body).query.includes('CatalogueParentContext')).length, 1);
+});
+
 test('malformed child lists leave the other catalogue available', async () => {
   for (const children of [null, {}, [null]]) {
     const packs = await downloadAreas('Garden', req => {
@@ -259,4 +300,37 @@ test('nearby preview distinguishes empty results, unavailable catalogue and inva
   const unused = () => assert.fail('Invalid request must not reach the network');
   await assert.rejects(discoverNearbyAreas({ center, radiusM: 100 }, unused), /radius must be/);
   await assert.rejects(discoverNearbyAreas({ center: { lat: 100, lon: 0 } }, unused), /Invalid region center/);
+});
+
+test('selected and regional downloads report provider failure without rejecting valid empty or partial searches', async () => {
+  const failedRouteRead = req => {
+    if (req.url.includes('mountainproject')) return { status: 503 };
+    const { query } = JSON.parse(req.body);
+    if (query.includes('cragsWithin') || query.includes('areas(')) return fixture(req);
+    return { status: 503 };
+  };
+  const [selected] = await discoverNearbyAreas({ center, radiusM: 1000 }, failedRouteRead);
+  await assert.rejects(downloadSelectedArea(selected, failedRouteRead), /Catalogue unavailable\. Try again later\./);
+  await assert.rejects(downloadAreas('', failedRouteRead, center, 1000), /Catalogue unavailable\. Try again later\./);
+  assert.deepEqual(await discoverNearbyAreas({ center }, () => ({ body: { data: { cragsWithin: [] } } })), []);
+  const [partial] = await downloadAreas('Garden', req => req.url.includes('mountainproject') ? fixture(req) : { status: 503 });
+  assert.equal(partial.routes[0].name, 'Pebble');
+});
+
+test('regional downloads keep successful areas when another area route read fails', async () => {
+  const otherId = 'b6a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const otherClimb = { ...climb, uuid: 'c6a4e59a-2992-45a8-9eab-2edaf723ca47',
+    parent: { uuid: otherId, area_name: 'Wall', metadata: { lat: 38, lng: -120 } } };
+  const other = { ...area, uuid: otherId, area_name: 'Wall', pathTokens: ['Country', 'Valley', 'Wall'],
+    ancestors: [countryId, valleyId, otherId], metadata: { leaf: true, lat: 38, lng: -120 }, totalClimbs: 1 };
+  const packs = await downloadAreas('', req => {
+    if (req.url.includes('mountainproject')) return { status: 503 };
+    const { query, variables } = JSON.parse(req.body);
+    if (query.includes('cragsWithin')) return { body: JSON.stringify({ data: { cragsWithin: [area, other] } }) };
+    if (variables.uuid === area.uuid) return { status: 503 };
+    return { body: JSON.stringify({ data: { area: { ...other, children: [], climbs: [otherClimb] } } }) };
+  }, center, 1000);
+  assert.equal(packs.length, 1);
+  assert.equal(packs[0].path.at(-1), 'Wall');
+  assert.equal(packs[0].routes[0].name, 'Ramp');
 });
