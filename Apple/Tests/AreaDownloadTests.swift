@@ -52,12 +52,10 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertEqual(project.childNames, ["Lower Tier", "Middle Tier", "Upper Tier"])
         XCTAssertEqual(project.childCount, 3)
         XCTAssertEqual(project.routeCount, 33)
-        XCTAssertEqual(project.summary, "3 subareas · 33 routes")
 
         let openBeta = try! XCTUnwrap(groups.first { $0.provider == .openBeta })
         XCTAssertEqual(openBeta.path, ["USA", "Alaska", "Seward", "Boy Scout Rocks"])
         XCTAssertEqual(openBeta.routeCount, 3)
-        XCTAssertEqual(openBeta.summary, "1 subarea · 3 routes")
     }
 
     func testUnifiedHierarchyCombinesBothSourcesAndRecursiveRouteCounts() {
@@ -68,7 +66,6 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertEqual(groups[0].provider, .combined)
         XCTAssertEqual(groups[0].path, ["Park", "Garden"])
         XCTAssertEqual(groups[0].routeCount, 4)
-        XCTAssertEqual(groups[0].summary, "1 subarea · 4 routes")
         let west = groups[0].child("West")
         XCTAssertEqual(west.routeCount, 2)
         XCTAssertEqual(west.provider, .openBeta)
@@ -85,7 +82,6 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertEqual(groups[0].childCount, 0)
         XCTAssertEqual(groups[0].routeCount, 3)
         XCTAssertEqual(groups[0].directRoutes.map(\.name), ["A", "B", "C"])
-        XCTAssertFalse(groups[0].summary.contains("subarea"))
     }
 
     func testDrillDownHandlesArbitraryDepthAndMixedRoutesWithChildren() {

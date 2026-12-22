@@ -120,13 +120,6 @@ struct AreaGroup: Identifiable {
     var directRoutes: [AreaCatalogue.Route] { AreaCatalogue.directRoutes(at: path, in: packs) }
     var rawPacks: [String] { packs.map(\.raw) }
 
-    var summary: String {
-        var parts: [String] = []
-        if childCount > 0 { parts.append("\(childCount) subarea\(childCount == 1 ? "" : "s")") }
-        parts.append("\(routeCount) route\(routeCount == 1 ? "" : "s")")
-        return parts.joined(separator: " · ")
-    }
-
     func child(_ name: String) -> AreaGroup {
         let path = path + [name]
         let scopedPacks = AreaCatalogue.subtreePacks(from: path, in: packs)
@@ -174,8 +167,7 @@ private struct AreaRow: View {
     private func download() {
         do {
             let count = try book.saveDownloads(group.rawPacks)
-            status = count == 0 ? "\(group.name) is already on your phone."
-                : "Downloaded \(count) area pack\(count == 1 ? "" : "s") to phone."
+            status = count == 0 ? "\(group.name) is already on your phone." : "Downloaded to phone."
         } catch { status = error.localizedDescription }
     }
 }
@@ -236,7 +228,7 @@ struct AreaDownloadView: View {
                 Text("New downloads transfer automatically to your paired watch. If a transfer is pending, you can retry it here.")
                     .font(.footnote).foregroundStyle(.secondary)
                 ForEach(book.downloadedAreas, id: \.file) { area in
-                    Button("Retry transfer · \(area.name)") { book.companion.sendArea(area.file) }
+                    Button("Retry transfer · \(area.path)") { book.companion.sendArea(area.file) }
                 }
             }
         }
@@ -321,8 +313,7 @@ struct AreaDownloadView: View {
     private func save(_ packs: [String]) {
         do {
             let count = try book.saveDownloads(packs)
-            message = count == 0 ? "Those areas are already on your phone."
-                : "Downloaded \(count) new area pack\(count == 1 ? "" : "s") to phone."
+            message = count == 0 ? "Those areas are already on your phone." : "Downloaded to phone."
         } catch { message = error.localizedDescription }
     }
 }
@@ -338,7 +329,7 @@ struct AreaDetailView: View {
     private var isSaved: Bool { !group.rawPacks.isEmpty && group.rawPacks.allSatisfy { saved.contains($0) } }
 
     var body: some View {
-        let label = isSaved ? "Downloaded to phone" : group.childCount == 0 ? "Download to phone" : "Download all \(group.routeCount) routes"
+        let label = isSaved ? "Downloaded to phone" : group.childCount == 0 ? "Download to phone" : "Download entire area"
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
@@ -346,7 +337,6 @@ struct AreaDetailView: View {
                         Text(group.ancestors).font(.footnote).foregroundStyle(.secondary)
                     }
                     Text(group.name).font(.title2.bold())
-                    Text("\(group.summary) · \(group.provider.rawValue)").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Button { download(group.rawPacks) } label: {
                     Text(label)
