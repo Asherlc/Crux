@@ -242,6 +242,7 @@ export const bookViews = {
         state.level = 'list';
         state.origin = options.origin;
         state.path = options.path;
+        state.areaPath = options.leaf ? [...options.path, options.origin] : options.path;
         if (state.mode === 'Boulder' && this.sectorsOrigin === 'edit') state.attempt = this.attempt();
       }
     }
@@ -257,6 +258,9 @@ export const bookViews = {
   backBook() {
     const state = this.bookPicker;
     if (!current(this, state)) { this.closeBook(); return; }
+    if (state.locationPage != null) {
+      state.locationPage = null; this.render(); return;
+    }
     state.notice = '';
     if (state.level === 'letters') state.level = 'groups';
     else if (['groups', 'detail'].includes(state.level)) {
@@ -288,6 +292,7 @@ export const bookViews = {
       catch (_) { if (current(this, state)) { state.notice = 'Selection unavailable · go Back'; this.render(); } }
     };
     const button = (label, y, callback, primary = false, x = 78, w = 324, size = 24, preferred = false) => this.button(label, y, act(callback), primary, x, w, size, preferred);
+    if (state.locationPage != null) return this.areaLocation(state, state.areaPath, button, () => this.backBook());
     const unlisted = (y = 360, x = 245, w = 155) => button('Unlisted', y, () => choose(this, state, null), false, x, w);
     const footer = next => {
       if (next) button('Next', 360, next, false, 80, 155);
@@ -367,8 +372,14 @@ export const bookViews = {
     state.page = Math.max(0, Math.min(state.page, pages - 1));
     const boulder = state.mode === 'Boulder';
     const roomy = state.directNearby && !!state.point;
-    this.text(state.point ? 'NEARBY ROUTES' : boulder ? 'AREA PROBLEMS' : 'AREA ROUTES', 30, 22);
-    if (!roomy) this.text(short(state.origin, 34), 68, 13);
+    if (state.areaPath?.length) {
+      button(short(state.origin, 21) + ' ⓘ', 40, () => {
+        state.locationPage = 0; this.render();
+      }, false, 78, 324, 18);
+    } else {
+      this.text(state.point ? 'NEARBY ROUTES' : boulder ? 'AREA PROBLEMS' : 'AREA ROUTES', 30, 22);
+      if (!roomy) this.text(short(state.origin, 34), 68, 13);
+    }
     if (roomy) {
       button('Search by name' + (state.filter ? ' · ' + short(state.filter, 4) : ''), 84, () => searchAllAreas(this, state), false, 80, 155, 18);
       button('Browse areas', 84, () => this.openPlaces('sectors'), false, 245, 155, 18);
