@@ -123,6 +123,17 @@ struct Recorder: View {
         .navigationTitle(book.recorderEntry?.title ?? "Crux")
         #if os(watchOS)
         .navigationBarTitleDisplayMode(.inline)
+        #else
+        .toolbar {
+            if book.recorderEntry != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink { settings } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("Settings")
+                }
+            }
+        }
         #endif
     }
 
@@ -344,6 +355,37 @@ struct Recorder: View {
     @ViewBuilder private func sessionHeader(_ entry: Entry) -> some View {
         let record = entry.session
         let paused = record.phase == "paused"
+        #if os(iOS)
+        let sessionStart = record.startedAt + record.pausedMs
+        let activityStart = record.phaseStartedAt ?? sessionStart
+        let activity = record.current != nil ? "Climbing" : "Resting"
+        let pauseTime = record.pausedAt.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Session time")
+                Spacer()
+                Text("\(entry.totals.sends)/\(record.attempts.count) sent")
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.secondary)
+            Text(timerInterval: Date(timeIntervalSince1970: Double(sessionStart) / 1000)...Date.distantFuture,
+                 pauseTime: pauseTime, countsDown: false)
+                .font(.system(size: 54, weight: .bold, design: .rounded).monospacedDigit())
+                .minimumScaleFactor(0.6)
+            Divider()
+            HStack {
+                Label(paused ? "Paused · \(activity)" : activity, systemImage: paused ? "pause.fill" : "circle.fill")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(paused ? Color.orange : lime)
+                Spacer()
+                Text(timerInterval: Date(timeIntervalSince1970: Double(activityStart) / 1000)...Date.distantFuture,
+                     pauseTime: pauseTime, countsDown: false)
+                    .font(.title2.bold().monospacedDigit())
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+        .padding(.bottom, 10)
+        #else
         HStack {
             Text(paused ? "Paused" : record.current == nil ? (record.mode == "Outdoor" ? (record.nextPitch == true ? "Belaying" : "Rest / belay") : "Rest") : "Climbing")
                 .foregroundStyle(lime)
@@ -363,13 +405,10 @@ struct Recorder: View {
                      countsDown: false)
             }
         }
-        #if os(watchOS)
         .font(.title2.bold())
-        #else
-        .font(.largeTitle.bold())
-        #endif
         .monospacedDigit()
         .accessibilityLabel(record.mode == "Outdoor" && record.current == nil && record.nextPitch == true ? "Belaying" : "Session time")
+        #endif
     }
 
     @ViewBuilder private func standardSession(_ entry: Entry) -> some View {
@@ -434,16 +473,23 @@ struct Recorder: View {
                 }
             }
             if let current = record.current {
-                let start = Date(timeIntervalSince1970: Double(current.startedAt + current.pausedMs) / 1000)
                 HStack {
                     Text(current.auto == true && record.mode == "Boulder" && record.selectedProblem == nil ? "Detected" : current.grade).bold()
+                    #if os(watchOS)
                     Spacer()
+                    let start = Date(timeIntervalSince1970: Double(current.startedAt + current.pausedMs) / 1000)
                     Text(timerInterval: start...Date.distantFuture, countsDown: false)
                         .monospacedDigit().multilineTextAlignment(.trailing)
+                    #endif
                 }
                 .font(.title2).foregroundStyle(lime)
                 if record.mode == "Outdoor" {
-                    action("Record pitch and continue", "forward.end") {
+                    #if os(iOS)
+                    let pitchLabel = "Start next pitch"
+                    #else
+                    let pitchLabel = "Record pitch and continue"
+                    #endif
+                    action(pitchLabel, "forward.end") {
                         book.nextPitch(entry, grade: book.grade)
                     }
                 }
@@ -501,9 +547,16 @@ struct Recorder: View {
             Button { book.metricAlert = nil } label: { Label(alert, systemImage: "bell.badge.fill").foregroundStyle(.orange) }
         }
         TimelineView(.periodic(from: .now, by: 1)) { _ in
+            #if os(iOS)
+            // Older recordings also store heart rate and phase time after ascent.
+            if let ascent = book.metrics(book.active ?? entry).first {
+                Text(ascent).monospacedDigit()
+            }
+            #else
             ForEach(Array(book.metrics(book.active ?? entry).enumerated()), id: \.offset) { _, row in
                 Text(row).monospacedDigit()
             }
+            #endif
         }
         if let status = book.sensorStatus, !paused { Text(status).font(.footnote).foregroundStyle(.secondary) }
         if let progress = try? book.trainingProgress(entry) {
@@ -948,13 +1001,7 @@ private struct RouteList: View {
                 }
                 #endif
             }
-            #if os(iOS)
-            Section("Offline") {
-                NavigationLink { AreaDownloadView(book: book) } label: {
-                    Label("Download an area", systemImage: "map")
-                }
-            }
-            #else
+            #if os(watchOS)
             if book.areaPacks.isEmpty {
                 Text(bouldering ? "No saved problems. Download an area on iPhone to browse offline." : "No saved routes. Download an area on iPhone to browse offline.")
             }

@@ -170,6 +170,66 @@ test('overlapping queued native sources merge without dropping the unseen provid
   assert.equal(requests.filter(req => req.url === 'https://api.openbeta.io' && JSON.parse(req.body).variables.uuid === childId && JSON.parse(req.body).query.includes('CatalogueParentContext')).length, 1);
 });
 
+test('named downloads keep exact and partial name matches without promoting unrelated descendants', async () => {
+  const exactId = '06a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const parkId = '16a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const wallId = '26a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const usaId = '76a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const utahId = '86a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const californiaId = '96a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const node = (uuid, name, pathTokens, ancestors, climbs = []) => ({
+    uuid, area_name: name, pathTokens, ancestors, totalClimbs: climbs.length,
+    metadata: { lat: 38, lng: -120, leaf: true }, climbs, children: []
+  });
+  const route = (uuid, name, parentId, parentName) => ({
+    ...climb, uuid, name, parent: { uuid: parentId, area_name: parentName, metadata: area.metadata }
+  });
+  const exact = node(exactId, 'Cragmont', ['USA', 'Utah', 'Cragmont'], [usaId, utahId, exactId],
+    [route('36a4e59a-2992-45a8-9eab-2edaf723ca47', 'Utah Route', exactId, 'Cragmont')]);
+  const park = node(parkId, 'Berkeley Cragmont Park', ['USA', 'California', 'Berkeley Cragmont Park'],
+    [usaId, californiaId, parkId],
+    [route('46a4e59a-2992-45a8-9eab-2edaf723ca47', 'Park Route', parkId, 'Berkeley Cragmont Park')]);
+  const hidden = node(wallId, 'Hidden Wall', ['USA', 'California', 'Berkeley Cragmont Park', 'Hidden Wall'],
+    [usaId, californiaId, parkId, wallId],
+    [route('56a4e59a-2992-45a8-9eab-2edaf723ca47', 'Hidden Route', wallId, 'Hidden Wall')]);
+  const request = areas => req => {
+    if (req.url.includes('mountainproject')) return { status: 503 };
+    const { query, variables } = JSON.parse(req.body);
+    if (query.includes('areas(')) return { body: { data: { areas } } };
+    const current = areas.find(item => item.uuid === variables.uuid);
+    assert.ok(current, `Unexpected area visit: ${variables.uuid}`);
+    return { body: { data: { area: current } } };
+  };
+  const visits = [];
+  const packs = await downloadAreas('cragmont', req => {
+    if (!req.url.includes('mountainproject') && !JSON.parse(req.body).query.includes('areas(')) {
+      visits.push(JSON.parse(req.body).variables.uuid);
+    }
+    return request([park, hidden, exact])(req);
+  });
+  assert.deepEqual([...new Set(visits)], [exactId, parkId]);
+  assert.deepEqual(packs.flatMap(pack => pack.routes.map(r => r.name)).sort(), ['Park Route', 'Utah Route']);
+});
+
+test('named downloads fall back to broad discovery when no area name contains the query', async () => {
+  const firstId = '56a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const secondId = '66a4e59a-2992-45a8-9eab-2edaf723ca47';
+  const node = (uuid, name, climbName) => ({ ...area, uuid, area_name: name,
+    pathTokens: ['Country', 'Valley', name], ancestors: [countryId, valleyId, uuid],
+    metadata: { ...area.metadata, leaf: true },
+    climbs: [{ ...climb, uuid, name: climbName,
+      parent: { uuid, area_name: name, metadata: area.metadata } }] });
+  const first = node(firstId, 'Alpha', 'Alpha Route');
+  const second = node(secondId, 'Beta', 'Beta Route');
+  const packs = await downloadAreas('Gamma', req => {
+    if (req.url.includes('mountainproject')) return { status: 503 };
+    const { query, variables } = JSON.parse(req.body);
+    if (query.includes('areas(')) return { body: { data: { areas: [first, second] } } };
+    return { body: { data: { area: variables.uuid === firstId ? first : second } } };
+  });
+  assert.deepEqual(packs.flatMap(pack => pack.routes.map(route => route.name)).sort(), ['Alpha Route', 'Beta Route']);
+});
+
 test('malformed child lists leave the other catalogue available', async () => {
   for (const children of [null, {}, [null]]) {
     const packs = await downloadAreas('Garden', req => {

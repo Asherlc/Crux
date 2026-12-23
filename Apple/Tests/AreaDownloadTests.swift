@@ -10,7 +10,7 @@ final class AreaDownloadTests: XCTestCase {
             ["name": route, "point": ["lat": 37.7, "lon": -119.6],
              "pitches": [["discipline": "rock", "system": "YDS", "grade": "5.8"]]]
         }
-        let object: [String: Any] = [
+        var object: [String: Any] = [
             "name": "\(name) [\(provider)]",
             "source": note ?? "\(provider) partial, approximate. Area total 0 unsupported climbs omitted.",
             "path": path,
@@ -18,6 +18,7 @@ final class AreaDownloadTests: XCTestCase {
             "approach": [],
             "lines": []
         ]
+        if path.isEmpty { object.removeValue(forKey: "path") }
         return String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
     }
 
@@ -164,6 +165,42 @@ final class AreaDownloadTests: XCTestCase {
         saved = Set(book.areaPacks)
         XCTAssertFalse(saved.contains(child.rawPacks[0]))
         XCTAssertTrue(saved.contains(group.rawPacks[1]))
+    }
+
+    @MainActor
+    func testSavedPacksOpenByFileIdentityAndSupportPathlessPacks() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let north = try book.core.validateArea(pack("Wall", provider: "openbeta", path: ["North", "Wall"], routes: ["North Arete"])
+            .replacingOccurrences(of: "5.8", with: "5.10a"))
+        let south = try book.core.validateArea(pack("Wall", provider: "openbeta", path: ["South", "Wall"], routes: ["South Face"])
+            .replacingOccurrences(of: "5.8", with: "5.9"))
+        let legacy = try book.core.validateArea(pack("Old Crag", provider: "mountain-project", path: [], routes: ["Legacy Route"]))
+        XCTAssertEqual(try book.saveDownloads([north, south, legacy]), 3)
+
+        let northFile = try XCTUnwrap(book.downloadedAreas.first(where: { $0.path == "North › Wall" })?.file)
+        let southFile = try XCTUnwrap(book.downloadedAreas.first(where: { $0.path == "South › Wall" })?.file)
+        let legacyFile = try XCTUnwrap(book.downloadedAreas.first(where: { $0.name == "Old Crag [mountain-project]" })?.file)
+
+        let northGroup = try XCTUnwrap(AreaGroup(raw: try XCTUnwrap(book.areaPack(file: northFile))))
+        XCTAssertEqual(northGroup.path, ["North", "Wall"])
+        XCTAssertEqual(northGroup.directRoutes.map(\.name), ["North Arete"])
+        XCTAssertEqual(northGroup.directRoutes.map(\.grade), ["5.10a"])
+        XCTAssertEqual(northGroup.rawPacks, [north])
+
+        let southGroup = try XCTUnwrap(AreaGroup(raw: try XCTUnwrap(book.areaPack(file: southFile))))
+        XCTAssertEqual(southGroup.path, ["South", "Wall"])
+        XCTAssertEqual(southGroup.directRoutes.map(\.name), ["South Face"])
+        XCTAssertEqual(southGroup.directRoutes.map(\.grade), ["5.9"])
+        XCTAssertEqual(southGroup.rawPacks, [south])
+
+        let legacyGroup = try XCTUnwrap(AreaGroup(raw: try XCTUnwrap(book.areaPack(file: legacyFile))))
+        XCTAssertEqual(legacyGroup.path, ["Old Crag [mountain-project]"])
+        XCTAssertEqual(legacyGroup.directRoutes.map(\.name), ["Legacy Route"])
+        XCTAssertEqual(legacyGroup.directRoutes.map(\.grade), ["5.8"])
+        XCTAssertEqual(legacyGroup.rawPacks, [legacy])
+        XCTAssertNil(book.areaPack(file: root.appending(path: "missing.json")))
     }
 }
 #endif

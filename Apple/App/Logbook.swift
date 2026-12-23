@@ -485,6 +485,10 @@ final class Logbook {
         areas.map { ($0.file, $0.name, $0.path.joined(separator: " › "), $0.routes) }
     }
 
+    func areaPack(file: URL) -> String? {
+        areas.first { $0.file.standardizedFileURL == file.standardizedFileURL }?.json
+    }
+
     func deleteArea(file: URL) throws {
         guard let index = areas.firstIndex(where: { $0.file.standardizedFileURL == file.standardizedFileURL }) else {
             throw CocoaError(.fileNoSuchFile)
