@@ -66,7 +66,7 @@ enum CatalogueDownload {
                     switch (mode) {
                     case 'links': return Catalogue.routeLinks(JSON.parse(name), request);
                     case 'nearby': return Catalogue.discoverNearbyAreas({center, radiusM: radius}, request);
-                    case 'selected': return Catalogue.downloadSelectedArea(JSON.parse(name), request);
+                    case 'selected': return Catalogue.downloadSelectedArea(JSON.parse(name), request, true);
                     case 'problems': return Catalogue.findProblems(center ? {center} : {name}, request);
                     default: return Catalogue.downloadAreas(name, request, center || undefined, radius, true);
                     }
