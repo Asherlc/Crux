@@ -11,6 +11,29 @@ final class LogbookTests: XCTestCase {
     private let areaFixture = #"{"name":"Wall","source":"test","routes":[{"name":"Line","point":{"lat":37.7,"lon":-119.6},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"}]}],"approach":[],"lines":[]}"#
 
     @MainActor
+    func testManualGradeReplacesSavedRouteAndSurvivesReload() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        try book.importAreaData(areaFixture)
+        let route = try XCTUnwrap(book.core.routes(areas: book.areaPacks).first)
+        book.save { try $0.start(mode: "Outdoor", now: $1) }
+        book.selectRoute(route)
+        XCTAssertEqual(book.recorderEntry?.session.selectedRoute?.route.name, "Line")
+
+        book.configure(discipline: "top-rope", system: "YDS", grade: "5.9")
+        XCTAssertNil(book.recorderEntry?.session.selectedRoute)
+        let reloaded = try Logbook(directory: root)
+        XCTAssertEqual(reloaded.recorderEntry?.session.discipline, "top-rope")
+        XCTAssertEqual(reloaded.grade, "5.9")
+        XCTAssertNil(reloaded.recorderEntry?.session.selectedRoute)
+
+        reloaded.selectRoute(route)
+        XCTAssertEqual(reloaded.recorderEntry?.session.selectedRoute?.route.name, "Line")
+        XCTAssertEqual(reloaded.grade, "5.8")
+    }
+
+    @MainActor
     func testAreasWithSameLeafNameKeepDistinctFileIdentity() throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

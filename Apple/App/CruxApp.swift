@@ -448,9 +448,11 @@ struct Recorder: View {
             }
             if let problem = record.selectedProblem {
                 Text(problem.name + " · " + problem.grade).bold()
+                #if os(watchOS)
                 if record.current == nil {
                     Button("Clear problem") { book.selectRoute(nil) }.buttonStyle(.bordered)
                 }
+                #endif
             } else if let selected = record.selectedRoute {
                 Text(selected.route.name).bold()
                 Text(selected.route.pitches.enumerated().map { "P\($0.offset + 1) \($0.element.grade)" }.joined(separator: " · "))
@@ -464,14 +466,26 @@ struct Recorder: View {
                         }
                     }
                 }
+                #if os(watchOS)
                 if record.current == nil {
                     Button("Clear route") { book.selectRoute(nil) }.buttonStyle(.bordered)
                 }
-            } else if ["Boulder", "Outdoor"].contains(record.mode), record.current == nil {
+                #endif
+            }
+            let canEnterGrade = record.nextPitch != true && !(record.mode == "Boulder" && autoStart && !pending.isEmpty)
+            #if os(iOS)
+            if ["Boulder", "Outdoor"].contains(record.mode), record.current == nil {
+                SessionChoice(book: book, entry: entry, canEnterGrade: canEnterGrade)
+            }
+            let inlineGrade = record.mode == "Indoor"
+            #else
+            let inlineGrade = record.selectedRoute == nil && record.selectedProblem == nil
+            if inlineGrade, ["Boulder", "Outdoor"].contains(record.mode), record.current == nil {
                 RoutePickerLink(book: book) {
                     Label(record.mode == "Boulder" ? "Choose problem" : "Choose route", systemImage: "map").foregroundStyle(lime)
                 }
             }
+            #endif
             if let current = record.current {
                 HStack {
                     Text(current.auto == true && record.mode == "Boulder" && record.selectedProblem == nil ? "Detected" : current.grade).bold()
@@ -502,7 +516,7 @@ struct Recorder: View {
                 .labelStyle(.titleOnly)
                 #endif
             } else {
-                if record.selectedRoute == nil && record.selectedProblem == nil && record.nextPitch != true && !(record.mode == "Boulder" && autoStart && !pending.isEmpty) {
+                if inlineGrade && canEnterGrade {
                     if book.disciplines.count > 1 {
                         Picker("Discipline", selection: Binding(get: { record.discipline }, set: book.setDiscipline)) {
                             ForEach(book.disciplines, id: \.self) { discipline in
@@ -870,6 +884,79 @@ private struct NearbyProblems: View {
         }
     }
 }
+
+#if os(iOS)
+private struct SessionChoice: View {
+    let book: Logbook
+    let entry: Entry
+    let canEnterGrade: Bool
+    private enum Destination { case routes, grade }
+    @State private var destination: Destination?
+
+    var body: some View {
+        let record = entry.session
+        let problem = record.mode == "Boulder"
+        let selected = record.selectedRoute != nil || record.selectedProblem != nil
+        let noun = problem ? "problem" : "route"
+        Menu {
+            Button(problem ? "Find problem" : "Find route", systemImage: "magnifyingglass") {
+                destination = .routes
+            }
+            if canEnterGrade {
+                Button("Enter grade", systemImage: "pencil") { destination = .grade }
+            }
+            if selected {
+                Button("Clear \(noun)", systemImage: "xmark") { book.selectRoute(nil) }
+            }
+        } label: {
+            Label("\(selected ? "Change" : "Choose") \(noun)", systemImage: "map")
+                .frame(minHeight: 44).foregroundStyle(lime)
+        }
+        .navigationDestination(item: $destination) { choice in
+            switch choice {
+            case .routes:
+                RouteList(book: book)
+            case .grade:
+                GradeEntry(book: book, entry: entry, discipline: record.discipline, grade: book.grade)
+            }
+        }
+    }
+}
+
+private struct GradeEntry: View {
+    let book: Logbook
+    let entry: Entry
+    @State var discipline: String
+    @State var grade: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Form {
+            if book.disciplines.count > 1 {
+                Picker("Discipline", selection: $discipline) {
+                    ForEach(book.disciplines, id: \.self) { value in
+                        Text(value == "top-rope" ? "Top rope" : value.capitalized).tag(value)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+            Section(entry.session.system ?? "Grade") {
+                Picker("Grade", selection: $grade) {
+                    ForEach(book.grades, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.wheel)
+            }
+            Button("Use grade") {
+                guard let active = book.active, active.id == entry.id, active.session.phase == "rest",
+                      let system = active.session.system else { return }
+                book.configure(discipline: discipline, system: system, grade: grade)
+                dismiss()
+            }
+        }
+        .navigationTitle("Enter grade")
+    }
+}
+#endif
 
 private struct RoutePickerLink<Label: View>: View {
     let book: Logbook
