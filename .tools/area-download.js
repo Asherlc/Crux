@@ -212,7 +212,11 @@ async function namedAreas(catalogue, discovery, input) {
     preferred.sort((a, b) =>
       Number(b.area.name.toLowerCase() === needle) - Number(a.area.name.toLowerCase() === needle) ||
       Number(descendants.has(b.area.name.toLowerCase())) - Number(descendants.has(a.area.name.toLowerCase())));
-    preferred.slice(0, 6).forEach(item => selected.add(item));
+    const top = preferred.slice(0, 6);
+    // Leave room for a partial match when exact names fill the provider limit.
+    const firstPartial = preferred.findIndex(item => item.area.name.toLowerCase() !== needle);
+    if (firstPartial >= top.length) top[top.length - 1] = preferred[firstPartial];
+    top.forEach(item => selected.add(item));
   }
   const pending = [];
   const admitted = new Map();

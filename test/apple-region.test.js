@@ -209,6 +209,15 @@ test('named downloads keep exact and partial name matches without promoting unre
   });
   assert.deepEqual([...new Set(visits)], [exactId, parkId]);
   assert.deepEqual(packs.flatMap(pack => pack.routes.map(r => r.name)).sort(), ['Park Route', 'Utah Route']);
+
+  const exactMatches = Array.from({ length: 6 }, (_, i) => {
+    const id = (10 + i) + 'a4e59a-2992-45a8-9eab-2edaf723ca47';
+    return node(id, 'Cragmont', ['USA', 'State ' + i, 'Cragmont'], [usaId, utahId, id],
+      [route((20 + i) + 'a4e59a-2992-45a8-9eab-2edaf723ca47', 'Route ' + i, id, 'Cragmont')]);
+  });
+  const capped = await downloadAreas('cragmont', request([...exactMatches, park]));
+  assert.deepEqual(capped.flatMap(pack => pack.routes.map(r => r.name)).sort(),
+    ['Park Route', 'Route 0', 'Route 1', 'Route 2', 'Route 3', 'Route 4']);
 });
 
 test('named downloads fall back to broad discovery when no area name contains the query', async () => {
