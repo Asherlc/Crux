@@ -1091,6 +1091,10 @@ return BasePage({
     const discipline = recordingDisciplines[mode][0];
     this.setup = { mode, discipline, system: systemsByDiscipline[discipline][0] };
     this.loadActivityProfile(mode);
+    // Apply the phone profile's grade system when starting new sessions; never overrides an in-progress session.
+    if (this.activityProfile && this.activityProfile.gradeSystem && systemsByDiscipline[discipline].includes(this.activityProfile.gradeSystem)) {
+      this.setup.system = this.activityProfile.gradeSystem;
+    }
     this.seedControls();
     this.defaultGrade();
     this.show('setup');
@@ -1161,7 +1165,7 @@ return BasePage({
       this.preparedRoute = null;
       delete this.setup.plan;
       this.setup.discipline = cycle(recordingDisciplines[this.setup.mode], this.setup.discipline);
-      this.setup.system = systemsByDiscipline[this.setup.discipline][0];
+      if (!systemsByDiscipline[this.setup.discipline].includes(this.setup.system)) this.setup.system = systemsByDiscipline[this.setup.discipline][0];
       this.defaultGrade(); this.render();
     }, false, 78, this.setup.mode === 'Outdoor' ? 150 : 324);
     this.button(this.setup.system, this.setup.mode === 'Outdoor' ? 92 : 152, () => {

@@ -100,6 +100,14 @@ test('activity field picker keeps supported groups for each climbing mode', () =
   }
 });
 
+test('Climbing defaults saves a supported grade system for later watch sessions', () => {
+  const store = storage(), ui = nativePage(store);
+  ui.click('Climbing'); ui.click('Climbing defaults');
+  ui.click('Grade system · Watch default'); ui.click('French'); ui.click('Save Climbing');
+  assert.equal(activity.readActivity(store, 'Outdoor').gradeSystem, 'French');
+  assert.throws(() => activity.validateActivity({ gradeSystem: 'V' }, 'Outdoor'), /not valid for mode/);
+});
+
 test('Outdoor field picker omits retired Approach and Descent fields', () => {
   const ui = nativePage(storage());
   ui.click('Climbing'); ui.click('Add page'); ui.click('Edit field 1 · HR now'); ui.click('Time');

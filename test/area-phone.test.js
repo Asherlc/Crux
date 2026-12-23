@@ -108,13 +108,24 @@ test('downloads require explicit request and pass input, fetch, center and radiu
   areaActions.requestArea(store, ' Aggro Gully ');
   await service.onSettingsChange({ key: areaActions.requestKey, newValue: store.getItem(areaActions.requestKey) });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].length, 4);
+  assert.equal(calls[0].length, 5);
   assert.equal(calls[0][0], 'Aggro Gully');
   assert.equal(typeof calls[0][1], 'function');
   assert.equal(calls[0][2], undefined);
   assert.equal(calls[0][3], undefined);
   assert.equal(JSON.parse(store.getItem(areaActions.resultsKey))[0].name, pack.name);
   assert.equal(areaActions.readArea(store), null);
+});
+
+test('wrapped catalogue links preserve the legacy phone result shape and separate sidecar', async () => {
+  const store = storage();
+  const sourceLink = { providerId: 'openbeta', externalId: 'abc', url: 'https://openbeta.io/climb/abc' };
+  const service = side(store, async () => [{ raw: JSON.stringify(pack), links: [[sourceLink]] }]);
+  areaActions.requestArea(store, pack.name);
+  await service.onSettingsChange({ key: areaActions.requestKey, newValue: store.getItem(areaActions.requestKey) });
+  const resultJson = store.getItem(areaActions.resultsKey);
+  assert.deepEqual(JSON.parse(resultJson), [{ ...pack, approach: [], lines: [] }]);
+  assert.deepEqual(areaActions.readRouteLinks(store, JSON.parse(store.getItem(areaActions.requestKey)).nonce, [pack]), [[[sourceLink]]]);
 });
 
 test('region requests relay their explicit center through the nonce and reject stale region results', async () => {
@@ -196,7 +207,7 @@ function nativePage(store) {
   const pitchGradesView = new Function(...Object.keys(bookDependencies), source('../setting/pitch-grades.js').replace(/^export /gm, '') + '\nreturn pitchGradesView;')(...Object.values(bookDependencies));
   const logbook = new Function(...Object.keys(bookDependencies), source('../setting/logbook.js').replace(/^export /gm, '') + '\nreturn {logbookView, activityDetails};')(...Object.values(bookDependencies));
   const dependencies = { pitchLabels, pitchRanges, pitchGradesView, ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...logbook, compareView, lapsView, inspectorView, journalView, sessionPerformance, trainingView, cropView, inProgressView,
-    AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
+    AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput'), Link: node('Link') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
     const tree = definition.build({ settingsStorage: store });
@@ -207,6 +218,74 @@ function nativePage(store) {
   };
   return render;
 }
+
+test('phone result review drills into validated nested paths and renders only verified route links', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const root = { ...pack, path: ['USA', 'Crag'] };
+  const child = { ...pack, name: 'Wall', path: ['USA', 'Crag', 'Wall'] };
+  const childTwo = { ...pack, name: 'Wall annex', path: ['USA', 'Crag', 'Wall'] };
+  const sibling = { ...pack, name: 'Tower', path: ['USA', 'Crag', 'Tower'] };
+  const results = JSON.stringify([root, child, childTwo, sibling]);
+  store.setItem(areaActions.resultsKey, results);
+  const cleanAreas = JSON.parse(results);
+  const nonce = 123;
+  store.setItem(areaActions.requestKey, JSON.stringify({ nonce, input: 'Crag' }));
+  areaActions.saveRouteLinks(store, nonce, cleanAreas, [[], [[
+    { providerId: 'openbeta', externalId: 'abc', url: 'https://openbeta.io/climb/abc' },
+    { providerId: 'openbeta', externalId: 'spoof', url: 'https://evil.example/climb/spoof' },
+  ]], [[{ providerId: 'thecrag', externalId: '42', url: 'https://www.thecrag.com/route/42/sample' }]], []]);
+  const render = nativePage(store);
+  const click = label => { const nodes = render(); const node = nodes.find(item => item.props.label === label); assert.ok(node, `${label}: ${nodes.map(item => item.props.label || item.children?.join(' ')).filter(Boolean).join(', ')}`); node.props.onClick(); };
+  click('Areas');
+  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Areas');
+  click('Details');
+  assert.ok(render().some(node => node.props.label === 'Open Wall'));
+  click('Open Wall');
+  const links = render().filter(node => node.type === 'Link');
+  assert.equal(links.length, 2);
+  assert.equal(links[0].props.source, 'https://openbeta.io/climb/abc');
+  assert.equal(links[1].props.source, 'https://www.thecrag.com/route/42/sample');
+  click('Crag');
+  assert.ok(render().some(node => node.props.label === 'Open Wall'));
+  assert.ok(render().some(node => node.props.label === 'Open Tower'));
+  assert.equal(areaActions.readRouteLinks(store, nonce + 1, cleanAreas).length, 0);
+  assert.equal(areaActions.readRouteLinks(store, nonce, [{ ...root, source: 'changed' }, child]).length, 0);
+});
+
+test('leaf details can go up through a parent with no result and open a sibling', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const wall = { ...pack, name: 'Wall', path: ['USA', 'Crag', 'Wall'] };
+  const tower = { ...pack, name: 'Tower', path: ['USA', 'Crag', 'Tower'] };
+  store.setItem(areaActions.resultsKey, JSON.stringify([wall, tower]));
+  const render = nativePage(store);
+  const click = label => { const node = render().find(item => item.props.label === label); assert.ok(node, label); node.props.onClick(); };
+  click('Areas'); click('Details');
+  assert.ok(render().some(node => node.type === 'Text' && node.children.includes('Wall')));
+  click('Crag');
+  const parent = render();
+  assert.ok(parent.some(node => node.type === 'Text' && node.children.includes('Crag')));
+  assert.ok(parent.some(node => node.props.label === 'Open Tower'));
+  click('Open Tower');
+  assert.ok(render().some(node => node.type === 'Text' && node.children.includes('Tower')));
+});
+
+test('verified phone route links enforce Apple provider, host, path, HTTPS and external ID rules', () => {
+  const good = { providerId: 'mountain-project', externalId: '42', url: 'https://www.mountainproject.com/route/42/example' };
+  assert.equal(areaActions.verifiedRouteLink(good).title, 'Mountain Project');
+  for (const source of [
+    { ...good, url: 'http://www.mountainproject.com/route/42/example' },
+    { ...good, url: 'https://evil.example/route/42/example' },
+    { ...good, url: 'https://www.mountainproject.com/climb/42' },
+    { ...good, url: 'https://user@www.mountainproject.com/route/42/example' },
+    { ...good, url: 'https://www.mountainproject.com/route//example' },
+    { ...good, url: 'https://www.mountainproject.com/route/../42' },
+    { ...good, url: 'https://www.mountainproject.com/route/%2e%2e/42' },
+    { ...good, externalId: '' },
+    { ...good, providerId: 'unknown' },
+  ]) assert.equal(areaActions.verifiedRouteLink(source), null);
+});
 
 function courseUI(store) {
   const render = nativePage(store);
@@ -226,7 +305,9 @@ test('area data reset clears search and selection while retaining unrelated data
   store.setItem(areaActions.inputKey, 'https://private.example/secret-pack');
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas', logPage: 3, areaName: 'Private', areaSource: 'Private URL', areaResultsPage: 1, areaRoutePage: 4, areaPitchPage: 3 }));
   areaActions.selectArea(store, pack);
+  store.setItem(areaActions.routeLinksKey, '{"nonce":1,"identities":[],"links":[]}');
   areaActions.clearAreas(store);
+  assert.equal(store.getItem(areaActions.routeLinksKey), '');
   assert.equal(store.getItem(areaActions.inputKey), '');
   assert.equal(store.getItem(areaActions.requestKey), 'null');
   assert.equal(store.getItem('crux.history'), '[]');
@@ -272,10 +353,10 @@ test('Areas is search first, rejects legacy URL drafts and ignores stale More to
   assert.ok(texts.includes('Areas'));
   assert.ok(texts.includes('Find a climbing area'));
   assert.ok(labels.indexOf('Area name') < labels.indexOf('Search'));
-  assert.ok(labels.indexOf('Search') < labels.indexOf('Use watch GPS'));
-  assert.equal(labels.indexOf('Use watch GPS'), labels.indexOf('Search') + 1);
+  assert.ok(labels.indexOf('Search') < labels.indexOf('Current Location'));
+  assert.equal(labels.indexOf('Current Location'), labels.indexOf('Search') + 1);
   const indexOfText = value => nodes.findIndex(node => node.type === 'Text' && node.children.includes(value));
-  assert.ok(nodes.findIndex(node => node.props.label === 'Use watch GPS') < indexOfText('Search shares the area name with climbing catalogues.'));
+  assert.ok(nodes.findIndex(node => node.props.label === 'Current Location') < indexOfText('Search shares the area name with climbing catalogues.'));
   assert.ok(indexOfText('Areas') < indexOfText('Find a climbing area'));
   assert.ok(indexOfText('Find a climbing area') < indexOfText('Downloaded to phone'));
   assert.ok(indexOfText('Downloaded to phone') < indexOfText('Download to watch'));
@@ -295,7 +376,7 @@ test('Areas is search first, rejects legacy URL drafts and ignores stale More to
   assert.equal(store.getItem(areaActions.requestKey), undefined);
   assert.match(store.getItem(areaActions.statusKey), /area name, not a URL/);
   assert.ok(nodes.some(node => node.type === 'Text' && node.children.includes('Search shares the area name with climbing catalogues.')));
-  assert.ok(nodes.some(node => node.type === 'Text' && node.children.includes('With watch GPS on, opening Areas shares a rounded location with nearby search. No trail is recorded.')));
+  assert.ok(nodes.some(node => node.type === 'Text' && node.children.includes('With watch GPS on, tap Current Location to share a rounded location with nearby search. No trail is recorded.')));
 });
 
 test('result Details reviews the clicked result instead of a different selected area', () => {
@@ -750,7 +831,7 @@ test('Areas remembers GPS opt-in, previews once and selects the exact map pin fo
   const searches = [], downloads = [], fixes = [];
   const service = side(store, undefined, {
     discoverNearbyAreas: async query => { searches.push(query); return choices; },
-    downloadSelectedArea: async area => { downloads.push(area); return [pack]; }
+    downloadSelectedArea: async area => { downloads.push(area); return [{ raw: JSON.stringify(pack), links: [[{ providerId: 'openbeta', externalId: 'abc', url: 'https://openbeta.io/climb/abc' }]] }]; }
   });
   const transfers = [];
   service.request = async req => {
@@ -762,7 +843,7 @@ test('Areas remembers GPS opt-in, previews once and selects the exact map pin fo
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   ui.render();
   assert.equal(store.getItem(areaActions.nearbyQueryKey), undefined);
-  ui.click('Use watch GPS');
+  ui.click('Current Location');
   const savedView = store.getItem('crux.view');
   store.setItem('crux.view', '');
   await change();
@@ -787,7 +868,12 @@ test('Areas remembers GPS opt-in, previews once and selects the exact map pin fo
   ui.click('Download selected area');
   await change(areaActions.requestKey);
   assert.deepEqual(downloads, [choices[1]]);
-  assert.deepEqual(transfers, [pack]);
+  assert.deepEqual(transfers, [{ ...pack, approach: [], lines: [] }]);
+  assert.equal(Object.hasOwn(transfers[0], 'raw'), false);
+  assert.equal(Object.hasOwn(transfers[0], 'links'), false);
+  const savedResults = JSON.parse(store.getItem(areaActions.resultsKey));
+  assert.deepEqual(areaActions.readRouteLinks(store, JSON.parse(store.getItem(areaActions.requestKey)).nonce, savedResults),
+    [[[{ providerId: 'openbeta', externalId: 'abc', url: 'https://openbeta.io/climb/abc' }]]]);
   assert.ok(ui.text().some(value => String(value).includes('Downloaded to phone. On watch, open Settings → Offline areas → From phone')));
   ui.click('Download selected area');
   await change(areaActions.requestKey);
@@ -798,11 +884,15 @@ test('Areas remembers GPS opt-in, previews once and selects the exact map pin fo
   ui.click('Logbook');
   ui.render();
   assert.equal(store.getItem(areaActions.nearbyQueryKey), '');
+  assert.equal(store.getItem('crux.nearbyGPS'), 'false');
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   ui.render();
   await change();
-  assert.equal(fixes.length, 2);
-  ui.click('Turn off watch GPS lookup');
+  assert.equal(fixes.length, 1);
+  ui.click('Current Location');
+  await change();
+  assert.ok(store.getItem(areaActions.nearbyResultKey));
+  ui.click('Hide current location');
   assert.equal(store.getItem(areaActions.nearbyResultKey), '');
 });
 
@@ -811,7 +901,7 @@ test('nearby handles disconnected watches and ignores a superseded GPS fix', asy
   store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
   const service = side(store, undefined, { discoverNearbyAreas: async query => { calls.push(query); return []; } });
   const change = () => service.onSettingsChange({ key: areaActions.nearbyQueryKey, newValue: store.getItem(areaActions.nearbyQueryKey) });
-  ui.click('Use watch GPS');
+  ui.click('Current Location');
   await change();
   assert.match(ui.text().join(' '), /Open Crux on your watch and retry/);
   const finishes = [];

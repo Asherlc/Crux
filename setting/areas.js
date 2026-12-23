@@ -11,6 +11,7 @@ export const destinationKey = 'crux.destination';
 export const regionDownloadedAtKey = 'crux.areaRegionDownloadedAt';
 export const nearbyQueryKey = 'crux.nearbyQuery';
 export const nearbyResultKey = 'crux.nearbyResult';
+export const routeLinksKey = 'crux.areaRouteLinks';
 let lastNonce = 0;
 
 function resetAreaView(storage, area = null) {
@@ -88,8 +89,38 @@ export function requestArea(storage, input, center, radiusM, nearby) {
   const nonce = Math.max(Date.now(), lastNonce + 1, previous ? previous.nonce + 1 : 0);
   lastNonce = nonce;
   storage.setItem(statusKey, 'Loading areas…');
+  storage.setItem(routeLinksKey, '');
   resetAreaView(storage);
   storage.setItem(requestKey, JSON.stringify({ input: input.trim(), nonce, ...(center ? { center: { lat: center.lat, lon: center.lon } } : {}), ...(radiusM ? { radiusM } : {}), ...(nearby ? { nearby } : {}) }));
+}
+
+const areaIdentity = area => `${area.source}|${area.name}|${(area.path || [area.name]).join('›')}`;
+export function saveRouteLinks(storage, nonce, areas, links) {
+  storage.setItem(routeLinksKey, JSON.stringify({ nonce, identities: areas.map(areaIdentity), links }));
+}
+
+export function readRouteLinks(storage, nonce, areas) {
+  try {
+    const value = JSON.parse(storage.getItem(routeLinksKey) || 'null');
+    return value?.nonce === nonce && Array.isArray(areas) && Array.isArray(value.identities) &&
+      areas.length === value.identities.length && areas.every((area, index) => areaIdentity(area) === value.identities[index]) && Array.isArray(value.links) ? value.links : [];
+  } catch { return []; }
+}
+
+export function verifiedRouteLink(source) {
+  if (!source || typeof source.providerId !== 'string' || typeof source.externalId !== 'string' || !source.externalId.trim() || typeof source.url !== 'string') return null;
+  const allowed = {
+    'mountain-project': ['www.mountainproject.com', '/route/'],
+    openbeta: ['openbeta.io', '/climb/'],
+    kaya: ['kaya-app.kayaclimb.com', '/climb/'],
+    thecrag: ['www.thecrag.com', '/route/'],
+  }[source.providerId];
+  if (!allowed || !source.url.startsWith(`https://${allowed[0]}${allowed[1]}`) || /[?#\s\\]/.test(source.url)) return null;
+  const routePath = source.url.slice(`https://${allowed[0]}${allowed[1]}`.length).split(/[?#]/, 1)[0];
+  let segments;
+  try { segments = routePath.split('/').map(decodeURIComponent); } catch { return null; }
+  if (!segments[0] || segments.some(segment => segment === '.' || segment === '..')) return null;
+  return { title: { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', kaya: 'KAYA', thecrag: 'theCrag' }[source.providerId], url: source.url };
 }
 
 function normalizeDestination(value) {
@@ -141,6 +172,7 @@ export function setDestinationAutoRefresh(storage, enabled, expectedRevision, ex
 export function importArea(storage, json) {
   const area = validateArea(json);
   cancelDownload(storage);
+  storage.setItem(routeLinksKey, '');
   storage.setItem(resultsKey, JSON.stringify([area]));
   resetAreaView(storage, area);
   storage.setItem(statusKey, 'Pack validated for review.');
@@ -153,6 +185,7 @@ export function clearAreas(storage) {
   storage.setItem(nearbyResultKey, '');
   storage.setItem(areaKey, 'null');
   storage.setItem(resultsKey, '[]');
+  storage.setItem(routeLinksKey, '');
   storage.setItem(inputKey, '');
   storage.setItem(destinationKey, '');
   storage.setItem(regionDownloadedAtKey, '');

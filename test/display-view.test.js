@@ -624,3 +624,11 @@ test('explicit phone load applies Indoor lead falls or restores missing follow-A
     assert.equal(readActivity(h.storage, 'Indoor').controls, undefined);
   }
 });
+
+test('grade system survives mode-validated activity profile read and save', () => {
+  const h = harness();
+  h.storage.setItem(activityKey('Outdoor'), JSON.stringify({ gradeSystem: 'French' }));
+  assert.equal(readActivity(h.storage, 'Outdoor').gradeSystem, 'French');
+  assert.throws(() => validateActivity({ gradeSystem: 'V' }, 'Outdoor'), /not valid for mode/);
+  assert.equal(validateActivity({ gradeSystem: 'V' }, 'Boulder').gradeSystem, 'V');
+});
