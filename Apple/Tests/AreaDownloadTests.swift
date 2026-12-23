@@ -104,6 +104,7 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertEqual(northGroup.child("Pinnacle").directRoutes.map(\.name), ["Deep1", "Deep2"])
     }
 
+    @MainActor
     func testWrappedPackKeepsOriginalRawAndParsesAlignedRouteLinks() throws {
         let original = pack("Granite Wall", provider: "openbeta", path: ["Yosemite", "Granite Wall"], routes: ["North Arete", "South Face"])
         let links: [[[String: String]]] = [
@@ -118,6 +119,20 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertEqual(parsed.routes.map(\.area), ["Granite Wall", "Granite Wall"])
         XCTAssertEqual(parsed.routes[0].sources.first?.link?.title, "Mountain Project")
         XCTAssertEqual(parsed.routes[1].sources.first?.link?.title, "KAYA")
+
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let canonical = try book.core.validateArea(original)
+        XCTAssertEqual(try book.saveDownloads([original]), 1)
+        XCTAssertEqual(try book.saveDownloads([parsed.download]), 0)
+        let file = try XCTUnwrap(book.downloadedAreas.first?.file)
+        let reopened = try Logbook(directory: root)
+        XCTAssertEqual(reopened.areaPack(file: file), canonical)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), canonical)
+        XCTAssertEqual(reopened.downloadedGroup(file: file)?.directRoutes.map(\.sources), parsed.routes.map(\.sources))
+        try reopened.deleteArea(file: file)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path).isEmpty)
     }
 
     func testRouteSourceAcceptsOnlyProviderHTTPSHostsAndPaths() {

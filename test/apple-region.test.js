@@ -392,6 +392,9 @@ test('nearby preview rounds the lookup, filters locally and sorts without fetchi
   assert.deepEqual([...new Set(requests)], [area.uuid]);
   assert.deepEqual(pack.path, ['Valley', 'Garden']);
   assert.equal(pack.routes[0].name, 'Ramp');
+  const [linked] = await downloadSelectedArea(matches[0], fixture, true);
+  assert.deepEqual(JSON.parse(linked.raw), pack);
+  assert.equal(linked.links[0][0].providerId, 'openbeta');
 });
 
 test('nearby preview distinguishes empty results, unavailable catalogue and invalid input', async () => {

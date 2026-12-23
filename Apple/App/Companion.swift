@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import WatchConnectivity
+import CryptoKit
 #if os(watchOS)
 import Combine
 #endif
@@ -13,6 +14,22 @@ struct LiveStatus: Codable {
     let elapsed: Int64
     let pulse: Double?
     let updated: Date
+}
+
+#if os(iOS)
+enum AreaStatus: Equatable {
+    case onWatch(Date)
+    case sending
+    case failed
+    case waiting
+    case missing(Date)
+}
+#endif
+
+struct AreaInventory: Codable {
+    let ids: Set<Data>
+    let checked: Date
+    let rejected: Set<Data>
 }
 
 @MainActor @Observable
@@ -32,6 +49,10 @@ final class Companion: NSObject, WCSessionDelegate {
     private weak var book: Logbook?
     private var pending = Set<URL>()
     private var pendingAreas = Set<URL>()
+    private var inventory: AreaInventory?
+    #if os(iOS)
+    private var transfers: [Data: AreaStatus] = [:]
+    #endif
     private(set) var remote: LiveStatus?
     private(set) var status: String?
 
@@ -41,6 +62,55 @@ final class Companion: NSObject, WCSessionDelegate {
         WCSession.default.delegate = self
         WCSession.default.activate()
     }
+
+    nonisolated static func digest(for raw: String) -> Data {
+        Data(SHA256.hash(data: Data(raw.utf8)))
+    }
+
+    #if os(iOS)
+    func areaStatus(file: URL, raw: String) -> AreaStatus {
+        let id = Self.digest(for: raw)
+        if let inventory, inventory.ids.contains(id) { return .onWatch(inventory.checked) }
+        if pendingAreas.contains(file) { return .sending }
+        if let state = transfers[id] { return state }
+        guard let inventory else { return .waiting }
+        return inventory.rejected.contains(id) ? .failed : .missing(inventory.checked)
+    }
+
+    func receiveInventory(_ data: Data?) {
+        guard let data, let snapshot = try? JSONDecoder().decode(AreaInventory.self, from: data),
+              snapshot.checked > (inventory?.checked ?? .distantPast) else { return }
+        inventory = snapshot
+        for id in snapshot.ids.union(snapshot.rejected) { transfers[id] = nil }
+    }
+
+    func transferStarted(_ id: Data) {
+        transfers[id] = .sending
+    }
+
+    func transferFinished(_ id: Data, succeeded: Bool) {
+        // Delivery can finish before or after the watch reports the import.
+        guard inventory?.ids.contains(id) != true else { return }
+        if !succeeded { transfers[id] = .failed }
+        else if transfers[id] == .sending { transfers[id] = .waiting }
+    }
+    #else
+    private func rebuildInventory(rejecting id: Data? = nil) {
+        guard let book else { return }
+        let ids = Set(book.areaPacks.map(Self.digest))
+        var rejected = inventory?.rejected ?? []
+        if let id { rejected.insert(id) }
+        inventory = AreaInventory(ids: ids, checked: Date(), rejected: rejected.subtracting(ids))
+    }
+
+    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+        guard session.isReachable else { return }
+        Task { @MainActor in
+            rebuildInventory()
+            publish(book?.active, pulse: book?.pulse)
+        }
+    }
+    #endif
 
     @MainActor
     func findProblems(name: String, center: [String: Double]?) async throws -> [String] {
@@ -103,6 +173,12 @@ final class Companion: NSObject, WCSessionDelegate {
                                           pulse: pulse, updated: Date())
                 context["live"] = try JSONEncoder().encode(snapshot)
             }
+            #if os(watchOS)
+            if inventory == nil { rebuildInventory() }
+            if let inventory {
+                context["inventory"] = try JSONEncoder().encode(inventory)
+            }
+            #endif
             try connection.updateApplicationContext(context)
         } catch {
             status = "Live update unavailable."
@@ -134,11 +210,21 @@ final class Companion: NSObject, WCSessionDelegate {
     func sendArea(_ file: URL) {
         guard let connection else { if book != nil { pendingAreas.insert(file) }; return }
         guard !connection.outstandingFileTransfers.contains(where: { $0.file.fileURL == file }) else { return }
+        #if os(iOS)
+        guard let raw = book?.areaPack(file: file) else { return }
+        let id = Self.digest(for: raw)
+        transferStarted(id)
+        connection.transferFile(file, metadata: ["kind": "area", "digest": id])
+        #else
         connection.transferFile(file, metadata: ["kind": "area"])
+        #endif
     }
 
     func cancelArea(_ file: URL) {
         pendingAreas.remove(file)
+        #if os(iOS)
+        if let raw = book?.areaPack(file: file) { transfers[Self.digest(for: raw)] = nil }
+        #endif
         connection?.outstandingFileTransfers
             .filter { $0.file.fileURL.standardizedFileURL == file.standardizedFileURL }
             .forEach { $0.cancel() }
@@ -172,9 +258,18 @@ final class Companion: NSObject, WCSessionDelegate {
         remote = book?.history.contains(where: { $0.id == snapshot?.id }) == true ? nil : snapshot
     }
 
+    @MainActor
     private func connected() {
         guard let connection else { return }
         update(connection.receivedApplicationContext["live"] as? Data)
+        #if os(iOS)
+        receiveInventory(connection.receivedApplicationContext["inventory"] as? Data)
+        for transfer in connection.outstandingFileTransfers {
+            if let id = transfer.file.metadata?["digest"] as? Data { transferStarted(id) }
+        }
+        #else
+        rebuildInventory()
+        #endif
         publish(book?.active, pulse: book?.pulse)
         let files = pending
         pending.removeAll()
@@ -194,7 +289,13 @@ final class Companion: NSObject, WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) {
         let data = context["live"] as? Data
-        Task { @MainActor in update(data) }
+        let snapshot = context["inventory"] as? Data
+        Task { @MainActor in
+            update(data)
+            #if os(iOS)
+            receiveInventory(snapshot)
+            #endif
+        }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessageData data: Data,
@@ -243,12 +344,26 @@ final class Companion: NSObject, WCSessionDelegate {
         let metadata = file.metadata ?? [:]
         guard metadata["kind"] as? String != "memo" else { return }
         let isArea = metadata["kind"] as? String == "area"
+        let id = metadata["digest"] as? Data
         let data = try? Data(contentsOf: file.fileURL)
         Self.imports.enter()
         Task { @MainActor in
-            if isArea, let data, let raw = String(data: data, encoding: .utf8) {
-                do { try book?.importAreaData(raw); status = "Area imported" }
-                catch { status = "Area rejected. \(error.localizedDescription)" }
+            if isArea {
+                var rejected: Data?
+                do {
+                    guard let book, let data, let raw = String(data: data, encoding: .utf8) else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    try book.importAreaData(raw)
+                    status = "Area imported"
+                } catch {
+                    rejected = id
+                    status = "Area rejected. \(error.localizedDescription)"
+                }
+                #if os(watchOS)
+                rebuildInventory(rejecting: rejected)
+                publish(book?.active, pulse: book?.pulse)
+                #endif
             } else { _ = importSession(data) }
             Self.imports.leave()
         }
@@ -256,7 +371,11 @@ final class Companion: NSObject, WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
         let kind = fileTransfer.file.metadata?["kind"] as? String
+        let id = fileTransfer.file.metadata?["digest"] as? Data
         Task { @MainActor in
+            #if os(iOS)
+            if let id { transferFinished(id, succeeded: error == nil) }
+            #endif
             status = Self.fileTransferStatus(kind: kind, succeeded: error == nil)
         }
     }
@@ -272,7 +391,11 @@ final class Companion: NSObject, WCSessionDelegate {
     }
     nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
     nonisolated func sessionDidDeactivate(_ session: WCSession) {
-        session.activate()
+        Task { @MainActor in
+            inventory = nil
+            transfers.removeAll()
+            session.activate()
+        }
     }
     #endif
 }

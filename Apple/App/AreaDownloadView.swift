@@ -65,11 +65,12 @@ struct AreaCatalogue {
 
     struct Pack {
         let raw: String
+        let download: String
         let path: [String]
         let provider, groupingProvider: Provider
         let routes: [Route]
 
-        init?(raw: String) {
+        init?(raw: String, links: [[AreaCatalogue.RouteSource]] = []) {
             guard let data = raw.data(using: .utf8),
                   let input = try? JSONDecoder().decode(PackInput.self, from: data) else { return nil }
             let packRaw = input.raw ?? raw
@@ -79,13 +80,15 @@ struct AreaCatalogue {
             let parts = (object["path"] as? [String] ?? []).filter { !$0.isEmpty }
             let source = object["source"] as? String ?? "Catalogue"
             let rows = object["routes"] as? [[String: Any]] ?? []
+            let routeLinks = input.links ?? links
             let routes: [Route] = rows.enumerated().compactMap { index, row in
                 guard let name = row["name"] as? String else { return nil }
                 let grades = (row["pitches"] as? [[String: Any]] ?? []).compactMap { $0["grade"] as? String }
-                let sources = input.links.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? []
+                let sources = routeLinks.indices.contains(index) ? routeLinks[index] : []
                 return Route(name: name, grade: grades.filter { !$0.isEmpty }.joined(separator: " · "),
                              area: parts.last ?? name, sources: sources)
             }
+            self.download = raw
             self.raw = packRaw
             self.path = parts.isEmpty ? [name] : parts
             self.provider = Provider.detect(source)
@@ -170,8 +173,8 @@ struct AreaGroup: Identifiable {
 
 extension AreaGroup {
     // Offline drill-down for one saved pack, including legacy packs without a path.
-    init?(raw: String) {
-        guard let pack = AreaCatalogue.Pack(raw: raw) else { return nil }
+    init?(raw: String, links: [[AreaCatalogue.RouteSource]] = []) {
+        guard let pack = AreaCatalogue.Pack(raw: raw, links: links) else { return nil }
         self.init(provider: pack.provider, groupingProvider: pack.groupingProvider,
                   path: pack.path, packs: [pack])
     }
@@ -182,11 +185,10 @@ extension AreaGroup {
 private struct AreaRow: View {
     let book: Logbook
     let group: AreaGroup
-    let saved: Set<String>
     @Binding var status: String?
     var compact: Bool = false
 
-    private var isSaved: Bool { !group.rawPacks.isEmpty && group.rawPacks.allSatisfy { saved.contains($0) } }
+    private var isSaved: Bool { !group.packs.isEmpty && group.packs.allSatisfy { book.hasDownload($0) } }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -213,7 +215,7 @@ private struct AreaRow: View {
 
     private func download() {
         do {
-            let count = try book.saveDownloads(group.rawPacks)
+            let count = try book.saveDownloads(group.packs.map(\.download))
             status = count == 0 ? "\(group.name) is already on your phone." : nil
         } catch { status = error.localizedDescription }
     }
@@ -227,16 +229,39 @@ private struct DownloadedAreaRow: View {
     @Binding var status: String?
     @State private var confirmingDelete = false
 
+    private func watchLabel(_ state: AreaStatus) -> Text {
+        switch state {
+        case .onWatch(let date): Text("On watch · checked \(date, style: .relative) ago")
+        case .missing(let date): Text("Not on watch · checked \(date, style: .relative) ago")
+        case .failed: Text("Transfer failed")
+        case .sending: Text("Sending")
+        case .waiting: Text("Awaiting confirmation")
+        }
+    }
+
     var body: some View {
+        let state = book.areaPack(file: area.file).map { book.companion.areaStatus(file: area.file, raw: $0) }
         HStack(spacing: 10) {
             NavigationLink {
-                if let raw = book.areaPack(file: area.file), let group = AreaGroup(raw: raw) {
+                if let group = book.downloadedGroup(file: area.file) {
                     AreaDetailView(book: book, group: group)
                 } else {
                     Text("This area is no longer available.")
                 }
             } label: {
-                Text(area.path).font(.headline)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(area.path).font(.headline)
+                    if let state { watchLabel(state).font(.footnote).foregroundStyle(.secondary) }
+                }
+            }
+            if let state {
+                switch state {
+                case .failed, .missing:
+                    Button(state == .failed ? "Retry" : "Send") { book.companion.sendArea(area.file) }
+                        .buttonStyle(.borderless)
+                        .accessibilityHint("Send \(area.path) to Apple Watch")
+                default: EmptyView()
+                }
             }
             Button(role: .destructive) { confirmingDelete = true } label: {
                 Image(systemName: "trash")
@@ -269,7 +294,6 @@ struct AreaDownloadView: View {
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var validQuery: Bool { !trimmedName.isEmpty && !trimmedName.contains("://") }
-    private var saved: Set<String> { Set(book.areaPacks) }
 
     var body: some View {
         Form {
@@ -289,20 +313,13 @@ struct AreaDownloadView: View {
             if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
             if !groups.isEmpty {
                 Section("Results") {
-                    ForEach(groups) { AreaRow(book: book, group: $0, saved: saved, status: $message) }
+                    ForEach(groups) { AreaRow(book: book, group: $0, status: $message) }
                 }
             }
             Section("Downloaded to phone") {
                 if book.downloadedAreas.isEmpty { Text("No downloaded areas.").foregroundStyle(.secondary) }
                 ForEach(book.downloadedAreas, id: \.file) { area in
                     DownloadedAreaRow(book: book, area: area, status: $message)
-                }
-            }
-            Section("Download to watch") {
-                Text("New downloads transfer automatically to your paired watch. If a transfer is pending, you can retry it here.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                ForEach(book.downloadedAreas, id: \.file) { area in
-                    Button("Retry transfer · \(area.path)") { book.companion.sendArea(area.file) }
                 }
             }
         }
@@ -390,8 +407,7 @@ struct AreaDetailView: View {
     @State private var error: String?
     @State private var selectedRoute: AreaCatalogue.Route?
 
-    private var saved: Set<String> { Set(book.areaPacks) }
-    private var isSaved: Bool { !group.rawPacks.isEmpty && group.rawPacks.allSatisfy { saved.contains($0) } }
+    private var isSaved: Bool { !group.packs.isEmpty && group.packs.allSatisfy { book.hasDownload($0) } }
 
     var body: some View {
         let label = isSaved ? "Downloaded to phone" : group.childCount == 0 ? "Download to phone" : "Download entire area"
@@ -403,7 +419,7 @@ struct AreaDetailView: View {
                     }
                     Text(group.name).font(.title2.bold())
                 }
-                Button { download(group.rawPacks) } label: {
+                Button { download(group.packs.map(\.download)) } label: {
                     Text(label)
                         .font(.subheadline.bold())
                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -417,7 +433,7 @@ struct AreaDetailView: View {
             if group.childCount > 0 {
                 Section("Subareas") {
                     ForEach(group.childNames, id: \.self) { child in
-                        AreaRow(book: book, group: group.child(child), saved: saved, status: $error, compact: true)
+                        AreaRow(book: book, group: group.child(child), status: $error, compact: true)
                     }
                 }
             }

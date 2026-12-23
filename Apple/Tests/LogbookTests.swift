@@ -428,4 +428,39 @@ final class LogbookTests: XCTestCase {
         book.startAttempt(old, grade: "V3")
         XCTAssertEqual(book.active?.json, current.json)
     }
+
+    #if os(iOS)
+    @MainActor
+    func testAreaStatusResolution() throws {
+        let companion = Companion()
+        let raw = areaFixture
+        let id = Companion.digest(for: raw)
+        let file = URL.temporaryDirectory.appending(path: "wall.json")
+        func status() -> AreaStatus { companion.areaStatus(file: file, raw: raw) }
+        func report(_ date: Date, ids: Set<Data> = [], rejected: Set<Data> = []) throws {
+            let snapshot = AreaInventory(ids: ids, checked: date, rejected: rejected)
+            companion.receiveInventory(try JSONEncoder().encode(snapshot))
+        }
+
+        let now = Date(timeIntervalSinceReferenceDate: 100)
+        XCTAssertEqual(status(), .waiting)
+        try report(now, ids: [Companion.digest(for: raw + "other")])
+        XCTAssertEqual(status(), .missing(now))
+        companion.transferStarted(id)
+        XCTAssertEqual(status(), .sending)
+        companion.transferFinished(id, succeeded: false)
+        XCTAssertEqual(status(), .failed)
+        companion.transferStarted(id)
+        companion.transferFinished(id, succeeded: true)
+        XCTAssertEqual(status(), .waiting)
+        try report(now + 1, rejected: [id])
+        XCTAssertEqual(status(), .failed)
+        try report(now + 2, ids: [id])
+        companion.transferFinished(id, succeeded: true)
+        try report(now + 1)
+        XCTAssertEqual(status(), .onWatch(now + 2))
+        try report(now + 3)
+        XCTAssertEqual(status(), .missing(now + 3))
+    }
+    #endif
 }

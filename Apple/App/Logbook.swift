@@ -9,6 +9,10 @@ private struct AreaPack {
     let path: [String]
     let file: URL
     let routes: Int
+    #if os(iOS)
+    var links: [[AreaCatalogue.RouteSource]] = []
+    var linksFile: URL { file.appendingPathExtension("links") }
+    #endif
 
     init(_ json: String, file: URL) throws {
         struct Route: Decodable {}
@@ -20,6 +24,11 @@ private struct AreaPack {
         routes = metadata.routes?.count ?? 0
         name = metadata.name
         path = parts.isEmpty ? [metadata.name] : parts
+        #if os(iOS)
+        if let data = try? Data(contentsOf: linksFile) {
+            links = (try? JSONDecoder().decode([[AreaCatalogue.RouteSource]].self, from: data)) ?? []
+        }
+        #endif
     }
 }
 
@@ -474,20 +483,30 @@ final class Logbook {
         if locationStatus != "Nearby GPS ready" { locationStatus = "Nearby GPS ready" }
     }
 
-    func importAreaData(_ raw: String, transfer: Bool = false) throws {
+    @discardableResult
+    func importAreaData(_ raw: String, transfer: Bool = false) throws -> Int {
         let checked = try core.validateArea(raw)
-        guard !areas.contains(where: { $0.json == checked }) else { return }
+        if let index = areas.firstIndex(where: { $0.json == checked }) { return index }
         let target = areaDirectory.appending(path: UUID().uuidString + ".json")
         let pack = try AreaPack(checked, file: target)
         try checked.write(to: target, atomically: true, encoding: .utf8)
         areas.append(pack)
         if transfer { companion.sendArea(target) }
+        return areas.count - 1
     }
 
     #if os(iOS)
     func saveDownloads(_ packs: [String]) throws -> Int {
         let savedBefore = areas.count
-        for pack in packs { try importAreaData(pack, transfer: true) }
+        for raw in packs {
+            let pack = AreaCatalogue.Pack(raw: raw)
+            let index = try importAreaData(pack?.raw ?? raw, transfer: true)
+            // Links are phone-only. Keep the validated JSON identical on both devices.
+            guard let links = pack?.routes.map(\.sources), links.contains(where: { !$0.isEmpty }),
+                  links != areas[index].links else { continue }
+            try JSONEncoder().encode(links).write(to: areas[index].linksFile, options: .atomic)
+            areas[index].links = links
+        }
         return areas.count - savedBefore
     }
 
@@ -499,11 +518,22 @@ final class Logbook {
         areas.first { $0.file.standardizedFileURL == file.standardizedFileURL }?.json
     }
 
+    func downloadedGroup(file: URL) -> AreaGroup? {
+        guard let area = areas.first(where: { $0.file == file }) else { return nil }
+        return AreaGroup(raw: area.json, links: area.links)
+    }
+
+    func hasDownload(_ pack: AreaCatalogue.Pack) -> Bool {
+        guard let area = areas.first(where: { $0.json == pack.raw }) else { return false }
+        return !area.links.isEmpty || pack.routes.allSatisfy { $0.sources.isEmpty }
+    }
+
     func deleteArea(file: URL) throws {
         guard let index = areas.firstIndex(where: { $0.file.standardizedFileURL == file.standardizedFileURL }) else {
             throw CocoaError(.fileNoSuchFile)
         }
         try FileManager.default.removeItem(at: areas[index].file)
+        try? FileManager.default.removeItem(at: areas[index].linksFile)
         companion.cancelArea(areas[index].file)
         areas.remove(at: index)
     }
