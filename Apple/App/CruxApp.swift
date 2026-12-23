@@ -488,7 +488,11 @@ struct Recorder: View {
             #endif
             if let current = record.current {
                 HStack {
-                    Text(current.auto == true && record.mode == "Boulder" && record.selectedProblem == nil ? "Detected" : current.grade).bold()
+                    if current.auto == true && record.mode == "Boulder" && record.selectedProblem == nil {
+                        Text("Detected").bold()
+                    } else if let grade = current.grade {
+                        Text(grade).bold()
+                    }
                     #if os(watchOS)
                     Spacer()
                     let start = Date(timeIntervalSince1970: Double(current.startedAt + current.pausedMs) / 1000)
@@ -538,8 +542,13 @@ struct Recorder: View {
                     .pickerStyle(.navigationLink)
                     #endif
                 }
-                let label = record.nextPitch == true || record.selectedRoute?.routeIndex != nil ? "Next pitch" : (autoStart ? "Start manually" : "Climb")
-                action("\(label) \(book.grade)", "figure.climbing", primary: pending.isEmpty && (!autoStart || book.altitudeUnavailable)) {
+                let linked = record.nextPitch == true || record.selectedRoute?.routeIndex != nil
+                #if os(iOS)
+                let label = linked ? "Next pitch" : "Start climb"
+                #else
+                let label = linked ? "Next pitch" : (autoStart ? "Start manually" : "Climb")
+                #endif
+                action(book.grade.isEmpty ? label : "\(label) \(book.grade)", "figure.climbing", primary: pending.isEmpty && (!autoStart || book.altitudeUnavailable)) {
                     book.startAttempt(entry, grade: book.grade)
                 }
                 if record.mode == "Outdoor", record.selectedRoute == nil, record.nextPitch != true, !record.attempts.isEmpty,
@@ -551,7 +560,7 @@ struct Recorder: View {
                             }
                         }
                     }
-                    action("Next pitch · \(book.grade)", "arrow.turn.down.right", primary: true) {
+                    action(book.grade.isEmpty ? "Next pitch" : "Next pitch · \(book.grade)", "arrow.turn.down.right", primary: true) {
                         book.nextPitch(entry, grade: book.grade)
                     }
                 }
@@ -663,7 +672,7 @@ private struct PausedSessionControls: View {
             if showingChoices {
                 #if os(iOS)
                 if let current = entry.session.current {
-                    Text("Active climb will be saved as Attempt · \(current.grade)")
+                    Text("Active climb will be saved as Attempt" + (current.grade.map { " · \($0)" } ?? ""))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if pending {
@@ -942,6 +951,7 @@ private struct GradeEntry: View {
             }
             Section(entry.session.system ?? "Grade") {
                 Picker("Grade", selection: $grade) {
+                    Text("Ungraded").tag("")
                     ForEach(book.grades, id: \.self) { Text($0).tag($0) }
                 }
                 .pickerStyle(.wheel)
