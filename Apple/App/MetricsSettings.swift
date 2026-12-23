@@ -11,7 +11,11 @@ struct MetricsSettings: View {
     @AppStorage("metric_high_hr") private var highHR = 0
 
     static func profile(defaults: UserDefaults = .standard) throws -> String {
+        #if os(iOS)
+        let pages = [["ascent"]]
+        #else
         let pages = [["ascent", "hr", "phaseTime"]]
+        #endif
         let lowHR = defaults.integer(forKey: "metric_low_hr")
         let highHR = defaults.integer(forKey: "metric_high_hr")
         let conflictingHR = conflictingHRLimits(lowHR, highHR)

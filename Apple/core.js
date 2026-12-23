@@ -60,10 +60,12 @@ export const configure = edit((record, now, value) => {
   if ((!recordingDisciplines[record.mode]?.includes(options.discipline) && !legacyRock) || !systemsByDiscipline[options.discipline]?.includes(options.system) || !validGrade(options.system, options.grade, options.discipline, record.mode)) throw new Error('Invalid climbing configuration');
   delete record.selectedRoute;
   delete record.selectedProblem;
-  Object.assign(record, { discipline: options.discipline, system: options.system, grade: options.grade });
+  Object.assign(record, { discipline: options.discipline, system: options.system, grade: options.grade || null });
 });
 
 function validGrade(system, grade, discipline, mode) {
+  // Swift passes an empty string for an ungraded climb. Persist it as null.
+  if (grade === '' && (mode === 'Outdoor' || mode === 'Boulder')) return true;
   return mode === 'Outdoor' && ['rock', 'lead', 'top-rope'].includes(discipline) ? Array.isArray(outdoorGrades[system]) && outdoorGrades[system].includes(grade) : gradeIndex(system, grade, discipline) >= 0;
 }
 
@@ -121,6 +123,7 @@ function begin(record, now, grade, linked, point = null, sampledAt = now) {
   if (!validGrade(system, grade, discipline, record.mode)) throw new Error('Invalid grade');
   const nextPitch = linked || record.nextPitch === true || Boolean(pitch && selected.routeIndex !== null);
   const current = session.startAttempt(record, now, { grade, system, discipline, nextPitch });
+  record.grade = current.grade;
   record.nextPitch = false;
   delete record.applePossibleBelayAt;
   delete record.applePossibleBelaySampleAt;
@@ -179,10 +182,14 @@ export const endPitch = edit((record, now) => {
 });
 
 function suggestPitch(record) {
-  if (!record.selectedRoute) return;
   const pitch = nextRoutePitch(record);
   if (pitch) Object.assign(record, { system: pitch.system, discipline: pitch.discipline, grade: pitch.grade });
-  else delete record.selectedRoute;
+  else {
+    delete record.selectedRoute;
+    // A new climb should not inherit the grade of the one just finished.
+    if (!record.selectedProblem && !record.nextPitch && !record.plan &&
+        ['Outdoor', 'Boulder'].includes(record.mode)) record.grade = null;
+  }
 }
 export const pause = edit(session.pauseSession);
 export const resume = edit(session.resumeSession);
@@ -244,7 +251,7 @@ export function sample(json, time, grade, reading) {
       motionSample(window, 'accel', at, { x, y, z });
       motionSample(window, 'gyro', at, { x: gx, y: gy, z: gz });
     }
-    if (record.mode === 'Outdoor' ? record.autoPitchStart === true : record.auto) record.grade = grade;
+    if (record.mode === 'Outdoor' ? record.autoPitchStart === true : record.auto) record.grade = grade || null;
     record.appleDetector ??= {};
     autoSample(record, record.appleDetector, now, validAltitude, detectClimb, consumeMotion(window, now), record.mode === 'Outdoor' ? startedAt => {
       begin(record, startedAt, grade, false, point, now);
@@ -252,8 +259,8 @@ export function sample(json, time, grade, reading) {
     if (previousPhase !== 'climb' && record.phase === 'climb' && record.mode === 'Boulder' && validFix(point)) {
       record.current.point = { lat: point.lat, lon: point.lon };
     }
-    if (record.phase === 'rest') {
-      if (previousPhase === 'climb') delete record.appleBelay;
+    if (previousPhase === 'climb' && record.phase === 'rest') {
+      delete record.appleBelay;
       suggestPitch(record);
     }
   }
@@ -318,6 +325,7 @@ export function routeNextGrade(json) { return JSON.stringify(nextRoutePitch(sess
 export function selectRoute(json, route) {
   const record = session.restoreSession(json);
   if (record.phase !== 'rest' || !['Outdoor', 'Boulder'].includes(record.mode)) throw new Error('Select a route while resting');
+  if (!route) record.grade = null;
   if (record.mode === 'Boulder') {
     if (!route) delete record.selectedProblem;
     else {

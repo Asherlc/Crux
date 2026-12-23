@@ -40,7 +40,7 @@ struct Session: Decodable {
     }
 
     struct Current: Decodable {
-        let grade: String
+        let grade: String?
         let auto: Bool?
         let startedAt, pausedMs: Int64
         let routeIndex: Int?
@@ -288,6 +288,12 @@ final class Logbook {
         systems = choices.systems
         styles = choices.styles
         grades = choices.grades[entry.session.system ?? ""] ?? []
+        #if os(iOS)
+        if ["Outdoor", "Boulder"].contains(entry.session.mode) {
+            grade = entry.session.current?.grade ?? entry.session.grade ?? ""
+            return
+        }
+        #endif
         grade = entry.session.current?.grade ?? entry.session.grade ?? entry.session.attempts.last?.grade ?? grades.first ?? ""
     }
 
@@ -342,8 +348,12 @@ final class Logbook {
             var json = try core.start(mode: mode, now: now, automatic: automatic, health: allowed, settings: settings)
             if let preferredSystem {
                 let choices = try core.choices(mode: mode, discipline: mode == "Boulder" ? "boulder" : "lead")
-                if choices.systems.contains(preferredSystem), preferredSystem != choices.systems.first,
-                   let grade = choices.grades[preferredSystem]?.first {
+                if choices.systems.contains(preferredSystem), preferredSystem != choices.systems.first {
+                    #if os(iOS)
+                    let grade = ""
+                    #else
+                    let grade = choices.grades[preferredSystem]?.first ?? ""
+                    #endif
                     json = try core.configure(json, discipline: mode == "Boulder" ? "boulder" : "lead",
                                               system: preferredSystem, grade: grade, now: now)
                 }
@@ -483,6 +493,10 @@ final class Logbook {
 
     var downloadedAreas: [(file: URL, name: String, path: String, routes: Int)] {
         areas.map { ($0.file, $0.name, $0.path.joined(separator: " › "), $0.routes) }
+    }
+
+    func areaPack(file: URL) -> String? {
+        areas.first { $0.file.standardizedFileURL == file.standardizedFileURL }?.json
     }
 
     func deleteArea(file: URL) throws {

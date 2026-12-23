@@ -69,7 +69,11 @@ final class MetricsSettingsTests: XCTestCase {
         settings.set(false, forKey: "metric_hr")
         let profile = try generatedProfile(settings)
         XCTAssertEqual(profile["zoneStarts"] as? [Int], [90, 110, 130, 150, 170])
+        #if os(iOS)
+        XCTAssertEqual(profile["pages"] as? [[String]], [["ascent"]])
+        #else
         XCTAssertEqual(profile["pages"] as? [[String]], [["ascent", "hr", "phaseTime"]])
+        #endif
         let alerts = try XCTUnwrap(profile["alerts"] as? [String: Int])
         XCTAssertEqual(alerts["lowHr"], 120)
         XCTAssertEqual(alerts["highHr"], 0)

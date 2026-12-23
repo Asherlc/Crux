@@ -168,6 +168,15 @@ struct AreaGroup: Identifiable {
     }
 }
 
+extension AreaGroup {
+    // Offline drill-down for one saved pack, including legacy packs without a path.
+    init?(raw: String) {
+        guard let pack = AreaCatalogue.Pack(raw: raw) else { return nil }
+        self.init(provider: pack.provider, groupingProvider: pack.groupingProvider,
+                  path: pack.path, packs: [pack])
+    }
+}
+
 // MARK: - Shared result row (root results and detail subareas)
 
 private struct AreaRow: View {
@@ -205,8 +214,45 @@ private struct AreaRow: View {
     private func download() {
         do {
             let count = try book.saveDownloads(group.rawPacks)
-            status = count == 0 ? "\(group.name) is already on your phone." : "Downloaded to phone."
+            status = count == 0 ? "\(group.name) is already on your phone." : nil
         } catch { status = error.localizedDescription }
+    }
+}
+
+// MARK: - Saved pack row
+
+private struct DownloadedAreaRow: View {
+    let book: Logbook
+    let area: (file: URL, name: String, path: String, routes: Int)
+    @Binding var status: String?
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            NavigationLink {
+                if let raw = book.areaPack(file: area.file), let group = AreaGroup(raw: raw) {
+                    AreaDetailView(book: book, group: group)
+                } else {
+                    Text("This area is no longer available.")
+                }
+            } label: {
+                Text(area.path).font(.headline)
+            }
+            Button(role: .destructive) { confirmingDelete = true } label: {
+                Image(systemName: "trash")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Delete \(area.path) from phone")
+            .confirmationDialog("Delete \(area.path) from phone? The watch copy stays.", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                Button("Delete from phone", role: .destructive) {
+                    do { try book.deleteArea(file: area.file); status = "Deleted \(area.path) from phone." }
+                    catch { status = "Couldn’t delete \(area.path): \(error.localizedDescription)" }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
     }
 }
 
@@ -218,7 +264,6 @@ struct AreaDownloadView: View {
     @State private var groups: [AreaGroup] = []
     @State private var loading = false
     @State private var message: String?
-    @State private var deleting: (file: URL, name: String)?
     @State private var nearby = false
     @State private var radius = 1000
 
@@ -243,23 +288,14 @@ struct AreaDownloadView: View {
             if loading { ProgressView("Searching catalogue…") }
             if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
             if !groups.isEmpty {
-                Section {
+                Section("Results") {
                     ForEach(groups) { AreaRow(book: book, group: $0, saved: saved, status: $message) }
-                } header: {
-                    HStack {
-                        Text("Results")
-                        Spacer()
-                        Button("Download all") { save(groups.flatMap(\.rawPacks)) }.disabled(loading)
-                    }
                 }
             }
             Section("Downloaded to phone") {
                 if book.downloadedAreas.isEmpty { Text("No downloaded areas.").foregroundStyle(.secondary) }
                 ForEach(book.downloadedAreas, id: \.file) { area in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(area.path).font(.headline)
-                        Button("Delete from phone", role: .destructive) { deleting = (area.file, area.path) }
-                    }
+                    DownloadedAreaRow(book: book, area: area, status: $message)
                 }
             }
             Section("Download to watch") {
@@ -272,15 +308,6 @@ struct AreaDownloadView: View {
         }
         .disabled(loading)
         .scrollContentBackground(.hidden)
-        .confirmationDialog("Delete \(deleting?.name ?? "area") from phone? The watch copy stays.", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
-            Button("Delete from phone", role: .destructive) {
-                guard let deleting else { return }
-                do { try book.deleteArea(file: deleting.file); message = "Deleted \(deleting.name) from phone." }
-                catch { message = "Couldn’t delete \(deleting.name): \(error.localizedDescription)" }
-                self.deleting = nil
-            }
-            Button("Cancel", role: .cancel) { deleting = nil }
-        }
     }
 
     private var searchCard: some View {
@@ -291,6 +318,7 @@ struct AreaDownloadView: View {
                     TextField("Area name", text: $name)
                         .textInputAutocapitalization(.words)
                         .submitLabel(.search)
+                        .autocorrectionDisabled()
                         .onSubmit { search() }
                 }
                 .padding(.horizontal, 12)
@@ -314,7 +342,7 @@ struct AreaDownloadView: View {
             Button { withAnimation { nearby.toggle() } } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "location.fill")
-                    Text(nearby ? "Hide nearby" : "Use phone GPS")
+                    Text(nearby ? "Hide nearby" : "Current Location")
                 }
                 .font(.subheadline.bold())
                 .foregroundStyle(.white)
@@ -322,8 +350,6 @@ struct AreaDownloadView: View {
                 .background(areaSlate, in: Capsule())
             }
             .buttonStyle(.plain)
-            Text("Search shares the area name with climbing catalogues. Nearby search shares only a rounded location.")
-                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 

@@ -202,15 +202,21 @@ const routeResult = (item, result, groupingLabel, ancestors = item.area.ancestor
 
 async function namedAreas(catalogue, discovery, input) {
   const roots = discovery.areas;
+  const needle = input.toLowerCase();
   const selected = new Set();
   for (const providerId of new Set(roots.flatMap(item => item.sources.map(s => s.attribution.providerId)))) {
     const providerAreas = roots.filter(item => item.sources.some(s => s.attribution.providerId === providerId));
-    const exact = providerAreas.filter(item => item.area.name.toLowerCase() === input.toLowerCase());
-    const rootsForProvider = exact.length ? exact : providerAreas.slice().sort((a, b) =>
-      Number(b.area.name.toLowerCase().includes(input.toLowerCase())) - Number(a.area.name.toLowerCase().includes(input.toLowerCase())));
+    const containing = providerAreas.filter(item => item.area.name.toLowerCase().includes(needle));
     const descendants = new Set(providerAreas.flatMap(item => item.area.ancestors || []).map(name => name.toLowerCase()));
-    const preferred = rootsForProvider.slice().sort((a, b) => Number(descendants.has(b.area.name.toLowerCase())) - Number(descendants.has(a.area.name.toLowerCase())));
-    preferred.slice(0, 6).forEach(item => selected.add(item));
+    const preferred = containing.length ? containing : providerAreas;
+    preferred.sort((a, b) =>
+      Number(b.area.name.toLowerCase() === needle) - Number(a.area.name.toLowerCase() === needle) ||
+      Number(descendants.has(b.area.name.toLowerCase())) - Number(descendants.has(a.area.name.toLowerCase())));
+    const top = preferred.slice(0, 6);
+    // Leave room for a partial match when exact names fill the provider limit.
+    const firstPartial = preferred.findIndex(item => item.area.name.toLowerCase() !== needle);
+    if (firstPartial >= top.length) top[top.length - 1] = preferred[firstPartial];
+    top.forEach(item => selected.add(item));
   }
   const pending = [];
   const admitted = new Map();

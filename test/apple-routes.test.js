@@ -1,6 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { area, nearby, start, selectRoute, startAttempt, finishAttempt, guideRange, linkGuide, sample, totals, filteredFix, routeNextGrade } from '../Apple/core.js';
+import { area, nearby, start, selectRoute, startAttempt, finishAttempt, configure, review, guideRange, linkGuide, sample, totals, filteredFix, routeNextGrade } from '../Apple/core.js';
+
+test('Apple detection and review preserve an ungraded climb unless the user enters a grade', () => {
+  for (const mode of ['Outdoor', 'Boulder']) {
+    let json = start(mode, 0, 'true', 'false', '{"pitchAutoFinish":true}');
+    for (const [i, altitude] of [100, 100, 102, 104, 106, 108, 108, 108, 108, 106, 104, 102, 100, 100].entries()) {
+      json = sample(json, (i + 1) * 1000, '', JSON.stringify({ altitude }));
+    }
+    const attempt = JSON.parse(json).attempts[0];
+    assert.equal(attempt.unreviewed, true);
+    assert.equal(attempt.grade, null);
+    const saved = review(json, 0, 'Flash');
+    assert.equal(JSON.parse(saved).attempts[0].grade, null);
+    assert.deepEqual(JSON.parse(totals(saved, 15000)).hardest, {});
+    const grade = mode === 'Outdoor' ? '5.0-' : 'V0';
+    assert.equal(JSON.parse(review(json, 0, 'Flash', grade)).attempts[0].grade, grade);
+  }
+});
+
+test('An explicit grade belongs to the chosen climb only', () => {
+  const initial = start('Outdoor', 0, 'false', 'false');
+  const ready = configure(initial, 1, JSON.stringify({ system: 'YDS', grade: '5.0-', discipline: 'lead' }));
+  const rest = finishAttempt(startAttempt(ready, 2, '5.0-'), 3, 'Onsight');
+  assert.equal(JSON.parse(rest).attempts[0].grade, '5.0-');
+  assert.equal(JSON.parse(rest).grade, null);
+  assert.equal(JSON.parse(startAttempt(rest, 4, '')).current.grade, null);
+  assert.throws(() => startAttempt(rest, 4, '5.99'), /Invalid grade/);
+});
 
 test('Apple route bridge validates packs, matches nearby routes, and starts at the matched grade', () => {
   const pack = area(JSON.stringify({ name: 'Granite Wall', source: 'fixture', routes: [
