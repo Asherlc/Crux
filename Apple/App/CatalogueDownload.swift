@@ -42,7 +42,14 @@ enum CatalogueDownload {
         try await lookup(.problems, input: name, center: center)
     }
 
-    private enum Lookup: String { case areas, problems, nearby, selected }
+    static func routeLinks(name: String, sources: [AreaCatalogue.RouteSource]) async throws -> [AreaCatalogue.RouteSource] {
+        let ids = sources.map { ["providerId": $0.providerId, "externalId": $0.externalId] }
+        let input = try JSONSerialization.data(withJSONObject: ["name": name, "sources": ids])
+        let links = try await lookup(.links, input: String(decoding: input, as: UTF8.self))
+        return try links.map { try JSONDecoder().decode(AreaCatalogue.RouteSource.self, from: Data($0.utf8)) }
+    }
+
+    private enum Lookup: String { case areas, problems, nearby, selected, links }
 
     private static func lookup(_ mode: Lookup, input: String = "", center: [String: Double]? = nil, radius: Int = 250) async throws -> [String] {
         guard mode == .selected || !input.contains("://"), let context = JSContext(),
@@ -57,10 +64,11 @@ enum CatalogueDownload {
                 });
                 const lookup = async () => {
                     switch (mode) {
+                    case 'links': return Catalogue.routeLinks(JSON.parse(name), request);
                     case 'nearby': return Catalogue.discoverNearbyAreas({center, radiusM: radius}, request);
                     case 'selected': return Catalogue.downloadSelectedArea(JSON.parse(name), request);
                     case 'problems': return Catalogue.findProblems(center ? {center} : {name}, request);
-                    default: return Catalogue.downloadAreas(name, request, center || undefined, radius);
+                    default: return Catalogue.downloadAreas(name, request, center || undefined, radius, true);
                     }
                 };
                 lookup().then(packs => finish(packs.map(p => JSON.stringify(p)), ""),

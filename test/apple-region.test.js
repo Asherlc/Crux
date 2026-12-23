@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
+import { build } from 'esbuild';
 import { downloadAreas, findProblems, discoverNearbyAreas, downloadSelectedArea } from '../.tools/area-download.js';
+import { routeLinks } from '../.tools/apple-catalogue.js';
 
 const center = { lat: 38, lon: -120 };
 const countryId = '36a4e59a-2992-45a8-9eab-2edaf723ca47';
@@ -35,6 +38,34 @@ test('phone download merges matching provider areas and retains combined attribu
     [{ discipline: 'rock', system: 'YDS', grade: '5.9' }]);
   const [partial] = await downloadAreas('Garden', req => req.url.includes('mountainproject') ? fixture(req) : { status: 503 });
   assert.equal(partial.routes[0].name, 'Pebble');
+});
+
+test('the phone catalogue loads without Node or browser globals', async () => {
+  const bundle = await build({ entryPoints: ['.tools/apple-catalogue.js'], bundle: true, write: false,
+    platform: 'browser', target: 'es2020', format: 'iife', globalName: 'Catalogue' });
+  const catalogue = runInNewContext(bundle.outputFiles[0].text + '\nCatalogue');
+  assert.equal(typeof catalogue.downloadAreas, 'function');
+  assert.equal(typeof catalogue.routeLinks, 'function');
+});
+
+test('iOS route links follow route order without changing saved or transferred bytes', async () => {
+  const original = await downloadAreas('Garden', fixture);
+  const phone = await downloadAreas('Garden', fixture, undefined, 250, true);
+  assert.deepEqual(phone.map(pack => pack.raw), original.map(pack => JSON.stringify(pack)));
+  const [pack] = phone;
+  assert.deepEqual(original[0].routes.map(({ name }, index) => [name, pack.links[index][0].url]).sort(), [
+    ['Pebble', 'https://www.mountainproject.com/route/2'],
+    ['Ramp', 'https://openbeta.io/climb/' + climb.uuid]
+  ]);
+});
+
+test('route lookup anchors by provider and native ID even when other providers fail', async () => {
+  const request = req => req.url.includes('mountainproject.com') ? problemFixture(req) : { status: 503 };
+  const lookup = (providerId, externalId) => routeLinks({ name: 'Pebble', sources: [{ providerId, externalId }] }, request);
+  assert.deepEqual((await lookup('mountain-project', '42')).map(source => source.url),
+    ['https://www.mountainproject.com/route/42/pebble']);
+  assert.deepEqual(await lookup('mountain-project', '99'), []);
+  assert.deepEqual(await lookup('openbeta', '42'), []);
 });
 
 test('named downloads keep the parent climbs, follow empty branches and visit each provider ID once', async () => {

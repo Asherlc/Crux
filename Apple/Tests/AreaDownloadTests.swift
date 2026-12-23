@@ -103,6 +103,36 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertEqual(northGroup.child("Pinnacle").directRoutes.map(\.name), ["Deep1", "Deep2"])
     }
 
+    func testWrappedPackKeepsOriginalRawAndParsesAlignedRouteLinks() throws {
+        let original = pack("Granite Wall", provider: "openbeta", path: ["Yosemite", "Granite Wall"], routes: ["North Arete", "South Face"])
+        let links: [[[String: String]]] = [
+            [["providerId": "mountain-project", "externalId": "123", "url": "https://www.mountainproject.com/route/123/north-arete"]],
+            [["providerId": "kaya", "externalId": "south-face", "url": "https://kaya-app.kayaclimb.com/climb/south-face"]]
+        ]
+        let wrapper = String(decoding: try JSONSerialization.data(withJSONObject: ["raw": original, "links": links]), as: UTF8.self)
+
+        let parsed = try XCTUnwrap(AreaCatalogue.Pack(raw: wrapper))
+        XCTAssertEqual(parsed.raw, original)
+        XCTAssertEqual(parsed.routes.map(\.name), ["North Arete", "South Face"])
+        XCTAssertEqual(parsed.routes.map(\.area), ["Granite Wall", "Granite Wall"])
+        XCTAssertEqual(parsed.routes[0].sources.first?.link?.title, "Mountain Project")
+        XCTAssertEqual(parsed.routes[1].sources.first?.link?.title, "KAYA")
+    }
+
+    func testRouteSourceAcceptsOnlyProviderHTTPSHostsAndPaths() {
+        func source(_ provider: String, _ url: String) -> AreaCatalogue.RouteSource {
+            AreaCatalogue.RouteSource(providerId: provider, externalId: "native-id", url: url)
+        }
+        XCTAssertEqual(source("mountain-project", "https://www.mountainproject.com/route/123/name").link?.title, "Mountain Project")
+        XCTAssertEqual(source("openbeta", "https://openbeta.io/climb/uuid").link?.title, "OpenBeta")
+        XCTAssertEqual(source("kaya", "https://kaya-app.kayaclimb.com/climb/slug").link?.title, "KAYA")
+        XCTAssertEqual(source("thecrag", "https://www.thecrag.com/route/123/name").link?.title, "theCrag")
+        XCTAssertNil(source("openbeta", "http://openbeta.io/climb/uuid").link)
+        XCTAssertNil(source("kaya", "https://kaya.app/climb/slug").link)
+        XCTAssertNil(source("mountain-project", "https://example.com/route/123").link)
+        XCTAssertNil(source("thecrag", "https://www.thecrag.com/climb/123").link)
+    }
+
     @MainActor
     func testDownloadScopeCountsSavedStateAndDeletion() throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)

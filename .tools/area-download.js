@@ -54,7 +54,7 @@ function boulder(climb, name, point) {
   if (!(climb.pitches?.length > 1) && usableProblem(route)) return route;
 }
 
-function sectors(result, sectorLimit, oversized, radiusM) {
+function sectors(result, sectorLimit, oversized, radiusM, includeLinks) {
   const { searchArea: area, candidates, providerId } = result;
   const supported = [];
   let omitted = 0;
@@ -84,7 +84,7 @@ function sectors(result, sectorLimit, oversized, radiusM) {
       }
     }
     if (!route) { omitted++; continue; }
-    supported.push({ route, fallback: exact ? 0 : 1, inferred: climb.kind === 'route' && !pitches.length ? 1 : 0 });
+    supported.push({ route, links: climb.links, fallback: exact ? 0 : 1, inferred: climb.kind === 'route' && !pitches.length ? 1 : 0 });
   }
   if (!supported.length) return [];
   const ancestors = (area.ancestors || []).map(n => n.trim()).filter(n => n && n !== area.name.trim());
@@ -120,11 +120,13 @@ function sectors(result, sectorLimit, oversized, radiusM) {
   if (groups.length > sectorLimit) return null;
   return groups.map((group, index) => {
     const suffix = groups.length > 1 ? ' [' + (index + 1) + '/' + groups.length + ']' : '';
-    return validateArea(sector(group, name.slice(0, 120 - suffix.length) + suffix));
+    const pack = validateArea(sector(group, name.slice(0, 120 - suffix.length) + suffix));
+    // Keep phone-only metadata outside sector sizing, saved JSON and watch transfers.
+    return includeLinks ? { raw: JSON.stringify(pack), links: group.map(entry => entry.links) } : pack;
   });
 }
 
-export function cataloguePacks(results, center = null, radiusM = 250) {
+export function cataloguePacks(results, center = null, radiusM = 250, includeLinks = false) {
   const distance = r => rangeTo(center, position(r.searchArea.coordinates))?.metres ?? Infinity;
   const matched = results.filter(r => r.status === 'ok' && (!center || distance(r) <= radiusM));
   if (center) matched.sort((a, b) => distance(a) - distance(b));
@@ -132,7 +134,7 @@ export function cataloguePacks(results, center = null, radiusM = 250) {
   const packs = [];
   for (const result of matched) {
     if (center && packs.length === 24) break;
-    const group = sectors(result, 24 - packs.length, oversized, center ? radiusM : 0);
+    const group = sectors(result, 24 - packs.length, oversized, center ? radiusM : 0, includeLinks);
     if (group) packs.push(...group);
     else if (!center) fail('Catalogue result exceeds 24 sectors. Use a more specific area name.');
   }
@@ -140,7 +142,7 @@ export function cataloguePacks(results, center = null, radiusM = 250) {
   return packs;
 }
 
-function catalogueRequest(fetchFn) {
+export function catalogueRequest(fetchFn) {
   return async (url, options) => {
     const body = await request(fetchFn, { url: String(url), method: 'GET', ...options });
     return { ok: true, json: async () => body };
@@ -195,7 +197,7 @@ export async function findProblems({ name, center }, fetchFn) {
 const routeResult = (item, result, groupingLabel, ancestors = item.area.ancestors) => ({
   status: 'ok', searchArea: { ...item.area, ancestors }, providerId: groupingLabel,
   sourceLabel: attributionLabel(item.sources), complete: result.complete,
-  candidates: result.climbs.map(climb => climb.climb)
+  candidates: result.climbs.map(({ climb, sources }) => ({ ...climb, links: sources.map(source => source.attribution) }))
 });
 
 async function namedAreas(catalogue, discovery, input) {
@@ -289,7 +291,7 @@ export async function downloadSelectedArea(area, fetchFn) {
   return cataloguePacks([{ ...normalized, complete: result.complete && area.complete }]);
 }
 
-export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
+export async function downloadAreas(input, fetchFn, center, radiusM = 250, includeLinks = false) {
   if (typeof input !== 'string' || typeof fetchFn !== 'function') fail('Supply an area name or HTTPS URL and fetch');
   input = input.trim();
   if (center === undefined && /^https:\/\//i.test(input)) {
@@ -304,7 +306,7 @@ export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
   const catalogue = catalogueSearch(send);
   const discovery = center !== undefined ? await discoverNearby(catalogue, center, radiusM) : await catalogue.searchAreas(input);
   if (catalogueUnavailable(discovery)) fail('Catalogue unavailable. Try again later.');
-  if (!center) return cataloguePacks(await namedAreas(catalogue, discovery, input));
+  if (!center) return cataloguePacks(await namedAreas(catalogue, discovery, input), null, radiusM, includeLinks);
   const packs = [];
   let attemptedRead = false;
   let successfulRead = false;
@@ -319,5 +321,5 @@ export async function downloadAreas(input, fetchFn, center, radiusM = 250) {
     if (result.climbs.length) packs.push({ ...normalized, complete: result.complete && discovery.complete });
   }
   if (attemptedRead && !successfulRead) fail('Catalogue unavailable. Try again later.');
-  return cataloguePacks(packs, center, radiusM);
+  return cataloguePacks(packs, center, radiusM, includeLinks);
 }

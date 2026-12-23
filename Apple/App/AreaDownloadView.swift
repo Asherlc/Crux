@@ -26,8 +26,41 @@ struct AreaCatalogue {
         }
     }
 
-    struct Route {
-        let name, grade: String
+    struct Route: Identifiable {
+        let name, grade, area: String
+        let sources: [RouteSource]
+        var id: String { area + "|" + name }
+    }
+
+    struct RouteSource: Codable, Equatable, Identifiable {
+        let providerId: String
+        let externalId: String
+        let url: String
+        var id: String { providerId }
+
+        var link: (title: String, url: URL)? {
+            guard let url = URL(string: url), let host = url.host?.lowercased(), url.scheme?.lowercased() == "https",
+                  url.user == nil, url.password == nil else { return nil }
+            let title: String?
+            switch providerId {
+            case "mountain-project" where host == "www.mountainproject.com" && url.path.hasPrefix("/route/"):
+                title = "Mountain Project"
+            case "openbeta" where host == "openbeta.io" && url.path.hasPrefix("/climb/"):
+                title = "OpenBeta"
+            case "kaya" where host == "kaya-app.kayaclimb.com" && url.path.hasPrefix("/climb/"):
+                title = "KAYA"
+            case "thecrag" where host == "www.thecrag.com" && url.path.hasPrefix("/route/"):
+                title = "theCrag"
+            default: title = nil
+            }
+            guard let title, !externalId.isEmpty else { return nil }
+            return (title, url)
+        }
+    }
+
+    private struct PackInput: Decodable {
+        let raw: String?
+        let links: [[RouteSource]]?
     }
 
     struct Pack {
@@ -38,17 +71,22 @@ struct AreaCatalogue {
 
         init?(raw: String) {
             guard let data = raw.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+                  let input = try? JSONDecoder().decode(PackInput.self, from: data) else { return nil }
+            let packRaw = input.raw ?? raw
+            guard let packData = packRaw.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: packData) as? [String: Any] else { return nil }
             let name = object["name"] as? String ?? "Area"
             let parts = (object["path"] as? [String] ?? []).filter { !$0.isEmpty }
             let source = object["source"] as? String ?? "Catalogue"
             let rows = object["routes"] as? [[String: Any]] ?? []
-            let routes: [Route] = rows.compactMap { row in
+            let routes: [Route] = rows.enumerated().compactMap { index, row in
                 guard let name = row["name"] as? String else { return nil }
                 let grades = (row["pitches"] as? [[String: Any]] ?? []).compactMap { $0["grade"] as? String }
-                return Route(name: name, grade: grades.filter { !$0.isEmpty }.joined(separator: " · "))
+                let sources = input.links.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? []
+                return Route(name: name, grade: grades.filter { !$0.isEmpty }.joined(separator: " · "),
+                             area: parts.last ?? name, sources: sources)
             }
-            self.raw = raw
+            self.raw = packRaw
             self.path = parts.isEmpty ? [name] : parts
             self.provider = Provider.detect(source)
             self.groupingProvider = Provider.detect(name)
@@ -324,6 +362,7 @@ struct AreaDetailView: View {
     let book: Logbook
     let group: AreaGroup
     @State private var error: String?
+    @State private var selectedRoute: AreaCatalogue.Route?
 
     private var saved: Set<String> { Set(book.areaPacks) }
     private var isSaved: Bool { !group.rawPacks.isEmpty && group.rawPacks.allSatisfy { saved.contains($0) } }
@@ -363,9 +402,19 @@ struct AreaDetailView: View {
                             Text(route.name).multilineTextAlignment(.leading)
                             Spacer()
                             if !route.grade.isEmpty {
-                                Text(route.grade).font(.caption.bold()).foregroundStyle(lime)
+                                Text(route.grade).font(.caption.bold()).foregroundStyle(.secondary)
                                     .padding(.horizontal, 8).padding(.vertical, 4)
                                     .background(Color.white.opacity(0.08), in: Capsule())
+                            }
+                            if route.sources.contains(where: { $0.link != nil }) {
+                                Button { selectedRoute = route } label: {
+                                    Image(systemName: "link")
+                                        .font(.system(size: 15, weight: .bold)).foregroundStyle(lime)
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Links for \(route.name)")
                             }
                         }
                     }
@@ -376,6 +425,7 @@ struct AreaDetailView: View {
         .background(Color(red: 0.035, green: 0.05, blue: 0.063))
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $selectedRoute) { route in RouteLinksSheet(route: route).presentationDetents([.medium]).presentationDragIndicator(.visible) }
     }
 
     private func download(_ packs: [String]) {
@@ -383,6 +433,68 @@ struct AreaDetailView: View {
             _ = try book.saveDownloads(packs)
             self.error = nil
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct RouteLinksSheet: View {
+    let route: AreaCatalogue.Route
+    @Environment(\.dismiss) private var dismiss
+    @State private var links: [AreaCatalogue.RouteSource] = []
+    @State private var loading = true
+
+    private let lime = Color(red: 0.72, green: 0.92, blue: 0.20)
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(links.filter { $0.link != nil }) { source in
+                        if let link = source.link {
+                            Link(destination: link.url) {
+                                HStack {
+                                    Text(link.title).foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: "arrow.up.right").foregroundStyle(lime)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.035, green: 0.05, blue: 0.063))
+            .safeAreaInset(edge: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(route.name).font(.headline)
+                    Text([route.grade, route.area].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.top, 12)
+                .background(Color(red: 0.035, green: 0.05, blue: 0.063))
+            }
+            .overlay { if loading && links.isEmpty { ProgressView().tint(lime) } }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { dismiss() } label: { Image(systemName: "xmark").foregroundStyle(.secondary) }
+                        .accessibilityLabel("Close")
+                }
+            }
+            .task {
+                var seen = Set<String>()
+                let existing = route.sources.filter { $0.link != nil && seen.insert($0.providerId).inserted }
+                links = existing
+                do {
+                    let additional = try await CatalogueDownload.routeLinks(name: route.name, sources: existing)
+                    seen = []
+                    links = (existing + additional).filter { source in
+                        source.link != nil && seen.insert(source.providerId).inserted
+                    }
+                } catch { links = existing }
+                loading = false
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 
