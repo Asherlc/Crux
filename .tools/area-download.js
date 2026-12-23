@@ -289,12 +289,12 @@ export async function discoverNearbyAreas({ center, radiusM = 1000 }, fetchFn) {
   return areas.sort((a, b) => a.metres - b.metres).slice(0, 24);
 }
 
-export async function downloadSelectedArea(area, fetchFn) {
+export async function downloadSelectedArea(area, fetchFn, includeLinks = false) {
   const catalogue = catalogueSearch(catalogueRequest(fetchFn));
   const result = await catalogue.getAreaRoutes(area.item);
   if (routesUnavailable(result)) fail('Catalogue unavailable. Try again later.');
   const normalized = routeResult(area.item, result, attributionLabel(area.item.sources));
-  return cataloguePacks([{ ...normalized, complete: result.complete && area.complete }]);
+  return cataloguePacks([{ ...normalized, complete: result.complete && area.complete }], null, 250, includeLinks);
 }
 
 export async function downloadAreas(input, fetchFn, center, radiusM = 250, includeLinks = false) {

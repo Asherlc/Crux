@@ -245,9 +245,11 @@ Select a session in the phone logbook and choose **Open Journal** to edit beta f
 
 ## Areas and routes
 
-In Zepp, open **Areas** and search by name, or choose **Use watch GPS**. While that option is on, opening Areas requests a fix from the open watch app. The phone sends coordinates rounded to three decimal places to the nearby catalogue search. No trail is recorded. The default radius is 1 km. Choose 250 m or 5 km to change it.
+In Zepp, open **Areas** and search by name. Only tapping **Current Location** requests a fix from the open watch app; the phone sends coordinates rounded to three decimal places to nearby catalogue search. No trail is recorded. The default radius is 1 km. Choose 250 m or 5 km to change it.
 
 Tap a crag in the list to download it, or tap **Show map**, pick a numbered pin on the north-up diagram and tap **Download selected area**. The phone saves the download and tries to sync it to the open watch app. If the watch is disconnected or a sector needs replacing, use **From phone** on the watch to finish.
+
+Open **Details** on a search result to browse its validated area path, drill into child areas, and return through breadcrumbs. The phone review shows provider links only when HTTPS host, path, provider and external ID match the verified catalogue source. Links stay in phone settings storage and are omitted from watch sector data.
 
 The phone keeps one active region destination separately from downloaded sectors. Opt in to **Auto refresh** for watch-initiated updates. App and phone area discovery uses `@dofek/climbing-catalogue` for both climbing and bouldering, with Mountain Project and OpenBeta adapters. Name searches use both. Nearby searches use adapters that support them, currently OpenBeta. Packs contain both climbing routes and bouldering problems, including V and Font grades. Re-download older areas for bouldering problems. Synced route guides can retain complete multi-pitch sequences in their published YDS, French or UIAA scale. Personal saved history retains its recorded scale. Grades are not converted or guessed.
 

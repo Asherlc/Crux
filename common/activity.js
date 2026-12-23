@@ -1,4 +1,10 @@
+import { systemsByDiscipline } from './grades.js';
+import { recordingDisciplines } from './session.js';
+
 export const profileNames = { Indoor: 'Climbing', Outdoor: 'Climbing', Boulder: 'Bouldering', Hangboard: 'Hangboard' };
+export function gradeSystemsForMode(mode) {
+  return [...new Set((recordingDisciplines[mode] || []).flatMap(discipline => systemsByDiscipline[discipline] || []))];
+}
 
 // Stable field order also preserves the legacy custom-field indices 0–26.
 export const activityFields = [
@@ -135,8 +141,8 @@ export function profileZoneRange(profile) {
   return [50, 60, 70, 80, 90, 100].map(percent => Math.round(rest + (maxHr - rest) * percent / 100));
 }
 
-export function validateActivity(value) {
-  shape(value, ['pages', 'autoScroll', 'alerts', 'shortcut', 'maxHr', 'restHr', 'zoneStarts', 'zone6Start', 'controls'], 'Activity profile');
+export function validateActivity(value, mode) {
+  shape(value, ['pages', 'autoScroll', 'alerts', 'shortcut', 'maxHr', 'restHr', 'zoneStarts', 'zone6Start', 'controls', 'gradeSystem'], 'Activity profile');
   const pages = value.pages === undefined ? [] : value.pages;
   if (!Array.isArray(pages) || pages.length > 6) throw new Error('Activity pages must contain 0–6 pages');
   const canonicalPages = [];
@@ -170,6 +176,14 @@ export function validateActivity(value) {
   if (nutrition) alerts.nutritionMinutes = nutrition;
   if (alerts.lowHr && alerts.highHr && alerts.lowHr >= alerts.highHr) throw new Error('Low HR alert must be below high HR alert');
   const profile = { pages: canonicalPages, autoScroll, alerts };
+  if (value.gradeSystem !== undefined) {
+    if (typeof value.gradeSystem !== 'string') throw new Error('Grade system must be a string');
+    if (mode !== undefined) {
+      const allowed = gradeSystemsForMode(mode);
+      if (!allowed.includes(value.gradeSystem)) throw new Error(`Grade system "${value.gradeSystem}" is not valid for mode "${mode}". Allowed: ${allowed.join(', ')}`);
+    }
+    profile.gradeSystem = value.gradeSystem;
+  }
   const range = profileZoneRange(value);
   if (value.zoneStarts !== undefined) profile.zoneStarts = range.slice(0, 5);
   if (value.zone6Start !== undefined) profile.zone6Start = value.zone6Start;
@@ -198,5 +212,5 @@ export function readActivity(storage, mode) {
   if (typeof raw !== 'string') throw new Error('Stored activity profile must be JSON text');
   let value;
   try { value = JSON.parse(raw); } catch (_) { throw new Error('Stored activity profile contains invalid JSON'); }
-  return validateActivity(value);
+  return validateActivity(value, mode);
 }

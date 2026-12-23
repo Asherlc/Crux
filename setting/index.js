@@ -24,7 +24,7 @@ import { inspectorView } from './inspector.js';
 import { pitchProfile } from './pitch-profile.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { validateArea } from '../common/areas.js';
-import { nearbyQueryKey, nearbyResultKey, readArea, cancelDownload, requestArea, resultsKey, statusKey, inputKey, areaKey, sectorsKey, readSectors, saveSectors, removeSector, readDestination, saveDestination, setDestinationAutoRefresh, regionDownloadedAtKey } from './areas.js';
+import { nearbyQueryKey, nearbyResultKey, readArea, cancelDownload, requestArea, resultsKey, statusKey, inputKey, areaKey, sectorsKey, readSectors, saveSectors, removeSector, readDestination, saveDestination, setDestinationAutoRefresh, regionDownloadedAtKey, readRouteLinks, verifiedRouteLink } from './areas.js';
 import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, getTotals } from '../common/companion.js';
 
 const viewKey = 'crux.view';
@@ -139,7 +139,7 @@ function nearbyControls(storage, button) {
   const enabled = storage.getItem('crux.nearbyGPS') === 'true';
   const query = JSON.parse(storage.getItem(nearbyQueryKey) || 'null');
   const radius = query?.radiusM || 1000;
-  return row([button(enabled ? 'Turn off watch GPS lookup' : 'Use watch GPS', () => {
+  return row([button(enabled ? 'Hide current location' : 'Current Location', () => {
     storage.setItem('crux.nearbyGPS', String(!enabled));
     if (!enabled) startNearby(storage);
     else {
@@ -153,18 +153,22 @@ AppSettingsPage({
   build({ settingsStorage: storage }) {
     try {
       const view = JSON.parse(storage.getItem(viewKey) || '{}');
+      // Default to Live tab when nothing is stored so the UI matches the chip; keep Watch state untouched.
+      // A legacy stored view with a selected session but no tab keeps opening the Logbook detail.
+      if (!view.tab) view.tab = view.selected != null ? 'Logbook' : 'Live';
+      else if (!['Logbook', 'Areas', 'Watch', 'Live'].includes(view.tab)) {
+        view.tab = 'Live';
+        view.selected = null;
+      }
+      const normalizedView = JSON.stringify(view);
+      if (normalizedView !== storage.getItem(viewKey)) storage.setItem(viewKey, normalizedView);
       if (pendingDeletion && (pendingDeletion.storage !== storage || view.tab !== 'Areas' || pendingDeletion.page !== (view.sectorPage || 0))) pendingDeletion = null;
       if (pendingSectorSave && (pendingSectorSave.storage !== storage || view.tab !== 'Areas')) pendingSectorSave = null;
-      if (view.tab && !['Logbook', 'Areas', 'Watch', 'Live'].includes(view.tab)) {
-        view.tab = 'Logbook';
-        view.selected = null;
-        storage.setItem(viewKey, JSON.stringify(view));
-      }
       if (view.tab === 'Areas' && !areasOpen) {
         areasOpen = true;
-        if (storage.getItem('crux.nearbyGPS') === 'true') startNearby(storage);
       } else if (view.tab !== 'Areas' && areasOpen) {
         areasOpen = false;
+        storage.setItem('crux.nearbyGPS', 'false');
         storage.setItem(nearbyQueryKey, '');
         storage.setItem(nearbyResultKey, '');
       }
@@ -211,10 +215,10 @@ AppSettingsPage({
           ...((page + 1) * 5 < items.length ? [button('Next', () => setView({ [key]: page + 1 }))] : []),
         ]) };
       };
-      const tabs = ['Logbook', 'Areas', 'Watch', 'Live'];
+      const tabs = ['Live', 'Logbook', 'Areas', 'Watch'];
       const screen = content => Section({ style: { backgroundColor: '#0e1319', padding: '12px' } }, [
         Text({ style: { color: '#b9f36b', fontSize: '16px', fontWeight: 'bold', letterSpacing: '3px', marginBottom: '10px' } }, ['CRUX']),
-        chips(tabs, view.tab || 'Logbook', tab => setView({ tab, selected: null }), false),
+        chips(tabs, view.tab || 'Live', tab => setView({ tab, selected: null }), false),
         ...content,
       ]);
       if (view.tab === 'Live') return screen([liveView(storage)]);
@@ -262,6 +266,7 @@ AppSettingsPage({
           const catalogueResults = regionNonce !== null && !isUrl(regionRequest.input) &&
             storage.getItem('crux.areaRegionNonce') === String(regionNonce);
           const results = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
+          const routeLinks = readRouteLinks(storage, regionNonce, results);
           const verifiedRegion = catalogueResults && regionRequest?.center && [250, 1000, 5000].includes(regionRequest.radiusM) &&
             Number.isFinite(Number(storage.getItem(regionDownloadedAtKey))) && Number(storage.getItem(regionDownloadedAtKey)) > 0;
           if (destinationConfirmation && (destinationConfirmation.storage !== storage || destinationConfirmation.request !== regionRequestSnapshot ||
@@ -275,8 +280,21 @@ AppSettingsPage({
           const selectedReview = view.areaReviewResult && selected && selected.name === view.areaName && selected.source === view.areaSource;
           const resultReview = view.areaReviewResult && results.find(area => area.name === view.areaName && area.source === view.areaSource);
           const reviewedArea = resultReview || (selectedReview ? selected : null);
-          const reviewedRoutes = paginate(reviewedArea?.routes || [], 'areaRoutePage');
-          const reviewPitchRows = reviewedRoutes.items.flatMap(route => route.pitches.map((pitch, index) => ({ route, pitch, index })));
+          const basePath = reviewedArea?.path || (reviewedArea ? [reviewedArea.name] : []);
+          const candidatePaths = [...results.map(area => area.path || [area.name]), ...(reviewedArea ? [basePath] : [])];
+          const requestedPath = Array.isArray(view.areaBrowsePath) && view.areaBrowsePath.length > 0 && candidatePaths.some(path =>
+            view.areaBrowsePath.length <= path.length && view.areaBrowsePath.every((part, i) => path[i] === part)) ? view.areaBrowsePath : basePath;
+          const browseChildren = [...new Set(results.flatMap(area => {
+            const path = area.path || [area.name];
+            return path.length > requestedPath.length && requestedPath.every((part, i) => path[i] === part) ? [path[requestedPath.length]] : [];
+          }))].sort();
+          const pathMatches = area => JSON.stringify(area.path || [area.name]) === JSON.stringify(requestedPath);
+          const routeAreas = results.filter(pathMatches);
+          if (!routeAreas.length && reviewedArea && pathMatches(reviewedArea)) routeAreas.push(reviewedArea);
+          const routeRows = routeAreas.flatMap(area => area.routes.map((route, routeIndex) => ({ area, route, routeIndex })));
+          const reviewedRoutes = paginate(routeRows, 'areaRoutePage');
+          const sourcesForRoute = ({ area, routeIndex }) => (routeLinks[results.indexOf(area)]?.[routeIndex] || []).map(verifiedRouteLink).filter(Boolean);
+          const reviewPitchRows = reviewedRoutes.items.flatMap(({ route }) => route.pitches.map((pitch, index) => ({ route, pitch, index })));
           const reviewedPitches = paginate(reviewPitchRows, 'areaPitchPage');
           const reviewed = action => areaAction(() => {
             const latest = JSON.parse(storage.getItem(viewKey) || '{}');
@@ -285,7 +303,7 @@ AppSettingsPage({
             action();
           });
           content = View({}, [
-            heading('Areas'),
+            heading(reviewedArea ? requestedPath[requestedPath.length - 1] : 'Areas'),
             card([
               heading('Find a climbing area'),
               TextInput({ label: 'Area name', value: areaNameDraft, onChange: value => {
@@ -301,21 +319,28 @@ AppSettingsPage({
               }), true),
               nearbyControls(storage, button),
               text('Search shares the area name with climbing catalogues.'),
-              text('With watch GPS on, opening Areas shares a rounded location with nearby search. No trail is recorded.'),
+              text('With watch GPS on, tap Current Location to share a rounded location with nearby search. No trail is recorded.'),
               ...nearbyView(storage, view, setView, button, areaAction),
               ...(storage.getItem(statusKey) ? [text(storage.getItem(statusKey))] : []),
               ...(reviewedArea ? [
                 text(`Reviewing ${reviewedArea.name} · ${reviewedArea.source}`),
                 ...(reviewedArea.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
-                text(`${reviewedArea.routes.length} routes`),
+                text(`${routeRows.length} routes · ${browseChildren.length} subareas`),
                 button('Close details', () => setView({ areaReviewResult: false, areaName: null, areaSource: null })),
-                ...reviewedRoutes.items.map(route => text(`${route.name} · approximately ${route.point.lat.toFixed(5)}, ${route.point.lon.toFixed(5)} · ${route.pitches.length} pitch entries`)),
-                ...(reviewedArea.routes.length > 5 ? [reviewedRoutes.controls] : []),
+                text(requestedPath.join(' › ')),
+                ...requestedPath.map((part, index) => button(part, () => setView({ areaBrowsePath: requestedPath.slice(0, index + 1), areaRoutePage: 0 }))),
+                ...browseChildren.map(child => button(`Open ${child}`, () => setView({ areaBrowsePath: [...requestedPath, child], areaRoutePage: 0 }))),
+                ...reviewedRoutes.items.flatMap(row => {
+                  const { area, route } = row;
+                  return [text(`${route.name} · approximately ${route.point.lat.toFixed(5)}, ${route.point.lon.toFixed(5)} · ${route.pitches.length} pitch entries`),
+                    ...sourcesForRoute(row).map(source => Link({ source: source.url }, [Text({ style: { color: '#72dce8' } }, [source.title])]))];
+                }),
+                ...(routeRows.length > 5 ? [reviewedRoutes.controls] : []),
                 ...reviewedPitches.items.map(({ route, pitch, index }) => text(`${route.name} · pitch ${index + 1} · ${human(pitch.discipline)} · ${pitch.system} ${pitch.grade}`)),
                 ...(reviewPitchRows.length > 5 ? [reviewedPitches.controls] : []),
               ] : []),
               ...(selected ? [button(selectedReview ? 'Hide area review' : 'Review selected area', () => {
-                setView({ areaReviewResult: !selectedReview, areaName: selected.name, areaSource: selected.source });
+                setView({ areaReviewResult: !selectedReview, areaName: selected.name, areaSource: selected.source, areaBrowsePath: selected.path || [selected.name], areaRoutePage: 0 });
               })] : []),
             ]),
             ...(results.length ? [card([
@@ -335,7 +360,7 @@ AppSettingsPage({
               ] : []),
               ...resultPage.items.map(area => View({ style: { marginBottom: '12px' } }, [
                 text(area.name), text(`Source: ${area.source}`),
-                button('Details', () => setView({ areaReviewResult: true, areaName: area.name, areaSource: area.source })),
+                button('Details', () => setView({ areaReviewResult: true, areaName: area.name, areaSource: area.source, areaBrowsePath: area.path || [area.name], areaRoutePage: 0 })),
                 ...(pendingSectorSaveForView?.storage === storage && pendingSectorSaveForView.area.name === area.name && pendingSectorSaveForView.area.source === area.source ? [
                   text(`Replace the downloaded phone sector ${area.name}?`),
                   button('Confirm replacement', () => areaAction(() => {

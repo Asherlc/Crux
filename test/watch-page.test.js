@@ -4784,10 +4784,28 @@ test('home picker offers Climbing, Bouldering, Logbook and Settings without work
   assert.equal(p.widgets.some(w => w.spec.text === 'Top rope' && w.type === 'button'), true);
   click(p, p.setup.system);
   assert.equal(p.setup.system, 'French');
+  click(p, 'Top rope');
+  assert.equal(p.setup.discipline, 'lead');
+  assert.equal(p.setup.system, 'French');
   const beforeGrade = p.setup.grade;
   click(p, '+');
   assert.notEqual(p.setup.grade, beforeGrade);
   assert.equal(p.widgets.some(w => /Mountain|3D dist|Technical climbing/.test(w.spec.text || '')), false);
+  p.onDestroy();
+});
+
+test('new watch sessions apply only a saved grade system supported by the selected discipline', () => {
+  const p = page();
+  p.render = p.renderPage;
+  p.build(); p.show('home');
+  p.loadActivityProfile = mode => { p.activityProfile = { gradeSystem: mode === 'Boulder' ? 'Font' : 'French' }; };
+  p.selectMode('Outdoor'); p.setupView();
+  assert.equal(p.setup.system, 'French');
+  p.selectMode('Boulder'); p.setupView();
+  assert.equal(p.setup.system, 'Font');
+  p.loadActivityProfile = () => { p.activityProfile = { gradeSystem: 'V' }; };
+  p.selectMode('Outdoor'); p.setupView();
+  assert.equal(p.setup.system, 'YDS');
   p.onDestroy();
 });
 

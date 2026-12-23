@@ -80,26 +80,27 @@ function page(storage, trackView = null, attemptView = null, extensions = {}) {
   return { render, click, input };
 }
 
-test('Workout navigation is absent and a retained Workout tab opens Logbook without changing history', () => {
+test('Workout navigation is absent and a retained Workout tab opens Live without changing history', () => {
   const store = storage();
   store.setItem('crux.history', '[]');
   store.setItem('crux.view', JSON.stringify({ tab: 'Workout', workoutSection: 'Calendar', calendarDate: '2026-12-18' }));
   const ui = page(store);
   const labels = ui.render().filter(node => node.type === 'Button').map(node => node.props.label);
   assert.ok(!labels.includes('Workout'));
-  ui.click('Filters');
+  const filtered = ui.render().find(node => node.type === 'Button' && node.props.label === 'Filters');
+  if (filtered) ui.click('Filters');
   assert.ok(!ui.render().some(node => node.props.label === 'Workout plan'));
-  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Logbook');
+  assert.equal(JSON.parse(store.getItem('crux.view')).tab, 'Live');
   assert.equal(store.getItem('crux.history'), '[]');
 });
 
-test('stale Trends selection resets to Logbook and clears selected activity', () => {
+test('stale Trends selection resets to Live and clears selected activity', () => {
   const store = storage(), climb = smallActivity(1234);
   companion.saveClimb(store, climb);
   store.setItem('crux.view', JSON.stringify({ tab: 'Trends', selected: climb.startedAt }));
   const nodes = page(store).render();
   const view = JSON.parse(store.getItem('crux.view'));
-  assert.equal(view.tab, 'Logbook');
+  assert.equal(view.tab, 'Live');
   assert.equal(view.selected, null);
   assert.ok(nodes.some(node => node.type === 'Button' && node.props.label === 'Settings'));
   assert.ok(!nodes.some(node => node.type === 'Button' && node.props.label === 'Trends'));
@@ -336,7 +337,7 @@ test('Outdoor pitch ranges accumulate per route through 31 pitches, reset on a n
 test('Outdoor difficulty profile renders once before entries and follows edit or review on the visible page', () => {
   const store = storage(), climb = groupedOutdoor();
   companion.saveClimb(store, climb);
-  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: climb.startedAt }));
+  store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt }));
   const calls = []; let keyReads = 0;
   const ui = page(store, undefined, undefined, {
     pitchProfile: (sessionValue, rows, index) => {
@@ -355,12 +356,12 @@ test('Outdoor difficulty profile renders once before entries and follows edit or
   assert.ok(texts(ui).includes('Difficulty and measured altitude share elapsed time. Highlight follows the reviewed climb, edited pitch or first pitch on this page.'));
   assert.ok(!rendered.some(node => node.props.style && ['56px', '32px'].includes(node.props.style.height)));
 
-  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: climb.startedAt, editAttemptKey: companion.attemptKey(climb, 1) }));
+  store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt, editAttemptKey: companion.attemptKey(climb, 1) }));
   calls.length = 0; keyReads = 0; ui.render();
   assert.equal(calls.length, 1);
   assert.equal(keyReads, 1);
   assert.equal(calls[0].index, 1);
-  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: climb.startedAt,
+  store.setItem('crux.view', JSON.stringify({ selected: climb.startedAt,
     reviewAttemptKey: JSON.stringify([climb.startedAt, 1, climb.attempts[1].startedAt, climb.attempts[1].finishedAt]) }));
   calls.length = 0; keyReads = 0; ui.render();
   assert.equal(calls[0].index, 1);
@@ -711,6 +712,7 @@ test('Hangboard list and detail show fixed timed holds and actual HR, effort and
     const store = storage();
     const climb = hangSession(1000, paused);
     companion.saveClimb(store, climb);
+    store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
     const ui = page(store);
     const button = ui.render().find(node => node.type === 'Button' && node.props.label.includes('Hangboard') && node.props.label.includes('2 completed timed holds'));
     assert.ok(button); button.props.onClick();
@@ -1055,7 +1057,7 @@ function pausedOutdoor() {
 }
 
 test('real paused snapshot appears above empty Logbook list, expands measured details and clears independently', () => {
-  const store = storage(); const paused = pausedOutdoor(); savePaused(store, paused); const ui = page(store);
+  const store = storage(); const paused = pausedOutdoor(); savePaused(store, paused); store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' })); const ui = page(store);
   assert.ok(texts(ui).includes('Climbing in progress'));
   assert.ok(texts(ui).includes('Current pitch in progress at pause · not counted as completed'));
   assert.equal(companion.readHistory(store).length, 0);
@@ -1097,7 +1099,7 @@ test('real crop input edits use the existing detail render without an extra hist
 });
 
 test('paused callbacks cannot redirect another tab or clear a replacement snapshot', () => {
-  const store = storage(); const paused = pausedOutdoor(); savePaused(store, paused); const ui = page(store);
+  const store = storage(); const paused = pausedOutdoor(); savePaused(store, paused); store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' })); const ui = page(store);
   const expand = callback(ui, 'Show paused details');
   store.setItem('crux.view', JSON.stringify({ tab: 'Live', period: 'month' }));
   const navigation = store.getItem('crux.view'); expand(); assert.equal(store.getItem('crux.view'), navigation);
@@ -1123,6 +1125,7 @@ function smallActivity(startedAt, mode = 'Indoor') {
 test('browse labels use singular only for one attempt, pitch or completed timed hold', () => {
   for (const mode of ['Indoor', 'Outdoor', 'Hangboard']) {
     const store = storage();
+    store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
     for (const count of [0, 1, 2]) {
       const startedAt = 1000 + count * 10000;
       const climb = session.createSession(mode, startedAt, { system: 'YDS', grade: '5.9' });
@@ -1138,6 +1141,7 @@ test('browse labels use singular only for one attempt, pitch or completed timed 
       }
       companion.saveClimb(store, climb);
     }
+    store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
     const labels = activityButtons(page(store)).map(node => node.props.label);
     for (const count of [0, 1, 2]) {
       const noun = mode === 'Outdoor' ? count === 1 ? 'pitch' : 'pitches' : mode === 'Indoor' ? count === 1 ? 'attempt' : 'attempts' : `completed timed ${count === 1 ? 'hold' : 'holds'}`;
@@ -1153,6 +1157,7 @@ test('matching session summaries open the dated card selected before management 
     companion.saveClimb(store, smallActivity(id));
     companion.setActivity(store, id, { title: 'Project day' });
   }
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
   const ui = page(store);
   for (const id of [1000, 90000]) {
     const nodes = ui.render();
@@ -1168,6 +1173,7 @@ test('matching session summaries open the dated card selected before management 
 test('native activity options save/reset title and training inclusion independently and confirm soft delete/restore', () => {
   const store = storage(); const climb = smallActivity(1000); companion.saveClimb(store, climb);
   companion.setEffort(store, 1000, 4);
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
   const ui = page(store); const originalLabel = activityButtons(ui)[0].props.label;
   assert.equal(originalLabel, 'Climbing · 1 attempt');
   assert.ok(texts(ui).includes(new Date(1000).toLocaleString()));
@@ -1199,7 +1205,7 @@ test('filters search local dates, title/route/grade/beta and tags without writin
   companion.saveClimb(store, indoor); companion.saveClimb(store, outdoor); companion.saveClimb(store, smallActivity(at + 2 * 86400000, 'Hangboard'));
   companion.setActivity(store, at, { title: 'Private footwork' }); companion.setEffort(store, at, 0);
   companion.nameRoute(store, at, 1, { name: 'Blue corner', notes: 'Route note' }); companion.editAttempt(store, at, companion.attemptKey(indoor, 0), { beta: 'High LEFT foot' });
-  const before = store.getItem(companion.historyKey); const ui = page(store); ui.click('Filters');
+  const before = store.getItem(companion.historyKey); store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' })); const ui = page(store); ui.click('Filters');
   ui.input('Search activities', 'high left FOOT'); assert.ok(texts(ui).includes('1 of 3 activities'));
   ui.input('Search activities', 'blue CORNER'); assert.ok(texts(ui).includes('1 of 3 activities'));
   ui.input('Search activities', 'PRIVATE footwork'); assert.ok(texts(ui).includes('1 of 3 activities'));
@@ -1222,6 +1228,7 @@ test('all 100 retained activities paginate and filters remain available without 
   const store = storage(); const start = new Date(2025, 0, 1, 12).getTime();
   const modes = ['Indoor', 'Outdoor', 'Boulder', 'Hangboard'];
   for (let i = 0; i < 100; i++) companion.saveClimb(store, smallActivity(start + i * 86400000, modes[i % 4]));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
   const original = store.getItem(companion.historyKey); const ui = page(store); const seen = new Set();
   for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
     const rows = activityButtons(ui); assert.equal(rows.length, 5); texts(ui).forEach(value => seen.add(value));
@@ -1248,7 +1255,7 @@ test('activity/trash callbacks reject stale navigation, end changes, cancellatio
   ui.click('Delete activity'); const changed = callback(ui, 'Confirm delete activity'); climb.finishedAt++; companion.saveClimb(store, climb); changed();
   assert.equal(companion.readHistory(store).length, 2);
   companion.deleteActivity(store, 1000, climb.finishedAt, Date.now() - 10000);
-  store.setItem('crux.view', JSON.stringify({ selected: null })); ui.click('Recently deleted'); ui.click('Erase permanently'); const erase = callback(ui, 'Confirm permanent erase');
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: null })); ui.click('Recently deleted'); ui.click('Erase permanently'); const erase = callback(ui, 'Confirm permanent erase');
   const deleted = companion.readDeleted(store)[0]; companion.restoreActivity(store, 1000, deleted.deletedAt); companion.deleteActivity(store, 1000, climb.finishedAt, deleted.deletedAt + 1);
   const before = store.getItem(companion.historyKey); erase(); assert.equal(store.getItem(companion.historyKey), before);
   ui.click('Erase permanently'); ui.click('Cancel permanent erase'); assert.equal(companion.readDeleted(store).length, 1);
@@ -1260,6 +1267,7 @@ test('Recently deleted pages five entries, shows expiry and keeps full-capacity 
   for (let i = 1; i <= 6; i++) {
     const climb = smallActivity(i * 10000); companion.saveClimb(store, climb); companion.deleteActivity(store, climb.startedAt, climb.finishedAt, now - i * 86400000);
   }
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
   const ui = page(store); ui.click('Recently deleted');
   assert.equal(ui.render().filter(node => node.props.label === 'Restore activity').length, 5);
   assert.ok(texts(ui).some(text => typeof text === 'string' && text.includes('days remaining')));
@@ -1269,6 +1277,7 @@ test('Recently deleted pages five entries, shows expiry and keeps full-capacity 
   assert.ok(companion.readDeleted(store).every(entry => entry.session.startedAt !== expired.startedAt));
   const capacity = storage(); const trashed = smallActivity(1000); companion.saveClimb(capacity, trashed); companion.deleteActivity(capacity, 1000, trashed.finishedAt);
   for (let i = 1; i <= 100; i++) companion.saveClimb(capacity, smallActivity(10000 + i * 10000));
+  capacity.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
   const full = page(capacity); full.click('Recently deleted'); const original = capacity.getItem(companion.historyKey); full.click('Restore activity');
   assert.equal(capacity.getItem(companion.historyKey), original); assert.equal(companion.readHistory(capacity).length, 100); assert.equal(companion.readDeleted(capacity).length, 1);
   assert.ok(texts(full).some(text => typeof text === 'string' && text.includes('History holds 100')));
@@ -1330,7 +1339,7 @@ test('saved imported details show measured totals', () => {
   const store = storage(), row = importedActivity();
   companion.importActivities(store, { activities: [row] });
   const entry = companion.readHistory(store)[0];
-  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: entry.session.startedAt }));
+  store.setItem('crux.view', JSON.stringify({ selected: entry.session.startedAt }));
   const ui = page(store), output = texts(ui);
   assert.ok(output.includes('Imported TCX activity'));
   assert.ok(output.includes('2 retained of 20 source observations'));
@@ -1362,7 +1371,7 @@ test('imported zero or excluded mapped climbs do not claim included climbs or me
       const s = companion.readHistory(store)[0].session;
       companion.editAttempt(store, s.startedAt, companion.attemptKeys(s)[0], { excluded: true });
     }
-    store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: row.startedAt }));
+    store.setItem('crux.view', JSON.stringify({ selected: row.startedAt }));
     const output = texts(page(store));
     assert.ok(output.includes('No included mapped climbs. Other active time is unclassified.'));
     assert.equal(output.some(value => value.includes('Included climbs were explicitly mapped')), false);
@@ -1382,7 +1391,7 @@ test('selected session load context receives complete history while retaining re
   selected.hrZones = { range: [90, 110, 130, 150, 170, 190], ms: [600000, 0, 0, 0, 0] };
   selected.hrCoverageMs = 600000; session.finishSession(selected, current);
   companion.saveClimb(store, selected);
-  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: selected.startedAt }));
+  store.setItem('crux.view', JSON.stringify({ selected: selected.startedAt }));
   const labels = texts(page(store)), expected = loadComparison.compareLoad(selected, companion.readHistory(store));
   assert.ok(labels.includes(`Load context · ${expected.band} relative to earlier Climbing sessions`));
   assert.ok(labels.some(label => label.startsWith('8 prior measured Climbing sessions · 42 calendar days · quartiles ')));
@@ -1403,13 +1412,13 @@ test('selected Logbook records disclose overlap omission using the exact retaine
     }
     session.finishSession(dropped, startedAt + 601000);
     companion.saveClimb(store, accepted); companion.saveClimb(store, dropped);
-    store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: dropped.startedAt }));
+    store.setItem('crux.view', JSON.stringify({ selected: dropped.startedAt }));
     const raw = store.getItem(companion.historyKey), ui = page(store);
     const notice = 'Another Climbing session overlaps. This activity is left out of zone load totals.';
     assert.ok(texts(ui).includes(notice));
     assert.equal(texts(ui).includes('1 AU'), measured);
     assert.equal(store.getItem(companion.historyKey), raw);
-    store.setItem('crux.view', JSON.stringify({ tab: 'Logbook', selected: accepted.startedAt }));
+    store.setItem('crux.view', JSON.stringify({ selected: accepted.startedAt }));
     assert.equal(texts(ui).includes(notice), false);
   }
 });
@@ -1887,6 +1896,7 @@ test('legacy Outdoor history remains available under the Outdoor filter', () => 
   climb.mountain = true;
   companion.saveClimb(store, climb);
   companion.saveClimb(store, smallActivity(30000, 'Outdoor'));
+  store.setItem('crux.view', JSON.stringify({ tab: 'Logbook' }));
   const ui = page(store);
   const labels = () => ui.render().filter(n => n.type === 'Button').map(n => n.props.label);
   ui.click('Filters');

@@ -1,4 +1,4 @@
-import { profileNames, currentActivityFields, activityKey, readActivity, validateActivity, controlDefaults, profileZoneRange } from '../common/activity.js';
+import { profileNames, currentActivityFields, activityKey, readActivity, validateActivity, controlDefaults, profileZoneRange, gradeSystemsForMode } from '../common/activity.js';
 
 const stateKey = 'crux-activity-editor';
 const modes = ['Outdoor', 'Boulder'];
@@ -75,15 +75,15 @@ export function activityView(storage) {
   try {
     const raw = storage.getItem(draftKey(mode));
     if (!raw && savedError) throw new Error(savedError);
-    draft = raw ? JSON.parse(raw) : saved || validateActivity({});
-    if (raw && draft && Array.isArray(draft.pages)) draft.pages = validateActivity({ pages: draft.pages }).pages;
+    draft = raw ? JSON.parse(raw) : saved || validateActivity({}, mode);
+    if (raw && draft && Array.isArray(draft.pages)) draft.pages = validateActivity({ pages: draft.pages }, mode).pages;
     if (!draft || !Array.isArray(draft.pages)) throw new Error('Invalid display draft pages');
     if (!draft.alerts || typeof draft.alerts !== 'object') throw new Error('Invalid display draft alerts');
   } catch (error) {
     return View({}, [...header, text('Cannot read this mode’s profile or draft. ' + error.message),
       button('Start new draft', () => act(latest => {
         if ((latest.zoneRevision || 0) !== zoneRevision) return;
-        storage.setItem(draftKey(mode), JSON.stringify(validateActivity({})));
+        storage.setItem(draftKey(mode), JSON.stringify(validateActivity({}, mode)));
         setState({ message: 'New draft started. Saved profile is unchanged until Save.', page: 0, field: 0, thresholdOpen: false, thresholdInput: '', zoneRevision: (latest.zoneRevision || 0) + 1 }, latest);
       }), true), ...reset,
     ]);
@@ -123,6 +123,8 @@ export function activityView(storage) {
     ] : [['auto', 'Auto detection'], ['autoLock', 'Auto lock']];
     const values = field => ['Watch default', 'On', 'Off'];
     const label = field => controls[field] === undefined ? 'Watch default' : typeof controls[field] === 'boolean' ? controls[field] ? 'On' : 'Off' : controls[field];
+    const gradeSystems = gradeSystemsForMode(mode);
+    const gradeSystem = draft.gradeSystem === undefined ? 'Watch default' : draft.gradeSystem;
     body = [
       title('Climbing defaults'),
       text('Optional starting settings for this mode. Watch default leaves a setting unspecified. Save, then use Display > Load phone on the watch.'),
@@ -139,6 +141,12 @@ export function activityView(storage) {
           update({ controls: Object.keys(next).length ? next : undefined }, { ...latestState, controlField: null });
         }))] : []),
       ]),
+      text('Preferred grade system for new sessions. The watch uses this scale and assigns its default starting grade. Chosen routes keep their recorded grades.'),
+      button(`Grade system · ${gradeSystem}`, () => setState({ gradeField: state.gradeField === 'gradeSystem' ? null : 'gradeSystem' })),
+      ...(state.gradeField === 'gradeSystem' ? [choices(['Watch default', ...gradeSystems], gradeSystem, value => act(latestState => {
+        if (latestState.section !== 'Climbing defaults' || latestState.gradeField !== 'gradeSystem') return;
+        update({ gradeSystem: value === 'Watch default' ? undefined : value }, { ...latestState, gradeField: null });
+      }))] : []),
     ];
   } else if (state.section === 'Options') {
     let model = 'Watch zones';
@@ -274,7 +282,7 @@ export function activityView(storage) {
           alerts[id] = raw === '' ? 0 : Number(raw);
         }
       });
-      const profile = validateActivity({ ...pending, alerts, ...zoneValues(pending) });
+      const profile = validateActivity({ ...pending, alerts, ...zoneValues(pending) }, mode);
       storage.setItem(activityKey(mode), JSON.stringify(profile));
       storage.setItem(draftKey(mode), JSON.stringify(profile));
       setState({ message: `${profileNames[mode]} saved. On the watch use Display > Load phone.`, confirmReset: false });

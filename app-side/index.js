@@ -9,7 +9,7 @@ import { saveClimb, readHistory } from '../common/companion.js';
 import { routeCatalog, validFix } from '../common/outdoor.js';
 import { validateArea } from '../common/areas.js';
 import { downloadAreas, findProblems, discoverNearbyAreas, downloadSelectedArea } from './catalogue.js';
-import { readArea, readSectors, readSector, readDestination, writeDestination, destinationKey, regionDownloadedAtKey, requestKey, resultsKey, statusKey, nearbyQueryKey, nearbyResultKey, saveSectors } from '../setting/areas.js';
+import { readArea, readSectors, readSector, readDestination, writeDestination, destinationKey, regionDownloadedAtKey, requestKey, resultsKey, statusKey, nearbyQueryKey, nearbyResultKey, saveSectors, saveRouteLinks } from '../setting/areas.js';
 
 // Keep the watch fix and provider IDs in memory. Settings only needs display values.
 async function nearbyAreas(service, raw) {
@@ -176,24 +176,28 @@ AppSideService(BaseSideService({
         const { index, nonce } = request.nearby;
         const area = this.nearby?.nonce === nonce && this.nearby?.areas[index];
         if (!area || area.name !== request.input) throw Error('Refresh nearby areas and select again.');
-        areas = await downloadSelectedArea(area, fetch);
-      } else areas = await downloadAreas(request.input, fetch, request.center, request.radiusM);
+        areas = await downloadSelectedArea(area, fetch, true);
+      } else areas = await downloadAreas(request.input, fetch, request.center, request.radiusM, true);
       if (this.settings.getItem(requestKey) !== newValue) return;
       if (!Array.isArray(areas) || areas.length < 1 || areas.length > 24) throw new Error('Download must return 1–24 areas');
-      this.settings.setItem(resultsKey, JSON.stringify(areas.map(validateArea)));
+      const links = areas.map(area => area?.links || []);
+      const cleanAreas = areas.map(area => validateArea(area?.raw || area));
+      const resultsJson = JSON.stringify(cleanAreas);
+      this.settings.setItem(resultsKey, resultsJson);
+      saveRouteLinks(this.settings, request.nonce, cleanAreas, links);
       const catalogue = !/^https:\/\//i.test(request.input);
       this.settings.setItem('crux.areaRegionNonce', catalogue ? String(request.nonce) : 'null');
       this.settings.setItem(regionDownloadedAtKey, catalogue && request.center && request.radiusM ? String(Date.now()) : '');
       if (request.nearby) {
         try {
-          saveSectors(this.settings, areas);
+          saveSectors(this.settings, cleanAreas);
         } catch (error) {
           this.settings.setItem(statusKey, 'Downloaded for review. ' + error.message);
           return;
         }
         this.settings.setItem(statusKey, 'Downloaded to phone. On watch, open Settings → Offline areas → From phone.');
         let saved = 0;
-        for (const area of areas) {
+        for (const area of cleanAreas) {
           if (this.liveDestroyed || this.settings.getItem(requestKey) !== newValue) return;
           try {
             const result = await this.request({ method: 'climbSaveNearby', area }, { timeout: 15000 });
