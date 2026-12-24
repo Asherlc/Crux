@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validPlan, planProgress } from '../common/watch.js';
-import { createSession, startAttempt, finishAttempt, finishSession, endPitch, pauseSession, resumeSession, recoverOutdoorPhase, getTotals, recordingDisciplines, styles, markTravelLap, recordedLaps, setPhase, recordSample, updateAttempt, removeAttempt, detectedFalls } from '../common/session.js';
+import { createSession, startAttempt, finishAttempt, finishSession, endPitch, pauseSession, resumeSession, recoverOutdoorPhase, getTotals, recordingDisciplines, styles, markTravelLap, recordedLaps, setPhase, recordSample, recordSensorLog, updateAttempt, removeAttempt, detectedFalls } from '../common/session.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline, gradeIndex, gradeRank } from '../common/grades.js';
 import * as watchBackend from '../common/watch.js';
 import { freshFix, usableRoute, usableProblem, countLabel, nextRoutePitch } from '../common/watch-gps.js';
@@ -989,7 +989,7 @@ function page(audio = {}) {
       audio.playCue || cues.playCue, audio.stopCue || cues.stopCue);
   new Function('Page', 'BasePage', 'saveHistory', 'saveCurrent', 'validPlan', 'planProgress',
     'freshFix', 'validFix', 'nearbyRoutes', 'usableRoute', 'usableProblem', 'countLabel',
-    'startAttempt', 'finishAttempt', 'recordSample', 'loadSaved', 'getTotals', 'ui',
+    'startAttempt', 'finishAttempt', 'recordSample', 'recordSensorLog', 'loadSaved', 'getTotals', 'ui',
     'KEY_BACK', 'KEY_SELECT', 'KEY_EVENT_CLICK', 'autoSample', 'detect',
     'recordTrace', 'motionSample', 'consumeMotion', 'Accelerometer', 'Gyroscope',
     'startBackground', 'resumeBackground', 'stopBackground', 'exit',
@@ -1007,7 +1007,7 @@ function page(audio = {}) {
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
     freshFix, validFix, nearbyRoutes, usableRoute, usableProblem, countLabel,
-    startAttempt, finishAttempt, recordSample, loadSaved,
+    startAttempt, finishAttempt, recordSample, recordSensorLog, loadSaved,
     getTotals, ui,
     'BACK', 'SELECT', 'CLICK',
     autoSample, detect, audio.recordTrace || recordTrace, motionSample, consumeMotion,
