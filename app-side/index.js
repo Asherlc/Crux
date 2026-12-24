@@ -10,6 +10,7 @@ import { routeCatalog, validFix } from '../common/outdoor.js';
 import { validateArea } from '../common/areas.js';
 import { downloadAreas, findProblems, discoverNearbyAreas, downloadSelectedArea } from './catalogue.js';
 import { readArea, readSectors, readSector, readDestination, writeDestination, destinationKey, regionDownloadedAtKey, requestKey, resultsKey, statusKey, nearbyQueryKey, nearbyResultKey, saveSectors, saveRouteLinks } from '../setting/areas.js';
+import { catalogueFetch } from '../common/catalogue-access.js';
 
 // Keep the watch fix and provider IDs in memory. Settings only needs display values.
 async function nearbyAreas(service, raw) {
@@ -44,7 +45,7 @@ async function nearbyAreas(service, raw) {
     if (!current()) return;
     if (!validFix(center)) throw Error('No valid location. Try again or enter coordinates.');
     display({ message: 'Finding nearby areas…' });
-    const areas = await discoverNearbyAreas({ center, radiusM }, fetch);
+    const areas = await discoverNearbyAreas({ center, radiusM }, catalogueFetch(fetch, storage));
     if (!current()) return;
     service.nearby = { nonce, center, areas, manual: !!entered };
     display({ areas: areas.map(({ name, metres, bearing }) => ({ name, metres: Math.round(metres), bearing: Math.round(bearing) })) });
@@ -80,7 +81,7 @@ async function destinationList(service) {
       let timer;
       let areas;
       try {
-        areas = await Promise.race([downloadAreas('Catalogue region', fetch, saved.point, saved.radiusM), new Promise((_, reject) => {
+        areas = await Promise.race([downloadAreas('Catalogue region', catalogueFetch(fetch, service.settings), saved.point, saved.radiusM), new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('Region refresh timed out')), 8000);
         })]);
       } finally { clearTimeout(timer); }
@@ -110,7 +111,7 @@ AppSideService(BaseSideService({
         if (hasName === hasCenter) throw new Error('Provide a problem name or center');
         if (hasName && (typeof req.name !== 'string' || req.name.trim().length < 3 || req.name.trim().length > 60)) throw new Error('Invalid problem name');
         if (hasCenter && (!validFix(req.center) || Object.keys(req.center).length !== 2)) throw new Error('Invalid center');
-        Promise.resolve(findProblems({ name: hasName ? req.name.trim() : undefined, center: hasCenter ? req.center : undefined }, fetch))
+        Promise.resolve(findProblems({ name: hasName ? req.name.trim() : undefined, center: hasCenter ? req.center : undefined }, catalogueFetch(fetch, this.settings)))
           .then(problems => reply(null, { problems }), error => reply({ message: error.message || String(error) }));
       } catch (error) { reply({ message: error.message || String(error) }); }
       return;
@@ -176,8 +177,8 @@ AppSideService(BaseSideService({
         const { index, nonce } = request.nearby;
         const area = this.nearby?.nonce === nonce && this.nearby?.areas[index];
         if (!area || area.name !== request.input) throw Error('Refresh nearby areas and select again.');
-        areas = await downloadSelectedArea(area, fetch, true);
-      } else areas = await downloadAreas(request.input, fetch, request.center, request.radiusM, true);
+        areas = await downloadSelectedArea(area, catalogueFetch(fetch, this.settings), true);
+      } else areas = await downloadAreas(request.input, catalogueFetch(fetch, this.settings), request.center, request.radiusM, true);
       if (this.settings.getItem(requestKey) !== newValue) return;
       if (!Array.isArray(areas) || areas.length < 1 || areas.length > 24) throw new Error('Download must return 1–24 areas');
       const links = areas.map(area => area?.links || []);

@@ -1,9 +1,10 @@
 import 'core-js/actual/atob.js';
 import 'core-js/web/url.js';
-import { catalogueMatcher, catalogueSearch } from './catalogue-search.js';
+import { phoneCatalogueMatcher, catalogueSearch } from './catalogue-search.js';
 import { validFix, maxRoutePitches, rangeTo } from '../common/outdoor.js';
 import { usableRoute, usableProblem, countLabel } from '../common/watch-gps.js';
 import { MAX_BYTES, bytes, validateArea } from '../common/areas.js';
+import { normalizeCatalogueCredentials } from '../common/catalogue-access.js';
 
 function fail(message) { throw new Error(message); }
 const position = coords => coords && { lat: coords.latitude, lon: coords.longitude };
@@ -142,25 +143,70 @@ export function cataloguePacks(results, center = null, radiusM = 250, includeLin
   return packs;
 }
 
+function headerObject(headers) {
+  if (!headers) return {};
+  if (typeof headers.forEach === 'function' && typeof headers.get === 'function') {
+    const values = {};
+    headers.forEach((value, key) => { values[key] = value; });
+    return values;
+  }
+  return { ...headers };
+}
+
+function dropHeader(headers, name) {
+  for (const key of Object.keys(headers)) if (key.toLowerCase() === name) delete headers[key];
+}
+
+function authorizedCatalogueOptions(url, options, credentials) {
+  const target = new URL(url);
+  const headers = headerObject(options.headers);
+  const kaya = target.origin === 'https://kaya-beta.kayaclimb.com' && target.pathname === '/graphql' && !target.search && !target.hash;
+  const thecrag = target.origin === 'https://www.thecrag.com' && target.pathname.startsWith('/api/') && !target.username && !target.password;
+  if (!kaya) dropHeader(headers, 'authorization');
+  if (!thecrag || credentials.theCragMode !== 'web') dropHeader(headers, 'cookie');
+  if (!thecrag || credentials.theCragMode !== 'api') dropHeader(headers, 'x-cdata-key');
+  if (thecrag && credentials.theCragMode === 'web' && credentials.theCragCookie) headers.Cookie = credentials.theCragCookie;
+  if (thecrag && credentials.theCragMode === 'api' && credentials.theCragKey) headers['X-CData-Key'] = 'key=' + credentials.theCragKey;
+  return { ...options, headers, redirect: 'error' };
+}
+
 export function catalogueRequest(fetchFn) {
-  return async (url, options) => {
-    const body = await request(fetchFn, { url: String(url), method: 'GET', ...options });
-    return { ok: true, json: async () => body };
+  const credentials = normalizeCatalogueCredentials(fetchFn?.catalogueCredentials);
+  const send = async (url, options = {}) => {
+    const target = String(url);
+    let parsed;
+    try { parsed = new URL(target); } catch { fail('Catalogue request URL is invalid'); }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) fail('Catalogue request must use HTTPS');
+    const outgoing = { url: target, method: 'GET', ...authorizedCatalogueOptions(target, options, credentials) };
+    const response = await fetchFn(outgoing);
+    const status = response && (response.status !== undefined ? response.status : response.statusCode);
+    if (status !== undefined && (!Number.isFinite(status) || status < 200 || status >= 300)) fail('Area download failed HTTP ' + status);
+    if (response?.redirected) fail('Catalogue request redirected');
+    if (response?.url) {
+      let finalUrl;
+      try { finalUrl = new URL(response.url); } catch { fail('Catalogue request redirected'); }
+      if (finalUrl.origin !== parsed.origin) fail('Catalogue request redirected');
+    }
+    const body = parseResponseBody(response.body);
+    return { ok: true, redirected: false, json: async () => body };
   };
+  send.catalogueCredentials = credentials;
+  return send;
 }
 
 // Review suggestions are transient. Do not create packs or send a recording.
 export async function findProblems({ name, center }, fetchFn) {
   const requestFn = catalogueRequest(fetchFn);
-  const matcher = catalogueMatcher(requestFn);
+  const matcher = phoneCatalogueMatcher(requestFn);
   const problems = new Map();
   const distance = point => rangeTo(center, point)?.metres ?? Infinity;
   function add(climb, source, area) {
     if (climb.kind !== 'boulder') return;
     const locations = climb.locations || [];
     const local = locations.slice().reverse().find(l => l.scope === 'area');
+    const located = locations.slice().reverse().find(l => l.scope === 'area' && l.coordinates);
     const point = position(locations.find(l => l.scope === 'climb')?.coordinates) ||
-      position(area?.coordinates) || position(local?.coordinates);
+      position(area?.coordinates) || position(located?.coordinates);
     const route = boulder(climb, climb.name?.trim().slice(0, 120), point);
     if (!route || (center && distance(point) > 150)) return;
     const key = JSON.stringify([route.name.toLowerCase(), point.lat, point.lon, route.pitches[0].grade]);

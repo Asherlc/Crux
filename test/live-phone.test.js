@@ -23,7 +23,7 @@ const sideSource=readFileSync(new URL('../app-side/index.js',import.meta.url),'u
 function side(store, BaseSideService=value => value, liveApi=live) {
   let service;
   const deps={...companion,...areaActions,...areas,...liveApi,routeCatalog,readActivity,
-    fetch:() => {throw Error('No external calls');},BaseSideService,AppSideService:value => {service=value;}};
+    fetch:() => {throw Error('No external calls');},catalogueFetch:(fetchFn) => fetchFn,BaseSideService,AppSideService:value => {service=value;}};
   new Function(...Object.keys(deps),sideSource)(...Object.values(deps));
   service.settings=store;return service;
 }

@@ -1,5 +1,8 @@
 import { validateArea } from '../common/areas.js';
 import { validFix } from '../common/outdoor.js';
+import { catalogueAccessKey, catalogueAccessStatusKey, readStoredCatalogueCredentials, writeStoredCatalogueCredentials } from '../common/catalogue-access.js';
+
+export { catalogueAccessKey, catalogueAccessStatusKey, readStoredCatalogueCredentials, writeStoredCatalogueCredentials };
 
 export const areaKey = 'crux.area';
 export const requestKey = 'crux.areaRequest';
@@ -114,13 +117,15 @@ export function verifiedRouteLink(source) {
     openbeta: ['openbeta.io', '/climb/'],
     kaya: ['kaya-app.kayaclimb.com', '/climb/'],
     thecrag: ['www.thecrag.com', '/route/'],
+    'eight-a': ['www.8a.nu', '/crags/'],
   }[source.providerId];
   if (!allowed || !source.url.startsWith(`https://${allowed[0]}${allowed[1]}`) || /[?#\s\\]/.test(source.url)) return null;
   const routePath = source.url.slice(`https://${allowed[0]}${allowed[1]}`.length).split(/[?#]/, 1)[0];
   let segments;
   try { segments = routePath.split('/').map(decodeURIComponent); } catch { return null; }
   if (!segments[0] || segments.some(segment => segment === '.' || segment === '..')) return null;
-  return { title: { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', kaya: 'KAYA', thecrag: 'theCrag' }[source.providerId], url: source.url };
+  if (source.providerId === 'eight-a' && !/^\/crags\/(bouldering|sportclimbing)\/[^/?#]+\/[^/?#]+\/sectors\/[^/?#]+\/routes\/[^/?#]+$/.test(source.url.slice('https://www.8a.nu'.length))) return null;
+  return { title: { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', kaya: 'KAYA', thecrag: 'theCrag', 'eight-a': '8a.nu' }[source.providerId], url: source.url };
 }
 
 function normalizeDestination(value) {

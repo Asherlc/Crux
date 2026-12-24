@@ -51,6 +51,8 @@ struct AreaCatalogue {
                 title = "KAYA"
             case "thecrag" where host == "www.thecrag.com" && url.path.hasPrefix("/route/"):
                 title = "theCrag"
+            case "eight-a" where host == "www.8a.nu" && url.path.range(of: #"^/crags/(bouldering|sportclimbing)/[^/]+/[^/]+/sectors/[^/]+/routes/[^/]+$"#, options: .regularExpression) != nil:
+                title = "8a.nu"
             default: title = nil
             }
             guard let title, !externalId.isEmpty else { return nil }
@@ -367,6 +369,8 @@ struct AreaDownloadView: View {
                 .background(areaSlate, in: Capsule())
             }
             .buttonStyle(.plain)
+            NavigationLink("Catalogue access") { CatalogueAccessSettings() }
+                .font(.footnote)
         }
     }
 

@@ -182,15 +182,19 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
                     completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
 
-private enum KeychainToken {
-    private static let account = "Crux.DirectFIT.token"
-    static func save(_ token: String) throws {
-        try delete()
-        let status = SecItemAdd([kSecClass: kSecClassGenericPassword, kSecAttrAccount: account,
-                                 kSecValueData: Data(token.utf8), kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary, nil)
-        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+enum KeychainToken {
+    static let fitAccount = "Crux.DirectFIT.token"
+    static func save(_ token: String, account: String = fitAccount) throws {
+        let data = Data(token.utf8)
+        let query = [kSecClass: kSecClassGenericPassword, kSecAttrAccount: account] as CFDictionary
+        let updated = SecItemUpdate(query, [kSecValueData: data] as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(updated)) }
+        let added = SecItemAdd([kSecClass: kSecClassGenericPassword, kSecAttrAccount: account,
+                                kSecValueData: data, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary, nil)
+        guard added == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(added)) }
     }
-    static func load() throws -> String {
+    static func load(account: String = fitAccount) throws -> String {
         var result: CFTypeRef?
         let status = SecItemCopyMatching([kSecClass: kSecClassGenericPassword, kSecAttrAccount: account,
                                           kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne] as CFDictionary, &result)
@@ -199,7 +203,7 @@ private enum KeychainToken {
         }
         return token
     }
-    static func delete() throws {
+    static func delete(account: String = fitAccount) throws {
         let status = SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrAccount: account] as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
