@@ -24,7 +24,7 @@ import { inspectorView } from './inspector.js';
 import { pitchProfile } from './pitch-profile.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { validateArea } from '../common/areas.js';
-import { nearbyQueryKey, nearbyResultKey, readArea, cancelDownload, requestArea, resultsKey, statusKey, inputKey, areaKey, sectorsKey, readSectors, saveSectors, removeSector, readDestination, saveDestination, setDestinationAutoRefresh, regionDownloadedAtKey, readRouteLinks, verifiedRouteLink } from './areas.js';
+import { nearbyQueryKey, nearbyResultKey, readArea, cancelDownload, requestArea, resultsKey, statusKey, inputKey, areaKey, sectorsKey, readSectors, saveSectors, removeSector, readDestination, saveDestination, setDestinationAutoRefresh, regionDownloadedAtKey, readRouteLinks, readAreaDetails, verifiedRouteLink } from './areas.js';
 import { catalogueAccessView, resetCatalogueAccessDraft } from './catalogue-access.js';
 import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, getTotals } from '../common/companion.js';
 
@@ -268,6 +268,7 @@ AppSettingsPage({
             storage.getItem('crux.areaRegionNonce') === String(regionNonce);
           const results = JSON.parse(storage.getItem(resultsKey) || '[]').map(validateArea);
           const routeLinks = readRouteLinks(storage, regionNonce, results);
+          const areaDetails = readAreaDetails(storage, regionNonce, results);
           const verifiedRegion = catalogueResults && regionRequest?.center && [250, 1000, 5000].includes(regionRequest.radiusM) &&
             Number.isFinite(Number(storage.getItem(regionDownloadedAtKey))) && Number(storage.getItem(regionDownloadedAtKey)) > 0;
           if (destinationConfirmation && (destinationConfirmation.storage !== storage || destinationConfirmation.request !== regionRequestSnapshot ||
@@ -292,6 +293,7 @@ AppSettingsPage({
           const pathMatches = area => JSON.stringify(area.path || [area.name]) === JSON.stringify(requestedPath);
           const routeAreas = results.filter(pathMatches);
           if (!routeAreas.length && reviewedArea && pathMatches(reviewedArea)) routeAreas.push(reviewedArea);
+          const currentAreaDetails = [...new Set(routeAreas.flatMap(area => areaDetails[results.indexOf(area)] || []))];
           const routeRows = routeAreas.flatMap(area => area.routes.map((route, routeIndex) => ({ area, route, routeIndex })));
           const reviewedRoutes = paginate(routeRows, 'areaRoutePage');
           const sourcesForRoute = ({ area, routeIndex }) => (routeLinks[results.indexOf(area)]?.[routeIndex] || []).map(verifiedRouteLink).filter(Boolean);
@@ -332,6 +334,7 @@ AppSettingsPage({
                 text(`Reviewing ${reviewedArea.name} · ${reviewedArea.source}`),
                 ...(reviewedArea.osm ? [text('© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright')] : []),
                 text(`${routeRows.length} routes · ${browseChildren.length} subareas`),
+                ...currentAreaDetails.map(detail => text(detail)),
                 button('Close details', () => setView({ areaReviewResult: false, areaName: null, areaSource: null })),
                 text(requestedPath.join(' › ')),
                 ...requestedPath.map((part, index) => button(part, () => setView({ areaBrowsePath: requestedPath.slice(0, index + 1), areaRoutePage: 0 }))),

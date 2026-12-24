@@ -33,7 +33,7 @@ export function normalizeCatalogueCredentials(value) {
     fail('Invalid catalogue credentials');
   for (const key of Object.keys(value)) if (!allowedKeys.has(key)) fail('Invalid catalogue credentials');
   const theCragMode = value.theCragMode === undefined ? 'web' : value.theCragMode;
-  if (theCragMode !== 'web' && theCragMode !== 'api') fail('theCrag mode must be web or api');
+  if (!['web', 'api', 'both'].includes(theCragMode)) fail('theCrag mode must be web, api, or both');
   const credentials = { theCragMode };
   const kayaToken = optionalSecret(value.kayaToken, validKayaToken, 'Enter a valid KAYA token');
   const theCragKey = optionalSecret(value.theCragKey, validTheCragKey, 'Enter a valid theCrag application key');
@@ -41,6 +41,7 @@ export function normalizeCatalogueCredentials(value) {
   if (kayaToken) credentials.kayaToken = kayaToken;
   if (theCragKey) credentials.theCragKey = theCragKey;
   if (theCragCookie) credentials.theCragCookie = theCragCookie;
+  if (theCragMode === 'both' && !theCragKey) fail('Both mode needs an approved theCrag application key');
   return credentials;
 }
 

@@ -15,6 +15,7 @@ export function catalogueAccessView(storage) {
     catalogueDraft = { storage, raw, kayaToken: '', theCragKey: '', theCragCookie: '', theCragMode: saved.theCragMode };
   }
   const draft = catalogueDraft;
+  const modeLabel = mode => ({ web: 'Website', api: 'Application API', both: 'Both' })[mode];
   const children = [
     text('Optional catalogue access for phone searches. Secrets stay in local phone settings storage, not Keychain.'),
     text('Zepp fetch may follow redirects. Crux still refuses to attach these secrets to any other host.'),
@@ -41,25 +42,28 @@ export function catalogueAccessView(storage) {
       if (!current()) return;
       const next = { ...saved, theCragMode: saved.theCragMode };
       delete next[field];
-      if (field === 'theCragKey' && saved.theCragMode === 'api') next.theCragMode = 'web';
+      if (field === 'theCragKey' && ['api', 'both'].includes(saved.theCragMode)) next.theCragMode = 'web';
       writeStoredCatalogueCredentials(storage, next);
       catalogueDraft = null;
-      status(field === 'theCragKey' && saved.theCragMode === 'api' ? `${label} cleared. Website mode is selected.` : `${label} cleared.`);
+      status(field === 'theCragKey' && ['api', 'both'].includes(saved.theCragMode) ? `${label} cleared. Website mode is selected.` : `${label} cleared.`);
     }));
   };
   secretField('kayaToken', 'KAYA token');
   children.push(
     text('theCrag Website uses an optional authorized session cookie. Application API needs an approved application key, not a personal logbook key.'),
-    text('Current theCrag mode · ' + (saved.theCragMode === 'api' ? 'Application API' : 'Website')),
+    text('Current theCrag mode · ' + modeLabel(saved.theCragMode)),
     button(draft.theCragMode === 'web' ? 'Use theCrag Website' : 'Select theCrag Website', () => {
       if (current() && catalogueDraft === draft) draft.theCragMode = 'web';
     }),
     button(draft.theCragMode === 'api' ? 'Use theCrag Application API' : 'Select theCrag Application API', () => {
       if (current() && catalogueDraft === draft) draft.theCragMode = 'api';
     }),
+    button(draft.theCragMode === 'both' ? 'Use Both' : 'Select Both', () => {
+      if (current() && catalogueDraft === draft) draft.theCragMode = 'both';
+    }),
     button('Save theCrag mode', () => {
       if (!current() || catalogueDraft !== draft) return;
-      if (draft.theCragMode === 'api' && !saved.theCragKey) return status('Application API needs an approved theCrag application key. Website mode stays available without a key.');
+      if (['api', 'both'].includes(draft.theCragMode) && !saved.theCragKey) return status(`${modeLabel(draft.theCragMode)} needs an approved theCrag application key. Website mode stays available without a key.`);
       writeStoredCatalogueCredentials(storage, { ...saved, theCragMode: draft.theCragMode });
       catalogueDraft = null;
       status('theCrag mode saved.');
