@@ -143,10 +143,34 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertEqual(source("openbeta", "https://openbeta.io/climb/uuid").link?.title, "OpenBeta")
         XCTAssertEqual(source("kaya", "https://kaya-app.kayaclimb.com/climb/slug").link?.title, "KAYA")
         XCTAssertEqual(source("thecrag", "https://www.thecrag.com/route/123/name").link?.title, "theCrag")
+        XCTAssertEqual(source("eight-a", "https://www.8a.nu/crags/bouldering/usa/garden/sectors/wall/routes/pebble").link?.title, "8a.nu")
         XCTAssertNil(source("openbeta", "http://openbeta.io/climb/uuid").link)
         XCTAssertNil(source("kaya", "https://kaya.app/climb/slug").link)
         XCTAssertNil(source("mountain-project", "https://example.com/route/123").link)
         XCTAssertNil(source("thecrag", "https://www.thecrag.com/climb/123").link)
+        XCTAssertNil(source("eight-a", "https://www.8a.nu/crags/bouldering/usa/garden").link)
+        XCTAssertNil(source("eight-a", "https://evil.example/crags/bouldering/usa/garden/sectors/wall/routes/pebble").link)
+    }
+
+    func testCatalogueAccessValidatesSecretsAndKeepsModeOutOfSecretStorage() {
+        XCTAssertTrue(CatalogueAccess.validKayaToken("kaya.token_1"))
+        XCTAssertTrue(CatalogueAccess.validKayaToken("a"))
+        XCTAssertFalse(CatalogueAccess.validKayaToken("bad token"))
+        XCTAssertTrue(CatalogueAccess.validTheCragKey("app-key-1"))
+        XCTAssertTrue(CatalogueAccess.validTheCragKey("k"))
+        XCTAssertFalse(CatalogueAccess.validTheCragKey("logbook key"))
+        XCTAssertTrue(CatalogueAccess.validTheCragCookie("session=abc"))
+        XCTAssertFalse(CatalogueAccess.validTheCragCookie("session=abc\nCookie: x"))
+        XCTAssertTrue(CatalogueAccess.validMode("web"))
+        XCTAssertTrue(CatalogueAccess.validMode("api"))
+        XCTAssertFalse(CatalogueAccess.validMode("logbook"))
+        XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "web").dictionary, ["theCragMode": "web"])
+        XCTAssertEqual(CatalogueAccess.Credentials(kayaToken: "kaya", theCragMode: "api", theCragCookie: "session=abc").dictionary,
+                       ["theCragMode": "web", "kayaToken": "kaya"])
+        XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "api", theCragKey: "app-key", theCragCookie: "session=abc").dictionary,
+                       ["theCragMode": "api", "theCragKey": "app-key"])
+        XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "web", theCragKey: "app-key", theCragCookie: "session=abc").dictionary,
+                       ["theCragMode": "web", "theCragCookie": "session=abc"])
     }
 
     @MainActor

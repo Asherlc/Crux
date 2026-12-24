@@ -14,7 +14,7 @@
     "connect": "node .tools/connect.js"
   },
   "devDependencies": {
-    "@dofek/climbing-catalogue": "0.1.7",
+    "@dofek/climbing-catalogue": "0.1.10",
     "@garmin/fitsdk": "21.223.0",
     "@zeppos/zeus-cli": "1.10.3",
     "core-js": "3.52.0",

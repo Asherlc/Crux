@@ -38,7 +38,7 @@ function nativePage(store, root = false) {
     const connectionDeps = native;
     const connectionsView = new Function(...Object.keys(connectionDeps), source('../setting/connections.js') + '\nreturn connectionsView;')(...Object.values(connectionDeps));
     const fitUploadView = new Function(...Object.keys(native), source('../setting/fit-upload.js') + '\nreturn fitUploadView;')(...Object.values(native));
-    const imports = { fitUploadView, connectionsView, pitchLabels, pitchRanges, pitchGradesView, ...native, ...companion, activityView, journalView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, AppSettingsPage: value => { definition = value; } };
+    const imports = { fitUploadView, connectionsView, catalogueAccessView: () => null, resetCatalogueAccessDraft: () => {}, pitchLabels, pitchRanges, pitchGradesView, ...native, ...companion, activityView, journalView, sessionPerformance, trainingView, cropView, inProgressView, logbookView, activityDetails, compareView, lapsView, inspectorView, AppSettingsPage: value => { definition = value; } };
     new Function(...Object.keys(imports), source('../setting/index.js'))(...Object.values(imports));
   }
   const render = () => {
@@ -330,7 +330,7 @@ test('a queued Confirm reset after Cancel preserves profile and draft while a fr
 
 test('climbActivity returns canonical per-mode saved profile or null, errors once on invalid inputs', () => {
   let service;
-  const dependencies = { ...activity, ...companion, savePaused, clearPaused, BaseSideService: value => value, AppSideService: value => { service = value; } };
+  const dependencies = { ...activity, ...companion, savePaused, clearPaused, catalogueFetch: fetchFn => fetchFn, BaseSideService: value => value, AppSideService: value => { service = value; } };
   new Function(...Object.keys(dependencies), source('../app-side/index.js'))(...Object.values(dependencies));
   service.settings = storage();
   const request = req => {
@@ -681,7 +681,7 @@ test('Watch FIT sync acknowledges local save before upload and retries after ser
   const session = { startedAt, finishedAt: startedAt + 4000, mode: 'Outdoor', phase: 'finished', attempts: [] };
   const calls = [];
   let service;
-  const deps = { ...companion, clearPaused, uploadSavedFit, AppSideService: s => { service = s; }, BaseSideService: s => s,
+  const deps = { ...companion, clearPaused, uploadSavedFit, catalogueFetch: fetchFn => fetchFn, AppSideService: s => { service = s; }, BaseSideService: s => s,
     fetch: async options => {
       calls.push(options);
       return { status: calls.length === 2 ? 503 : 202 };

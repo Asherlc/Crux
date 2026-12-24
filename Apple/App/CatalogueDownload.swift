@@ -58,10 +58,11 @@ enum CatalogueDownload {
         }
         context.evaluateScript(try String(contentsOf: url, encoding: .utf8))
         let search = context.evaluateScript("""
-            (name, center, radius, mode, send, finish) => {
+            (name, center, radius, mode, send, finish, credentials) => {
                 const request = options => new Promise((resolve, reject) => {
                     send(options, (body, error) => error ? reject(new Error(error)) : resolve({body}));
                 });
+                if (credentials && typeof credentials === 'object') request.catalogueCredentials = credentials;
                 const lookup = async () => {
                     switch (mode) {
                     case 'links': return Catalogue.routeLinks(JSON.parse(name), request);
@@ -95,12 +96,22 @@ enum CatalogueDownload {
                         userInfo: [NSLocalizedDescriptionKey: error]))
                 } else { continuation.resume(returning: packs) }
             }
-            search?.call(withArguments: [input, center as Any? ?? NSNull(), radius, mode.rawValue, send, finish])
+            search?.call(withArguments: [input, center as Any? ?? NSNull(), radius, mode.rawValue, send, finish, CatalogueAccess.load().dictionary])
         }
     }
 
+    private static let redirects = CatalogueRedirectDelegate()
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        return URLSession(configuration: configuration, delegate: redirects, delegateQueue: nil)
+    }()
+
     private static func fetch(_ options: JSValue) async throws -> String {
-        guard let raw = options.forProperty("url")?.toString(), let url = URL(string: raw), url.scheme == "https" else {
+        guard let raw = options.forProperty("url")?.toString(), let url = URL(string: raw),
+              url.scheme == "https", url.user == nil, url.password == nil else {
             throw URLError(.badURL)
         }
         var request = URLRequest(url: url, timeoutInterval: 30)
@@ -113,7 +124,7 @@ enum CatalogueDownload {
 
     // Keep the bounded byte stream off the main actor while the list is visible.
     nonisolated private static func responseBody(for request: URLRequest, url: URL) async throws -> String {
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               http.url == url || (url.path.isEmpty && http.url == url.appendingPathComponent("")) else {
             throw URLError(.badServerResponse)
@@ -126,5 +137,12 @@ enum CatalogueDownload {
         guard let body = String(data: data, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
         return body
     }
+}
+
+private final class CatalogueRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
 #endif

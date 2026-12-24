@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as areaActions from '../setting/areas.js';
+import { catalogueFetch, validKayaToken, validTheCragKey } from '../common/catalogue-access.js';
 import * as areas from '../common/areas.js';
 import * as companion from '../common/companion.js';
 import * as workouts from '../common/workouts.js';
@@ -32,7 +33,7 @@ function source(path) { return readFileSync(new URL(path, import.meta.url), 'utf
 function side(store, download, timers = {}) {
   let definition;
   const dependencies = { ...companion, ...areaActions, ...areas, routeCatalog, validFix, savePaused, clearPaused, downloadAreas: download,
-    fetch: timers.fetch || (() => { throw Error('Unexpected fetch'); }), setTimeout: timers.setTimeout || setTimeout, clearTimeout: timers.clearTimeout || clearTimeout,
+    fetch: timers.fetch || (() => { throw Error('Unexpected fetch'); }), catalogueFetch, setTimeout: timers.setTimeout || setTimeout, clearTimeout: timers.clearTimeout || clearTimeout,
     discoverNearbyAreas: timers.discoverNearbyAreas, downloadSelectedArea: timers.downloadSelectedArea,
     findProblems: timers.findProblems || (async () => []), BaseSideService: value => value, AppSideService: value => { definition = value; } };
   new Function(...Object.keys(dependencies), source('../app-side/index.js'))(...Object.values(dependencies));
@@ -206,7 +207,8 @@ function nativePage(store) {
   const bookDependencies = { matchesMode, pitchLabels, pitchRanges, pitchResult, ...companion, ...analytics, validFix, hangProgress, bytes: areas.bytes, View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput') };
   const pitchGradesView = new Function(...Object.keys(bookDependencies), source('../setting/pitch-grades.js').replace(/^export /gm, '') + '\nreturn pitchGradesView;')(...Object.values(bookDependencies));
   const logbook = new Function(...Object.keys(bookDependencies), source('../setting/logbook.js').replace(/^export /gm, '') + '\nreturn {logbookView, activityDetails};')(...Object.values(bookDependencies));
-  const dependencies = { pitchLabels, pitchRanges, pitchGradesView, ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...logbook, compareView, lapsView, inspectorView, journalView, sessionPerformance, trainingView, cropView, inProgressView,
+  const catalogueAccess = new Function('View', 'Text', 'Button', 'TextInput', ...Object.keys(areaActions), source('../setting/catalogue-access.js').replace(/^export /gm, '') + '\nreturn { catalogueAccessView, resetCatalogueAccessDraft };')(node('View'), node('Text'), node('Button'), node('TextInput'), ...Object.values(areaActions));
+  const dependencies = { ...catalogueAccess, pitchLabels, pitchRanges, pitchGradesView, ...companion, ...workouts, ...analytics, locatedPauses, pitchProfile: () => null, ...gradeData, ...areas, ...areaActions, ...logbook, compareView, lapsView, inspectorView, journalView, sessionPerformance, trainingView, cropView, inProgressView,
     AppSettingsPage: value => { definition = value; }, Section: node('Section'), View: node('View'), Text: node('Text'), Button: node('Button'), TextInput: node('TextInput'), Link: node('Link') };
   new Function(...Object.keys(dependencies), source('../setting/index.js'))(...Object.values(dependencies));
   const render = () => {
@@ -284,7 +286,62 @@ test('verified phone route links enforce Apple provider, host, path, HTTPS and e
     { ...good, url: 'https://www.mountainproject.com/route/%2e%2e/42' },
     { ...good, externalId: '' },
     { ...good, providerId: 'unknown' },
+    { providerId: 'eight-a', externalId: '21', url: 'https://www.8a.nu/crags/bouldering/usa/garden' },
+    { providerId: 'eight-a', externalId: '21', url: 'https://evil.example/crags/bouldering/usa/garden/sectors/wall/routes/pebble' },
   ]) assert.equal(areaActions.verifiedRouteLink(source), null);
+  assert.equal(areaActions.verifiedRouteLink({
+    providerId: 'eight-a', externalId: '21',
+    url: 'https://www.8a.nu/crags/bouldering/usa/garden/sectors/pebble-wall/routes/pebble'
+  }).title, '8a.nu');
+});
+
+test('catalogue access settings save replace and clear secrets without echoing them', () => {
+  const store = storage();
+  store.setItem('crux.view', JSON.stringify({ tab: 'Areas' }));
+  const ui = courseUI(store);
+  assert.equal(ui.render().some(node => node.props.label === 'KAYA token'), false);
+  ui.click('Catalogue access');
+  ui.input('KAYA token', 'kaya.token_1');
+  ui.click('Save KAYA token');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).kayaToken, 'kaya.token_1');
+  assert.equal(ui.text().some(value => String(value).includes('kaya.token_1')), false);
+  ui.click('Replace KAYA token');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).kayaToken, 'kaya.token_1');
+  assert.match(store.getItem(areaActions.catalogueAccessStatusKey), /Enter a KAYA token/);
+  ui.input('Replacement KAYA token', 'kaya.token_2');
+  ui.click('Replace KAYA token');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).kayaToken, 'kaya.token_2');
+  ui.input('Replacement KAYA token', 'draft.should.reset');
+  ui.click('Hide Catalogue access');
+  ui.click('Catalogue access');
+  ui.click('Replace KAYA token');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).kayaToken, 'kaya.token_2');
+  ui.click('Clear KAYA token');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey) || '{}').kayaToken, undefined);
+  ui.click('Select theCrag Application API');
+  ui.click('Save theCrag mode');
+  assert.match(store.getItem(areaActions.catalogueAccessStatusKey), /application key/);
+  ui.input('theCrag application key', 'app-key-1');
+  ui.click('Save theCrag application key');
+  ui.click('Select theCrag Application API');
+  ui.click('Save theCrag mode');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).theCragMode, 'api');
+  ui.input('KAYA token', 'kaya.token_3');
+  ui.click('Save KAYA token');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).theCragMode, 'api');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).kayaToken, 'kaya.token_3');
+  ui.input('theCrag session cookie', 'session=abc');
+  ui.click('Save theCrag session cookie');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).theCragMode, 'api');
+  ui.click('Clear catalogue access');
+  assert.equal(store.getItem(areaActions.catalogueAccessKey), '');
+});
+
+test('catalogue secrets accept header-safe values without an arbitrary minimum length', () => {
+  assert.equal(validKayaToken('a'), true);
+  assert.equal(validKayaToken('bad token'), false);
+  assert.equal(validTheCragKey('k'), true);
+  assert.equal(validTheCragKey('logbook key'), false);
 });
 
 function courseUI(store) {
@@ -355,6 +412,9 @@ test('Areas is search first, rejects legacy URL drafts and ignores stale More to
   assert.ok(labels.indexOf('Area name') < labels.indexOf('Search'));
   assert.ok(labels.indexOf('Search') < labels.indexOf('Current Location'));
   assert.equal(labels.indexOf('Current Location'), labels.indexOf('Search') + 1);
+  assert.ok(labels.includes('Catalogue access'));
+  assert.ok(!labels.includes('KAYA token'));
+  assert.ok(!labels.includes('Save KAYA token'));
   const indexOfText = value => nodes.findIndex(node => node.type === 'Text' && node.children.includes(value));
   assert.ok(nodes.findIndex(node => node.props.label === 'Current Location') < indexOfText('Search shares the area name with climbing catalogues.'));
   assert.ok(indexOfText('Areas') < indexOfText('Find a climbing area'));

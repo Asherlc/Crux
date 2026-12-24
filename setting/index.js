@@ -25,6 +25,7 @@ import { pitchProfile } from './pitch-profile.js';
 import { hangProgress, hangIntervals } from '../common/hangboard.js';
 import { validateArea } from '../common/areas.js';
 import { nearbyQueryKey, nearbyResultKey, readArea, cancelDownload, requestArea, resultsKey, statusKey, inputKey, areaKey, sectorsKey, readSectors, saveSectors, removeSector, readDestination, saveDestination, setDestinationAutoRefresh, regionDownloadedAtKey, readRouteLinks, verifiedRouteLink } from './areas.js';
+import { catalogueAccessView, resetCatalogueAccessDraft } from './catalogue-access.js';
 import { readHistory, nameRoute, setEffort, useWatchEffort, sessionLoad, routeHardest, aggregate, getTotals } from '../common/companion.js';
 
 const viewKey = 'crux.view';
@@ -320,6 +321,11 @@ AppSettingsPage({
               nearbyControls(storage, button),
               text('Search shares the area name with climbing catalogues.'),
               text('With watch GPS on, tap Current Location to share a rounded location with nearby search. No trail is recorded.'),
+              button(view.catalogueAccess ? 'Hide Catalogue access' : 'Catalogue access', () => {
+                if (view.catalogueAccess) resetCatalogueAccessDraft();
+                setView({ catalogueAccess: !view.catalogueAccess });
+              }),
+              ...(view.catalogueAccess ? [catalogueAccessView(storage)] : []),
               ...nearbyView(storage, view, setView, button, areaAction),
               ...(storage.getItem(statusKey) ? [text(storage.getItem(statusKey))] : []),
               ...(reviewedArea ? [

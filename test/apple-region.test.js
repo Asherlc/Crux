@@ -14,7 +14,12 @@ const climb = { uuid: '16a4e59a-2992-45a8-9eab-2edaf723ca47', name: 'Ramp',
   type: { trad: true }, grades: { yds: '5.9' }, metadata: area.metadata,
   parent: { uuid: area.uuid, area_name: area.area_name, metadata: area.metadata } };
 
+function extraCatalogue(url) {
+  return /kayaclimb\.com|thecrag\.com|vertical-life\.info|8a\.nu/.test(url);
+}
+
 function fixture({ url, body }) {
+  if (extraCatalogue(url)) return { status: 503 };
   if (url.includes('mountainproject.com/api/v2/search')) {
     return { body: { total: { value: 1, relation: 'eq' }, hits: [{ _source: {
       id: 'areas.42', title: 'Garden', type: 'Area', location: [-120, 38], breadcrumbs: 'Country > Valley', url: 'https://www.mountainproject.com/area/42/garden'
@@ -77,7 +82,7 @@ test('named downloads keep the parent climbs, follow empty branches and visit ea
     metadata: { lat: 38, lng: -120, leaf }, children, climbs
   });
   const packs = await downloadAreas('Garden', req => {
-    if (req.url.includes('mountainproject')) return { status: 503 };
+    if (req.url.includes('mountainproject') || extraCatalogue(req.url)) return { status: 503 };
     const { query, variables } = JSON.parse(req.body);
     if (query.includes('areas(')) return fixture(req);
     const root = node(area.uuid, 'Garden', area.pathTokens, area.ancestors, false,
@@ -140,6 +145,7 @@ test('overlapping queued native sources merge without dropping the unseen provid
     grades: { yds: '5.9' }, metadata: leaf.metadata, parent: { uuid: childId, area_name: 'Shared', metadata: leaf.metadata } };
   const packs = await downloadAreas('Garden', async req => {
     requests.push(req);
+    if (extraCatalogue(req.url)) return { status: 503 };
     if (req.url.includes('mountainproject.com/api/v2/search')) return { body: { total: { value: 2, relation: 'eq' }, hits: [
       { _source: { id: 'areas.42', title: 'Garden East', type: 'Area', location: [-120, 38], breadcrumbs: 'State', url: 'https://www.mountainproject.com/area/42/garden-east' } },
       { _source: { id: 'areas.45', title: 'Garden West', type: 'Area', location: [-121, 38], breadcrumbs: 'State', url: 'https://www.mountainproject.com/area/45/garden-west' } }
@@ -193,7 +199,7 @@ test('named downloads keep exact and partial name matches without promoting unre
     [usaId, californiaId, parkId, wallId],
     [route('56a4e59a-2992-45a8-9eab-2edaf723ca47', 'Hidden Route', wallId, 'Hidden Wall')]);
   const request = areas => req => {
-    if (req.url.includes('mountainproject')) return { status: 503 };
+    if (req.url.includes('mountainproject') || extraCatalogue(req.url)) return { status: 503 };
     const { query, variables } = JSON.parse(req.body);
     if (query.includes('areas(')) return { body: { data: { areas } } };
     const current = areas.find(item => item.uuid === variables.uuid);
@@ -202,7 +208,7 @@ test('named downloads keep exact and partial name matches without promoting unre
   };
   const visits = [];
   const packs = await downloadAreas('cragmont', req => {
-    if (!req.url.includes('mountainproject') && !JSON.parse(req.body).query.includes('areas(')) {
+    if (!req.url.includes('mountainproject') && !extraCatalogue(req.url) && !JSON.parse(req.body).query.includes('areas(')) {
       visits.push(JSON.parse(req.body).variables.uuid);
     }
     return request([park, hidden, exact])(req);
@@ -231,7 +237,7 @@ test('named downloads fall back to broad discovery when no area name contains th
   const first = node(firstId, 'Alpha', 'Alpha Route');
   const second = node(secondId, 'Beta', 'Beta Route');
   const packs = await downloadAreas('Gamma', req => {
-    if (req.url.includes('mountainproject')) return { status: 503 };
+    if (req.url.includes('mountainproject') || extraCatalogue(req.url)) return { status: 503 };
     const { query, variables } = JSON.parse(req.body);
     if (query.includes('areas(')) return { body: { data: { areas: [first, second] } } };
     return { body: { data: { area: variables.uuid === firstId ? first : second } } };
@@ -242,6 +248,7 @@ test('named downloads fall back to broad discovery when no area name contains th
 test('malformed child lists leave the other catalogue available', async () => {
   for (const children of [null, {}, [null]]) {
     const packs = await downloadAreas('Garden', req => {
+      if (extraCatalogue(req.url)) return { status: 503 };
       const response = fixture(req);
       if (req.url.endsWith('/areas/42')) response.body.children = children;
       return response;
@@ -253,7 +260,7 @@ test('malformed child lists leave the other catalogue available', async () => {
 test('a non-leaf catalogue area downloads supported descendants even without direct climbs', async () => {
   const child = '26a4e59a-2992-45a8-9eab-2edaf723ca47';
   const packs = await downloadAreas('Garden', req => {
-    if (req.url.includes('mountainproject')) return { status: 503 };
+    if (req.url.includes('mountainproject') || extraCatalogue(req.url)) return { status: 503 };
     const { query, variables } = JSON.parse(req.body);
     if (query.includes('areas(')) return fixture(req);
     if (variables.uuid === area.uuid) {
@@ -271,7 +278,7 @@ test('a non-leaf catalogue area downloads supported descendants even without dir
 test('overlarge trees stop with an actionable error before requesting every child', async () => {
   let calls = 0;
   await assert.rejects(downloadAreas('Garden', req => {
-    if (req.url.includes('mountainproject')) return { status: 503 };
+    if (req.url.includes('mountainproject') || extraCatalogue(req.url)) return { status: 503 };
     const { query } = JSON.parse(req.body);
     if (query.includes('areas(')) return fixture(req);
     calls++;
@@ -312,6 +319,7 @@ test('regional lookup rounds coordinates to three decimals and filters against t
 });
 
 function problemFixture({ url, body }) {
+  if (extraCatalogue(url)) return { status: 503 };
   if (url.includes('mountainproject.com/api/v2/search')) {
     if (JSON.parse(body).types[0] !== 'Route') return { status: 503, body: '' };
     return { body: { total: { value: 1, relation: 'eq' }, hits: [{ _source: {
@@ -373,6 +381,7 @@ test('nearby preview rounds the lookup, filters locally and sorts without fetchi
     ancestors: [uuid], metadata: { ...area.metadata, lat } });
   const calls = [];
   const matches = await discoverNearbyAreas({ center: { lat: 38.0004, lon: -120 }, radiusM: 250 }, req => {
+    if (extraCatalogue(req.url)) return { status: 503 };
     calls.push(JSON.parse(req.body));
     return { body: { data: { cragsWithin: [
       other('26a4e59a-2992-45a8-9eab-2edaf723ca47', 'West', 38.0025),
@@ -386,7 +395,7 @@ test('nearby preview rounds the lookup, filters locally and sorts without fetchi
   assert.deepEqual(matches.map(a => [a.name, Math.round(a.metres)]), [['Garden', 44], ['West', 234]]);
   const requests = [];
   const [pack] = await downloadSelectedArea(matches[0], req => {
-    requests.push(JSON.parse(req.body).variables.uuid);
+    if (req.url === 'https://api.openbeta.io') requests.push(JSON.parse(req.body).variables.uuid);
     return fixture(req);
   });
   assert.deepEqual([...new Set(requests)], [area.uuid]);
@@ -407,7 +416,7 @@ test('nearby preview distinguishes empty results, unavailable catalogue and inva
 
 test('selected and regional downloads report provider failure without rejecting valid empty or partial searches', async () => {
   const failedRouteRead = req => {
-    if (req.url.includes('mountainproject')) return { status: 503 };
+    if (req.url.includes('mountainproject') || extraCatalogue(req.url)) return { status: 503 };
     const { query } = JSON.parse(req.body);
     if (query.includes('cragsWithin') || query.includes('areas(')) return fixture(req);
     return { status: 503 };
@@ -427,7 +436,7 @@ test('regional downloads keep successful areas when another area route read fail
   const other = { ...area, uuid: otherId, area_name: 'Wall', pathTokens: ['Country', 'Valley', 'Wall'],
     ancestors: [countryId, valleyId, otherId], metadata: { leaf: true, lat: 38, lng: -120 }, totalClimbs: 1 };
   const packs = await downloadAreas('', req => {
-    if (req.url.includes('mountainproject')) return { status: 503 };
+    if (req.url.includes('mountainproject') || extraCatalogue(req.url)) return { status: 503 };
     const { query, variables } = JSON.parse(req.body);
     if (query.includes('cragsWithin')) return { body: JSON.stringify({ data: { cragsWithin: [area, other] } }) };
     if (variables.uuid === area.uuid) return { status: 503 };
@@ -436,4 +445,180 @@ test('regional downloads keep successful areas when another area route read fail
   assert.equal(packs.length, 1);
   assert.equal(packs[0].path.at(-1), 'Wall');
   assert.equal(packs[0].routes[0].name, 'Ramp');
+});
+
+const kayaClimb = {
+  id: '9001', slug: 'Pebble-V4', name: 'Pebble', climb_type: { name: 'Bouldering' }, grade: { name: 'v4' },
+  gym: null, board: null, angle: null,
+  destination: { id: '10', name: 'Valley', latitude: 38, longitude: -120 },
+  area: { id: '11', name: 'Garden', latitude: 38, longitude: -120 },
+  subarea: { id: '12', name: 'Pebble Wall', latitude: 38, longitude: -120 }
+};
+function kayaOnly(req) {
+  if (!req.url.includes('kayaclimb.com')) return { status: 503 };
+  assert.equal(req.method, 'POST');
+  assert.equal(new Headers(req.headers).has('authorization'), false);
+  const { query } = JSON.parse(req.body);
+  if (query.includes('webSearchForLocation')) {
+    return { body: { data: { webSearchForLocation: [{
+      id: '12', name: 'Pebble Wall', slug: 'Pebble-Wall', latitude: 38, longitude: -120,
+      location_type: { id: '4', name: 'Subarea' },
+      parent_location: { id: '11', name: 'Garden', slug: 'Garden',
+        parent_location: { id: '10', name: 'Valley', slug: 'Valley' } }
+    }] } } };
+  }
+  if (query.includes('webSearchForClimb')) return { body: { data: { webSearchForClimb: [kayaClimb] } } };
+  if (query.includes('webClimbsForLocation')) {
+    return { body: { data: { webClimbsForLocation: [kayaClimb], webLocationsForLocation: [] } } };
+  }
+  return { status: 503 };
+}
+
+test('phone name search registers anonymous KAYA for areas and boulder problems', async () => {
+  const packs = await downloadAreas('Pebble Wall', kayaOnly);
+  assert.equal(packs.length, 1);
+  assert.match(packs[0].name, /\[kaya\]/);
+  assert.equal(packs[0].routes[0].name, 'Pebble');
+  assert.deepEqual(packs[0].routes[0].pitches, [{ discipline: 'boulder', system: 'V', grade: 'V4' }]);
+  const problems = await findProblems({ name: 'Pebble' }, kayaOnly);
+  assert.equal(problems[0].name, 'Pebble');
+  assert.equal(problems[0].source, 'kaya');
+  assert.deepEqual(problems[0].pitches, [{ discipline: 'boulder', system: 'V', grade: 'V4' }]);
+});
+
+test('nearby phone discovery keeps OpenBeta rounding when KAYA has no nearby adapter', async () => {
+  const calls = [];
+  const matches = await discoverNearbyAreas({ center, radiusM: 250 }, req => {
+    calls.push(req.url);
+    return fixture(req);
+  });
+  assert.ok(calls.includes('https://api.openbeta.io'));
+  assert.equal(calls.some(url => url.includes('kayaclimb.com')), false);
+  assert.equal(matches[0].name, 'Garden');
+});
+
+test('iPhone route links keep a single KAYA registration beside theCrag', async () => {
+  const urls = [];
+  const links = await routeLinks({ name: 'Pebble', sources: [{ providerId: 'kaya', externalId: '9001' }] }, req => {
+    urls.push(req.url);
+    return kayaOnly(req);
+  });
+  assert.equal(urls.filter(url => url.includes('kayaclimb.com')).length, 1);
+  assert.deepEqual(links.map(source => source.url),
+    ['https://kaya-app.kayaclimb.com/climb/Pebble-V4']);
+});
+
+test('KAYA area reads paginate CatalogueLocationClimbs within provider limits', async () => {
+  const pages = [];
+  const climbs = Array.from({ length: 26 }, (_, index) => ({
+    ...kayaClimb,
+    id: String(index + 1),
+    name: `Pebble ${index + 1}`
+  }));
+  const packs = await downloadAreas('Pebble Wall', req => {
+    if (req.url.includes('kayaclimb.com')) {
+      const payload = JSON.parse(req.body);
+      if (payload.query.includes('CatalogueLocationClimbs')) {
+        pages.push(payload.variables);
+        const { offset, count } = payload.variables;
+        return { body: { data: {
+          webClimbsForLocation: climbs.slice(offset, offset + count),
+          webLocationsForLocation: []
+        } } };
+      }
+    }
+    return kayaOnly(req);
+  });
+  assert.deepEqual(pages.map(({ offset, count }) => [offset, count]), [[0, 25], [25, 25]]);
+  assert.equal(packs[0].routes.length, 26);
+  assert.ok(packs[0].routes.some(route => route.name === 'Pebble 26'));
+});
+
+function withCredentials(handler, credentials) {
+  const send = req => handler(req);
+  send.catalogueCredentials = credentials;
+  return send;
+}
+
+test('catalogue credentials stay on the matching provider and reject invalid secrets', async () => {
+  const seen = [];
+  const credentials = {
+    kayaToken: 'kaya.token_1',
+    theCragMode: 'web',
+    theCragCookie: 'session=abc',
+    theCragKey: 'app-key-1'
+  };
+  await downloadAreas('Pebble Wall', withCredentials(req => {
+    seen.push(req);
+    if (!req.url.includes('kayaclimb.com')) return { status: 503 };
+    return kayaOnly({ ...req, headers: { 'content-type': 'application/json' } });
+  }, credentials));
+  const kaya = seen.find(req => req.url.includes('kayaclimb.com'));
+  assert.equal(new Headers(kaya.headers).get('authorization'), 'Bearer kaya.token_1');
+  assert.equal(seen.filter(req => !req.url.includes('kayaclimb.com') && !req.url.includes('thecrag.com')).every(req =>
+    !new Headers(req.headers || {}).has('authorization') &&
+    !new Headers(req.headers || {}).has('cookie') &&
+    !new Headers(req.headers || {}).has('x-cdata-key')), true);
+  assert.equal(seen.filter(req => req.url.includes('thecrag.com')).every(req =>
+    new Headers(req.headers).get('cookie') === 'session=abc' &&
+    !new Headers(req.headers).has('authorization') &&
+    !new Headers(req.headers).has('x-cdata-key')), true);
+
+  const web = [];
+  await downloadAreas('Garden', withCredentials(req => {
+    web.push(req);
+    if (req.url.includes('thecrag.com')) return { body: { data: [] } };
+    return { status: 503 };
+  }, credentials)).catch(() => {});
+  const thecrag = web.filter(req => req.url.includes('thecrag.com'));
+  assert.ok(thecrag.length);
+  assert.equal(thecrag.every(req => new Headers(req.headers).get('cookie') === 'session=abc'), true);
+  assert.equal(thecrag.every(req => !new Headers(req.headers).has('x-cdata-key')), true);
+
+  const apiCalls = [];
+  await downloadAreas('Garden', withCredentials(req => {
+    apiCalls.push(req);
+    if (req.url.includes('/api/facet/')) return { body: { data: [] } };
+    if (req.url.includes('thecrag.com')) return { body: { data: [] } };
+    return { status: 503 };
+  }, { theCragMode: 'api', theCragKey: 'app-key-1', theCragCookie: 'session=abc' })).catch(() => {});
+  const api = apiCalls.filter(req => req.url.includes('thecrag.com'));
+  assert.ok(api.some(req => req.url.includes('/api/facet/')));
+  assert.equal(api.every(req => new Headers(req.headers).get('x-cdata-key') === 'key=app-key-1'), true);
+  assert.equal(api.every(req => !new Headers(req.headers).has('cookie')), true);
+
+  const omitted = [];
+  await downloadAreas('Garden', withCredentials(req => {
+    omitted.push(req.url);
+    return fixture(req);
+  }, { theCragMode: 'api' }));
+  assert.equal(omitted.some(url => url.includes('thecrag.com')), false);
+
+  await assert.rejects(downloadAreas('Garden', withCredentials(fixture, { kayaToken: 'bad token' })), /KAYA token|credentials/);
+});
+
+test('eight-a named boulder search uses the nearest area coordinates and keeps the last area label', async () => {
+  const problems = await findProblems({ name: 'Pebble' }, req => {
+    if (!req.url.includes('vertical-life.info')) return { status: 503 };
+    if (req.url.includes('/search?')) {
+      return { body: { items: [{
+        zlaggableName: 'Pebble', zlaggableSlug: 'pebble', countrySlug: 'usa', countryName: 'USA',
+        areaName: 'Valley', areaSlug: 'valley', cragName: 'Garden', cragSlug: 'garden', cragId: 11,
+        sectorName: 'Pebble Wall', sectorSlug: 'pebble-wall', sectorId: 12, category: 1, difficulty: 'V4',
+        zlaggableId: 21, type: 3
+      }] } };
+    }
+    if (req.url.includes('/crags/bouldering/usa/garden')) {
+      return { body: { crag: { unifiedId: 11, cragSlug: 'garden', cragName: 'Garden', countrySlug: 'usa',
+        areaSlug: 'valley', areaName: 'Valley', category: 1, location: { latitude: 38, longitude: -120 }, topFlags: [] } } };
+    }
+    if (req.url.includes('/areas/usa/valley')) {
+      return { body: { area: { unifiedId: 10, areaSlug: 'valley', areaName: 'Valley', countrySlug: 'usa' } } };
+    }
+    return { status: 503 };
+  });
+  assert.equal(problems[0].name, 'Pebble');
+  assert.equal(problems[0].source, 'eight-a');
+  assert.equal(problems[0].area, 'Pebble Wall');
+  assert.deepEqual(problems[0].point, { lat: 38, lon: -120 });
 });

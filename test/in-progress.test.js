@@ -97,6 +97,7 @@ function service(store, overrides = {}) {
       active: true
     }),
     clearLive: () => {},
+    catalogueFetch: fetchFn => fetchFn,
     ...overrides
   };
   new Function(...Object.keys(deps), source)(...Object.values(deps));
