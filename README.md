@@ -271,7 +271,7 @@ After `npm ci`, run `npm run catalogue` from this checkout and open the printed 
 
 Use **Add to map** for rock routes with a supported YDS grade. Area points may be shared by several routes. Review the position and any published OpenBeta pitches in **Your route map** before exporting. Catalogue route guides use supported YDS grades. Phone OpenBeta and synced route guides can retain other published scales for complete multi-pitch sequences. Verify the last pitch against a current guidebook. Copy or download the map and import it into phone **Areas**, then validate and save the reviewed routes for download on the watch. Exports include selected names, coordinates, grades and source labels. Treat them as private. **Reopen route map** supports exports from the bundled snapshot only.
 
-The local server keeps its provider-specific explorer. Phone area and boulder name search uses the published [`@dofek/climbing-catalogue` 0.1.7 package](https://www.npmjs.com/package/@dofek/climbing-catalogue) to unify matching areas, discover child areas and retain source attribution in downloaded packs. The desktop explorer stays on Mountain Project and OpenBeta. Live KAYA currently rejects the package’s area-climb `count: 100` request, so phone KAYA reads cap that operation at 25 until a fixed package release.
+The local server keeps its provider-specific explorer. Phone area and boulder name search uses the published [`@dofek/climbing-catalogue` 0.1.10 package](https://www.npmjs.com/package/@dofek/climbing-catalogue) to unify matching areas, discover child areas and retain source attribution in downloaded packs. The desktop explorer stays on Mountain Project and OpenBeta. KAYA area-climb reads paginate within the provider’s request limit.
 
 ### Route library
 

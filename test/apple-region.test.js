@@ -508,17 +508,30 @@ test('iPhone route links keep a single KAYA registration beside theCrag', async 
     ['https://kaya-app.kayaclimb.com/climb/Pebble-V4']);
 });
 
-test('KAYA area reads cap CatalogueLocationClimbs count at 25', async () => {
-  const counts = [];
+test('KAYA area reads paginate CatalogueLocationClimbs within provider limits', async () => {
+  const pages = [];
+  const climbs = Array.from({ length: 26 }, (_, index) => ({
+    ...kayaClimb,
+    id: String(index + 1),
+    name: `Pebble ${index + 1}`
+  }));
   const packs = await downloadAreas('Pebble Wall', req => {
     if (req.url.includes('kayaclimb.com')) {
       const payload = JSON.parse(req.body);
-      if (payload.query.includes('CatalogueLocationClimbs')) counts.push(payload.variables.count);
+      if (payload.query.includes('CatalogueLocationClimbs')) {
+        pages.push(payload.variables);
+        const { offset, count } = payload.variables;
+        return { body: { data: {
+          webClimbsForLocation: climbs.slice(offset, offset + count),
+          webLocationsForLocation: []
+        } } };
+      }
     }
     return kayaOnly(req);
   });
-  assert.deepEqual(counts, [25]);
-  assert.equal(packs[0].routes[0].name, 'Pebble');
+  assert.deepEqual(pages.map(({ offset, count }) => [offset, count]), [[0, 25], [25, 25]]);
+  assert.equal(packs[0].routes.length, 26);
+  assert.ok(packs[0].routes.some(route => route.name === 'Pebble 26'));
 });
 
 function withCredentials(handler, credentials) {
