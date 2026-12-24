@@ -197,6 +197,9 @@ export function cropSession(session, until) {
   else delete result.tracePhases;
   if (sources) result.traceHrSources = keptSources;
   else delete result.traceHrSources;
+  if (Array.isArray(session.sensorLog)) {
+    result.sensorLog = session.sensorLog.filter(row => Array.isArray(row) && Number.isFinite(row[0]) && row[0] * 1000 <= until - session.startedAt);
+  }
 
   if (session.gps && typeof session.gps === 'object') {
     result.gps = { ...session.gps };

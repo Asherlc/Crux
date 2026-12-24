@@ -1,7 +1,7 @@
 import { queryPermission, requestPermission } from '@zos/app';
 import { start, stop } from '@zos/app-service';
 import { readFileSync } from '@zos/fs';
-import { recordSample, recordTrace } from './session.js';
+import { recordSample, recordTrace, recordSensorLog } from './session.js';
 import { recordPressure } from './pressure.js';
 
 const file = 'app-service/record';
@@ -89,6 +89,7 @@ export function resumeBackground(session) {
       if (sample.heartRate === undefined && sample.altitude === undefined) {
         if (!pressureFresh || !pressureValid) continue;
       } else {
+        recordSensorLog(session, row[0], sample);
         recordSample(session, sample);
         recordTrace(session, row[0], sample);
       }

@@ -12,6 +12,7 @@ export function detect(state, now, altitude, kind, motion, attempt, lowTraverse 
   if (reset) {
     state.lowMoves = 0;
     state.lowStart = false;
+    state.candidateMotion = false;
   }
   if (attempt && Number.isFinite(attempt.startAltitude) && (reset || state.phase !== 'active')) {
     const limits = LIMITS[kind];
@@ -41,6 +42,7 @@ export function detect(state, now, altitude, kind, motion, attempt, lowTraverse 
     state.peakAltitude = altitude;
     state.previousMoving = false;
     state.hadRise = false;
+    state.candidateMotion = false;
     return {};
   }
 
@@ -85,6 +87,7 @@ export function detect(state, now, altitude, kind, motion, attempt, lowTraverse 
         state.riseFrom = previousAltitude;
         state.riseAt = previousAt;
         state.riseCount = 1;
+        state.candidateMotion = moving;
       } else if (Math.abs(altitude - state.base) <= limits.settle) {
         state.base = state.base * 0.9 + altitude * 0.1;
       } else {
@@ -94,11 +97,13 @@ export function detect(state, now, altitude, kind, motion, attempt, lowTraverse 
       return {};
     }
     state.riseCount += 1;
+    state.candidateMotion = state.candidateMotion || moving;
     const quick = now - state.riseAt <= 4000;
-    const supported = !sensor;
+    const supported = !sensor || state.candidateMotion;
     if (verticalRise < limits.ascent || !quick || (!supported && now - state.riseAt >= 2000)) {
       state.phase = 'idle';
       state.riseCount = 0;
+      state.candidateMotion = false;
       state.base = altitude;
       state.activity = 'rest';
       return {};
@@ -112,6 +117,7 @@ export function detect(state, now, altitude, kind, motion, attempt, lowTraverse 
       state.hadRise = true;
       state.returnCount = 0;
       state.fall = null;
+      state.candidateMotion = false;
       return { start: true, base: state.base, startedAt: state.startedAt };
     }
     state.activity = moving ? 'climbing' : 'rest';

@@ -205,6 +205,7 @@ return BasePage({
       if (this.belay) this.observeBelay(now, this.lastAltitude);
     }
     if (this.session && this.session.phase !== 'finished') {
+      recordSensorLog(this.session, now, { ...clean, at: now });
       recordSample(this.session, clean);
       if ('altitude' in sample) {
         trackBelay(this.session, now, this.lastAltitude);
@@ -425,7 +426,9 @@ return BasePage({
     if (!this.session || !Number.isFinite(altitude) || altitude < -500 || altitude > 9000) return;
     this.altSampleAt = now;
     const previousPhase = this.session.phase;
-    autoSample(this.session, this.detector, now, altitude, detect, consumeMotion(this.motionWindow || {}, now), (startedAt, base) => {
+    const motion = consumeMotion(this.motionWindow || {}, now);
+    if (motion) recordSensorLog(this.session, now, { altitude, motion, at: now });
+    autoSample(this.session, this.detector, now, altitude, detect, motion, (startedAt, base) => {
       const selected = this.session.selectedRoute;
       const routePitch = selected && selected.routeIndex !== null ? nextRoutePitch(this.session) : null;
       this.startPitch(startedAt, Boolean(this.nextPitch || routePitch), true, now, base);
@@ -826,10 +829,12 @@ return BasePage({
     if (this.session) {
       const now = Date.now();
       const fresh = at => Number.isFinite(at) && now >= at && now - at <= 5000;
-      if (recordTrace(this.session, now, { heartRate: fresh(this.hrAt) ? this.hr : null,
+      const traceSample = { heartRate: fresh(this.hrAt) ? this.hr : null,
         hrSource: fresh(this.hrAt) ? this.hrSource : null,
         altitude: fresh(this.altAt) ? this.lastAltitude : null, altAt: this.altAt,
-        point, fixAt: this.fixAt, distanceState: this.distanceState || (this.distanceState = {}) })) this.dirty = true;
+        point, fixAt: this.fixAt, distanceState: this.distanceState || (this.distanceState = {}) };
+      recordSensorLog(this.session, now, traceSample);
+      if (recordTrace(this.session, now, traceSample)) this.dirty = true;
     }
     this.checkSessionControls(Date.now());
     if (this.view === 'gps') this.updateGps();

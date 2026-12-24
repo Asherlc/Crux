@@ -436,6 +436,30 @@ function traceSource(bpm, source) {
 }
 
 // Callers provide only fresh sensor values. Missing channels stay independent.
+
+export function recordSensorLog(session, now, sample = {}) {
+  if (!session || !Number.isFinite(now) || !Number.isFinite(session.startedAt) || now < session.startedAt || session.phase === 'finished') return false;
+  const phase = session.phase === 'paused' ? session.pausedPhase : session.phase;
+  if (!SECTION_PHASES.includes(phase)) return false;
+  const altitude = Number.isFinite(sample.altitude) ? sample.altitude : null;
+  const hr = Number.isFinite(sample.heartRate) && sample.heartRate > 0 && sample.heartRate <= 254 ? sample.heartRate : null;
+  const motion = sample.motion && typeof sample.motion === 'object' ? sample.motion : null;
+  const accel = motion && Number.isFinite(motion.accel) ? motion.accel : null;
+  const gyro = motion && Number.isFinite(motion.gyro) ? motion.gyro : null;
+  const impact = motion && motion.impact ? 1 : 0;
+  const p = sample.point;
+  const geo = p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180 && (p.lat !== 0 || p.lon !== 0);
+  const lat = geo ? Math.round(p.lat * 1e6) / 1e6 : null;
+  const lon = geo ? Math.round(p.lon * 1e6) / 1e6 : null;
+  if (altitude === null && hr === null && accel === null && gyro === null && !impact && !geo) return false;
+  const row = [Math.round((now - session.startedAt) / 1000 * 10) / 10, altitude, hr, accel, gyro, impact, lat, lon, phase];
+  const log = session.sensorLog || (session.sensorLog = []);
+  const last = log[log.length - 1];
+  if (last && last[0] === row[0] && last[1] === row[1] && last[2] === row[2] && last[3] === row[3] && last[4] === row[4] && last[5] === row[5] && last[6] === row[6] && last[7] === row[7] && last[8] === row[8]) return false;
+  log.push(row);
+  if (log.length > 4000) session.sensorLog = log.slice(log.length - 4000);
+  return true;
+}
 export function recordTrace(session, now, sample = {}) {
   if (!Number.isFinite(now) || now < session.startedAt || ['paused', 'finished'].includes(session.phase) ||
       (Number.isFinite(session.traceSeenAt) && now <= session.traceSeenAt)) return false;

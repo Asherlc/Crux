@@ -240,6 +240,16 @@ export function sample(json, time, grade, reading) {
   }
   const pulse = record.applePulse;
   const fresh = pulse && now >= pulse.at && now - pulse.at <= 5000 ? pulse : {};
+  const motionPeak = Array.isArray(motion) && motion.length ? motion.reduce((best, row) => {
+    if (!Array.isArray(row) || row.length < 7) return best;
+    const [, ax, ay, az, gx, gy, gz] = row;
+    const accel = [ax, ay, az].every(Number.isFinite) ? Math.abs(Math.sqrt(ax*ax + ay*ay + az*az) / 980.665 - 1) : null;
+    const gyro = [gx, gy, gz].every(Number.isFinite) ? Math.sqrt(gx*gx + gy*gy + gz*gz) : null;
+    if (accel === null && gyro === null) return best;
+    if (!best || (accel || 0) + (gyro || 0) / 100 > (best.accel || 0) + (best.gyro || 0) / 100) return { accel, gyro, impact: accel !== null && Math.sqrt(ax*ax + ay*ay + az*az) / 980.665 > 2 };
+    return best;
+  }, null) : null;
+  session.recordSensorLog(record, now, { altitude: validAltitude, heartRate: fresh.heartRate, motion: motionPeak, point: validFix(point) ? point : null });
   session.recordTrace(record, now, { altitude: validAltitude, heartRate: fresh.heartRate, hrSource: fresh.hrSource });
   if (record.appleMetrics) {
     record.appleAlert = activityAlert(record, now, record.appleMetrics.alerts, fresh.heartRate, fresh.at);
