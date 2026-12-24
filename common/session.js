@@ -448,11 +448,10 @@ export function recordSensorLog(session, now, sample = {}) {
   const gyro = motion && Number.isFinite(motion.gyro) ? motion.gyro : null;
   const impact = motion && motion.impact ? 1 : 0;
   const p = sample.point;
-  const geo = p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180 && (p.lat !== 0 || p.lon !== 0);
-  const lat = geo ? Math.round(p.lat * 1e6) / 1e6 : null;
-  const lon = geo ? Math.round(p.lon * 1e6) / 1e6 : null;
-  if (altitude === null && hr === null && accel === null && gyro === null && !impact && !geo) return false;
-  const row = [Math.round((now - session.startedAt) / 1000 * 10) / 10, altitude, hr, accel, gyro, impact, lat, lon, phase];
+  const gps = sample.gps ? 1 : (p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180 && (p.lat !== 0 || p.lon !== 0) ? 1 : 0);
+  if (altitude === null && hr === null && accel === null && gyro === null && !impact && !gps) return false;
+  // Keep debug sensor values but do not persist raw coordinates.
+  const row = [Math.round((now - session.startedAt) / 1000 * 10) / 10, altitude, hr, accel, gyro, impact, gps, null, phase];
   const log = session.sensorLog || (session.sensorLog = []);
   const last = log[log.length - 1];
   if (last && last[0] === row[0] && last[1] === row[1] && last[2] === row[2] && last[3] === row[3] && last[4] === row[4] && last[5] === row[5] && last[6] === row[6] && last[7] === row[7] && last[8] === row[8]) return false;

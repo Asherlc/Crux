@@ -258,15 +258,18 @@ export async function findProblems({ name, center }, fetchFn) {
   if (center !== undefined) {
     if (name !== undefined || !validFix(center)) fail('Supply only a valid center');
     // Round before discovery. Keep the original fix on the phone for local ranking.
-    const sources = await discoverNearby(catalogue, center, 250);
-    const available = sources.filter(source => source.status === 'ok');
-    if (!available.length) fail('Catalogue unavailable');
-    const areas = available.flatMap(source => source.areas.map(area => ({ area, source: source.providerId, adapterId: source.adapterId,
-      metres: distance(position(area.coordinates)) }))).filter(a => a.metres <= 250);
-    const nearest = areas.sort((a, b) => a.metres - b.metres).slice(0, 5);
-    const results = await nearbyAreaRoutes(matcher, nearest);
+    const discovery = await discoverNearby(catalogue, center, 250);
+    if (catalogueUnavailable(discovery)) fail('Catalogue unavailable');
+    const areas = (discovery.areas || []).map(item => ({
+      item,
+      area: item.area,
+      source: attributionLabel(item.sources || []),
+      metres: distance(position(item.area?.coordinates))
+    })).filter(a => a.metres <= 250).sort((a, b) => a.metres - b.metres).slice(0, 5);
+    const results = await Promise.all(areas.map(entry => catalogue.getAreaRoutes(entry.item)));
     results.forEach((result, i) => {
-      if (result.status === 'ok') result.candidates.forEach(climb => add(climb, nearest[i].source, nearest[i].area));
+      if (routesUnavailable(result)) return;
+      (result.climbs || []).forEach(({ climb }) => add(climb, areas[i].source, areas[i].area));
     });
   } else {
     name = typeof name === 'string' ? name.trim() : '';

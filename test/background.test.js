@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
-import { createSession, startAttempt, recordSample, recordTrace } from '../common/session.js';
+import { createSession, startAttempt, recordSample, recordTrace, recordSensorLog } from '../common/session.js';
 import { recordPressure } from '../common/pressure.js';
 
 function setup(failSensor) {
@@ -38,7 +38,7 @@ function setup(failSensor) {
     requestPermission: options => { state.permissionCallback = options.callback; return state.permissionCode || 0; },
     start: options => { state.calls.push(options); return state.startCode; },
     stop: () => { state.stops++; }, recordSample,
-    recordTrace: (session, at, sample) => { state.traceSamples.push({ ...sample }); return recordTrace(session, at, sample); }, recordPressure
+    recordTrace: (session, at, sample) => { state.traceSamples.push({ ...sample }); return recordTrace(session, at, sample); }, recordPressure, recordSensorLog
   });
   const load = path => vm.runInContext(readFileSync(new URL(path, import.meta.url), 'utf8')
     .replace(/^import .*;\n/gm, '').replace(/export /g, ''), context);

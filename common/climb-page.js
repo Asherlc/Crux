@@ -19,7 +19,7 @@ import { autoSample, autoEnabled, planProgress, applyPlan, movePlan } from './wa
 import { validFix, nearbyRoutes, rangeTo, maxRoutePitches } from './outdoor.js';
 import { freshFix, usableRoute, usableProblem, nextRoutePitch, countLabel, routeKey, routeSignature, mergedRouteMatches, wallFix, bookGuide } from './watch-gps.js';
 import { createSession, startAttempt, finishAttempt, finishSession, setPhase,
-  pauseSession, resumeSession, recoverOutdoorPhase, endPitch, recordSample, recordTrace, getTotals, updateAttempt, removeAttempt,
+  pauseSession, resumeSession, recoverOutdoorPhase, endPitch, recordSample, recordTrace, recordSensorLog, getTotals, updateAttempt, removeAttempt,
   recordingDisciplines, styles } from './session.js';
 import { grades, boulderGrades, outdoorGrades, systemsByDiscipline } from './grades.js';
 import { storage, loadCurrent, saveCurrent, historyLimit, loadIndex, loadSaved, saveHistory } from './store.js';
