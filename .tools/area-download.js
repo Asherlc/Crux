@@ -27,6 +27,11 @@ const attributionLabel = sources => {
 const routesUnavailable = result => !result.climbs.length && !result.complete && result.issues.length > 0 &&
   result.issues.every(issue => issue.status === 'failed' || issue.status === 'unsupported');
 
+export function nearbyAreaRoutes(matcher, areas) {
+  return Promise.all(areas.map(area => matcher.getAreaRoutes(area.adapterId || area.source, area.area.externalId)));
+}
+export const adapterTraversalKey = source => `${source.adapterId}:${source.attribution.providerId}:${source.attribution.externalId}`;
+
 async function request(fetchFn, options) {
   const response = await fetchFn(options);
   const status = response && (response.status !== undefined ? response.status : response.statusCode);
@@ -47,6 +52,37 @@ function parseResponseBody(body) {
 
 function oversizedNotice(count) {
   return 'Search total ' + countLabel(count, 'climb') + ' over ' + maxRoutePitches + ' pitches omitted.';
+}
+function areaDetailsFor(item, climbs) {
+  const sections = new Set(), statistics = new Set();
+  const externalId = source => source.attribution.externalId;
+  const locationId = (providerId, id) => providerId === 'eight-a' ? id.match(/^crag:(\d+):/)?.[1] || id : id;
+  const addContext = (provider, areaName, context) => {
+    for (const section of context?.sections || []) {
+      const body = typeof section.text === 'string' ? section.text.trim() : '';
+      if (body) sections.add(`${provider} · ${areaName} · ${section.label}${section.inheritedFrom ? ` (from ${section.inheritedFrom})` : ''}: ${body}`);
+    }
+    for (const statistic of context?.statistics || []) {
+      if (statistic.value !== null && statistic.value !== undefined && String(statistic.value).trim())
+        statistics.add(`${provider} · ${areaName} · ${statistic.label}: ${String(statistic.value)}`);
+    }
+  };
+  for (const areaSource of item.sources) {
+    const providerId = areaSource.attribution.providerId;
+    const areaName = areaSource.area?.name || item.area.name;
+    const id = locationId(providerId, externalId(areaSource));
+    addContext(areaSource.attribution.sourceLabel || providerId, areaName, areaSource.area?.context);
+    for (const { sources } of climbs) for (const source of sources) {
+      if (source.attribution.providerId !== providerId) continue;
+      for (const location of source.climb?.locations || []) {
+        if (location.scope === 'area' && String(location.externalId ?? location.id ?? '') === id)
+          addContext(source.attribution.sourceLabel || providerId, location.name || areaName, location.context);
+      }
+    }
+  }
+  const truncate = (detail, limit) => detail.length > limit ? detail.slice(0, limit - 1).trimEnd() + '…' : detail;
+  return [...sections].slice(0, 10).map(detail => truncate(detail, 760))
+    .concat([...statistics].slice(0, 6).map(detail => truncate(detail, 760)));
 }
 function boulder(climb, name, point) {
   const grade = climb.grade?.trim().toUpperCase();
@@ -71,11 +107,14 @@ function sectors(result, sectorLimit, oversized, radiusM, includeLinks) {
       route = boulder(climb, name, point);
     } else if (climb.kind === 'route') {
       const types = climb.tags?.filter(t => t.kind === 'climb_type' && t.scope === 'direct');
-      if (types?.length && types.every(t => /^(sport|trad|tr|top rope)$/i.test(t.label))) {
+      const eightASport = climb.providerId === 'eight-a' && typeof climb.url === 'string' &&
+        climb.url.startsWith('https://www.8a.nu/crags/sportclimbing/');
+      const missingTags = !Array.isArray(climb.tags) || climb.tags.length === 0;
+      if ((types?.length && types.every(t => /^(sport|trad|tr|top rope)$/i.test(t.label))) || (missingTags && eightASport)) {
         const ordered = pitches.slice().sort((a, b) => a.pitchNumber - b.pitchNumber);
         if (ordered.every((p, i) => p.pitchNumber === i + 1)) {
-          const values = ordered.length ? ordered : [{ grades: { yds: climb.grade } }];
-          for (const system of ['YDS', 'French', 'UIAA']) {
+          const values = ordered.length ? ordered : [{ grades: eightASport ? { french: climb.grade } : { yds: climb.grade } }];
+          for (const system of eightASport ? ['French'] : ['YDS', 'French', 'UIAA']) {
             const candidate = { name, point, pitches: values.map(p => ({
               discipline: 'rock', system, grade: p.grades[system.toLowerCase()]
             })) };
@@ -123,7 +162,7 @@ function sectors(result, sectorLimit, oversized, radiusM, includeLinks) {
     const suffix = groups.length > 1 ? ' [' + (index + 1) + '/' + groups.length + ']' : '';
     const pack = validateArea(sector(group, name.slice(0, 120 - suffix.length) + suffix));
     // Keep phone-only metadata outside sector sizing, saved JSON and watch transfers.
-    return includeLinks ? { raw: JSON.stringify(pack), links: group.map(entry => entry.links) } : pack;
+    return includeLinks ? { raw: JSON.stringify(pack), links: group.map(entry => entry.links), areaDetails: result.areaDetails || [] } : pack;
   });
 }
 
@@ -170,14 +209,15 @@ function authorizedCatalogueOptions(url, options, credentials) {
   return { ...options, headers, redirect: 'error' };
 }
 
-export function catalogueRequest(fetchFn) {
+export function catalogueRequest(fetchFn, modeOverride) {
   const credentials = normalizeCatalogueCredentials(fetchFn?.catalogueCredentials);
+  const requestCredentials = modeOverride ? { ...credentials, theCragMode: modeOverride } : credentials;
   const send = async (url, options = {}) => {
     const target = String(url);
     let parsed;
     try { parsed = new URL(target); } catch { fail('Catalogue request URL is invalid'); }
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) fail('Catalogue request must use HTTPS');
-    const outgoing = { url: target, method: 'GET', ...authorizedCatalogueOptions(target, options, credentials) };
+    const outgoing = { url: target, method: 'GET', ...authorizedCatalogueOptions(target, options, requestCredentials) };
     const response = await fetchFn(outgoing);
     const status = response && (response.status !== undefined ? response.status : response.statusCode);
     if (status !== undefined && (!Number.isFinite(status) || status < 200 || status >= 300)) fail('Area download failed HTTP ' + status);
@@ -191,6 +231,7 @@ export function catalogueRequest(fetchFn) {
     return { ok: true, redirected: false, json: async () => body };
   };
   send.catalogueCredentials = credentials;
+  send.forTheCragMode = mode => catalogueRequest(fetchFn, mode);
   return send;
 }
 
@@ -219,10 +260,10 @@ export async function findProblems({ name, center }, fetchFn) {
     const sources = await discoverNearby(matcher, center, 250);
     const available = sources.filter(source => source.status === 'ok');
     if (!available.length) fail('Catalogue unavailable');
-    const areas = available.flatMap(source => source.areas.map(area => ({ area, source: source.providerId,
+    const areas = available.flatMap(source => source.areas.map(area => ({ area, source: source.providerId, adapterId: source.adapterId,
       metres: distance(position(area.coordinates)) }))).filter(a => a.metres <= 250);
     const nearest = areas.sort((a, b) => a.metres - b.metres).slice(0, 5);
-    const results = await Promise.all(nearest.map(a => matcher.getAreaRoutes(a.source, a.area.externalId)));
+    const results = await nearbyAreaRoutes(matcher, nearest);
     results.forEach((result, i) => {
       if (result.status === 'ok') result.candidates.forEach(climb => add(climb, nearest[i].source, nearest[i].area));
     });
@@ -243,6 +284,7 @@ export async function findProblems({ name, center }, fetchFn) {
 const routeResult = (item, result, groupingLabel, ancestors = item.area.ancestors) => ({
   status: 'ok', searchArea: { ...item.area, ancestors }, providerId: groupingLabel,
   sourceLabel: attributionLabel(item.sources), complete: result.complete,
+  areaDetails: areaDetailsFor(item, result.climbs),
   candidates: result.climbs.map(({ climb, sources }) => ({ ...climb, links: sources.map(source => source.attribution) }))
 });
 
@@ -268,9 +310,9 @@ async function namedAreas(catalogue, discovery, input) {
   const admitted = new Map();
   const visited = new Set();
   const enqueue = (item, ancestors, label) => {
-    const sources = item.sources.filter(source => !visited.has(source.attribution.providerId + ':' + source.attribution.externalId));
+    const sources = item.sources.filter(source => !visited.has(adapterTraversalKey(source)));
     if (!sources.length) return;
-    const keys = sources.map(source => source.attribution.providerId + ':' + source.attribution.externalId);
+    const keys = sources.map(adapterTraversalKey);
     const overlaps = [...new Set(keys.map(key => admitted.get(key)).filter(Boolean))];
     const additions = keys.filter(key => !admitted.has(key));
     if (visited.size + admitted.size + additions.length > 64) fail('Too many subareas. Try a smaller area name.');
@@ -278,14 +320,14 @@ async function namedAreas(catalogue, discovery, input) {
     if (!overlaps.length) pending.push(entry);
     for (const overlap of overlaps.slice(1)) {
       entry.item.sources.push(...overlap.item.sources.filter(source => !entry.item.sources.some(existing =>
-        existing.attribution.providerId === source.attribution.providerId && existing.attribution.externalId === source.attribution.externalId)));
+        adapterTraversalKey(existing) === adapterTraversalKey(source))));
       pending.splice(pending.indexOf(overlap), 1);
       for (const [key, value] of admitted) if (value === overlap) admitted.set(key, entry);
     }
     for (const source of sources) {
-      if (!entry.item.sources.some(existing => existing.attribution.providerId === source.attribution.providerId && existing.attribution.externalId === source.attribution.externalId))
+      if (!entry.item.sources.some(existing => adapterTraversalKey(existing) === adapterTraversalKey(source)))
         entry.item.sources.push(source);
-      admitted.set(source.attribution.providerId + ':' + source.attribution.externalId, entry);
+      admitted.set(adapterTraversalKey(source), entry);
     }
   };
   for (const item of selected) enqueue(item, (item.area.ancestors || []).filter(name => name.trim() !== item.area.name.trim()), attributionLabel(item.sources));
@@ -297,9 +339,9 @@ async function namedAreas(catalogue, discovery, input) {
   while (pending.length) {
     const entry = pending.shift();
     const { item, label } = entry;
-    for (const source of item.sources) admitted.delete(source.attribution.providerId + ':' + source.attribution.externalId);
+    for (const source of item.sources) admitted.delete(adapterTraversalKey(source));
     const area = item.area;
-    item.sources.forEach(source => visited.add(source.attribution.providerId + ':' + source.attribution.externalId));
+    item.sources.forEach(source => visited.add(adapterTraversalKey(source)));
     attemptedRead = true;
     const result = await catalogue.getAreaRoutes(item);
     if (!result.complete) partial = true;

@@ -16,19 +16,22 @@ enum CatalogueAccess {
 
         var dictionary: [String: String] {
             let apiKeyIsValid = theCragKey.map(CatalogueAccess.validTheCragKey) == true
-            let activeMode = theCragMode == "api" && apiKeyIsValid ? "api" : "web"
+            let needsKey = ["api", "both"].contains(theCragMode)
+            let activeMode = needsKey && !apiKeyIsValid ? "web" : theCragMode
             var value = ["theCragMode": activeMode]
             if let kayaToken { value["kayaToken"] = kayaToken }
-            if activeMode == "api", let theCragKey {
+            if ["api", "both"].contains(activeMode), let theCragKey {
                 value["theCragKey"] = theCragKey
-            } else if theCragMode == "web", let theCragCookie, CatalogueAccess.validTheCragCookie(theCragCookie) {
+            }
+            if (!needsKey || apiKeyIsValid), ["web", "both"].contains(theCragMode),
+               let theCragCookie, CatalogueAccess.validTheCragCookie(theCragCookie) {
                 value["theCragCookie"] = theCragCookie
             }
             return value
         }
     }
 
-    static func validMode(_ value: String) -> Bool { value == "web" || value == "api" }
+    static func validMode(_ value: String) -> Bool { ["web", "api", "both"].contains(value) }
 
     static func validKayaToken(_ value: String) -> Bool {
         value == value.trimmingCharacters(in: .whitespacesAndNewlines) &&
@@ -58,7 +61,7 @@ enum CatalogueAccess {
 
     static func saveMode(_ mode: String) throws {
         guard validMode(mode) else { throw CatalogueAccessError.invalid }
-        if mode == "api", (try? KeychainToken.load(account: theCragKeyAccount)) == nil {
+        if ["api", "both"].contains(mode), (try? KeychainToken.load(account: theCragKeyAccount)) == nil {
             throw CatalogueAccessError.missingKey
         }
         UserDefaults.standard.set(mode, forKey: modeKey)
@@ -82,7 +85,7 @@ enum CatalogueAccess {
     static func clearKayaToken() throws { try KeychainToken.delete(account: kayaAccount) }
     static func clearTheCragKey() throws {
         try KeychainToken.delete(account: theCragKeyAccount)
-        if UserDefaults.standard.string(forKey: modeKey) == "api" {
+        if ["api", "both"].contains(UserDefaults.standard.string(forKey: modeKey) ?? "web") {
             UserDefaults.standard.set("web", forKey: modeKey)
         }
     }
@@ -141,6 +144,7 @@ struct CatalogueAccessSettings: View {
                 Picker("Access", selection: $mode) {
                     Text("Website").tag("web")
                     Text("Application API").tag("api")
+                    Text("Both").tag("both")
                 }
                 Button("Save theCrag mode") {
                     save({ try CatalogueAccess.saveMode(mode) }, cleared: {}, ok: "theCrag mode saved.")

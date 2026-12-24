@@ -182,10 +182,11 @@ AppSideService(BaseSideService({
       if (this.settings.getItem(requestKey) !== newValue) return;
       if (!Array.isArray(areas) || areas.length < 1 || areas.length > 24) throw new Error('Download must return 1–24 areas');
       const links = areas.map(area => area?.links || []);
+      const areaDetails = areas.map(area => area?.areaDetails || []);
       const cleanAreas = areas.map(area => validateArea(area?.raw || area));
       const resultsJson = JSON.stringify(cleanAreas);
       this.settings.setItem(resultsKey, resultsJson);
-      saveRouteLinks(this.settings, request.nonce, cleanAreas, links);
+      saveRouteLinks(this.settings, request.nonce, cleanAreas, links, areaDetails);
       const catalogue = !/^https:\/\//i.test(request.input);
       this.settings.setItem('crux.areaRegionNonce', catalogue ? String(request.nonce) : 'null');
       this.settings.setItem(regionDownloadedAtKey, catalogue && request.center && request.radiusM ? String(Date.now()) : '');

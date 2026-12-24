@@ -98,16 +98,28 @@ export function requestArea(storage, input, center, radiusM, nearby) {
 }
 
 const areaIdentity = area => `${area.source}|${area.name}|${(area.path || [area.name]).join('›')}`;
-export function saveRouteLinks(storage, nonce, areas, links) {
-  storage.setItem(routeLinksKey, JSON.stringify({ nonce, identities: areas.map(areaIdentity), links }));
+export function saveRouteLinks(storage, nonce, areas, links, details = []) {
+  storage.setItem(routeLinksKey, JSON.stringify({ nonce, identities: areas.map(areaIdentity), links, details }));
+}
+
+function readAreaSidecar(storage, nonce, areas) {
+  try {
+    const value = JSON.parse(storage.getItem(routeLinksKey) || 'null');
+    const matches = value?.nonce === nonce && Array.isArray(areas) && Array.isArray(value.identities) &&
+      areas.length === value.identities.length && areas.every((area, index) => areaIdentity(area) === value.identities[index]);
+    return matches ? value : null;
+  } catch { return null; }
 }
 
 export function readRouteLinks(storage, nonce, areas) {
-  try {
-    const value = JSON.parse(storage.getItem(routeLinksKey) || 'null');
-    return value?.nonce === nonce && Array.isArray(areas) && Array.isArray(value.identities) &&
-      areas.length === value.identities.length && areas.every((area, index) => areaIdentity(area) === value.identities[index]) && Array.isArray(value.links) ? value.links : [];
-  } catch { return []; }
+  const value = readAreaSidecar(storage, nonce, areas);
+  return Array.isArray(value?.links) ? value.links : [];
+}
+
+export function readAreaDetails(storage, nonce, areas) {
+  const value = readAreaSidecar(storage, nonce, areas);
+  return Array.isArray(value?.details) ? value.details.map(items => Array.isArray(items)
+    ? items.filter(item => typeof item === 'string').slice(0, 16).map(item => item.slice(0, 760)) : []) : [];
 }
 
 export function verifiedRouteLink(source) {

@@ -18,9 +18,10 @@ function phoneAdapters(request) {
     new KayaCatalogueAdapter(request, async () => credentials.kayaToken || null),
     new VerticalLifeCatalogueAdapter(request)
   ];
-  if (credentials.theCragMode === 'api') {
-    if (credentials.theCragKey) adapters.push(new TheCragApiCatalogueAdapter({ request, environment: 'production' }));
-  } else adapters.push(new TheCragCatalogueAdapter({ request, environment: 'production' }));
+  if (['api', 'both'].includes(credentials.theCragMode) && credentials.theCragKey)
+    adapters.push(new TheCragApiCatalogueAdapter({ request: request.forTheCragMode?.('api') || request, environment: 'production' }));
+  if (['web', 'both'].includes(credentials.theCragMode))
+    adapters.push(new TheCragCatalogueAdapter({ request: request.forTheCragMode?.('web') || request, environment: 'production' }));
   return adapters;
 }
 

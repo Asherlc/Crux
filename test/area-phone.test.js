@@ -121,12 +121,15 @@ test('downloads require explicit request and pass input, fetch, center and radiu
 test('wrapped catalogue links preserve the legacy phone result shape and separate sidecar', async () => {
   const store = storage();
   const sourceLink = { providerId: 'openbeta', externalId: 'abc', url: 'https://openbeta.io/climb/abc' };
-  const service = side(store, async () => [{ raw: JSON.stringify(pack), links: [[sourceLink]] }]);
+  const details = ['OpenBeta · Wall · Description: Approach from the north.'];
+  const service = side(store, async () => [{ raw: JSON.stringify(pack), links: [[sourceLink]], areaDetails: details }]);
   areaActions.requestArea(store, pack.name);
   await service.onSettingsChange({ key: areaActions.requestKey, newValue: store.getItem(areaActions.requestKey) });
   const resultJson = store.getItem(areaActions.resultsKey);
   assert.deepEqual(JSON.parse(resultJson), [{ ...pack, approach: [], lines: [] }]);
   assert.deepEqual(areaActions.readRouteLinks(store, JSON.parse(store.getItem(areaActions.requestKey)).nonce, [pack]), [[[sourceLink]]]);
+  assert.deepEqual(areaActions.readAreaDetails(store, JSON.parse(store.getItem(areaActions.requestKey)).nonce, [pack]), [details]);
+  assert.deepEqual(areaActions.readAreaDetails(store, -1, [pack]), []);
 });
 
 test('region requests relay their explicit center through the nonce and reject stale region results', async () => {
@@ -333,6 +336,12 @@ test('catalogue access settings save replace and clear secrets without echoing t
   ui.input('theCrag session cookie', 'session=abc');
   ui.click('Save theCrag session cookie');
   assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).theCragMode, 'api');
+  ui.click('Select Both');
+  ui.click('Save theCrag mode');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).theCragMode, 'both');
+  ui.click('Clear theCrag application key');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).theCragMode, 'web');
+  assert.equal(JSON.parse(store.getItem(areaActions.catalogueAccessKey)).theCragCookie, 'session=abc');
   ui.click('Clear catalogue access');
   assert.equal(store.getItem(areaActions.catalogueAccessKey), '');
 });

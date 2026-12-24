@@ -11,7 +11,13 @@ private struct AreaPack {
     let routes: Int
     #if os(iOS)
     var links: [[AreaCatalogue.RouteSource]] = []
+    var areaDetails: [String] = []
     var linksFile: URL { file.appendingPathExtension("links") }
+
+    struct DownloadMetadata: Codable, Equatable {
+        let links: [[AreaCatalogue.RouteSource]]
+        let areaDetails: [String]
+    }
     #endif
 
     init(_ json: String, file: URL) throws {
@@ -26,7 +32,12 @@ private struct AreaPack {
         path = parts.isEmpty ? [metadata.name] : parts
         #if os(iOS)
         if let data = try? Data(contentsOf: linksFile) {
-            links = (try? JSONDecoder().decode([[AreaCatalogue.RouteSource]].self, from: data)) ?? []
+            if let metadata = try? JSONDecoder().decode(DownloadMetadata.self, from: data) {
+                links = metadata.links
+                areaDetails = metadata.areaDetails
+            } else {
+                links = (try? JSONDecoder().decode([[AreaCatalogue.RouteSource]].self, from: data)) ?? []
+            }
         }
         #endif
     }
@@ -501,11 +512,17 @@ final class Logbook {
         for raw in packs {
             let pack = AreaCatalogue.Pack(raw: raw)
             let index = try importAreaData(pack?.raw ?? raw, transfer: true)
-            // Links are phone-only. Keep the validated JSON identical on both devices.
-            guard let links = pack?.routes.map(\.sources), links.contains(where: { !$0.isEmpty }),
-                  links != areas[index].links else { continue }
-            try JSONEncoder().encode(links).write(to: areas[index].linksFile, options: .atomic)
-            areas[index].links = links
+            // Download metadata is phone-only. Keep the validated JSON identical on both devices.
+            guard let pack else { continue }
+            let incomingLinks = pack.routes.map(\.sources)
+            let links = incomingLinks.contains(where: { !$0.isEmpty }) ? incomingLinks : areas[index].links
+            let areaDetails = pack.areaDetails.isEmpty ? areas[index].areaDetails : pack.areaDetails
+            let metadata = AreaPack.DownloadMetadata(links: links, areaDetails: areaDetails)
+            guard metadata != AreaPack.DownloadMetadata(links: areas[index].links, areaDetails: areas[index].areaDetails),
+                  metadata.links.contains(where: { !$0.isEmpty }) || !metadata.areaDetails.isEmpty else { continue }
+            try JSONEncoder().encode(metadata).write(to: areas[index].linksFile, options: .atomic)
+            areas[index].links = metadata.links
+            areas[index].areaDetails = metadata.areaDetails
         }
         return areas.count - savedBefore
     }
@@ -520,12 +537,16 @@ final class Logbook {
 
     func downloadedGroup(file: URL) -> AreaGroup? {
         guard let area = areas.first(where: { $0.file == file }) else { return nil }
-        return AreaGroup(raw: area.json, links: area.links)
+        return AreaGroup(raw: area.json, links: area.links, areaDetails: area.areaDetails)
     }
 
     func hasDownload(_ pack: AreaCatalogue.Pack) -> Bool {
-        guard let area = areas.first(where: { $0.json == pack.raw }) else { return false }
-        return !area.links.isEmpty || pack.routes.allSatisfy { $0.sources.isEmpty }
+        let canonical = (try? core.validateArea(pack.raw)) ?? pack.raw
+        guard let area = areas.first(where: { $0.json == pack.raw }) ?? areas.first(where: { $0.json == canonical }) else { return false }
+        let incomingLinks = pack.routes.map(\.sources)
+        let hasExpectedLinks = !incomingLinks.contains(where: { !$0.isEmpty }) || area.links.contains(where: { !$0.isEmpty })
+        let hasExpectedDetails = pack.areaDetails.isEmpty || area.areaDetails == pack.areaDetails
+        return hasExpectedLinks && hasExpectedDetails
     }
 
     func deleteArea(file: URL) throws {

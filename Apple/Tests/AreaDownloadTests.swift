@@ -111,7 +111,8 @@ final class AreaDownloadTests: XCTestCase {
             [["providerId": "mountain-project", "externalId": "123", "url": "https://www.mountainproject.com/route/123/north-arete"]],
             [["providerId": "kaya", "externalId": "south-face", "url": "https://kaya-app.kayaclimb.com/climb/south-face"]]
         ]
-        let wrapper = String(decoding: try JSONSerialization.data(withJSONObject: ["raw": original, "links": links]), as: UTF8.self)
+        let details = ["8a.nu · Biographie · Description: Sunny face", "8a.nu · Biographie · Average rating: 4"]
+        let wrapper = String(decoding: try JSONSerialization.data(withJSONObject: ["raw": original, "links": links, "areaDetails": details]), as: UTF8.self)
 
         let parsed = try XCTUnwrap(AreaCatalogue.Pack(raw: wrapper))
         XCTAssertEqual(parsed.raw, original)
@@ -119,6 +120,10 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertEqual(parsed.routes.map(\.area), ["Granite Wall", "Granite Wall"])
         XCTAssertEqual(parsed.routes[0].sources.first?.link?.title, "Mountain Project")
         XCTAssertEqual(parsed.routes[1].sources.first?.link?.title, "KAYA")
+        XCTAssertEqual(parsed.areaDetails, details)
+        let group = try XCTUnwrap(AreaCatalogue.groups(from: [wrapper], query: "Granite Wall").first)
+        XCTAssertEqual(group.areaDetails, details)
+        XCTAssertEqual(group.child("Unrelated").areaDetails, [])
 
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -126,13 +131,48 @@ final class AreaDownloadTests: XCTestCase {
         let canonical = try book.core.validateArea(original)
         XCTAssertEqual(try book.saveDownloads([original]), 1)
         XCTAssertEqual(try book.saveDownloads([parsed.download]), 0)
+        XCTAssertEqual(try book.saveDownloads([wrapper]), 0)
         let file = try XCTUnwrap(book.downloadedAreas.first?.file)
         let reopened = try Logbook(directory: root)
         XCTAssertEqual(reopened.areaPack(file: file), canonical)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), canonical)
         XCTAssertEqual(reopened.downloadedGroup(file: file)?.directRoutes.map(\.sources), parsed.routes.map(\.sources))
+        XCTAssertEqual(reopened.downloadedGroup(file: file)?.areaDetails, details)
+        XCTAssertTrue(reopened.hasDownload(parsed))
         try reopened.deleteArea(file: file)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path).isEmpty)
+    }
+
+    @MainActor
+    func testLegacyLinksSidecarLoadsAndMissingDetailsAreRefreshed() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let original = pack("Granite Wall", provider: "openbeta", path: ["Yosemite", "Granite Wall"], routes: ["North Arete"])
+        let links: [[[String: String]]] = [[
+            ["providerId": "openbeta", "externalId": "route-1", "url": "https://openbeta.io/climb/route-1"]
+        ]]
+        let details = ["8a.nu · Biographie · Sunny face"]
+        let wrapper = String(decoding: try JSONSerialization.data(withJSONObject: ["raw": original, "links": links, "areaDetails": details]), as: UTF8.self)
+        let cataloguePack = try XCTUnwrap(AreaCatalogue.Pack(raw: wrapper))
+        XCTAssertEqual(try book.saveDownloads([original]), 1)
+        let file = try XCTUnwrap(book.downloadedAreas.first?.file)
+        try JSONEncoder().encode(cataloguePack.routes.map(\.sources))
+            .write(to: file.appendingPathExtension("links"), options: .atomic)
+
+        let reloaded = try Logbook(directory: root)
+        let legacy = try XCTUnwrap(reloaded.downloadedGroup(file: file))
+        XCTAssertEqual(legacy.directRoutes.map(\.sources), cataloguePack.routes.map(\.sources))
+        XCTAssertEqual(legacy.areaDetails, [])
+        XCTAssertFalse(reloaded.hasDownload(cataloguePack))
+
+        XCTAssertEqual(try reloaded.saveDownloads([wrapper]), 0)
+        let detailsOnly = String(decoding: try JSONSerialization.data(withJSONObject: ["raw": original, "areaDetails": details]), as: UTF8.self)
+        XCTAssertEqual(try reloaded.saveDownloads([detailsOnly]), 0)
+        let refreshed = try XCTUnwrap(reloaded.downloadedGroup(file: file))
+        XCTAssertEqual(refreshed.areaDetails, details)
+        XCTAssertEqual(refreshed.directRoutes.map(\.sources), cataloguePack.routes.map(\.sources))
+        XCTAssertTrue(reloaded.hasDownload(cataloguePack))
     }
 
     func testRouteSourceAcceptsOnlyProviderHTTPSHostsAndPaths() {
@@ -163,12 +203,19 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertFalse(CatalogueAccess.validTheCragCookie("session=abc\nCookie: x"))
         XCTAssertTrue(CatalogueAccess.validMode("web"))
         XCTAssertTrue(CatalogueAccess.validMode("api"))
+        XCTAssertTrue(CatalogueAccess.validMode("both"))
         XCTAssertFalse(CatalogueAccess.validMode("logbook"))
         XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "web").dictionary, ["theCragMode": "web"])
         XCTAssertEqual(CatalogueAccess.Credentials(kayaToken: "kaya", theCragMode: "api", theCragCookie: "session=abc").dictionary,
                        ["theCragMode": "web", "kayaToken": "kaya"])
         XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "api", theCragKey: "app-key", theCragCookie: "session=abc").dictionary,
                        ["theCragMode": "api", "theCragKey": "app-key"])
+        XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "api", theCragCookie: "session=abc").dictionary,
+                       ["theCragMode": "web"])
+        XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "both", theCragCookie: "session=abc").dictionary,
+                       ["theCragMode": "web"])
+        XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "both", theCragKey: "app-key", theCragCookie: "session=abc").dictionary,
+                       ["theCragMode": "both", "theCragKey": "app-key", "theCragCookie": "session=abc"])
         XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "web", theCragKey: "app-key", theCragCookie: "session=abc").dictionary,
                        ["theCragMode": "web", "theCragCookie": "session=abc"])
     }

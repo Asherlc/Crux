@@ -63,6 +63,7 @@ struct AreaCatalogue {
     private struct PackInput: Decodable {
         let raw: String?
         let links: [[RouteSource]]?
+        let areaDetails: [String]?
     }
 
     struct Pack {
@@ -71,8 +72,9 @@ struct AreaCatalogue {
         let path: [String]
         let provider, groupingProvider: Provider
         let routes: [Route]
+        let areaDetails: [String]
 
-        init?(raw: String, links: [[AreaCatalogue.RouteSource]] = []) {
+        init?(raw: String, links: [[AreaCatalogue.RouteSource]] = [], areaDetails: [String] = []) {
             guard let data = raw.data(using: .utf8),
                   let input = try? JSONDecoder().decode(PackInput.self, from: data) else { return nil }
             let packRaw = input.raw ?? raw
@@ -96,6 +98,7 @@ struct AreaCatalogue {
             self.provider = Provider.detect(source)
             self.groupingProvider = Provider.detect(name)
             self.routes = routes
+            self.areaDetails = input.areaDetails ?? areaDetails
         }
     }
 
@@ -162,6 +165,10 @@ struct AreaGroup: Identifiable {
     var routeCount: Int { AreaCatalogue.recursiveRouteCount(from: path, in: packs) }
     var directRoutes: [AreaCatalogue.Route] { AreaCatalogue.directRoutes(at: path, in: packs) }
     var rawPacks: [String] { packs.map(\.raw) }
+    var areaDetails: [String] {
+        var seen = Set<String>()
+        return packs.filter { $0.path == path }.flatMap(\.areaDetails).filter { seen.insert($0).inserted }
+    }
 
     func child(_ name: String) -> AreaGroup {
         let path = path + [name]
@@ -175,8 +182,8 @@ struct AreaGroup: Identifiable {
 
 extension AreaGroup {
     // Offline drill-down for one saved pack, including legacy packs without a path.
-    init?(raw: String, links: [[AreaCatalogue.RouteSource]] = []) {
-        guard let pack = AreaCatalogue.Pack(raw: raw, links: links) else { return nil }
+    init?(raw: String, links: [[AreaCatalogue.RouteSource]] = [], areaDetails: [String] = []) {
+        guard let pack = AreaCatalogue.Pack(raw: raw, links: links, areaDetails: areaDetails) else { return nil }
         self.init(provider: pack.provider, groupingProvider: pack.groupingProvider,
                   path: pack.path, packs: [pack])
     }
@@ -438,6 +445,13 @@ struct AreaDetailView: View {
                 Section("Subareas") {
                     ForEach(group.childNames, id: \.self) { child in
                         AreaRow(book: book, group: group.child(child), status: $error, compact: true)
+                    }
+                }
+            }
+            if !group.areaDetails.isEmpty {
+                Section("Area details") {
+                    ForEach(Array(group.areaDetails.enumerated()), id: \.offset) { _, detail in
+                        Text(detail).font(.footnote).textSelection(.enabled)
                     }
                 }
             }
