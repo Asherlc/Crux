@@ -676,13 +676,12 @@ private struct PausedSessionControls: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if pending {
-                    Text("Resume and review the pending climb before saving.")
+                    Text("Pending climbs can be reviewed later in the logbook.")
                         .font(.footnote).foregroundStyle(.orange)
                 }
                 #endif
                 Group {
                 action("Save & finish", "flag.checkered", primary: true) { save() }
-                    .disabled(pending)
                 action("Keep tracking", "arrow.uturn.backward") { showingChoices = false }
                 action("Discard session", "trash", destructive: true) { confirmingDiscard = true }
                 }
@@ -698,7 +697,7 @@ private struct PausedSessionControls: View {
                     Text("Active climb saves as Attempt.").font(.caption).foregroundStyle(.secondary)
                 }
                 if pending {
-                    Text("Resume and review pending climb before saving.").font(.caption).foregroundStyle(.orange)
+                    Text("Pending climbs can be reviewed later.").font(.caption).foregroundStyle(.orange)
                 }
                 #endif
             } else {
@@ -729,8 +728,7 @@ private struct PausedSessionControls: View {
 
     private func save() {
         guard let latest = book.active, latest.id == entry.id, latest.session.phase == "paused",
-              latest.session.current?.startedAt == entry.session.current?.startedAt,
-              !latest.session.attempts.contains(where: { $0.unreviewed == true }) else { return }
+              latest.session.current?.startedAt == entry.session.current?.startedAt else { return }
         book.save(entry) { try book.core.finish($0, now: $1) }
     }
 }

@@ -239,6 +239,7 @@ export function catalogueRequest(fetchFn, modeOverride) {
 export async function findProblems({ name, center }, fetchFn) {
   const requestFn = catalogueRequest(fetchFn);
   const matcher = phoneCatalogueMatcher(requestFn);
+  const catalogue = catalogueSearch(requestFn);
   const problems = new Map();
   const distance = point => rangeTo(center, point)?.metres ?? Infinity;
   function add(climb, source, area) {
@@ -257,7 +258,7 @@ export async function findProblems({ name, center }, fetchFn) {
   if (center !== undefined) {
     if (name !== undefined || !validFix(center)) fail('Supply only a valid center');
     // Round before discovery. Keep the original fix on the phone for local ranking.
-    const sources = await discoverNearby(matcher, center, 250);
+    const sources = await discoverNearby(catalogue, center, 250);
     const available = sources.filter(source => source.status === 'ok');
     if (!available.length) fail('Catalogue unavailable');
     const areas = available.flatMap(source => source.areas.map(area => ({ area, source: source.providerId, adapterId: source.adapterId,
