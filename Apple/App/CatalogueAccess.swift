@@ -15,10 +15,15 @@ enum CatalogueAccess {
         var theCragCookie: String?
 
         var dictionary: [String: String] {
-            var value = ["theCragMode": theCragMode]
+            let apiKeyIsValid = theCragKey.map(CatalogueAccess.validTheCragKey) == true
+            let activeMode = theCragMode == "api" && apiKeyIsValid ? "api" : "web"
+            var value = ["theCragMode": activeMode]
             if let kayaToken { value["kayaToken"] = kayaToken }
-            if let theCragKey { value["theCragKey"] = theCragKey }
-            if let theCragCookie { value["theCragCookie"] = theCragCookie }
+            if activeMode == "api", let theCragKey {
+                value["theCragKey"] = theCragKey
+            } else if theCragMode == "web", let theCragCookie, CatalogueAccess.validTheCragCookie(theCragCookie) {
+                value["theCragCookie"] = theCragCookie
+            }
             return value
         }
     }

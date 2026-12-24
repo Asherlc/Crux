@@ -165,6 +165,12 @@ final class AreaDownloadTests: XCTestCase {
         XCTAssertTrue(CatalogueAccess.validMode("api"))
         XCTAssertFalse(CatalogueAccess.validMode("logbook"))
         XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "web").dictionary, ["theCragMode": "web"])
+        XCTAssertEqual(CatalogueAccess.Credentials(kayaToken: "kaya", theCragMode: "api", theCragCookie: "session=abc").dictionary,
+                       ["theCragMode": "web", "kayaToken": "kaya"])
+        XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "api", theCragKey: "app-key", theCragCookie: "session=abc").dictionary,
+                       ["theCragMode": "api", "theCragKey": "app-key"])
+        XCTAssertEqual(CatalogueAccess.Credentials(theCragMode: "web", theCragKey: "app-key", theCragCookie: "session=abc").dictionary,
+                       ["theCragMode": "web", "theCragCookie": "session=abc"])
     }
 
     @MainActor
