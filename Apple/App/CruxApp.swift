@@ -883,7 +883,7 @@ private struct NearbyProblems: View {
             guard book.suggestOnline else { return }
             status = "Checking catalogue…"
             do {
-                online = try await book.findProblems(near: point)
+                online = try await book.findClimbs(bouldering: true, near: point)
                 status = online.isEmpty && saved.isEmpty ? "No nearby problems. Search by name or save a grade." : ""
             } catch {
                 if !Task.isCancelled { status = "Catalogue unavailable. You can still save a grade." }
@@ -1021,14 +1021,19 @@ private struct RouteList: View {
 
     var body: some View {
         List {
-            if showRootControls && bouldering {
+            if showRootControls && (bouldering || searchAll) {
                 Section("Catalogue") {
-                    TextField("Problem name", text: $query)
-                        .onSubmit { if (3...60).contains(name.count) { search = name } }
+                    if bouldering {
+                        TextField("Problem name", text: $query)
+                            .onSubmit { if (3...60).contains(name.count) { search = name } }
+                    }
                     Button("Search catalogue") { search = name }
                         .disabled(!(3...60).contains(name.count) || !search.isEmpty)
                     if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
-                    choices(matches, filter: false)
+                    choices(matches.filter { match in
+                        bouldering || !rowNameMatches(match, name) ||
+                            (!routes.contains { $0.id == match.id } && !nearby.contains { $0.id == match.id })
+                    }, filter: false)
                 }
             }
             if showRootControls, onSelect == nil, ["Outdoor", "Boulder"].contains(book.recorderEntry?.session.mode ?? "") {
@@ -1103,7 +1108,11 @@ private struct RouteList: View {
             #endif
         }
         .modifier(RouteSearch(bouldering: bouldering, query: $query))
+        .onSubmit(of: .search) {
+            if searchAll && (3...60).contains(name.count) { search = name }
+        }
         .onChange(of: query) { _, _ in
+            guard search.isEmpty || name != search else { return }
             search = ""
             matches = []
             status = ""
@@ -1113,10 +1122,10 @@ private struct RouteList: View {
             guard !request.isEmpty else { return }
             status = "Searching…"
             do {
-                let rows = try await book.findProblems(name: request)
-                guard request == search else { return }
+                let rows = try await book.findClimbs(bouldering: bouldering, name: request)
+                guard request == search, request == name else { return }
                 matches = rows
-                status = rows.isEmpty ? "No matching problems" : ""
+                status = rows.isEmpty ? (bouldering ? "No matching problems" : "No matching routes online") : ""
             } catch {
                 guard !Task.isCancelled, request == search else { return }
                 status = "Catalogue unavailable. Try again with a connected phone."
@@ -1148,9 +1157,9 @@ private struct RouteList: View {
     private func choices(_ rows: [RouteChoice], filter: Bool = true) -> some View {
         ForEach(rows.filter {
             #if os(watchOS)
-            !filter || query.isEmpty || rowNameMatches($0, query)
+            !filter || name.isEmpty || rowNameMatches($0, name)
             #else
-            !filter || query.isEmpty || rowNameMatches($0, query) || $0.grades.contains { $0.localizedCaseInsensitiveContains(query) }
+            !filter || name.isEmpty || rowNameMatches($0, name) || $0.grades.contains { $0.localizedCaseInsensitiveContains(name) }
             #endif
         }) { row in
             #if os(watchOS)

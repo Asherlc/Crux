@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
-import { downloadAreas, findProblems, discoverNearbyAreas, downloadSelectedArea } from '../.tools/area-download.js';
+import { downloadAreas, findProblems, findRoutes, discoverNearbyAreas, downloadSelectedArea } from '../.tools/area-download.js';
 import { routeLinks } from '../.tools/apple-catalogue.js';
 
 const center = { lat: 38, lon: -120 };
@@ -362,6 +362,21 @@ test('problem suggestions round nearby discovery, keep boulders inside 150 m, an
     const request = JSON.parse(call.body);
     return request.query.includes('cragsWithin') && Math.abs((request.variables.bbox[1] + request.variables.bbox[3]) / 2 - 38) < 1e-9;
   }));
+});
+
+test('route name search keeps outdoor roped climbs when other providers fail', async () => {
+  const route = { ...kayaClimb, id: '9002', slug: 'Pebble-59', climb_type: { name: 'Routes' }, grade: { name: '5.9' } };
+  const routes = await findRoutes({ name: ' Pebble ' }, req => {
+    if (!req.url.includes('kayaclimb.com')) return { status: 503 };
+    return { body: { data: { webSearchForClimb: [kayaClimb, route,
+      { ...route, id: '9003', grade: { name: 'V5' } },
+      { ...route, id: '9004', name: 'Pebble gym', gym: { id: '1', name: 'Gym' } }] } } };
+  });
+  assert.deepEqual(routes.map(r => [r.name, r.source, r.pitches]), [
+    ['Pebble', 'kaya', [{ discipline: 'rock', system: 'YDS', grade: '5.9' }]]
+  ]);
+  assert.deepEqual(routes[0].point, { lat: 38, lon: -120 });
+  await assert.rejects(findRoutes({ name: 'ab' }, () => assert.fail('Unexpected network request')), /3–60/);
 });
 
 test('problem name search works without a location and invalid or conflicting queries never fetch', async () => {

@@ -35,7 +35,7 @@ function side(store, download, timers = {}) {
   const dependencies = { ...companion, ...areaActions, ...areas, routeCatalog, validFix, savePaused, clearPaused, downloadAreas: download,
     fetch: timers.fetch || (() => { throw Error('Unexpected fetch'); }), catalogueFetch, setTimeout: timers.setTimeout || setTimeout, clearTimeout: timers.clearTimeout || clearTimeout,
     discoverNearbyAreas: timers.discoverNearbyAreas, downloadSelectedArea: timers.downloadSelectedArea,
-    findProblems: timers.findProblems || (async () => []), BaseSideService: value => value, AppSideService: value => { definition = value; } };
+    findRoutes: timers.findRoutes, findProblems: timers.findProblems || (async () => []), BaseSideService: value => value, AppSideService: value => { definition = value; } };
   new Function(...Object.keys(dependencies), source('../app-side/index.js'))(...Object.values(dependencies));
   return Object.assign(definition, { settings: store });
 }
@@ -46,16 +46,27 @@ test('climbProblems forwards only validated name or center and does not persist 
   store.setItem = () => { throw Error('Problem lookup must not write'); };
   const named = await new Promise(resolve => service.onRequest({ method: 'climbProblems', name: ' Slab ' }, (error, data) => resolve({ error, data })));
   assert.equal(named.error, null); assert.deepEqual(named.data, { problems: [pack] });
-  assert.equal(calls[0].length, 2); assert.deepEqual(calls[0][0], { name: 'Slab', center: undefined }); assert.equal(typeof calls[0][1], 'function');
+  assert.equal(calls[0].length, 2); assert.deepEqual(calls[0][0], { name: 'Slab' }); assert.equal(typeof calls[0][1], 'function');
   const center = { lat: 37, lon: -122 };
   await new Promise(resolve => service.onRequest({ method: 'climbProblems', center }, resolve));
-  assert.deepEqual(calls[1][0], { name: undefined, center });
+  assert.deepEqual(calls[1][0], { center });
   for (const fields of [{}, { name: 'Slab', center }, { name: '' }, { name: 'ab' }, { name: 'x'.repeat(61) },
     { center: { lat: 91, lon: 0 } }, { center: { lat: 37, lon: -181 } }, { center: { lat: 37, lon: -122, extra: true } }]) {
     const result = await new Promise(resolve => service.onRequest({ method: 'climbProblems', ...fields }, (error, data) => resolve({ error, data })));
     assert.ok(result.error); assert.equal(result.data, undefined);
   }
   assert.equal(calls.length, 2);
+});
+
+test('Zepp route search forwards only the name and rejects coordinates', async () => {
+  const calls = [];
+  const service = side(storage(), undefined, { findRoutes: async query => { calls.push(query); return pack.routes; } });
+  const lookup = fields => new Promise(resolve => service.onRequest({ method: 'findRoutes', ...fields },
+    (error, data) => resolve({ error, data })));
+  assert.deepEqual((await lookup({ name: ' Slab ' })).data, { routes: pack.routes });
+  assert.ok((await lookup({ center: { lat: 37, lon: -122 } })).error);
+  assert.ok((await lookup({ name: 'ab' })).error);
+  assert.deepEqual(calls, [{ name: 'Slab' }]);
 });
 
 test('climbProblems reports catalogue failures', async () => {

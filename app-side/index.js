@@ -8,7 +8,7 @@ import { readActivity } from '../common/activity.js';
 import { saveClimb, readHistory } from '../common/companion.js';
 import { routeCatalog, validFix } from '../common/outdoor.js';
 import { validateArea } from '../common/areas.js';
-import { downloadAreas, findProblems, discoverNearbyAreas, downloadSelectedArea } from './catalogue.js';
+import { downloadAreas, findProblems, findRoutes, discoverNearbyAreas, downloadSelectedArea } from './catalogue.js';
 import { readArea, readSectors, readSector, readDestination, writeDestination, destinationKey, regionDownloadedAtKey, requestKey, resultsKey, statusKey, nearbyQueryKey, nearbyResultKey, saveSectors, saveRouteLinks } from '../setting/areas.js';
 import { catalogueFetch } from '../common/catalogue-access.js';
 
@@ -104,15 +104,18 @@ AppSideService(BaseSideService({
     syncFit(this);
   },
   onRequest(req, reply) {
-    if (req?.method === 'climbProblems') {
+    if (req?.method === 'climbProblems' || req?.method === 'findRoutes') {
+      const routes = req.method === 'findRoutes';
       const hasName = Object.prototype.hasOwnProperty.call(req, 'name');
       const hasCenter = Object.prototype.hasOwnProperty.call(req, 'center');
       try {
-        if (hasName === hasCenter) throw new Error('Provide a problem name or center');
-        if (hasName && (typeof req.name !== 'string' || req.name.trim().length < 3 || req.name.trim().length > 60)) throw new Error('Invalid problem name');
+        if (hasName === hasCenter || (routes && hasCenter)) throw new Error('Invalid climb lookup');
+        if (hasName && (typeof req.name !== 'string' || req.name.trim().length < 3 || req.name.trim().length > 60)) throw new Error('Invalid climb name');
         if (hasCenter && (!validFix(req.center) || Object.keys(req.center).length !== 2)) throw new Error('Invalid center');
-        Promise.resolve(findProblems({ name: hasName ? req.name.trim() : undefined, center: hasCenter ? req.center : undefined }, catalogueFetch(fetch, this.settings)))
-          .then(problems => reply(null, { problems }), error => reply({ message: error.message || String(error) }));
+        const query = hasName ? { name: req.name.trim() } : { center: req.center };
+        const lookup = routes ? findRoutes : findProblems;
+        lookup(query, catalogueFetch(fetch, this.settings))
+          .then(rows => reply(null, routes ? { routes: rows } : { problems: rows }), error => reply({ message: error.message || String(error) }));
       } catch (error) { reply({ message: error.message || String(error) }); }
       return;
     }
