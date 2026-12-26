@@ -216,9 +216,9 @@ export const bookViews = {
       else reply({ message: 'Open Crux on the watch and try again outdoors.' });
     };
     if (!this.foreground()) return finish();
-    // Never stop a sensor owned by a workout, Signals, or the route picker.
+    // Never stop a sensor owned by a workout or the route picker.
     if (this.session && this.gpsEnabled && this.session.phase !== 'paused') return finish(livePoint(this));
-    if (this.readyToken?.geo || this.bookPicker?.locating) return finish();
+    if (this.bookPicker?.locating) return finish();
     this.cancelAreaFix();
     this.areaFix = { finish };
     oneFix(this.areaFix, point => {

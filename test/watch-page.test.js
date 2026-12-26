@@ -39,7 +39,6 @@ import { guideViews as realGuideViews } from '../common/guide-view.js';
 // Capture the stock Page definition without requiring device-only @zos modules.
 const source = readFileSync(new URL('../common/climb-page.js', import.meta.url), 'utf8');
 const displaySource = readFileSync(new URL('../common/display-view.js', import.meta.url), 'utf8');
-const readySource = readFileSync(new URL('../common/ready-view.js', import.meta.url), 'utf8');
 const hangSource = readFileSync(new URL('../common/hang-view.js', import.meta.url), 'utf8');
 const historySource = readFileSync(new URL('../common/history-view.js', import.meta.url), 'utf8');
 const storeSource = readFileSync(new URL('../common/store.js', import.meta.url), 'utf8');
@@ -877,7 +876,7 @@ function sessionDevice(mode = 'Indoor', options = {}) {
 }
 async function flushPromises() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 
-function signalsPage(options = {}) {
+function sensorPage(options = {}) {
   let hrCallback, altCallback, gpsCallback;
   const calls = { hrReads: 0, hrOn: 0, hrOff: 0, altReads: 0, altOff: 0, gpsStarts: 0, gpsStops: 0 };
   const sensors = { hr: 72, altitude: 0, status: 'A' };
@@ -907,8 +906,7 @@ function signalsPage(options = {}) {
   p.build();
   p.setup = { mode: 'Boulder', discipline: 'boulder', system: 'V', grade: 'V2', ...options.setup };
   p.show('setup');
-  return { p, calls, sensors, hr: () => hrCallback(), alt: () => altCallback(), gps: () => gpsCallback(),
-    callbacks: () => [hrCallback, altCallback, gpsCallback] };
+  return { p, calls, sensors, hr: () => hrCallback(), alt: () => altCallback(), gps: () => gpsCallback() };
 }
 
 function page(audio = {}) {
@@ -977,9 +975,6 @@ function page(audio = {}) {
   const placesViews = new Function('listSectors', 'readSector', 'placeKinds', 'validFix', 'rangeTo', 'formatDistance',
     placesSource.replace(/^import .*;\n/gm, '').replace('export const placesViews', 'const placesViews') + '\nreturn placesViews;')(
       audio.listSectors || (() => []), audio.readSector || (() => null), placeKinds, validFix, rangeTo, formatDistance);
-  const readyViews = new Function('Geolocation', 'freshFix', 'validFix',
-    readySource.replace(/^import .*;\n/gm, '').replace('export const readyViews', 'const readyViews') + '\nreturn readyViews;')(
-      audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, freshFix, validFix);
   const displayViews = new Function('storage', 'activityFields', 'validateActivity', 'activityKey', 'readActivity', 'controlDefaults',
     displaySource.replace(/^import .*;\n/gm, '').replace('export const displayViews', 'const displayViews') + '\nreturn displayViews;')(
       storage, activityFields, validateActivity, activityKey, readActivity, controlDefaults);
@@ -1002,7 +997,7 @@ function page(audio = {}) {
     'sectorViews', 'nearbySectors', 'routeKey', 'routeSignature', 'mergedRouteMatches', 'nearbySectorNames',
     'movePlan', 'outdoorGrades', 'pauseSession', 'resumeSession', 'recoverOutdoorPhase',
     'displayViews', 'activityAlert', 'resetAlertContinuity', 'KEY_UP', 'KEY_DOWN', 'KEY_SHORTCUT',
-    'readyViews', 'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'finishSession', 'historyLimit', 'loadIndex', 'pauseViews', 'historyViews', 'createHeart', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'boulderGrades', 'phaseSections',
+    'Geolocation', 'hangViews', 'hangProgress', 'liveViews', 'wallFix', 'finishSession', 'historyLimit', 'loadIndex', 'pauseViews', 'historyViews', 'createHeart', 'guideViews', 'guideState', 'offKey', 'onDigitalCrown', 'offDigitalCrown', 'KEY_HOME', 'createButtonFocus', 'styles', 'updateAttempt', 'placesViews', 'placeKinds', 'bookViews', 'nearbyBook', 'markTravelLap', 'boulderGrades', 'phaseSections',
     'formatDistance', 'pitchGradesViews', 'maxRoutePitches', 'bookGuide', 'voiceViews', source.slice(source.indexOf('const C =')).replace('export function climbPage', 'function climbPage') + '\nPage(climbPage());')(
     value => { definition = value; }, value => value,
     saveHistory, saveCurrent, validPlan, audio.planProgress || planProgress,
@@ -1028,7 +1023,7 @@ function page(audio = {}) {
     point => audio.nearbySectorNames ? audio.nearbySectorNames(point) : audio.nearbySectors ? ['Mock sector'] : [],
     audio.movePlan || watchBackend.movePlan || (() => false), outdoorGrades, pauseSession, resumeSession, recoverOutdoorPhase,
     displayViews,
-    activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT', readyViews,
+    activityAlert, resetAlertContinuity, 'UP', 'DOWN', 'SHORTCUT',
     audio.Geolocation || class { constructor() { throw Error('Unavailable'); } }, hangViews, hangProgress, liveViews,
     audio.wallFix || wallFix, finishSession, 12, loadIndex, pauseViews, historyViews, createHeart, guideViews, audio.guideState || guideState,
     audio.offKey || (() => {}), audio.onDigitalCrown || (() => {}), audio.offDigitalCrown || (() => {}), 'HOME', createButtonFocus, styles, updateAttempt, placesViews, placeKinds, bookViews, nearbyBook, markTravelLap, boulderGrades,
@@ -3860,93 +3855,13 @@ test('real Data key navigation calls moveData and resets selected page on each e
   p.back(); assert.equal(p.view, 'menu');
 });
 
-test('Signals subscribes HR once, reads only callbacks, expires HR and preserves altitude labels and bounds', t => {
-  let now = 1000;
-  t.mock.method(Date, 'now', () => now);
-  const { p, calls, sensors, hr } = signalsPage();
-  p.openReady();
-  assert.equal(p.session, null);
-  assert.equal(p.checkpoints.length, 0);
-  assert.equal(p.writes.length, 0);
-  assert.equal(calls.hrOn, 1);
-  assert.equal(calls.hrReads, 0);
-  assert.equal(calls.gpsStarts, 1);
-  assert.equal(p.dynamic.readyHR.value, 'HR · Waiting');
-  assert.equal(p.dynamic.readyAltitude.value, 'Altitude · 0 m');
-  hr(); assert.equal(p.dynamic.readyHR.value, 'HR · 72 bpm');
-  now += 5001; p.tick();
-  assert.equal(calls.hrReads, 1);
-  assert.equal(p.dynamic.readyHR.value, 'HR · Waiting');
-  for (const altitude of [-500, -10, 9000]) {
-    sensors.altitude = altitude; p.tick();
-    assert.equal(p.dynamic.readyAltitude.value, `Altitude · ${altitude} m`);
-  }
-  for (const altitude of [-501, 9001, NaN, Infinity, Error('Unavailable')]) {
-    sensors.altitude = altitude; p.tick();
-    assert.equal(p.dynamic.readyAltitude.value, 'Altitude · Waiting');
-  }
-  sensors.hr = Error('Unavailable'); hr();
-  sensors.altitude = -2; p.tick();
-  assert.equal(p.dynamic.readyHR.value, 'HR · Waiting');
-  assert.equal(p.dynamic.readyAltitude.value, 'Altitude · -2 m');
-  p.startFromReady();
-  assert.equal(p.session.startedAt, now);
-  assert.equal(p.session.attempts.length, 0);
-  assert.equal(p.hr, null);
-  assert.equal(p.detector.base, -2);
-  assert.equal(calls.hrOff > 0, true);
-});
-
-test('Signals GPS opt-in seeds only fresh still-active fixes with original timestamp and shows unavailable', t => {
-  let now = 1000;
-  t.mock.method(Date, 'now', () => now);
-  for (const mode of ['Outdoor', 'Boulder']) {
-    const { p, calls, gps } = signalsPage({ setup: { mode, gpsEnabled: true } });
-    p.openReady(); assert.equal(calls.gpsStarts, 1);
-    assert.equal(p.dynamic.readyGPS.value, 'GPS finding');
-    gps(); assert.equal(p.dynamic.readyGPS.value, 'GPS ready');
-    now += 1000; p.startFromReady();
-    assert.deepEqual(p.session.gps, undefined);
-    assert.equal(p.fixAt, now - 1000);
-    assert.equal(calls.gpsStops, 1);
-  }
-  for (const lost of [true, false]) {
-    const { p, sensors, gps } = signalsPage({ setup: { gpsEnabled: true } });
-    p.openReady(); gps();
-    if (lost) sensors.status = 'V';
-    else now += 16000;
-    p.startFromReady();
-    assert.equal(p.session.gps && p.session.gps.start, undefined);
-  }
-  const { p, sensors } = signalsPage({ setup: { gpsEnabled: true } });
-  sensors.gpsFails = true; p.openReady();
-  assert.equal(p.dynamic.readyGPS.value, 'GPS unavailable');
-  p.startFromReady(); assert.ok(p.session);
-});
-
-test('Signals stops on every exit and late sensor callbacks cannot mutate a later screen', () => {
-  for (const leave of [p => p.back(), p => p.startFromReady(), p => p.onPause(), p => p.onDestroy()]) {
-    const { p, calls, callbacks } = signalsPage({ setup: { gpsEnabled: true } });
-    p.openReady();
-    const lateCallbacks = callbacks();
-    leave(p);
-    const reads = [calls.hrReads, calls.altReads];
-    lateCallbacks.forEach(callback => callback());
-    assert.deepEqual([calls.hrReads, calls.altReads], reads);
-    assert.equal(p.readyToken, null);
-    assert.ok(calls.hrOff > 0 && calls.altOff > 0 && calls.gpsStops > 0);
-  }
-});
-
-test('Signals and one-tap start fit setup', () => {
-  const { p, calls } = signalsPage();
+test('one-tap start opens a live session only once', () => {
+  const { p, calls } = sensorPage();
   p.view = 'setup'; p.render();
   const buttons = p.widgets.filter(w => w.type === 'button');
   const begin = buttons.find(w => w.spec.text === 'Begin session');
-  const signals = buttons.find(w => w.spec.text === 'Signals');
-  assert.ok(begin && signals);
+  assert.ok(begin);
   assert.ok(begin.spec.x === 78 && begin.spec.w === 324);
-  assert.ok(signals.spec.x === 78 && signals.spec.w === 150);
   begin.spec.click_func();
   assert.ok(p.session); assert.equal(p.view, 'live');
   assert.equal(calls.hrReads, 0);
@@ -3956,14 +3871,15 @@ test('Signals and one-tap start fit setup', () => {
   assert.equal(calls.hrOn, subscriptions);
 });
 
-test('setup layout keeps full-width start and non-overlapping pre-session controls in every mode', () => {
+test('setup layout keeps full-width start and controls in every mode', () => {
   for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
-    const { p } = signalsPage({ setup: { mode, discipline: mode === 'Boulder' ? 'boulder' : 'lead' } });
+    const { p } = sensorPage({ setup: { mode, discipline: mode === 'Boulder' ? 'boulder' : 'lead' } });
     p.view = 'setup'; p.render();
     const get = label => p.widgets.find(w => w.type === 'button' && w.spec.text === label)?.spec;
-    const begin = get('Begin session'), signals = get('Signals'), controls = get('Controls');
+    const begin = get('Begin session'), controls = get('Controls');
     assert.deepEqual([begin.x, begin.w], [78, 324], `${mode} start width and alignment`);
-    assert.ok(signals.x + signals.w <= controls.x || controls.x + controls.w <= signals.x, `${mode} Signals and Controls overlap`);
+    assert.equal(get('Signals'), undefined);
+    assert.deepEqual([controls.x, controls.w], [78, 324]);
     if (mode === 'Boulder') assert.ok(!get('Boulder'), `${mode} no interactive discipline button`);
     else assert.equal(get('Lead')?.x, 78, `${mode} discipline button aligned`);
     p.session = createSession(mode, Date.now()); p.gpsEnabled = mode === 'Outdoor' || mode === 'Boulder';
@@ -3975,7 +3891,7 @@ test('setup layout keeps full-width start and non-overlapping pre-session contro
 test('live sensors reject invalid readings, stale detector seeds and callbacks from previous subscriptions', t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
-  const { p, sensors, hr, alt } = signalsPage();
+  const { p, sensors, hr, alt } = sensorPage();
   p.saveSetup();
   hr(); assert.equal(p.hr, 72);
   for (const value of [NaN, Infinity, -1, 255, Error('Denied')]) {
@@ -4001,7 +3917,7 @@ test('live sensors reject invalid readings, stale detector seeds and callbacks f
 test('Auto tick polls unchanged altitude to confirm finish once and deduplicates sensor events', t => {
   let now = 0;
   t.mock.method(Date, 'now', () => now);
-  const { p, sensors, calls, alt } = signalsPage({ setup: { auto: true } });
+  const { p, sensors, calls, alt } = sensorPage({ setup: { auto: true } });
   p.saveSetup();
   for (const value of [100, 100, 102, 103, 104]) {
     sensors.altitude = value; alt(); now += 1000;
@@ -4023,20 +3939,12 @@ test('Auto tick polls unchanged altitude to confirm finish once and deduplicates
   assert.equal(calls.altReads, pausedReads);
 });
 
-test('Signals supports every setup mode, keeps round bounds and never appears for active setup', () => {
+test('direct start preserves the plan and supports editing setup in all modes', () => {
   for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
-    const { p } = signalsPage({ setup: { mode, discipline: mode === 'Boulder' ? 'boulder' : 'lead' } });
+    const { p } = sensorPage({ setup: { mode, discipline: mode === 'Boulder' ? 'boulder' : 'lead' } });
     const plan = { discipline: 'lead', system: 'YDS', grade: '5.9', reps: 3, restSeconds: 30 };
     if (mode === 'Indoor') p.setup.plan = plan;
-    p.openReady();
-    const buttons = p.widgets.filter(w => w.type === 'button');
-    assert.deepEqual(buttons.map(w => w.spec.text), ['Start now', 'Back']);
-    for (const { spec } of buttons) {
-      for (const x of [spec.x, spec.x + spec.w]) for (const y of [spec.y, spec.y + spec.h]) {
-        assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2);
-      }
-    }
-    p.startFromReady();
+    click(p, 'Begin session');
     if (mode === 'Indoor') assert.equal(p.session.plan, plan);
     p.show('setup');
     assert.ok(p.widgets.some(w => w.spec.text === 'Save setup'));
@@ -4079,7 +3987,7 @@ test('Live phone sends fresh and paused frozen frames in all modes, closes on fo
 test('GPS wall rejection clears live position before matching and reset discards previous wall state', t => {
   let now = 0;
   t.mock.method(Date, 'now', () => now);
-  const { p, gps } = signalsPage({ setup: { mode: 'Outdoor', discipline: 'rock', system: 'YDS', grade: '5.9', gpsEnabled: true } });
+  const { p, gps } = sensorPage({ setup: { mode: 'Outdoor', discipline: 'rock', system: 'YDS', grade: '5.9', gpsEnabled: true } });
   p.saveSetup(); gps();
   assert.ok(p.position);
   startAttempt(p.session, now);

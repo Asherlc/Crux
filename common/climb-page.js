@@ -31,7 +31,6 @@ import { sectorViews } from './sector-view.js';
 import { nearbySectors, nearbySectorNames } from './sector-store.js';
 import { displayViews } from './display-view.js';
 import { activityAlert, resetAlertContinuity } from './alerts.js';
-import { readyViews } from './ready-view.js';
 import { hangViews } from './hang-view.js';
 import { liveViews } from './live.js';
 import { voiceViews } from './voice-view.js';
@@ -89,7 +88,6 @@ return BasePage({
   ...dataViews,
   ...sectorViews,
   ...displayViews,
-  ...readyViews,
   ...hangViews,
   ...liveViews,
   ...pauseViews,
@@ -262,7 +260,6 @@ return BasePage({
     this.stopVoice();
     this.freezeHang(Date.now());
     this.closePhone();
-    this.stopReady();
     this.displayRequest = null;
     this.resetActivityAlerts();
     this.cancelSectors();
@@ -804,7 +801,6 @@ return BasePage({
   },
   tick() {
     if (!this.foreground() || this.view === 'saveRetry') return;
-    if (this.view === 'ready') { this.pollReady(); return; }
     const hangRendered = this.session && this.session.mode === 'Hangboard' && this.tickHang(Date.now());
     if (this.session && autoEnabled(this.session)) this.readTrackingAltitude(this.trackingToken);
     if (this.session && this.activityProfile && !['paused', 'finished'].includes(this.session.phase) && !this.backgroundRequest && !this.backgroundLeaving) {
@@ -899,7 +895,7 @@ return BasePage({
     if (this.buttonFocus) this.buttonFocus.add(button, spec, view, preferred);
   },
   show(view) {
-    if (view === 'book' || view === 'ready' || view === 'live') this.cancelAreaFix();
+    if (view === 'book' || view === 'live') this.cancelAreaFix();
     if (view !== 'rating') this.ratingDraft = null;
     if (this.pitchDraft && !['pitchGrades', 'pitchReview'].includes(view)) this.closePitchGrades();
     if (this.view === 'historyLoad' && view !== 'historyLoad') this.closeHistoryLoad();
@@ -916,7 +912,6 @@ return BasePage({
     if (this.view === 'breaks' && view !== 'breaks') this.pauseConsent = null;
     if (this.session && this.session.mode === 'Hangboard' && !['live', 'hangControls', 'finish', 'saveRetry', 'phone', 'voice'].includes(view)) return;
     if (this.view !== view && (this.view === 'voice' || view === 'voice' || (this.session || this.setup) && (this.session || this.setup).mode === 'Hangboard')) this.stopVoice();
-    if (this.view === 'ready' && view !== 'ready') this.stopReady();
     if (this.view === 'display' && view !== 'display') this.displayRequest = null;
     if (this.view === 'data' && view === 'menu' && this.dataOrigin === 'live') view = 'live';
     if (view === 'data' && this.view !== 'data' && this.dataState) this.dataState.page = 0;
@@ -951,7 +946,6 @@ return BasePage({
     if (this.view === 'breaks') { this.show('menu'); return; }
     if (this.view === 'phone') { this.show(this.session && this.session.mode === 'Hangboard' ? 'hangControls' : 'controls'); return; }
     if (this.session && this.session.mode === 'Hangboard') { this.show('live'); return; }
-    if (this.view === 'ready') { this.show('setup'); return; }
     if (this.view === 'display') { this.closeDisplay(); return; }
     if (this.view === 'displayAlerts') { this.show('display'); return; }
     if (this.view === 'displayEdit') { this.closeDisplayEdit(); return; }
@@ -1025,7 +1019,6 @@ return BasePage({
     else if (this.view === 'historyDelete') this.historyDeleteView();
     else if (this.view === 'hangControls') this.hangControls();
     else if (this.view === 'phone') this.phoneView();
-    else if (this.view === 'ready') this.readyView();
     else if (this.view === 'setup') this.setupView();
     else if (this.view === 'setupControls') this.setupControls();
     else if (this.view === 'setupExtra') this.setupExtra();
@@ -1187,20 +1180,17 @@ return BasePage({
       this.button('Choose route', 212, () => this.openBook({ nearby: true }), false, 78, 324, 21);
     }
     this.button(this.session ? 'Save setup' : 'Begin session', 274, () => this.saveSetup(), true, 78, 324);
-    if (!this.session) this.button('Signals', 335, () => this.openReady(), false, 78, 150);
     this.button('Controls', 335, () => {
       preferenceKeys.forEach(key => {
         if (!Object.prototype.hasOwnProperty.call(this.setup, key) && this.session && this.session[key] !== undefined) this.setup[key] = this.session[key];
       });
       this.show('setupControls');
-    }, false, this.session ? 78 : 245,
-      this.session ? 324 : 150);
+    });
     this.button('Display', 398, () => this.openDisplay(), false, 125, 110);
     this.button('Back', 398, () => this.back(), false, 245, 110);
   },
-  saveSetup(seed = null) {
+  saveSetup() {
     if (!this.session && this.setup && this.setup.mode === 'Hangboard') return false;
-    const creating = !this.session;
     if (!this.session) {
       if (!this.hasHistorySpace()) return;
       const prepared = this.preparedRouteForSetup();
@@ -1224,15 +1214,6 @@ return BasePage({
     if (this.setup.mode === 'Indoor' && Object.prototype.hasOwnProperty.call(this.setup, 'leadFalls') && this.setup.leadFalls === undefined) delete this.session.leadFalls;
     this.gpsEnabled = ['Outdoor', 'Boulder'].includes(this.session.mode);
     delete this.session.gpsEnabled;
-    if (creating && seed) {
-      const now = Date.now();
-      if (['Outdoor', 'Boulder'].includes(this.session.mode) && freshFix(seed.point, seed.fixAt, now)) {
-        this.position = { ...seed.point }; this.fixAt = seed.fixAt;
-      }
-      if (Number.isFinite(seed.altitude) && seed.altitude >= -500 && seed.altitude <= 9000 && Number.isFinite(seed.altAt) && now >= seed.altAt && now - seed.altAt <= 5000) {
-        this.lastAltitude = seed.altitude; this.altAt = seed.altAt;
-      }
-    }
     // Outdoor sessions always begin at rest/belay; discard the retired start preference.
     if (this.session.mode === 'Outdoor') delete this.session.startPhase;
     if (this.setup.plan !== this.session.plan) {
@@ -2436,7 +2417,6 @@ return BasePage({
     this.closePause(); this.breakExitId = null; this.breakExiting = false;
     this.freezeHang(Date.now());
     this.closePhone(); this.stopVoice();
-    this.stopReady();
     this.displayRequest = null;
     this.resetActivityAlerts();
     this.cancelSectors();
