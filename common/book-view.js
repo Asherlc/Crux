@@ -43,6 +43,7 @@ function current(page, state) {
   return state && page.bookPicker === state && page.view === 'book' && ready(page) &&
     s === state.session && page.setup === state.setup && (s || page.setup).mode === state.mode &&
     (!s || (s.phase === state.phase && s.current === state.current && s.startedAt === state.startedAt)) &&
+    (state.returnTo !== 'edit' || (s.phase === 'rest' && state.attempt === page.attempt())) &&
     (!state.auto || ((page.routePrompt || null) === state.ownerPrompt &&
       (!state.prompt || (state.prompt.session === s && state.prompt.current === state.current && state.prompt.phase === state.phase))));
 }
@@ -199,6 +200,17 @@ function choose(page, state, row) {
       reviewGuide(state, guide); state.notice = 'Local guide changed · review again'; page.render(); return;
     }
   }
+  if (state.returnTo === 'edit' && row) {
+    const a = state.attempt;
+    a.routeName = row.name;
+    if (!a.guidePitches) {
+      a.system = row.system || 'YDS';
+      a.grade = row.grade;
+    }
+    page.persist(true);
+    page.show('edit');
+    return;
+  }
   const route = row ? { name: row.name, point: { ...row.point },
       pitches: state.guide ? state.guide.pitches : [{ discipline: 'rock', system: row.system || 'YDS', grade: row.grade }] } : null;
   const result = state.auto ? page.commitRouteStart(route, state.switching) : page.session ? page.chooseRoute(route, true) : page.prepareRoute(route);
@@ -216,9 +228,9 @@ export const bookViews = {
       else reply({ message: 'Open Crux on the watch and try again outdoors.' });
     };
     if (!this.foreground()) return finish();
-    // Never stop a sensor owned by a workout, Signals, or the route picker.
+    // Never stop a sensor owned by a workout or the route picker.
     if (this.session && this.gpsEnabled && this.session.phase !== 'paused') return finish(livePoint(this));
-    if (this.readyToken?.geo || this.bookPicker?.locating) return finish();
+    if (this.bookPicker?.locating) return finish();
     this.cancelAreaFix();
     this.areaFix = { finish };
     oneFix(this.areaFix, point => {
@@ -245,6 +257,11 @@ export const bookViews = {
     if (!ready(this)) return false;
     const auto = Array.isArray(options.rows) && options.rows.length > 0;
     const s = this.session || null;
+    const review = options.returnTo === 'edit';
+    if (review && (auto || !s || s.mode !== 'Outdoor' || s.phase !== 'rest' ||
+        !['edit', 'routeDetails', 'places'].includes(this.view))) return false;
+    const attempt = review ? this.attempt() : null;
+    if (review && (!attempt || (this.view === 'places' && this.placesPicker?.attempt !== attempt))) return false;
     let point = null, rows = [];
     const prompt = options.prompt || null;
     if (auto) {
@@ -258,14 +275,14 @@ export const bookViews = {
       if (this.view !== 'places') return false;
       rows = areaRows(this, options.areas, s?.mode === 'Boulder');
     } else if ((s || this.setup).mode !== 'Outdoor' ||
-        !['setup', 'gps', 'sectors', 'maps', 'places'].includes(this.view)) return false;
+        (!review && !['setup', 'gps', 'sectors', 'maps', 'places'].includes(this.view))) return false;
     this.closeBook();
     this.mapForRoutes = false;
     const state = this.bookPicker = { session: s, setup: this.setup, mode: (s || this.setup).mode,
       phase: s && s.phase, current: s && s.current, startedAt: s && s.startedAt, auto, prompt,
       ownerPrompt: this.routePrompt || null, switching: options.switching === true,
       directNearby: options.nearby === true,
-      returnTo: options.returnTo || null,
+      returnTo: options.returnTo || null, attempt,
       rows, point, origin: auto ? 'Live GPS · opening fix' : '', level: auto ? 'list' : 'origin',
       page: 0, filter: '', selected: null, guide: null, guideSignature: null, guidePitch: 0, guideGrade: null, notice: '', revision: 0 };
     if (!auto) {
@@ -310,7 +327,7 @@ export const bookViews = {
     }
     else {
       this.closeBook();
-      this.show(state.auto ? state.prompt ? 'routePrompt' : 'live' : state.session ? 'gps' : 'setup');
+      this.show(state.returnTo === 'edit' ? 'edit' : state.auto ? state.prompt ? 'routePrompt' : 'live' : state.session ? 'gps' : 'setup');
       return;
     }
     this.render();

@@ -15,6 +15,7 @@ function ready(page) {
 }
 function current(page, state) {
   return state && page.placesPicker === state && page.view === 'places' && ready(page) &&
+    (state.returnTo !== 'edit' || (page.session?.phase === 'rest' && state.attempt === page.attempt())) &&
     (page.session || null) === state.session && page.setup === state.setup &&
     (page.session || page.setup).mode === state.mode;
 }
@@ -50,6 +51,7 @@ export const placesViews = {
     this.placesPicker = { session: this.session || null, setup: this.setup, mode: (this.session || this.setup).mode,
       level: 'list', source: '', rows: [], selected: null, filter: '', page: 0, notice: '', revision: 0 };
     this.placesPicker.returnTo = returnTo;
+    if (returnTo === 'edit') this.placesPicker.attempt = this.bookPicker.attempt;
     this.placesPicker.path = path;
     try { startList(this, this.placesPicker, source); }
     catch (_) { this.placesPicker.notice = 'Could not read saved areas'; }
@@ -69,7 +71,8 @@ export const placesViews = {
       startList(this, state, 'sectors'); this.render(); return;
     }
     if (state.level === 'list') {
-      if (state.returnTo === 'problems') this.openProblems();
+      if (state.returnTo === 'edit') this.openBook({ returnTo: 'edit' });
+      else if (state.returnTo === 'problems') this.openProblems();
       else if (state.returnTo === 'book') this.openBook();
       else this.show(state.returnTo);
       return;
