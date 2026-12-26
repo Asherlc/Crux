@@ -96,8 +96,39 @@ private struct Threshold: View {
         _value = AppStorage(wrappedValue: initial, key)
     }
     var body: some View {
-        Stepper("\(title) · \(value)", value: Binding(get: { value }, set: { next in
+        let binding = Binding(get: { value }, set: { next in
             value = next < minimum ? (next > value ? minimum : 0) : next
-        }), in: range, step: step)
+        })
+        #if os(watchOS)
+        WatchStepper(title: title, value: binding, range: range, step: step)
+        #else
+        Stepper("\(title) · \(value)", value: binding, in: range, step: step)
+        #endif
     }
 }
+
+#if os(watchOS)
+struct WatchStepper: View {
+    let title: String
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    var step: Int = 1
+
+    var body: some View {
+        VStack(alignment: .center, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .multilineTextAlignment(.center)
+                .accessibilityHidden(true)
+            Stepper(value: $value, in: range, step: step) {
+                Text(String(value))
+                    .font(.body.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
+            .accessibilityLabel(title)
+            .accessibilityValue(String(value))
+        }
+    }
+}
+#endif

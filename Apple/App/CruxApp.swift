@@ -465,6 +465,9 @@ struct Recorder: View {
                             Text("P\(pitch)").tag(pitch)
                         }
                     }
+                    #if os(watchOS)
+                    .pickerStyle(.navigationLink)
+                    #endif
                 }
                 #if os(watchOS)
                 if record.current == nil {
