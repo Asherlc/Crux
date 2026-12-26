@@ -430,6 +430,10 @@ struct Recorder: View {
 
         if paused {
             PausedSessionControls(book: book, entry: entry, pending: !pending.isEmpty)
+            #if DEBUG && os(watchOS) && targetEnvironment(simulator)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("pausedSessionControls")
+            #endif
         } else {
             if record.mode == "Outdoor", record.current != nil {
                 PossibleBelayPrompt(record: record)

@@ -49,6 +49,11 @@ final class WatchParityTests: XCTestCase {
         }
     }
 
+    private func orderedActions(_ app: XCUIApplication, _ labels: [String], file: StaticString = #filePath, line: UInt = #line) {
+        ordered(app, labels, file: file, line: line)
+        XCTAssertEqual(app.otherElements["pausedSessionControls"].buttons.allElementsBoundByIndex.map(\.label), labels, file: file, line: line)
+    }
+
     private func shot(_ name: String) {
         let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         a.name = name
@@ -76,9 +81,9 @@ final class WatchParityTests: XCTestCase {
 
         if !save {
             tap(app, "Pause")
-            ordered(app, f.pause)
-            XCTAssertFalse(app.buttons["End pitch"].exists)
+            orderedActions(app, f.pause)
             tap(app, "Finish")
+            orderedActions(app, f.finish)
             tap(app, "Discard session")
             let dialog = app.tables.firstMatch
             wait(dialog.staticTexts["Discard this paused session?"], "Discard confirmation")
@@ -100,8 +105,7 @@ final class WatchParityTests: XCTestCase {
         tap(app, "Pause")
         shot("\(mode)-save-pause")
         let pauseButtons = mode == "Climbing" ? f.pitchPause : f.pause
-        ordered(app, pauseButtons)
-        XCTAssertEqual(app.buttons["End pitch"].exists, mode == "Climbing")
+        orderedActions(app, pauseButtons)
 
         tap(app, "Resume")
         wait(app.buttons["Pause"], "Live after resume")
@@ -118,12 +122,11 @@ final class WatchParityTests: XCTestCase {
         tap(app, "Flash")
         wait(app.buttons["Pause"], "Rest after flash")
         tap(app, "Pause")
-        ordered(app, f.pause)
-        XCTAssertFalse(app.buttons["End pitch"].exists)
+        orderedActions(app, f.pause)
 
         tap(app, "Finish")
         shot("\(mode)-save-finish")
-        ordered(app, f.finish)
+        orderedActions(app, f.finish)
 
         tap(app, "Keep tracking")
         wait(app.buttons["Finish"], "Finish after keep tracking")
