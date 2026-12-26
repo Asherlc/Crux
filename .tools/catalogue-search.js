@@ -26,7 +26,8 @@ function phoneAdapters(request) {
 }
 
 export function catalogueSearch(request) {
-  return new ClimbingCatalogue({ adapters: phoneAdapters(request) });
+  const adapters = phoneAdapters(request);
+  return { catalogue: new ClimbingCatalogue({ adapters }), adapterCount: adapters.length };
 }
 
 export function catalogueMatcher(request) {

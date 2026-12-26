@@ -7,7 +7,7 @@ export { downloadAreas, discoverNearbyAreas, downloadSelectedArea, findProblems,
 export async function routeLinks({ name, sources }, fetchFn) {
   if (!sources.length) return [];
   const request = catalogueRequest(fetchFn);
-  const catalogue = catalogueSearch(request);
+  const { catalogue } = catalogueSearch(request);
   const { climbs } = await catalogue.searchClimbs(name);
   // Names are ambiguous. Only trust a single catalogue group containing a known native ID.
   const matches = climbs.filter(group => group.sources.some(({ attribution }) =>

@@ -16,8 +16,9 @@ function discoverNearby(catalogue, center, radiusM) {
   return catalogue.searchNearby(+center.lat.toFixed(3), +center.lon.toFixed(3), radiusM + 80);
 }
 
-function catalogueUnavailable(result) {
-  return !result.areas.length && !result.complete && result.issues.length > 0 &&
+function catalogueUnavailable(result, adapterCount) {
+  return !result.areas.length && !result.complete &&
+    result.issues.length === adapterCount &&
     result.issues.every(issue => issue.status === 'failed' || issue.status === 'unsupported');
 }
 const attributionLabel = sources => {
@@ -270,9 +271,9 @@ async function findClimbs(kind, { name, center }, fetchFn) {
   if (center !== undefined) {
     if (name !== undefined || !validFix(center)) fail('Supply only a valid center');
     // Round before discovery. Keep the original fix on the phone for local ranking.
-    const catalogue = catalogueSearch(requestFn);
+    const { catalogue, adapterCount } = catalogueSearch(requestFn);
     const discovery = await discoverNearby(catalogue, center, 250);
-    if (catalogueUnavailable(discovery)) fail('Catalogue unavailable');
+    if (catalogueUnavailable(discovery, adapterCount)) fail('Catalogue unavailable');
     const areas = (discovery.areas || []).map(item => ({
       item,
       area: item.area,
@@ -362,7 +363,7 @@ async function namedAreas(catalogue, discovery, input) {
     attemptedRead = true;
     const result = await catalogue.getAreaRoutes(item);
     if (!result.complete) partial = true;
-    if (result.complete || result.climbs.length || result.issues.some(issue => issue.status === 'incomplete')) successfulRead = true;
+    if (!routesUnavailable(result) || result.childAreas.length) successfulRead = true;
     const climbs = result.climbs.filter(climb => {
       const keys = climb.sources.map(source => source.attribution.providerId + ':' + source.attribution.externalId);
       if (keys.some(key => emittedClimbs.has(key))) return false;
@@ -381,9 +382,9 @@ async function namedAreas(catalogue, discovery, input) {
 
 // Preview only. Fetch routes for the selected provider ID after a tap.
 export async function discoverNearbyAreas({ center, radiusM = 1000 }, fetchFn) {
-  const catalogue = catalogueSearch(catalogueRequest(fetchFn));
+  const { catalogue, adapterCount } = catalogueSearch(catalogueRequest(fetchFn));
   const result = await discoverNearby(catalogue, center, radiusM);
-  if (catalogueUnavailable(result)) fail('Catalogue unavailable. Try again later.');
+  if (catalogueUnavailable(result, adapterCount)) fail('Catalogue unavailable. Try again later.');
   const areas = [];
   for (const item of result.areas) {
     const area = item.area;
@@ -395,7 +396,7 @@ export async function discoverNearbyAreas({ center, radiusM = 1000 }, fetchFn) {
 }
 
 export async function downloadSelectedArea(area, fetchFn, includeLinks = false) {
-  const catalogue = catalogueSearch(catalogueRequest(fetchFn));
+  const { catalogue } = catalogueSearch(catalogueRequest(fetchFn));
   const result = await catalogue.getAreaRoutes(area.item);
   if (routesUnavailable(result)) fail('Catalogue unavailable. Try again later.');
   const normalized = routeResult(area.item, result, attributionLabel(area.item.sources));
@@ -414,9 +415,9 @@ export async function downloadAreas(input, fetchFn, center, radiusM = 250, inclu
   }
   if (center === undefined && (/^[a-z][a-z0-9+.-]*:/i.test(input) || input.length < 3 || input.length > 60)) fail('Area name must be 3–60 characters');
   const send = catalogueRequest(fetchFn);
-  const catalogue = catalogueSearch(send);
+  const { catalogue, adapterCount } = catalogueSearch(send);
   const discovery = center !== undefined ? await discoverNearby(catalogue, center, radiusM) : await catalogue.searchAreas(input);
-  if (catalogueUnavailable(discovery)) fail('Catalogue unavailable. Try again later.');
+  if (catalogueUnavailable(discovery, adapterCount)) fail('Catalogue unavailable. Try again later.');
   if (!center) return cataloguePacks(await namedAreas(catalogue, discovery, input), null, radiusM, includeLinks);
   const packs = [];
   let attemptedRead = false;
