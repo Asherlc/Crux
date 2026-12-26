@@ -123,8 +123,13 @@ private struct ClimbEditor: View {
                 TextField("Grade", text: $grade)
                 Picker("Style", selection: $style) { ForEach(["Onsight", "Flash", "Redpoint", "Repeat", "Attempt"], id: \.self) { Text($0) } }
                 TextField("Route name", text: $route)
+                #if os(watchOS)
+                WatchStepper(title: "Falls", value: $falls, range: 0...99)
+                if entry.session.mode == "Outdoor" { WatchStepper(title: "Pitches", value: $pitches, range: 1...64) }
+                #else
                 Stepper("Falls: \(falls)", value: $falls, in: 0...99)
                 if entry.session.mode == "Outdoor" { Stepper("Pitches: \(pitches)", value: $pitches, in: 1...64) }
+                #endif
                 Toggle("Exclude climb from totals", isOn: $excluded)
                 TextField("Ascent (m)", value: $height, format: .number)
                 TextField("Longest fall (m)", value: $longest, format: .number)
