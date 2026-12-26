@@ -101,7 +101,8 @@ function rockRoute(climb, name, point, nameSearch = false) {
 
   const ordered = (climb.pitches || []).slice().sort((a, b) => a.pitchNumber - b.pitchNumber);
   if (ordered.length > maxRoutePitches || !ordered.every((p, i) => p.pitchNumber === i + 1)) return;
-  const values = ordered.length ? ordered : [{ grades: eightASport ? { french: climb.grade } : { yds: climb.grade } }];
+  const values = ordered.length ? ordered : [{ grades: eightASport ? { french: climb.grade } :
+    kayaRoute ? { yds: climb.grade, french: climb.grade, uiaa: climb.grade } : { yds: climb.grade } }];
   for (const system of eightASport ? ['French'] : ['YDS', 'French', 'UIAA']) {
     const pitches = values.map(p => ({ discipline: 'rock', system, grade: p.grades?.[system.toLowerCase()] }));
     const route = { name, point, pitches };
@@ -246,6 +247,7 @@ export function findRoutes({ name }, fetchFn) {
 async function findClimbs(kind, { name, center }, fetchFn) {
   const requestFn = catalogueRequest(fetchFn);
   const choices = new Map();
+  const explicitKeys = new Set();
   const distance = point => rangeTo(center, point)?.metres ?? Infinity;
   function add(climb, source, area) {
     if (climb.kind !== kind || (kind === 'route' && climb.setting === 'indoor')) return;
@@ -258,7 +260,11 @@ async function findClimbs(kind, { name, center }, fetchFn) {
     const route = kind === 'route' ? rockRoute(climb, label, point, true) : boulder(climb, label, point);
     if (!route || (center && distance(point) > 150)) return;
     const key = JSON.stringify([route.name.toLowerCase(), point.lat, point.lon, kind === 'boulder' ? route.pitches[0].grade : null]);
-    if (!choices.has(key)) choices.set(key, { ...route, area: (area?.name || local?.name || '').slice(0, 120), source });
+    const explicit = kind === 'route' && climb.pitches?.length > 0;
+    if (!choices.has(key) || (explicit && !explicitKeys.has(key))) {
+      choices.set(key, { ...route, area: (area?.name || local?.name || '').slice(0, 120), source });
+      if (explicit) explicitKeys.add(key);
+    }
   }
 
   if (center !== undefined) {

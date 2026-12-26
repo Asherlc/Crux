@@ -366,17 +366,53 @@ test('problem suggestions round nearby discovery, keep boulders inside 150 m, an
 
 test('route name search keeps outdoor roped climbs when other providers fail', async () => {
   const route = { ...kayaClimb, id: '9002', slug: 'Pebble-59', climb_type: { name: 'Routes' }, grade: { name: '5.9' } };
+  const french = { ...route, id: '9005', slug: 'Pebble-6a', grade: { name: '6a' },
+    subarea: { ...kayaClimb.subarea, latitude: 38.001, longitude: -120 } };
+  const invalid = { ...route, id: '9003', grade: { name: 'V5' },
+    subarea: { ...kayaClimb.subarea, latitude: 38.002, longitude: -120 } };
   const routes = await findRoutes({ name: ' Pebble ' }, req => {
     if (!req.url.includes('kayaclimb.com')) return { status: 503 };
-    return { body: { data: { webSearchForClimb: [kayaClimb, route,
-      { ...route, id: '9003', grade: { name: 'V5' } },
+    return { body: { data: { webSearchForClimb: [kayaClimb, route, french, invalid,
       { ...route, id: '9004', name: 'Pebble gym', gym: { id: '1', name: 'Gym' } }] } } };
   });
   assert.deepEqual(routes.map(r => [r.name, r.source, r.pitches]), [
-    ['Pebble', 'kaya', [{ discipline: 'rock', system: 'YDS', grade: '5.9' }]]
+    ['Pebble', 'kaya', [{ discipline: 'rock', system: 'YDS', grade: '5.9' }]],
+    ['Pebble', 'kaya', [{ discipline: 'rock', system: 'French', grade: '6a' }]]
   ]);
   assert.deepEqual(routes[0].point, { lat: 38, lon: -120 });
   await assert.rejects(findRoutes({ name: 'ab' }, () => assert.fail('Unexpected network request')), /3–60/);
+});
+
+test('published pitches win over inferred fallback for the same name and point', async () => {
+  const routes = await findRoutes({ name: 'Pebble' }, req => {
+    if (req.url.includes('mountainproject.com/api/v2/search')) {
+      return { body: { total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+        id: 'routes.42', type: 'Route', title: 'Pebble', url: 'https://www.mountainproject.com/route/42/pebble',
+        breadcrumbs: 'Garden', difficulty: { string: '5.10a' }, location: [-120, 38], tags: ['Sport']
+      } }] } };
+    }
+    if (req.url.includes('typesense-01.openbeta.io')) {
+      return { body: { found: 1, page: 1, search_cutoff: false,
+        hits: [{ document: { climbUUID: climb.uuid, climbName: 'Pebble' } }] } };
+    }
+    if (req.url === 'https://api.openbeta.io') {
+      const { query } = JSON.parse(req.body);
+      if (query.includes('CatalogueClimb')) return { body: { data: { climb: {
+        uuid: climb.uuid, name: 'Pebble', type: { sport: true }, grades: { yds: '5.10c' },
+        pitches: [{ pitchNumber: 1, grades: { yds: '5.10c' } }], metadata: { lat: 38, lng: -120 },
+        parent: { uuid: area.uuid, area_name: 'Garden', metadata: area.metadata },
+        pathTokens: area.pathTokens, ancestors: area.ancestors
+      } } } };
+      if (query.includes('CatalogueParentContext')) {
+        const { uuid: id } = JSON.parse(req.body).variables;
+        return { body: { data: { area: { ...area, uuid: id, ancestors: [], pathTokens: ['Garden'], children: [] } } } };
+      }
+    }
+    return { status: 503 };
+  });
+  assert.deepEqual(routes.map(r => [r.name, r.source, r.pitches]), [
+    ['Pebble', 'openbeta', [{ discipline: 'rock', system: 'YDS', grade: '5.10c' }]]
+  ]);
 });
 
 test('problem name search works without a location and invalid or conflicting queries never fetch', async () => {
