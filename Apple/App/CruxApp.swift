@@ -527,6 +527,9 @@ struct Recorder: View {
                                 Text(discipline == "top-rope" ? "Top rope" : discipline.capitalized).tag(discipline)
                             }
                         }
+                        #if os(watchOS)
+                        .pickerStyle(.navigationLink)
+                        #endif
                     }
                     #if os(watchOS)
                     Picker("Grade system", selection: Binding(get: { record.system ?? "" }, set: book.setSystem)) {
