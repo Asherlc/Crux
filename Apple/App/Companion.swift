@@ -34,13 +34,13 @@ struct AreaInventory: Codable {
 
 @MainActor @Observable
 final class Companion: NSObject, WCSessionDelegate {
-    private enum ProblemLookupError: LocalizedError {
+    private enum ClimbLookupError: LocalizedError {
         case unavailable, invalidRequest, failed
         var errorDescription: String? {
             switch self {
-            case .unavailable: return "Problem search is unavailable."
-            case .invalidRequest: return "Problem search request is invalid."
-            case .failed: return "Problem search failed."
+            case .unavailable: return "Climb search is unavailable."
+            case .invalidRequest: return "Climb search request is invalid."
+            case .failed: return "Climb search failed."
             }
         }
     }
@@ -113,26 +113,26 @@ final class Companion: NSObject, WCSessionDelegate {
     #endif
 
     @MainActor
-    func findProblems(name: String, center: [String: Double]?) async throws -> [String] {
-        guard center == nil ? (3...60).contains(name.count) : name.isEmpty else {
-            throw ProblemLookupError.invalidRequest
+    func findClimbs(name: String, center: [String: Double]?, bouldering: Bool) async throws -> [String] {
+        guard center == nil ? (3...60).contains(name.count) : bouldering && name.isEmpty else {
+            throw ClimbLookupError.invalidRequest
         }
         #if os(iOS)
-        return try await CatalogueDownload.findProblems(name: name, center: center)
+        return try await CatalogueDownload.findClimbs(name: name, center: center, bouldering: bouldering)
         #else
-        guard let connection, connection.isReachable else { throw ProblemLookupError.unavailable }
+        guard let connection, connection.isReachable else { throw ClimbLookupError.unavailable }
         return try await withCheckedThrowingContinuation { continuation in
-            var message: [String: Any] = ["query": "findProblems", "name": name]
+            var message: [String: Any] = ["query": bouldering ? "findProblems" : "findRoutes", "name": name]
             if let center { message["center"] = center }
             connection.sendMessage(message, replyHandler: { reply in
                 guard let results = reply["results"] as? [String], results.count <= 100,
                       results.reduce(0, { $0 + $1.utf8.count }) <= 48_000 else {
-                    continuation.resume(throwing: ProblemLookupError.failed)
+                    continuation.resume(throwing: ClimbLookupError.failed)
                     return
                 }
                 continuation.resume(returning: results)
             }, errorHandler: { _ in
-                continuation.resume(throwing: ProblemLookupError.unavailable)
+                continuation.resume(throwing: ClimbLookupError.unavailable)
             })
         }
         #endif
@@ -307,28 +307,29 @@ final class Companion: NSObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
         guard Set(message.keys) == Set(["query", "name"]) || Set(message.keys) == Set(["query", "name", "center"]),
-              message["query"] as? String == "findProblems",
+              let query = message["query"] as? String, ["findProblems", "findRoutes"].contains(query),
               let name = message["name"] as? String,
-              message["center"] == nil ? (3...60).contains(name.count) : name.isEmpty else {
-            replyHandler(["error": "Invalid problem search request."])
+              message["center"] == nil ? (3...60).contains(name.count) : query == "findProblems" && name.isEmpty else {
+            replyHandler(["error": "Invalid climb search request."])
             return
         }
+        let bouldering = query == "findProblems"
         let center: [String: Double]?
         if let raw = message["center"] {
             guard let point = raw as? [String: Double], Set(point.keys) == Set(["lat", "lon"]),
                   point.values.allSatisfy({ $0.isFinite }),
                   let latitude = point["lat"], let longitude = point["lon"],
                   (-90...90).contains(latitude), (-180...180).contains(longitude) else {
-                replyHandler(["error": "Invalid problem search request."])
+                replyHandler(["error": "Invalid climb search request."])
                 return
             }
             center = point
         } else { center = nil }
         Task { @MainActor in
             do {
-                let results = try await CatalogueDownload.findProblems(name: name, center: center)
+                let results = try await CatalogueDownload.findClimbs(name: name, center: center, bouldering: bouldering)
                 guard results.count <= 100, results.reduce(0, { $0 + $1.utf8.count }) <= 48_000 else {
-                    replyHandler(["error": "Problem search reply is too large."])
+                    replyHandler(["error": "Climb search reply is too large."])
                     return
                 }
                 replyHandler(["results": results])

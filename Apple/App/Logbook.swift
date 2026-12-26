@@ -566,11 +566,11 @@ final class Logbook {
                                  longitude: fix.coordinate.longitude, mode: mode)) ?? []
     }
 
-    func findProblems(name: String = "", near point: Session.Point? = nil) async throws -> [RouteChoice] {
+    func findClimbs(bouldering: Bool, name: String = "", near point: Session.Point? = nil) async throws -> [RouteChoice] {
         let center = point.map { ["lat": $0.lat, "lon": $0.lon] }
-        let results = try await companion.findProblems(name: name, center: center)
+        let results = try await companion.findClimbs(name: name, center: center, bouldering: bouldering)
         try Task.checkCancellation()
-        return try core.routes(areas: ["{\"routes\":[" + results.joined(separator: ",") + "]}"], mode: "Boulder")
+        return try core.routes(areas: ["{\"routes\":[" + results.joined(separator: ",") + "]}"], mode: bouldering ? "Boulder" : "Outdoor")
     }
 
     func selectRoute(_ route: RouteChoice?) {

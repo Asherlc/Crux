@@ -923,9 +923,9 @@ function page(audio = {}) {
   const createHeart = audio.createHeart || realHeart;
   const guideViews = audio.guideViews || realGuideViews;
   const nearbyBook = audio.nearbyBook || (() => []);
-  const bookViews = new Function('Geolocation', 'nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'routeSignature', 'readSector', 'usableProblem',
+  const bookViews = new Function('Geolocation', 'nearbyBook', 'validFix', 'rangeTo', 'gradeRank', 'routeSignature', 'readSector', 'usableProblem', 'routeKey',
     bookSource.replace(/^import .*;\n/gm, '').replace('export const bookViews', 'const bookViews') + '\nreturn bookViews;')(
-      audio.Geolocation || class { onChange(fn) { this.read = fn; } start() { this.read(); } getStatus() { return 'A'; } getLatitude() { return 37.7; } getLongitude() { return -122.4; } offChange() {} stop() {} }, nearbyBook, validFix, rangeTo, gradeRank, routeSignature, audio.readSector, usableProblem);
+      audio.Geolocation || class { onChange(fn) { this.read = fn; } start() { this.read(); } getStatus() { return 'A'; } getLatitude() { return 37.7; } getLongitude() { return -122.4; } offChange() {} stop() {} }, nearbyBook, validFix, rangeTo, gradeRank, routeSignature, audio.readSector, usableProblem, routeKey);
   const actualSectors = new Function('listSectors', 'saveSector', 'readSector', 'deleteSector', 'clearSectors', 'usableProblem',
     sectorSource.replace(/^import .*;\n/gm, '').replace('export const sectorViews', 'const sectorViews') + '\nreturn sectorViews;')(
       audio.listSectors || (() => audio.nearbyBook ? [{ name: 'Offline', count: 1 }] : []), audio.saveSector || (() => {}), audio.readSector || (() => null), audio.deleteSector || (() => {}), audio.clearSectors || (() => {}), usableProblem);
@@ -3251,6 +3251,60 @@ test('Search by name cancels a pending nearby fix and searches a nested download
   click(p, 'Arch · 5.10b/c'); click(p, 'Prepare route');
   assert.equal(p.preparedRoute.route.name, 'Arch');
   assert.equal(p.session, null);
+  p.onDestroy();
+});
+
+function sessionSearch(options) {
+  const { p } = inputDevice({ realSectors: true, realMaps: true, ...options });
+  click(p, 'Climbing'); click(p, 'Begin session'); p.show('gps');
+  click(p, 'Routes'); click(p, 'Search by name');
+  for (const key of ['ABCDEF', 'A', 'MNOPQR', 'R', 'ABCDEF', 'C']) click(p, key);
+  return p;
+}
+
+test('in-session route search works without downloads or GPS and preserves online pitches', async () => {
+  const p = sessionSearch();
+  const queries = [];
+  const route = guidedRoute(2, 'The Arch');
+  p.request = async query => { queries.push(query); return { routes: [{ ...route, source: 'openbeta' }] }; };
+  click(p, 'Done');
+  await flushPromises();
+  assert.deepEqual(queries, [{ method: 'findRoutes', name: 'ARC' }]);
+  click(p, 'The Arch · 5.10a');
+  click(p, 'Use route');
+  assert.deepEqual(p.session.selectedRoute.route, route);
+  assert.equal(p.session.grade, '5.8');
+  p.onDestroy();
+});
+
+test('saved routes stay usable during search, after failure and alongside distinct online matches', async () => {
+  const saved = bookRoute(bookRow('Arch'));
+  const p = sessionSearch({
+    listSectors: () => [{ name: 'Granite', count: 1 }],
+    readSector: () => ({ name: 'Granite', routes: [saved] })
+  });
+  let resolve;
+  p.request = () => new Promise(done => { resolve = done; });
+  const labels = () => p.widgets.map(w => w.spec.text);
+  click(p, 'Done');
+  assert.ok(labels().includes('Arch · 5.10b/c'));
+  click(p, 'Name · ARC');
+  p.request = async () => ({ routes: [saved, bookRoute(bookRow('Arc Wall'))] });
+  click(p, 'Done');
+  await flushPromises();
+  resolve({ routes: [bookRoute(bookRow('Arc stale'))] });
+  await flushPromises();
+  assert.equal(labels().filter(l => l === 'Arch · 5.10b/c').length, 1);
+  assert.ok(labels().includes('Arc Wall · 5.10b/c'));
+  assert.ok(!labels().includes('Arc stale · 5.10b/c'));
+  click(p, 'Name · ARC');
+  p.request = async () => { throw Error('Disconnected'); };
+  click(p, 'Done');
+  await flushPromises();
+  assert.ok(labels().includes('Catalogue offline'));
+  assert.ok(!labels().includes('Arc Wall · 5.10b/c'));
+  click(p, 'Arch · 5.10b/c'); click(p, 'Use route');
+  assert.deepEqual(p.session.selectedRoute.route, saved);
   p.onDestroy();
 });
 

@@ -38,8 +38,8 @@ enum CatalogueDownload {
         try await lookup(.areas, input: name, center: center, radius: radius)
     }
 
-    static func findProblems(name: String, center: [String: Double]?) async throws -> [String] {
-        try await lookup(.problems, input: name, center: center)
+    static func findClimbs(name: String, center: [String: Double]?, bouldering: Bool) async throws -> [String] {
+        try await lookup(bouldering ? .problems : .routes, input: name, center: center)
     }
 
     static func routeLinks(name: String, sources: [AreaCatalogue.RouteSource]) async throws -> [AreaCatalogue.RouteSource] {
@@ -49,7 +49,7 @@ enum CatalogueDownload {
         return try links.map { try JSONDecoder().decode(AreaCatalogue.RouteSource.self, from: Data($0.utf8)) }
     }
 
-    private enum Lookup: String { case areas, problems, nearby, selected, links }
+    private enum Lookup: String { case areas, routes, problems, nearby, selected, links }
 
     private static func lookup(_ mode: Lookup, input: String = "", center: [String: Double]? = nil, radius: Int = 250) async throws -> [String] {
         guard mode == .selected || !input.contains("://"), let context = JSContext(),
@@ -68,6 +68,7 @@ enum CatalogueDownload {
                     case 'links': return Catalogue.routeLinks(JSON.parse(name), request);
                     case 'nearby': return Catalogue.discoverNearbyAreas({center, radiusM: radius}, request);
                     case 'selected': return Catalogue.downloadSelectedArea(JSON.parse(name), request, true);
+                    case 'routes': return Catalogue.findRoutes({name}, request);
                     case 'problems': return Catalogue.findProblems(center ? {center} : {name}, request);
                     default: return Catalogue.downloadAreas(name, request, center || undefined, radius, true);
                     }

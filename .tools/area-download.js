@@ -91,6 +91,25 @@ function boulder(climb, name, point) {
   if (!(climb.pitches?.length > 1) && usableProblem(route)) return route;
 }
 
+function rockRoute(climb, name, point, nameSearch = false) {
+  const types = climb.tags?.filter(t => t.kind === 'climb_type' && t.scope === 'direct');
+  const eightASport = climb.providerId === 'eight-a' && climb.url?.startsWith('https://www.8a.nu/crags/sportclimbing/');
+  const kayaRoute = nameSearch && climb.providerId === 'kaya' && climb.setting === 'outdoor';
+  const rockTypes = types?.length && types.every(t =>
+    /^(sport|trad|tr|top rope)$/i.test(t.label) || (kayaRoute && t.label === 'Routes'));
+  if (!rockTypes && !(eightASport && !climb.tags?.length)) return;
+
+  const ordered = (climb.pitches || []).slice().sort((a, b) => a.pitchNumber - b.pitchNumber);
+  if (ordered.length > maxRoutePitches || !ordered.every((p, i) => p.pitchNumber === i + 1)) return;
+  const values = ordered.length ? ordered : [{ grades: eightASport ? { french: climb.grade } :
+    kayaRoute ? { yds: climb.grade, french: climb.grade, uiaa: climb.grade } : { yds: climb.grade } }];
+  for (const system of eightASport ? ['French'] : ['YDS', 'French', 'UIAA']) {
+    const pitches = values.map(p => ({ discipline: 'rock', system, grade: p.grades?.[system.toLowerCase()] }));
+    const route = { name, point, pitches };
+    if (usableRoute(route)) return route;
+  }
+}
+
 function sectors(result, sectorLimit, oversized, radiusM, includeLinks) {
   const { searchArea: area, candidates, providerId } = result;
   const supported = [];
@@ -102,27 +121,8 @@ function sectors(result, sectorLimit, oversized, radiusM, includeLinks) {
     const exact = position(locations.find(l => l.scope === 'climb')?.coordinates);
     const point = exact || position(area.coordinates) || position(locations.slice().reverse().find(l => l.scope === 'area' && l.coordinates)?.coordinates);
     const name = climb.name?.trim().slice(0, 120);
-    let route;
-    if (climb.kind === 'boulder') {
-      route = boulder(climb, name, point);
-    } else if (climb.kind === 'route') {
-      const types = climb.tags?.filter(t => t.kind === 'climb_type' && t.scope === 'direct');
-      const eightASport = climb.providerId === 'eight-a' && typeof climb.url === 'string' &&
-        climb.url.startsWith('https://www.8a.nu/crags/sportclimbing/');
-      const missingTags = !Array.isArray(climb.tags) || climb.tags.length === 0;
-      if ((types?.length && types.every(t => /^(sport|trad|tr|top rope)$/i.test(t.label))) || (missingTags && eightASport)) {
-        const ordered = pitches.slice().sort((a, b) => a.pitchNumber - b.pitchNumber);
-        if (ordered.every((p, i) => p.pitchNumber === i + 1)) {
-          const values = ordered.length ? ordered : [{ grades: eightASport ? { french: climb.grade } : { yds: climb.grade } }];
-          for (const system of eightASport ? ['French'] : ['YDS', 'French', 'UIAA']) {
-            const candidate = { name, point, pitches: values.map(p => ({
-              discipline: 'rock', system, grade: p.grades[system.toLowerCase()]
-            })) };
-            if (usableRoute(candidate)) { route = candidate; break; }
-          }
-        }
-      }
-    }
+    const route = climb.kind === 'boulder' ? boulder(climb, name, point) :
+      climb.kind === 'route' ? rockRoute(climb, name, point) : null;
     if (!route) { omitted++; continue; }
     supported.push({ route, links: climb.links, fallback: exact ? 0 : 1, inferred: climb.kind === 'route' && !pitches.length ? 1 : 0 });
   }
@@ -235,29 +235,42 @@ export function catalogueRequest(fetchFn, modeOverride) {
   return send;
 }
 
-// Review suggestions are transient. Do not create packs or send a recording.
-export async function findProblems({ name, center }, fetchFn) {
+// Session lookups return transient choices without creating area packs.
+export function findProblems(query, fetchFn) {
+  return findClimbs('boulder', query, fetchFn);
+}
+
+export function findRoutes({ name }, fetchFn) {
+  return findClimbs('route', { name }, fetchFn);
+}
+
+async function findClimbs(kind, { name, center }, fetchFn) {
   const requestFn = catalogueRequest(fetchFn);
-  const matcher = phoneCatalogueMatcher(requestFn);
-  const catalogue = catalogueSearch(requestFn);
-  const problems = new Map();
+  const choices = new Map();
+  const explicitKeys = new Set();
   const distance = point => rangeTo(center, point)?.metres ?? Infinity;
   function add(climb, source, area) {
-    if (climb.kind !== 'boulder') return;
+    if (climb.kind !== kind || (kind === 'route' && climb.setting === 'indoor')) return;
     const locations = climb.locations || [];
     const local = locations.slice().reverse().find(l => l.scope === 'area');
     const located = locations.slice().reverse().find(l => l.scope === 'area' && l.coordinates);
     const point = position(locations.find(l => l.scope === 'climb')?.coordinates) ||
       position(area?.coordinates) || position(located?.coordinates);
-    const route = boulder(climb, climb.name?.trim().slice(0, 120), point);
+    const label = climb.name?.trim().slice(0, 120);
+    const route = kind === 'route' ? rockRoute(climb, label, point, true) : boulder(climb, label, point);
     if (!route || (center && distance(point) > 150)) return;
-    const key = JSON.stringify([route.name.toLowerCase(), point.lat, point.lon, route.pitches[0].grade]);
-    if (!problems.has(key)) problems.set(key, { ...route, area: (area?.name || local?.name || '').slice(0, 120), source });
+    const key = JSON.stringify([route.name.toLowerCase(), point.lat, point.lon, kind === 'boulder' ? route.pitches[0].grade : null]);
+    const explicit = kind === 'route' && climb.pitches?.length > 0;
+    if (!choices.has(key) || (explicit && !explicitKeys.has(key))) {
+      choices.set(key, { ...route, area: (area?.name || local?.name || '').slice(0, 120), source });
+      if (explicit) explicitKeys.add(key);
+    }
   }
 
   if (center !== undefined) {
     if (name !== undefined || !validFix(center)) fail('Supply only a valid center');
     // Round before discovery. Keep the original fix on the phone for local ranking.
+    const catalogue = catalogueSearch(requestFn);
     const discovery = await discoverNearby(catalogue, center, 250);
     if (catalogueUnavailable(discovery)) fail('Catalogue unavailable');
     const areas = (discovery.areas || []).map(item => ({
@@ -273,16 +286,16 @@ export async function findProblems({ name, center }, fetchFn) {
     });
   } else {
     name = typeof name === 'string' ? name.trim() : '';
-    if (name.length < 3 || name.length > 60 || /^[a-z][a-z0-9+.-]*:/i.test(name)) fail('Problem name must be 3–60 characters');
-    const sources = await matcher.search({ providerId: 'crux', externalId: null, sourceUrl: null,
-      kind: 'boulder', name, setting: null, locations: [] }).catch(error => error.sources || []);
+    if (name.length < 3 || name.length > 60 || /^[a-z][a-z0-9+.-]*:/i.test(name)) fail('Climb name must be 3–60 characters');
+    const sources = await phoneCatalogueMatcher(requestFn).search({ providerId: 'crux', externalId: null, sourceUrl: null,
+      kind, name, setting: null, locations: [] }).catch(error => error.sources || []);
     if (!sources.length) fail('Catalogue unavailable');
     for (const source of sources) {
       for (const { candidate } of source.matches) add(candidate, source.providerId);
     }
   }
   const score = p => center ? distance(p.point) : Number(p.name.toLowerCase() !== name.toLowerCase());
-  return [...problems.values()].sort((a, b) => score(a) - score(b)).slice(0, 10);
+  return [...choices.values()].sort((a, b) => score(a) - score(b)).slice(0, 10);
 }
 
 const routeResult = (item, result, groupingLabel, ancestors = item.area.ancestors) => ({

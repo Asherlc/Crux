@@ -2,7 +2,7 @@
 import { catalogueRequest } from './area-download.js';
 import { catalogueSearch } from './catalogue-search.js';
 
-export { downloadAreas, discoverNearbyAreas, downloadSelectedArea, findProblems } from './area-download.js';
+export { downloadAreas, discoverNearbyAreas, downloadSelectedArea, findProblems, findRoutes } from './area-download.js';
 
 export async function routeLinks({ name, sources }, fetchFn) {
   if (!sources.length) return [];
