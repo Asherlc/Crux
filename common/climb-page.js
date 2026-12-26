@@ -1161,26 +1161,29 @@ return BasePage({
   },
   setupView() {
     const prepared = this.preparedRouteForSetup();
+    const boulder = this.setup.mode === 'Boulder';
+    const outdoor = this.setup.mode === 'Outdoor';
     if (prepared) {
       const name = Array.from(prepared.name);
       this.button(`${name.length > 12 ? name.slice(0, 11).join('') + '…' : prepared.name} · Clear`, 36,
         () => { this.preparedRoute = null; this.render(); }, false, 130, 220, 16);
-    } else this.text('SET YOUR CLIMB', 44, 24, C.cyan);
-    this.button(this.setup.discipline === 'top-rope' ? 'Top rope' : title(this.setup.discipline), 92, () => {
+    } else this.text(boulder ? 'BOULDERING' : 'SET YOUR CLIMB', 44, 24, C.cyan);
+    if (!boulder) this.button(this.setup.discipline === 'top-rope' ? 'Top rope' : title(this.setup.discipline), 92, () => {
       this.preparedRoute = null;
       delete this.setup.plan;
       this.setup.discipline = cycle(recordingDisciplines[this.setup.mode], this.setup.discipline);
       if (!systemsByDiscipline[this.setup.discipline].includes(this.setup.system)) this.setup.system = systemsByDiscipline[this.setup.discipline][0];
       this.defaultGrade(); this.render();
-    }, false, 78, this.setup.mode === 'Outdoor' ? 150 : 324);
-    this.button(this.setup.system, this.setup.mode === 'Outdoor' ? 92 : 152, () => {
+    }, false, 78, outdoor ? 150 : 324);
+    const systemRow = outdoor ? 92 : boulder ? 120 : 152;
+    this.button(this.setup.system, systemRow, () => {
       this.preparedRoute = null;
       delete this.setup.plan;
       this.setup.system = cycle(systemsByDiscipline[this.setup.discipline], this.setup.system);
       this.defaultGrade(); this.render();
-    }, false, this.setup.mode === 'Outdoor' ? 245 : 78, this.setup.mode === 'Outdoor' ? 150 : 324);
-    this.gradeControls(this.setup, this.setup.mode === 'Outdoor' ? 152 : 212);
-    if (this.setup.mode === 'Outdoor') {
+    }, false, outdoor ? 245 : 78, outdoor ? 150 : 324);
+    this.gradeControls(this.setup, outdoor ? 152 : boulder ? 190 : 212);
+    if (outdoor) {
       this.button('Choose route', 212, () => this.openBook({ nearby: true }), false, 78, 324, 21);
     }
     this.button(this.session ? 'Save setup' : 'Begin session', 274, () => this.saveSetup(), true, 78, 324);
@@ -1773,9 +1776,10 @@ return BasePage({
     if (this.session.mode === 'Hangboard') { this.hangControls(); return; }
     const s = this.session;
     this.text('TRACKING CONTROLS', 44, 24, C.cyan);
+    const outdoor = this.session.mode === 'Outdoor';
     const low = s.auto && s.phase === 'rest' && s.discipline === 'boulder';
-    this.button(this.session.mode === 'Outdoor' ? 'Auto pitch / falls' : `Auto: ${this.session.auto ? 'On' : 'Off'}`, 85, () => {
-      if (this.session.mode === 'Outdoor') { this.show('pitchControls'); return; }
+    this.button(outdoor ? 'Pitch / route' : `Auto: ${this.session.auto ? 'On' : 'Off'}`, 85, () => {
+      if (outdoor) { this.show('pitchControls'); return; }
       this.session.auto = !this.session.auto;
       this.stopMotion(); this.resetDetector(); this.persist(); this.render();
     }, false, low ? 80 : 78, low ? 150 : 324);
@@ -1786,16 +1790,15 @@ return BasePage({
     this.button('Lock wrist', 141, () => this.lockWrist('manual'), true);
     this.button(`Lock: ${this.session.autoLock ? '10s' : 'Off'}`, 197, () => this.toggleAutoLock(), false, 80, 150);
     if (this.session.mode === 'Boulder') this.button('Nearby', 253, () => this.show('gps'), false, 80, 150);
-    else if (this.session.mode === 'Outdoor') this.button('Pitch / route', 253, () => this.show('pitchControls'), false, 80, 150);
     if (s.mode === 'Indoor') this.button(`Lead falls: ${s.leadFalls === undefined ? 'Auto' : s.leadFalls ? 'On' : 'Off'}`, 253,
       () => this.cycleLeadFalls(s), false, 80, 150, 18);
-    this.button('Live phone', 253, () => this.show('phone'), false, 245, 155);
+    this.button('Live phone', outdoor ? 197 : 253, () => this.show('phone'), false, 245, 155);
     if (this.planAtRest()) this.button('Workout', 309, () => this.show('planControls'), false, 80, 150);
-    if (!['paused', 'finished'].includes(this.session.phase)) this.button('Background', 309, () => {
+    if (!['paused', 'finished'].includes(this.session.phase)) this.button('Background', outdoor ? 253 : 309, () => {
       this.backgroundMessage = ''; this.show('background');
     }, false, this.planAtRest() ? 245 : 78, this.planAtRest() ? 155 : 324);
-    this.button('Display', 371, () => this.openDisplay(), false, 90, 140);
-    this.button('Back', 371, () => this.show('menu'), false, 245, 145);
+    this.button('Display', outdoor ? 309 : 371, () => this.openDisplay(), false, 90, 140);
+    this.button('Back', outdoor ? 309 : 371, () => this.show('menu'), false, 245, 145);
   },
   pitchControls() {
     const s = this.session;
@@ -2210,7 +2213,12 @@ return BasePage({
     const a = this.attempt();
     const outdoor = this.editingSession().mode === 'Outdoor';
     const boulder = !this.saved && this.session && this.session.mode === 'Boulder' && this.session.phase === 'rest';
-    this.text(`${outdoor ? 'ROUTE ' + a.routeIndex : 'CLIMB ' + (this.editIndex + 1)}${a.routeName ? ' · ' + a.routeName : ''} · ${clock(a.duration)}`, 40, 26, C.cyan);
+    const heading = `${outdoor ? 'ROUTE ' + a.routeIndex : 'CLIMB ' + (this.editIndex + 1)} · ${clock(a.duration)}`;
+    this.text(heading, a.routeName ? 22 : 40, a.routeName ? 20 : 26, C.cyan);
+    if (a.routeName) {
+      const chars = Array.from(a.routeName);
+      this.text(chars.length > 18 ? chars.slice(0, 17).join('') + '…' : a.routeName, 58, 18, C.cyan);
+    }
     this.gradeControls(a, 91);
     this.button(a.style, 158, () => this.show('style'));
     this.button(a.discipline === 'boulder' ? 'Height / falls' : 'Height / falls / pitches', 218, () => { this.field = 0; this.show('fields'); });

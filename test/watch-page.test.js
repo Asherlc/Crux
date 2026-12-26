@@ -3964,7 +3964,8 @@ test('setup layout keeps full-width start and non-overlapping pre-session contro
     const begin = get('Begin session'), signals = get('Signals'), controls = get('Controls');
     assert.deepEqual([begin.x, begin.w], [78, 324], `${mode} start width and alignment`);
     assert.ok(signals.x + signals.w <= controls.x || controls.x + controls.w <= signals.x, `${mode} Signals and Controls overlap`);
-    if (mode !== 'Outdoor') assert.equal(get('Boulder' === mode ? 'Boulder' : 'Lead')?.x, 78);
+    if (mode === 'Boulder') assert.ok(!get('Boulder'), `${mode} no interactive discipline button`);
+    else assert.equal(get('Lead')?.x, 78, `${mode} discipline button aligned`);
     p.session = createSession(mode, Date.now()); p.gpsEnabled = mode === 'Outdoor' || mode === 'Boulder';
     p.view = 'setup'; p.render();
     assert.deepEqual([get('Controls').x, get('Controls').w], [78, 324], `${mode} editing controls width and alignment`);
