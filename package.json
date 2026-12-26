@@ -1,6 +1,6 @@
 {
   "name": "crux",
-  "version": "0.46.24",
+  "version": "0.46.25",
   "private": true,
   "type": "module",
   "scripts": {
