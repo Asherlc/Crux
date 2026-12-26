@@ -516,12 +516,31 @@ function kayaOnly(req) {
       location_type: { id: '4', name: 'Subarea' },
       parent_location: { id: '11', name: 'Garden', slug: 'Garden',
         parent_location: { id: '10', name: 'Valley', slug: 'Valley' } }
-    }] } } };
+    }], webSearchForGym: [] } } };
   }
   if (query.includes('webSearchForClimb')) return { body: { data: { webSearchForClimb: [kayaClimb] } } };
   if (query.includes('webClimbsForLocation')) {
     return { body: { data: { webClimbsForLocation: [kayaClimb], webLocationsForLocation: [] } } };
   }
+  return { status: 503 };
+}
+
+const gym = {
+  id: '413', name: 'Touchstone Pacific Pipe', slug: 'touchstonepacificpipe',
+  city: 'Oakland', region: 'California', country: 'United States',
+  latitude: '37.815355', longitude: '-122.2892576'
+};
+const gymClimb = {
+  ...kayaClimb, gym, name: null, destination: null, area: null, subarea: null,
+  color: { name: 'Black' }, lead: false
+};
+function gymOnly(req) {
+  if (!req.url.includes('kayaclimb.com')) return { status: 503 };
+  const { query } = JSON.parse(req.body);
+  if (query.includes('webSearchForGym') || query.includes('webSearchForLocation')) {
+    return { body: { data: { webSearchForLocation: [], webSearchForGym: [gym] } } };
+  }
+  if (query.includes('webClimbsForGym')) return { body: { data: { webClimbsForGym: [gymClimb] } } };
   return { status: 503 };
 }
 
@@ -535,6 +554,30 @@ test('phone name search registers anonymous KAYA for areas and boulder problems'
   assert.equal(problems[0].name, 'Pebble');
   assert.equal(problems[0].source, 'kaya');
   assert.deepEqual(problems[0].pitches, [{ discipline: 'boulder', system: 'V', grade: 'V4' }]);
+});
+
+test('KAYA gym name search downloads unnamed color-graded problems', async () => {
+  const [linked] = await downloadAreas('Pacific Pipe', gymOnly, undefined, 250, true);
+  const pack = JSON.parse(linked.raw);
+  assert.deepEqual(pack.path.slice(-2), ['Oakland', 'Touchstone Pacific Pipe']);
+  assert.match(pack.name, /\[kaya\]/);
+  assert.equal(pack.routes[0].name, 'Black v4 #9001');
+  assert.deepEqual(pack.routes[0].pitches, [{ discipline: 'boulder', system: 'V', grade: 'V4' }]);
+  assert.equal(linked.links[0][0].providerId, 'kaya');
+  assert.equal(linked.links[0][0].externalId, '9001');
+});
+
+test('KAYA gym with no climbs reports no supported areas', async () => {
+  const requests = [];
+  const emptyGymOnly = req => {
+    requests.push(req);
+    if (!req.url.includes('kayaclimb.com')) return gymOnly(req);
+    const { query } = JSON.parse(req.body);
+    if (query.includes('webClimbsForGym')) return { body: { data: { webClimbsForGym: [] } } };
+    return gymOnly(req);
+  };
+  await assert.rejects(downloadAreas('Pacific Pipe', emptyGymOnly, undefined, 250, true), /No supported areas found/);
+  assert.ok(requests.some(req => req.url.includes('kayaclimb.com') && JSON.parse(req.body).query.includes('webClimbsForGym')));
 });
 
 test('nearby phone discovery keeps OpenBeta rounding when KAYA has no nearby adapter', async () => {
