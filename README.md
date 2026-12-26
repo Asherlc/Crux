@@ -79,6 +79,26 @@ Run the Crux and CruxWatch scheme tests on their respective simulators. They exe
 
 For a device check, use a provisioned, paired iPhone and Watch with HealthKit enabled on both targets. Start on the Watch, check the phone status, pause and resume, review an automatic attempt and finish. Check for one Health workout and matching logbook totals. Repeat with the phone disconnected, reconnect, then retry the transfer and check for duplicates. Verify wrist-down sampling, sensor accuracy and battery life during a real climb before relying on automatic recording.
 
+### Watch UI parity
+
+Both test suites read [the shared action lists](test/fixtures/watch-parity.json). They check the labels and order of the pause, finish and discard controls in Climbing and Bouldering. Each suite records a Flash, saves a session, cancels a discard and confirms a discard. Only an active roped climb offers **End pitch** when paused.
+
+Both watches start recording at rest in one tap. Zepp lists Climbing first and offers route or problem selection during review. Apple Watch lists Bouldering first and offers that choice before a climb. Canceling the discard confirmation returns to the paused screen on Zepp and the finish choices on watchOS. The Zepp tests check round-screen widget bounds. XCUITest checks button frames and taps the SwiftUI controls with a temporary logbook on the watch simulator.
+
+After installing dependencies, run the Zepp checks with `node --test --test-name-pattern parity test/watch-page.test.js`. For Apple, set `WATCH_UDID` to a watch simulator ID from `xcrun simctl list devices available` and run the following from the repository root. Choose a fresh result path for each run.
+
+```sh
+make -C Apple prepare
+xcodegen generate --spec Apple/project.yml
+xcrun simctl bootstatus "$WATCH_UDID" -b
+xcodebuild test -project Apple/Crux.xcodeproj -scheme CruxWatch \
+  -destination "platform=watchOS Simulator,id=$WATCH_UDID" \
+  -parallel-testing-enabled NO -only-testing:CruxWatchUITests \
+  -resultBundlePath watch-parity.xcresult
+```
+
+CI runs both suites and uploads the Apple result bundle for visual review. Open the bundle in Xcode or run `xcrun xcresulttool export attachments --path watch-parity.xcresult --output-path screenshots`. For a matching Zepp screenshot, run `npx zeus bridge`, then use `connect` and `screenshot` in the bridge. Screenshot comparison is manual.
+
 ## CI and releases
 
 GitHub Actions runs tests and builds one Zepp app `.zab`. Main pushes automatically receive a serialized patch version commit and matching tag before that exact commit is built. Only pushes to `main` and matching version tags publish GitHub releases with the `.zab` and generated notes. Main push releases also include a Zepp preview QR code for Amazfit T-Rex 3. Enable Developer Mode in Zepp and scan it to install. Zeus reports that preview codes expire after 7 days. Refresh `ZEPP_APP_TOKEN` and `ZEPP_USER_ID` when the Zeus session expires. Pull requests and manual runs are read-only.

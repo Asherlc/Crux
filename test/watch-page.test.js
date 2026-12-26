@@ -5199,3 +5199,122 @@ test('a nearby phone download can add a new watch sector but never replace a sav
   send();
   assert.match(responses[2].message, /unavailable/);
 });
+
+const watchParity = JSON.parse(readFileSync(new URL('./fixtures/watch-parity.json', import.meta.url), 'utf8'));
+
+function hasButton(p, label) {
+  return p.widgets.some(w => w.type === 'button' && w.spec.text === label);
+}
+function buttonsByPosition(p) {
+  return p.widgets.filter(w => w.type === 'button').map(w => w.spec)
+    .sort((a, b) => (a.y - b.y) || (a.x - b.x)).map(w => w.text);
+}
+function assertGeometry(p) {
+  const specs = p.widgets.filter(w => w.type === 'button').map(w => w.spec);
+  for (let i = 0; i < specs.length; i++) {
+    const a = specs[i];
+    for (const x of [a.x, a.x + a.w]) for (const y of [a.y, a.y + a.h]) {
+      assert.ok((x - 240) ** 2 + (y - 240) ** 2 <= 240 ** 2, `out of round screen: ${a.text}`);
+    }
+    for (let j = i + 1; j < specs.length; j++) {
+      const b = specs[j];
+      assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `overlap: ${a.text}/${b.text}`);
+    }
+  }
+}
+
+for (const mode of watchParity.modes) {
+  test(`Zepp ${mode} parity flow records a saved attempt`, async (t) => {
+    let now = 10000;
+    t.mock.method(Date, 'now', () => { now += 1000; return now; });
+    const { p } = inputDevice();
+    t.after(() => p.onDestroy());
+
+    assert.deepEqual(p.widgets.filter(w => w.type === 'button').map(w => w.spec.text).slice(0, 4), [...watchParity.modes, 'Logbook', 'Settings']);
+
+    click(p, mode);
+    assert.equal(p.session.phase, 'rest');
+    assert.equal(p.view, 'live');
+
+    click(p, 'Start climb');
+    assert.equal(p.session.phase, 'climb');
+    click(p, 'Pause');
+    assert.equal(p.session.phase, 'paused');
+
+    assert.deepEqual(buttonsByPosition(p), [...(mode === 'Climbing' ? watchParity.pitchPause : watchParity.pause), 'Live stats', 'Options']);
+    assertGeometry(p);
+
+    click(p, 'Resume');
+    assert.equal(p.session.phase, 'climb');
+    click(p, 'Pause');
+    assert.equal(p.session.phase, 'paused');
+
+    if (mode === 'Climbing') {
+      click(p, 'End pitch');
+      assert.equal(p.session.phase, 'rest');
+      assert.ok(hasButton(p, 'Start climb'));
+      click(p, 'Start climb');
+      assert.equal(p.session.phase, 'climb');
+      assert.equal(p.session.current.linkedPitch, true);
+    } else {
+      click(p, 'Resume');
+      assert.equal(p.session.phase, 'climb');
+    }
+
+    click(p, 'End climb');
+    assert.equal(p.view, 'edit');
+    assert.ok(hasButton(p, mode === 'Climbing' ? 'Choose route' : 'Choose problem'));
+    click(p, 'Result');
+    click(p, 'Flash');
+    click(p, 'Done');
+    assert.equal(p.view, 'live');
+    assert.equal(p.session.phase, 'rest');
+    assert.equal(p.session.attempts.at(-1).style, 'Flash');
+
+    click(p, 'Pause');
+    assert.deepEqual(buttonsByPosition(p), [...watchParity.pause, 'Live stats', 'Options']);
+    click(p, 'Finish');
+    assert.deepEqual(buttonsByPosition(p), watchParity.finish);
+    assertGeometry(p);
+
+    click(p, 'Keep tracking');
+    assert.equal(p.view, 'live');
+    click(p, 'Finish');
+    click(p, 'Save & finish');
+    await flushPromises();
+
+    assert.equal(p.view, 'summary');
+    assert.ok(p.saved && p.saved.phase === 'finished');
+    const saved = p.records.get(String(p.saved.startedAt));
+    assert.ok(saved);
+    assert.equal(saved.attempts.at(-1).style, 'Flash');
+  });
+
+  test(`Zepp ${mode} parity discard flow confirms before deleting`, async (t) => {
+    let now = 10000;
+    t.mock.method(Date, 'now', () => { now += 1000; return now; });
+    const { p } = inputDevice();
+    t.after(() => p.onDestroy());
+
+    click(p, mode);
+    assert.equal(p.session.phase, 'rest');
+    const startedAt = p.session.startedAt;
+
+    click(p, 'Pause');
+    click(p, 'Finish');
+    click(p, 'Discard session');
+    assert.deepEqual(buttonsByPosition(p), watchParity.confirm);
+    assertGeometry(p);
+
+    click(p, 'Keep tracking');
+    assert.equal(p.view, 'live');
+    assert.equal(p.session.phase, 'paused');
+
+    click(p, 'Finish');
+    click(p, 'Discard session');
+    click(p, 'Discard session');
+    assert.equal(p.view, 'home');
+    assert.equal(p.session, null);
+    assert.equal(p.records.has(String(startedAt)), false);
+  });
+}

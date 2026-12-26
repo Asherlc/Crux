@@ -1,0 +1,7 @@
+{
+  "modes": ["Climbing", "Bouldering"],
+  "pause": ["Resume", "Finish"],
+  "pitchPause": ["Resume", "End pitch", "Finish"],
+  "finish": ["Save & finish", "Keep tracking", "Discard session"],
+  "confirm": ["Discard session", "Keep tracking"]
+}

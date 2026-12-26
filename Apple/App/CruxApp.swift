@@ -23,6 +23,12 @@ struct CruxApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+#if DEBUG && os(watchOS) && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-watchParity") {
+            logbook = Result { try Logbook(directory: URL.temporaryDirectory.appending(path: UUID().uuidString)) }
+            return
+        }
+#endif
         logbook = Result { try Logbook() }
         if case .success(let book) = logbook { book.connect() }
     }
