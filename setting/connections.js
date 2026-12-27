@@ -62,8 +62,8 @@ export function fitInput(s) {
   const { startedAt, finishedAt, mode, phase, discipline, mountain, pausedMs, pauses, hrCount, hrSum,
     hrMax, hrCoverageMs, hrZones, calorieDelta, phaseStats, travelLaps } = s;
   const trace = s.trace?.map(([time, bpm, altitude]) => [time, bpm, altitude, null, null]);
-  const attempts = s.attempts.map(({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax, system, grade, falls, send }) =>
-    ({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax, system, grade, falls, send }));
+  const attempts = s.attempts.map(({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax, system, grade, falls, send, discipline }) =>
+    ({ startedAt, finishedAt, ascentM, hrCount, hrSum, hrMax, system, grade, falls, send, discipline }));
   return { startedAt, finishedAt, mode, phase, discipline, mountain, pausedMs, pauses, hrCount, hrSum,
     hrMax, hrCoverageMs, hrZones, calorieDelta, trace, phaseStats, travelLaps, attempts };
 }
