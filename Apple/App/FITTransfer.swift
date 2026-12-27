@@ -7,56 +7,72 @@ import SwiftUI
 #if os(iOS)
 @MainActor @Observable
 final class FITTransfer {
-    var endpoint: String { didSet { defaults.set(endpoint, forKey: "fitEndpoint") } }
-    var enabled: Bool { didSet { defaults.set(enabled, forKey: "fitEnabled") } }
+    private(set) var endpoint: String { didSet { defaults.set(endpoint, forKey: "fitEndpoint") } }
+    private(set) var enabled: Bool { didSet { defaults.set(enabled, forKey: "fitEnabled") } }
     private(set) var status = "Direct FIT uploads are off."
     private(set) var pendingCount = 0
     @ObservationIgnored
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     @ObservationIgnored
     private let core: CruxCore
     @ObservationIgnored
     private let directory: URL
-    @ObservationIgnored
-    private let delegate = NoRedirectDelegate()
-    @ObservationIgnored
-    private let session: URLSession
     private let queueKey = "fitPendingSessions"
+    private let keychainAccount: String
+    private let upload: @MainActor (URLRequest) async throws -> Int
     private var enabledAt: Int64 { Int64(defaults.double(forKey: "fitEnabledAt")) }
-    private var running = false
     @ObservationIgnored
     private var uploadTask: Task<Void, Never>?
     @ObservationIgnored
     private var generation = 0
 
-    init(core: CruxCore, directory: URL) {
+    init(core: CruxCore, directory: URL, defaults: UserDefaults = .standard,
+         keychainAccount: String = KeychainToken.fitAccount,
+         upload: (@MainActor (URLRequest) async throws -> Int)? = nil) {
         self.core = core
         self.directory = directory
-        session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        self.defaults = defaults
+        self.keychainAccount = keychainAccount
+        if let upload {
+            self.upload = upload
+        } else {
+            let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
+            self.upload = { request in
+                let (_, response) = try await session.data(for: request)
+                return (response as? HTTPURLResponse)?.statusCode ?? 0
+            }
+        }
         endpoint = defaults.string(forKey: "fitEndpoint") ?? ""
         enabled = defaults.bool(forKey: "fitEnabled")
         pendingCount = pending().count
     }
 
-    func configure(url: String, token: String) throws {
+    func configure(url: String, token: String, replacingSameAccount: Bool = false) throws {
         guard FITUploadRequest.validEndpoint(url), FITUploadRequest.validToken(token) else { throw TransferError.invalidURL }
-        let changed = endpoint != url || (try? KeychainToken.load()) != token
-        if changed {
-            invalidateQueue(status: "Receiver credentials changed. Pending uploads cleared.")
+        if enabled && endpoint != url {
+            throw TransferError.destinationChangeRequiresDisconnect
         }
-        try KeychainToken.save(token)
+        let replacingToken = enabled && (try? KeychainToken.load(account: keychainAccount)) != token
+        if replacingToken && !replacingSameAccount {
+            throw TransferError.accountChangeRequiresConfirmation
+        }
+        // Persist credentials first. A Keychain failure must leave delivery intact.
+        try KeychainToken.save(token, account: keychainAccount)
+        if replacingToken { invalidateUpload() }
         endpoint = url
-        defaults.set(Double(Date().timeIntervalSince1970 * 1000), forKey: "fitEnabledAt")
+        if !enabled { defaults.set(Double(Date().timeIntervalSince1970 * 1000), forKey: "fitEnabledAt") }
         enabled = true
         status = "FIT uploads enabled."
         retryPending()
     }
 
     func disconnect() {
-        invalidateQueue(status: "Disconnected. Pending uploads cleared.")
+        invalidateUpload()
+        save([])
+        status = "Disconnected. Pending uploads cleared."
         enabled = false
         endpoint = ""
-        try? KeychainToken.delete()
+        try? KeychainToken.delete(account: keychainAccount)
         defaults.removeObject(forKey: "fitEnabledAt")
     }
 
@@ -68,49 +84,45 @@ final class FITTransfer {
     }
 
     func retryPending() {
-        guard enabled, !running, FITUploadRequest.validEndpoint(endpoint),
-              let token = try? KeychainToken.load(), !token.isEmpty else { return }
-        guard let item = pending().first else { pendingCount = 0; return }
-        guard let json = try? String(contentsOf: directory.appending(path: "\(item.id).json"), encoding: .utf8) else {
-            status = "A pending session file is unavailable."
-            return
-        }
-        running = true
+        guard enabled, uploadTask == nil, FITUploadRequest.validEndpoint(endpoint),
+              let token = try? KeychainToken.load(account: keychainAccount), !token.isEmpty else { return }
+        guard !pending().isEmpty else { pendingCount = 0; return }
         status = "Uploading FIT…"
         let currentGeneration = generation
         uploadTask = Task {
-            defer { if generation == currentGeneration { running = false; uploadTask = nil } }
-            do {
-                let bytes = try core.fitBytes(json)
-                let request = try FITUploadRequest.make(url: endpoint, token: token, body: bytes)
-                var lastError: Error?
-                for attempt in 0..<4 {
-                    guard !Task.isCancelled, generation == currentGeneration, enabled else { return }
-                    do {
-                        let (_, response) = try await session.data(for: request)
-                        guard !Task.isCancelled, generation == currentGeneration, enabled else { return }
-                        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                            throw TransferError.rejected
-                        }
-                        let remaining = pending().filter { $0.id != item.id }
-                        save(remaining)
-                        status = "FIT upload accepted."
-                        if !remaining.isEmpty {
-                            Task { @MainActor in
-                                self.retryPending()
-                            }
-                        }
-                        return
-                    } catch {
-                        guard !Task.isCancelled, generation == currentGeneration, enabled else { return }
-                        lastError = error
-                        if attempt < 3 { try await Task.sleep(for: .seconds(1 << attempt)) }
-                    }
+            defer { if generation == currentGeneration { uploadTask = nil } }
+            // Include arrivals during an upload without revisiting a rejected item.
+            var attempted = Set<Int64>()
+            while let item = pending().first(where: { !attempted.contains($0.id) }) {
+                guard !Task.isCancelled, generation == currentGeneration else { return }
+                attempted.insert(item.id)
+                guard let json = try? String(contentsOf: directory.appending(path: "\(item.id).json"), encoding: .utf8),
+                      let bytes = try? core.fitBytes(json),
+                      let request = try? FITUploadRequest.make(url: endpoint, token: token, body: bytes) else {
+                    status = "A pending session could not be encoded. It remains queued."
+                    continue
                 }
-                if generation == currentGeneration { status = "Upload pending. Retry from Logbook. \(lastError?.localizedDescription ?? "")" }
-            } catch {
-                if generation == currentGeneration, !Task.isCancelled { status = "FIT upload failed. \(error.localizedDescription)" }
+                for attempt in 0..<4 {
+                    guard !Task.isCancelled, generation == currentGeneration else { return }
+                    let code = (try? await upload(request)) ?? 0
+                    guard !Task.isCancelled, generation == currentGeneration else { return }
+                    if (200..<300).contains(code) {
+                        save(pending().filter { $0.id != item.id })
+                        break
+                    }
+                    if [401, 403, 429].contains(code) {
+                        status = "Upload paused (HTTP \(code)). Pending sessions remain queued."
+                        return
+                    }
+                    if (400..<500).contains(code) {
+                        status = "Upload rejected (HTTP \(code)). The session remains queued."
+                        break
+                    }
+                    if attempt < 3 { try? await Task.sleep(for: .seconds(1 << attempt)) }
+                    else { status = "Upload pending. Retry from Logbook." }
+                }
             }
+            if generation == currentGeneration && pendingCount == 0 { status = "FIT upload accepted." }
         }
     }
 
@@ -122,13 +134,10 @@ final class FITTransfer {
         if let data = try? JSONEncoder().encode(items) { defaults.set(data, forKey: queueKey) }
         pendingCount = items.count
     }
-    private func invalidateQueue(status newStatus: String) {
+    private func invalidateUpload() {
         generation += 1
         uploadTask?.cancel()
         uploadTask = nil
-        running = false
-        save([])
-        status = newStatus
     }
 }
 
@@ -142,7 +151,7 @@ enum FITPendingQueue {
         return items + [item]
     }
 }
-private enum TransferError: Error { case invalidURL, rejected }
+private enum TransferError: Error { case invalidURL, accountChangeRequiresConfirmation, destinationChangeRequiresDisconnect }
 
 enum FITUploadRequest {
     static func validEndpoint(_ value: String) -> Bool {
@@ -220,10 +229,19 @@ struct FITSettings: View {
             Section("Receiver") {
                 TextField("HTTPS upload URL", text: $url).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .keyboardType(.URL)
+                    .disabled(transfer.enabled)
+                if transfer.enabled { Text("Disconnect before changing the receiver URL.").font(.footnote).foregroundStyle(.secondary) }
                 SecureField("Bearer token", text: $token).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Enable FIT uploads") {
-                    do { try transfer.configure(url: url, token: token); token = ""; message = transfer.status }
-                    catch { message = "Enter a valid HTTPS URL and token." }
+                Button(transfer.enabled ? "Update token for same account" : "Enable FIT uploads") {
+                    do {
+                        try transfer.configure(url: url, token: token, replacingSameAccount: transfer.enabled)
+                        token = ""
+                        message = ""
+                    } catch TransferError.invalidURL {
+                        message = "Enter a valid HTTPS URL and token."
+                    } catch {
+                        message = "Couldn’t update credentials. Pending uploads are unchanged."
+                    }
                 }
             }
             Section("Privacy and delivery") {
@@ -232,7 +250,12 @@ struct FITSettings: View {
                 LabeledContent("Pending", value: "\(transfer.pendingCount)")
                 Text(transfer.status).font(.footnote)
                 Button("Retry pending uploads") { transfer.retryPending() }
-                Button("Disconnect and clear pending", role: .destructive) { transfer.disconnect() }
+                Button("Disconnect and clear pending", role: .destructive) {
+                    transfer.disconnect()
+                    url = ""
+                    token = ""
+                    message = ""
+                }
             }
             if !message.isEmpty { Text(message).font(.footnote) }
         }

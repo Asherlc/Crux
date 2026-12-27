@@ -140,6 +140,7 @@ func milliseconds() -> Int64 {
 final class Logbook {
     let core: CruxCore
     private let directory: URL
+    var companionDirectory: URL { directory }
     private let areaDirectory: URL
     let workout = Workout()
     private let sensors = Sensors()
@@ -594,6 +595,12 @@ final class Logbook {
     }
 
     private func url(_ id: Int64) -> URL { directory.appending(path: "\(id).json") }
+
+    func companionFilename(for file: URL) -> String? {
+        guard file.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path,
+              file.lastPathComponent.range(of: #"^[0-9]+\.json$"#, options: .regularExpression) != nil else { return nil }
+        return file.lastPathComponent
+    }
 
     private func write(_ entry: Entry) throws {
         try entry.json.write(to: url(entry.id), atomically: true, encoding: .utf8)

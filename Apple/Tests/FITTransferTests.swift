@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import CruxCore
 #if os(iOS)
 @testable import Crux
 
@@ -48,6 +49,70 @@ final class FITTransferTests: XCTestCase {
         XCTAssertNil(FITPendingQueue.append(PendingFIT(id: 33), to: expanded))
         let persisted = (1...40).map { PendingFIT(id: Int64($0)) }
         XCTAssertEqual(FITPendingQueue.decode(try JSONEncoder().encode(persisted)), persisted)
+    }
+
+    @MainActor
+    func testRetryPendingKeepsRejectedHeadAndUploadsSecondSession() async throws {
+        let core = try CruxCore()
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "CruxFITTransferTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let account = "Crux.DirectFIT.test.\(UUID().uuidString)"
+        defer { try? KeychainToken.delete(account: account) }
+        let endpoint = "https://receiver.example/upload"
+        let cutoff: Int64 = 1_800_000_000_000
+        let ids = [cutoff, cutoff + 10_000]
+        for id in ids {
+            var json = try core.start(mode: "Indoor", now: id)
+            json = try core.finish(json, now: id + 5_000)
+            try json.write(to: directory.appending(path: "\(id).json"), atomically: true, encoding: .utf8)
+        }
+        defaults.set(endpoint, forKey: "fitEndpoint")
+        defaults.set(true, forKey: "fitEnabled")
+        defaults.set(Double(cutoff), forKey: "fitEnabledAt")
+        defaults.set(try JSONEncoder().encode(ids.map(PendingFIT.init(id:))), forKey: "fitPendingSessions")
+        try KeychainToken.save("old-token", account: account)
+        let delivered = expectation(description: "second item delivered")
+        var responses = [422, 200]
+        let transfer = FITTransfer(core: core, directory: directory, defaults: defaults, keychainAccount: account) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer new-token")
+            guard !responses.isEmpty else { XCTFail("Retried an already attempted session"); return 429 }
+            let response = responses.removeFirst()
+            if responses.isEmpty { delivered.fulfill() }
+            return response
+        }
+        XCTAssertThrowsError(try transfer.configure(url: endpoint, token: "new-token"))
+        XCTAssertThrowsError(try transfer.configure(url: "https://other.example/upload", token: "new-token", replacingSameAccount: true))
+        XCTAssertEqual(try KeychainToken.load(account: account), "old-token")
+        XCTAssertEqual(transfer.pendingCount, 2)
+        try transfer.configure(url: endpoint, token: "new-token", replacingSameAccount: true)
+        await fulfillment(of: [delivered], timeout: 5)
+        XCTAssertEqual(transfer.pendingCount, 1)
+        XCTAssertEqual(Int64(defaults.double(forKey: "fitEnabledAt")), cutoff)
+        XCTAssertEqual(FITPendingQueue.decode(try XCTUnwrap(defaults.data(forKey: "fitPendingSessions"))), [PendingFIT(id: ids[0])])
+        XCTAssertEqual(try KeychainToken.load(account: account), "new-token")
+    }
+
+    @MainActor
+    func testCompanionRestoresSafeNamesAndRoundTripsTemporaryRootFilename() throws {
+        let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let trailingRoot = URL(fileURLWithPath: base.path + "/", isDirectory: true)
+        let book = try Logbook(directory: trailingRoot)
+        let file = base.appending(path: "42.json")
+        XCTAssertEqual(book.companionFilename(for: file), "42.json")
+        let dir = book.companionDirectory
+        let restored = Companion.restorePending(["42.json", "../outside.json", "nested/43.json", "bad.txt"], directory: dir)
+        XCTAssertEqual(restored, [dir.appending(path: "42.json")])
+        XCTAssertTrue(Companion.acceptedSessionReply(Data([1])))
+        XCTAssertFalse(Companion.acceptedSessionReply(Data([0])))
+        XCTAssertTrue(Companion.successfulSessionTransfer(kind: nil, error: nil))
+        XCTAssertFalse(Companion.successfulSessionTransfer(kind: nil, error: CocoaError(.fileReadUnknown)))
+        XCTAssertFalse(Companion.successfulSessionTransfer(kind: "area", error: nil))
     }
 
     func testFileTransferStatusUsesTransferKindAndNeutralFailure() {
