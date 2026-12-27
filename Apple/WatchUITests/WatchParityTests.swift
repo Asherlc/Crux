@@ -99,7 +99,7 @@ final class WatchParityTests: XCTestCase {
             return
         }
 
-        tap(app, "Start manually", byPrefix: true)
+        tap(app, "Start manually")
         wait(app.buttons["Pause"], "Live after start")
 
         tap(app, "Pause")

@@ -308,12 +308,10 @@ final class Logbook {
         systems = choices.systems
         styles = choices.styles
         grades = choices.grades[entry.session.system ?? ""] ?? []
-        #if os(iOS)
         if ["Outdoor", "Boulder"].contains(entry.session.mode) {
             grade = entry.session.current?.grade ?? entry.session.grade ?? ""
             return
         }
-        #endif
         grade = entry.session.current?.grade ?? entry.session.grade ?? entry.session.attempts.last?.grade ?? grades.first ?? ""
     }
 
@@ -369,13 +367,8 @@ final class Logbook {
             if let preferredSystem {
                 let choices = try core.choices(mode: mode, discipline: mode == "Boulder" ? "boulder" : "lead")
                 if choices.systems.contains(preferredSystem), preferredSystem != choices.systems.first {
-                    #if os(iOS)
-                    let grade = ""
-                    #else
-                    let grade = choices.grades[preferredSystem]?.first ?? ""
-                    #endif
                     json = try core.configure(json, discipline: mode == "Boulder" ? "boulder" : "lead",
-                                              system: preferredSystem, grade: grade, now: now)
+                                              system: preferredSystem, grade: "", now: now)
                 }
             }
             return try core.configureMetrics(json, profile: MetricsSettings.profile())
@@ -392,13 +385,14 @@ final class Logbook {
     func setDiscipline(_ discipline: String) {
         guard let active, let choices = try? core.choices(mode: active.session.mode, discipline: discipline) else { return }
         let system = active.session.system.flatMap { choices.systems.contains($0) ? $0 : nil } ?? choices.systems.first ?? ""
-        let nextGrade = choices.grades[system]?.first ?? ""
+        let nextGrade = active.session.mode == "Indoor" ? (choices.grades[system]?.first ?? "") : ""
         configure(discipline: discipline, system: system, grade: nextGrade)
     }
 
     func setSystem(_ system: String) {
         guard let active, let choices = try? core.choices(mode: active.session.mode, discipline: active.session.discipline) else { return }
-        configure(discipline: active.session.discipline, system: system, grade: choices.grades[system]?.first ?? "")
+        let nextGrade = active.session.mode == "Indoor" ? (choices.grades[system]?.first ?? "") : ""
+        configure(discipline: active.session.discipline, system: system, grade: nextGrade)
     }
 
     // A tap may arrive after more samples, or after automatic detection changed phase.

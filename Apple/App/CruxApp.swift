@@ -550,6 +550,7 @@ struct Recorder: View {
                     }.pickerStyle(.navigationLink)
                     #endif
                     Picker("Grade", selection: $book.grade) {
+                        if ["Outdoor", "Boulder"].contains(record.mode) { Text("Ungraded").tag("") }
                         ForEach(book.grades, id: \.self) { Text($0).tag($0) }
                     }
                     #if os(iOS)
