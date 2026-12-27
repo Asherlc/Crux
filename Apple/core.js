@@ -77,6 +77,9 @@ export const settings = edit((record, now, value) => {
     record.autoPitchFinish = Boolean(options.pitchAutoFinish);
   }
   if (record.mode === 'Boulder' || record.discipline === 'boulder') record.lowTraverse = Boolean(options.lowMoves);
+  if (record.mode === 'Boulder' && options.auto !== undefined) {
+    record.auto = Boolean(options.auto);
+  }
 });
 
 function edit(change) {
@@ -194,6 +197,9 @@ function suggestPitch(record) {
 export const pause = edit(session.pauseSession);
 export const resume = edit(session.resumeSession);
 export const finish = edit((record, now) => {
+  if (record.attempts?.some(attempt => attempt.unreviewed === true)) {
+    throw new Error('Review detected climbs before finishing the session');
+  }
   if (record.phase === 'paused') {
     session.resumeSession(record, now);
     if (record.current) session.finishAttempt(record, now, { style: 'Attempt' });

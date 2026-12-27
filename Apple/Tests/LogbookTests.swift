@@ -329,6 +329,14 @@ final class LogbookTests: XCTestCase {
         XCTAssertEqual(reopened.history.count, 1)
         XCTAssertEqual(reopened.history.first?.session.attempts.first?.grade, "V4")
         XCTAssertEqual(reopened.history.first?.totals.sends, 1)
+
+        let edited = try XCTUnwrap(reopened.history.first)
+        XCTAssertTrue(reopened.edit(edited, index: 0, grade: "", style: "Flash", route: "Orange wall", beta: "",
+                                    falls: 0, pitches: 1, effort: 6, climbExcluded: false, ascent: nil, longestFall: nil))
+        let cleared = try XCTUnwrap(Logbook(directory: root).history.first?.session.attempts.first)
+        XCTAssertNil(cleared.grade)
+        XCTAssertEqual(cleared.style, "Flash")
+        XCTAssertEqual(try String(contentsOf: originalURL, encoding: .utf8), original)
     }
 
     @MainActor

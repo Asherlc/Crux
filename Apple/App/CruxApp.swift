@@ -101,6 +101,7 @@ struct Recorder: View {
         .sensoryFeedback(.warning, trigger: book.metricAlert) { _, new in new != nil }
         .sensoryFeedback(.selection, trigger: book.recorderEntry?.session.applePossibleBelayAt) { _, new in new != nil }
         .onChange(of: lowMoves) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
+        .onChange(of: automatic) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, automatic: automatic, lowMoves: lowMoves) }
         .onChange(of: leadFalls) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
         .onChange(of: pitchAutoFinish) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: nil, lowMoves: lowMoves) }
         .onChange(of: autoPitchStart) { book.settings(leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: autoPitchStart, lowMoves: lowMoves) }
@@ -583,6 +584,19 @@ struct Recorder: View {
                 }
             }
         }
+        #if os(watchOS)
+        if !paused && (record.mode == "Outdoor" || record.mode == "Boulder") {
+            let roped = record.mode == "Outdoor"
+            let label = roped ? "Pitch start" : "Auto"
+            action("\(label): \(autoStart ? "On" : "Off")", "waveform") {
+                book.settings(leadFalls: record.leadFalls ?? leadFalls,
+                              pitchAutoFinish: record.autoPitchFinish ?? pitchAutoFinish,
+                              autoPitchStart: roped ? !autoStart : nil,
+                              automatic: roped ? nil : !autoStart,
+                              lowMoves: record.lowTraverse ?? lowMoves)
+            }
+        }
+        #endif
         if let alert = book.metricAlert {
             Button { book.metricAlert = nil } label: { Label(alert, systemImage: "bell.badge.fill").foregroundStyle(.orange) }
         }
@@ -692,13 +706,14 @@ private struct PausedSessionControls: View {
                     Text("Active climb will be saved as Attempt" + (current.grade.map { " · \($0)" } ?? ""))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if pending {
-                    Text("Pending climbs can be reviewed later in the logbook.")
-                        .font(.footnote).foregroundStyle(.orange)
-                }
                 #endif
                 Group {
-                action("Save & finish", "flag.checkered", primary: true) { save() }
+                if pending {
+                    Text("Resume to review climbs before saving.")
+                        .font(.footnote).foregroundStyle(.orange)
+                } else {
+                    action("Save & finish", "flag.checkered", primary: true) { save() }
+                }
                 action("Keep tracking", "arrow.uturn.backward") { showingChoices = false }
                 action("Discard session", "trash", destructive: true) { confirmingDiscard = true }
                 }
@@ -712,9 +727,6 @@ private struct PausedSessionControls: View {
                 #if os(watchOS)
                 if entry.session.current != nil {
                     Text("Active climb saves as Attempt.").font(.caption).foregroundStyle(.secondary)
-                }
-                if pending {
-                    Text("Pending climbs can be reviewed later.").font(.caption).foregroundStyle(.orange)
                 }
                 #endif
             } else {

@@ -130,7 +130,9 @@ return BasePage({
     this.gpsStatus = 'GPS off';
     this.widgets = [];
     this.dynamic = {};
-    this.session = loadCurrent();
+    this.recoveryFailed = false;
+    try { this.session = loadCurrent(true); }
+    catch (_) { this.session = null; this.recoveryFailed = true; }
     if (recoverOutdoorPhase(this.session, Date.now())) { try { saveCurrent(this.session); } catch (_) {} }
     this.livePhone = false;
     if (!this.session || this.session.mode !== 'Hangboard') this.loadActivityProfile(this.session ? this.session.mode : 'Indoor');
@@ -139,7 +141,6 @@ return BasePage({
     this.dataStorage = storage;
     this.loadVoice();
     this.initDataSensors({ Battery, BodyTemperature, Calorie, Workout });
-    this.gpsEnabled = Boolean(this.session && ['Outdoor', 'Boulder'].includes(this.session.mode));
     if (this.session) delete this.session.gpsEnabled;
     if (!this.session || this.session.phase !== 'finished') {
       if (this.session && this.session.mode === 'Hangboard') this.recoverHang();
@@ -152,11 +153,11 @@ return BasePage({
     this.pitchPrefill = this.nextPitch ? nextRoutePitch(this.session) : initialPitch ?
       { discipline: initialPitch.discipline, system: initialPitch.system, grade: initialPitch.grade } : null;
     this.refreshPitchPrefill();
-    this.view = !this.session ? 'home' : this.session.phase === 'finished' ? 'saveRetry' : 'live';
+    this.view = this.recoveryFailed ? 'recoveryFailed' : !this.session ? 'home' : this.session.phase === 'finished' ? 'saveRetry' : 'live';
     this.setup = { mode: 'Indoor', discipline: 'lead', system: 'YDS', grade: '5.9' };
     if (this.session) this.setup = { mode: this.session.mode, discipline: this.session.discipline,
       system: this.session.system || (systemsByDiscipline[this.session.discipline] || [])[0], grade: this.session.grade };
-    if (this.setup.mode !== 'Hangboard' && !this.gradeLadder(this.setup).includes(this.setup.grade)) this.defaultGrade();
+    if (this.setup.mode !== 'Hangboard' && this.setup.grade !== null && !this.gradeLadder(this.setup).includes(this.setup.grade)) this.defaultGrade();
     this.advanceWorkout();
     this.hr = null;
     this.hrSource = null;
@@ -256,6 +257,7 @@ return BasePage({
     this.crownAt = null;
     this.closeGuide();
     this.focusLost = true;
+    this.gpsEnabled = false;
     this.closePause(); this.breakExitId = null; this.breakExiting = false;
     this.stopVoice();
     this.freezeHang(Date.now());
@@ -757,6 +759,8 @@ return BasePage({
     if (!s || ['paused', 'finished'].includes(s.phase)) return;
     // Hangboard freezes immediately after playing its final cue.
     if (s.mode !== 'Hangboard') this.stopVoice();
+    this.gpsEnabled = false;
+    this.stopGps();
     pauseSession(s, at);
   },
   resumeTracking(at = Date.now()) {
@@ -906,6 +910,7 @@ return BasePage({
     if (this.buttonFocus) this.buttonFocus.add(button, spec, view, preferred);
   },
   show(view) {
+    if (view !== this.view && ['gps', 'nearby'].includes(view)) this.gpsEnabled = true;
     if (view === 'setupControls' && this.view !== 'setupExtra') this.controlsReturn = this.view;
     if (view === 'book' || view === 'live') this.cancelAreaFix();
     if (view !== 'rating') this.ratingDraft = null;
@@ -934,6 +939,7 @@ return BasePage({
     this.render();
   },
   back() {
+    if (this.recoveryFailed) return;
     if (this.view === 'saveRetry') return;
     if (this.view === 'discardSession') { this.show('finish'); return; }
     if (this.view === 'capacity') { this.show('home'); return; }
@@ -1021,7 +1027,11 @@ return BasePage({
       this.updateLocked();
       return;
     }
-    if (this.view === 'home') this.home();
+    if (this.recoveryFailed) {
+      this.text('CHECK RECORDING', 125, 26, C.coral);
+      this.text('Cannot verify saved data', 184, 21, C.white);
+      this.button('Close and retry', 260, () => exit(), true);
+    } else if (this.view === 'home') this.home();
     else if (this.view === 'settings') this.settingsView();
     else if (this.view === 'book') this.bookView();
     else if (this.view === 'places') this.placesView();
@@ -1249,7 +1259,7 @@ return BasePage({
     this.session.grade = this.setup.grade;
     preferenceKeys.forEach(key => { if (this.setup[key] !== undefined) this.session[key] = this.setup[key]; });
     if (this.setup.mode === 'Indoor' && Object.prototype.hasOwnProperty.call(this.setup, 'leadFalls') && this.setup.leadFalls === undefined) delete this.session.leadFalls;
-    this.gpsEnabled = ['Outdoor', 'Boulder'].includes(this.session.mode);
+    this.gpsEnabled = false;
     delete this.session.gpsEnabled;
     // Outdoor sessions always begin at rest/belay; discard the retired start preference.
     if (this.session.mode === 'Outdoor') delete this.session.startPhase;
@@ -1279,7 +1289,7 @@ return BasePage({
       this.button(`Lead falls: ${(s.leadFalls === undefined ? s.auto : s.leadFalls) ? 'On' : 'Off'}`, 167, () => { s.leadFalls = !(s.leadFalls === undefined ? s.auto : s.leadFalls); this.render(); });
     } else this.button(`Auto: ${s.auto ? 'On' : 'Off'}`, 105, () => { s.auto = !s.auto; this.render(); });
     if (s.mode === 'Indoor') this.button(`Lead falls: ${s.leadFalls === undefined ? 'Auto' : s.leadFalls ? 'On' : 'Off'}`, 229, () => this.cycleLeadFalls(s));
-    // Location is automatic for active outdoor and bouldering sessions.
+    // GPS starts only after the user opens a nearby or GPS action.
     this.button('More', 291, () => this.show('setupExtra'), false, 78, 324);
     this.button('Back', 365, () => this.back(), false, 140, 200);
   },
@@ -1898,7 +1908,7 @@ return BasePage({
   },
   syncGps() {
     const s = this.session;
-    const active = this.foreground() && this.alive && s && ['Outdoor', 'Boulder'].includes(s.mode) &&
+    const active = this.gpsEnabled && this.foreground() && this.alive && s && ['Outdoor', 'Boulder'].includes(s.mode) &&
       !['paused', 'finished'].includes(s.phase);
     if (!active) {
       this.stopGps();
@@ -1964,6 +1974,7 @@ return BasePage({
     return this.position;
   },
   gpsView() {
+    this.syncGps();
     let mode;
     if (this.gpsEnabled && this.gpsRunning) {
       try { mode = this.geolocation.getSetting().mode; } catch (_) { /* Older firmware. */ }
@@ -1973,12 +1984,14 @@ return BasePage({
     this.text(setting ? 'Watch GPS · ' + setting : title, 47, setting ? 20 : 24, C.cyan);
     this.text('', 91, 20, C.muted, 'gpsStatus');
     const retry = !this.gpsRunning;
-    if (retry) this.button('Retry GPS', 201, () => this.syncGps(), false, 80, 150);
+    if (retry) this.button('Retry GPS', 201, () => { this.gpsEnabled = true; this.syncGps(); }, false, 80, 150);
     const boulder = this.session.mode === 'Boulder';
     if (boulder && this.session.selectedProblem && this.session.phase === 'rest') {
       this.button('Clear problem', 201, () => {
         if (this.session.phase !== 'rest') return;
         delete this.session.selectedProblem;
+        this.session.grade = null;
+        this.setup.grade = null;
         this.persist(); this.render();
       }, false, 245, 155, 18);
     } else this.button(boulder ? 'Problems' : 'Routes', 201, () => boulder ? this.openPlaces('sectors') : this.openBook(), false,
@@ -2094,6 +2107,7 @@ return BasePage({
     attempt.routeName = selected.route.name;
   },
   hasHistorySpace() {
+    if (this.recoveryFailed) return false;
     const index = loadIndex(null);
     this.capacityFull = Array.isArray(index) && index.length >= historyLimit;
     if (!this.capacityFull && Array.isArray(index) && index.every(item => item && /^\d+$/.test(item.id))) return true;
@@ -2117,7 +2131,10 @@ return BasePage({
   },
   finishView() {
     this.text('FINISH SESSION?', 80, 28, C.cyan);
-    this.button('Save & finish', 154, () => {
+    const pending = () => this.session.attempts?.some(attempt => attempt.unreviewed === true);
+    if (pending()) this.text('Resume to review climbs before saving', 154, 17, C.coral);
+    else this.button('Save & finish', 154, () => {
+      if (pending()) return this.render();
       this.closePhone(); this.stopVoice();
       if (this.session.mode === 'Hangboard') { this.finishHang(); return; }
       const now = Date.now();
@@ -2398,7 +2415,17 @@ return BasePage({
   },
   discardView() {
     this.text('DISCARD CLIMB?', 110, 28, C.coral);
-    this.button('Discard', 215, () => { removeAttempt(this.editingSession(), this.editIndex); this.persist(true); this.show(this.editReturn); });
+    this.button('Discard', 215, () => {
+      const session = this.editingSession();
+      const guide = session.selectedRoute;
+      removeAttempt(session, this.editIndex);
+      if (session === this.session && guide && !session.selectedRoute) {
+        this.nextPitch = false;
+        this.pitchPrefill = null;
+        this.setup.grade = session.grade;
+      }
+      this.persist(true); this.show(this.editReturn);
+    });
     this.button('Keep climb', 285, () => this.show('edit'), true);
   },
   historyView() {

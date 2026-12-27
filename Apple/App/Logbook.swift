@@ -276,7 +276,8 @@ final class Logbook {
             var changes: [String: Any] = ["style": style, "beta": beta, "excluded": climbExcluded]
             changes["ascentM"] = ascent.map { $0 as Any } ?? NSNull()
             changes["maxFallM"] = longestFall.map { $0 as Any } ?? NSNull()
-            if !grade.isEmpty { changes["grade"] = grade }
+            if grade.isEmpty { changes["grade"] = NSNull() }
+            else { changes["grade"] = grade }
             if falls > 0 || entry.session.attempts[index].falls != nil { changes["falls"] = falls }
             if entry.session.mode == "Outdoor" { changes["pitchCount"] = pitches }
             raw = try core.overlayEdit(raw, startedAt: entry.id, key: key,
@@ -439,10 +440,10 @@ final class Logbook {
         save(entry) { json, now in try core.endPitch(json, now: now) }
     }
 
-    func settings(leadFalls: Bool, pitchAutoFinish: Bool, autoPitchStart: Bool?, lowMoves: Bool) {
+    func settings(leadFalls: Bool, pitchAutoFinish: Bool, autoPitchStart: Bool?, automatic: Bool? = nil, lowMoves: Bool) {
         guard let active else { return }
-        save { try $0.settings(active.json, leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: autoPitchStart, lowMoves: lowMoves, now: $1) }
-        if let active = self.active { startSensors(active) }
+        save { try $0.settings(active.json, leadFalls: leadFalls, pitchAutoFinish: pitchAutoFinish, autoPitchStart: autoPitchStart, automatic: automatic, lowMoves: lowMoves, now: $1) }
+        if let active = self.active, active.session.phase != "paused" { startSensors(active) }
     }
 
     func falls(index: Int) throws -> [FallEvent] {

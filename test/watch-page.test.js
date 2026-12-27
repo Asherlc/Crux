@@ -227,7 +227,7 @@ test('real book guide confirmation seeds P1 and continues P2 before start, at re
       assert.deepEqual(p.checkpoints[0].selectedRoute.route.pitches, guide.pitches);
     }
     if (flow !== 'auto') {
-      assert.equal(p.gpsEnabled, true); assert.equal(p.session.current, null); p.toggleClimb();
+      assert.equal(p.gpsEnabled, flow !== 'prestart'); assert.equal(p.session.current, null); p.toggleClimb();
     }
     assert.equal(p.session.current.grade, '5.8');
     assert.equal(p.session.current.linkedPitch, false);
@@ -1016,7 +1016,7 @@ function page(audio = {}) {
     () => audio.background.stop(), () => audio.exit ? audio.exit() : audio.background.exit(), audio.applyPlan || applyPlan, targets, validatePlan,
     nextRoutePitch, rangeTo, autoEnabled, routeMatches, observeStop, stoppedHigh, trackBelay, possibleBelayAt, endPitch, recordingDisciplines, systemsByDiscipline, grades, createSession, setPhase,
     recordPressure, audio.setInterval || (() => 1), audio.clearInterval || (() => {}),
-    () => audio.loadCurrent ? audio.loadCurrent(current) : nativeStore ? nativeStore.loadCurrent() : current, audio.HeartRate || class {}, audio.Barometer || class {}, audio.Vibrator || class {},
+    recover => audio.loadCurrent ? audio.loadCurrent(current) : nativeStore ? nativeStore.loadCurrent(recover) : current, audio.HeartRate || class {}, audio.Barometer || class {}, audio.Vibrator || class {},
     audio.onKey || (() => {}), audio.display || {}, dataViews,
     audio.Battery || class {}, audio.BodyTemperature || class {}, audio.Calorie || class {}, audio.Workout || class {},
     'LONG', storage, removeAttempt,
@@ -1193,12 +1193,14 @@ test('GPS accepts fresh DD fixes only, clears loss, and stops on pause and exit'
   callback();
   status = 'V';
   assert.equal(p.liveFix(), null);
-  pauseSession(p.session, Date.now());
-  p.syncGps();
+  p.pauseTracking();
   assert.equal(p.gpsRunning, false);
   assert.deepEqual(calls, ['on', 'start', 'off', 'stop']);
-  resumeSession(p.session, Date.now());
+  p.resumeTracking();
   p.syncGps();
+  assert.equal(p.gpsRunning, false, 'resume does not restart a paused GPS request');
+  p.gpsEnabled = true; p.syncGps();
+  assert.equal(p.gpsRunning, true);
   p.onDestroy();
   assert.deepEqual(calls.slice(-2), ['off', 'stop']);
   assert.equal(p.position, null);
@@ -1747,7 +1749,7 @@ test('pre-start controls apply opt-ins and ignore old key settings without losin
   assert.ok(actions.has('Controls'));
   actions.get('Begin session')();
   assert.equal(p.session.phase, 'rest');
-  assert.equal(p.gpsEnabled, true);
+  assert.equal(p.gpsEnabled, false);
   assert.equal(p.session.autoPitchFinish, true);
   assert.equal(p.session.leadFalls, false);
   assert.equal(p.session.backClimb, undefined);
@@ -2447,7 +2449,14 @@ test('real control profiles seed only relevant future-session settings', () => {
     click(p, 'Begin session');
     for (const [key, value] of Object.entries(expected)) assert.equal(p.session[key], value);
 
-    assert.equal(p.gpsEnabled, mode === 'Outdoor' || mode === 'Boulder'); assert.equal(p.livePhone, false);
+    assert.equal(p.gpsEnabled, false, 'starting an outdoor session does not opt into GPS'); assert.equal(p.livePhone, false);
+    if (mode === 'Outdoor' || mode === 'Boulder') {
+      p.show(mode === 'Outdoor' ? 'outdoor' : 'controls');
+      click(p, mode === 'Outdoor' ? 'GPS / nearby routes' : 'Nearby');
+      assert.equal(p.gpsEnabled, true, 'the explicit GPS action opts in');
+      p.onPause(); p.onResume();
+      assert.equal(p.gpsEnabled, false);
+    }
     assert.deepEqual(JSON.parse(p.records.get(activityKey(mode))), profile);
     p.onDestroy();
   }
@@ -3552,6 +3561,10 @@ test('Boulder lookup names subsequent attempts and editing a detection leaves th
   assert.equal(p.session.grade, 'V3');
   p.show('gps'); click(p, 'Clear problem');
   assert.equal(p.session.selectedProblem, undefined);
+  assert.equal(p.session.grade, null);
+  assert.equal(p.setup.grade, null);
+  p.startPitch(6000, false);
+  assert.equal(p.session.current.grade, null, 'the next unnamed boulder stays ungraded');
   p.onDestroy();
 });
 
@@ -4136,7 +4149,7 @@ test('GPS wall rejection clears live position before matching and reset discards
   let now = 0;
   t.mock.method(Date, 'now', () => now);
   const { p, gps } = sensorPage({ setup: { mode: 'Outdoor', discipline: 'rock', system: 'YDS', grade: '5.9', gpsEnabled: true } });
-  p.saveSetup(); gps();
+  p.saveSetup(); p.gpsEnabled = true; p.syncGps(); gps();
   assert.ok(p.position);
   startAttempt(p.session, now);
   p.session.current.point = { ...p.position };
@@ -4383,7 +4396,7 @@ test('Outdoor Breaks is independent from Live and requires fresh consent that ha
   p.handleKey('BACK', 'CLICK');
   assert.equal(p.pauseConsent, null); consent.spec.click_func(); assert.equal(p.session.pauseSync, false);
   p.show('breaks'); click(p, 'Share pauses: Off'); click(p, 'Enable sharing');
-  assert.equal(p.session.pauseSync, true); assert.equal(p.livePhone, true); assert.equal(p.gpsEnabled, true);
+  assert.equal(p.session.pauseSync, true); assert.equal(p.livePhone, true); assert.equal(p.gpsEnabled, false);
   click(p, 'Share pauses: On'); assert.equal(p.session.pauseSync, false); assert.equal(p.livePhone, true);
   assert.ok(p.widgets.some(w => w.spec.text === 'Clear old copies in Logbook'));
   p.show('menu'); p.takeBreak(); assert.equal(p.view, 'menu');
@@ -4800,6 +4813,89 @@ test('full or unreadable history blocks a new start', () => {
   }
 });
 
+test('discarding a guided pitch clears the persisted and displayed continuation', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const { p } = sessionDevice('Outdoor');
+  p.chooseRoute(guidedRoute(), true);
+  p.startPitch(++now, false);
+  p.continuePitch();
+  finishAttempt(p.session, ++now, { style: 'Flash' });
+  p.persist();
+  const surviving = structuredClone(p.session.attempts.slice(1));
+  p.openEdit(0, 'live');
+  click(p, 'More'); click(p, 'Discard'); click(p, 'Discard');
+  assert.deepEqual(p.session.attempts, surviving);
+  assert.equal(p.pitchPrefill, null);
+  assert.equal(p.setup.grade, null);
+  assert.equal(p.nextPitch, false);
+  const { p: reopened } = inputDevice({ current: p.storedCurrent() });
+  reopened.toggleClimb();
+  assert.equal(reopened.session.current.grade, null);
+  assert.equal(reopened.session.current.routeIndex, 2);
+  p.onDestroy(); reopened.onDestroy();
+});
+
+test('pending reviews block save before changing the paused recording', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  for (const mode of ['Outdoor', 'Boulder']) {
+    const { p } = sessionDevice(mode);
+    for (let i = 0; i < 2; i++) {
+      startAttempt(p.session, ++now);
+      finishAttempt(p.session, ++now).unreviewed = true;
+    }
+    assert.throws(() => finishSession(p.session, ++now), /review/i);
+    startAttempt(p.session, ++now);
+    p.pauseTracking(++now); p.persist();
+    const before = JSON.stringify(p.session);
+    p.show('finish');
+    assert.ok(p.widgets.some(w => w.spec.text === 'Resume to review climbs before saving'));
+    assert.ok(p.widgets.some(w => w.spec.text === 'Discard session'));
+    assert.equal(p.widgets.some(w => w.spec.text === 'Save & finish'), false);
+    assert.equal(JSON.stringify(p.session), before);
+    assert.equal(p.writes.length, 0);
+    assert.equal(p.view, 'finish');
+    click(p, 'Keep tracking');
+    assert.equal(p.session.phase, 'paused');
+    p.onDestroy();
+  }
+});
+
+test('recovery requires a verified history pair and never reopens a committed checkpoint', () => {
+  const disk = new Map();
+  let fail = false;
+  const historyStorage = { getItem: k => disk.get(k), setItem: (k, v) => disk.set(k, v),
+    removeItem(k) { if (!fail) disk.delete(k); } };
+  const checkpoint = createSession('Boulder', 1000);
+  pauseSession(checkpoint, 2000);
+  const finished = createSession('Boulder', 1000);
+  finishSession(finished, 3000);
+  const open = () => inputDevice({ historyStorage }).p;
+  disk.set('current', JSON.stringify(checkpoint));
+  disk.set('session-1000', JSON.stringify(finished));
+  const partial = open();
+  assert.equal(partial.session.phase, 'paused');
+  partial.onDestroy();
+  disk.set('history', JSON.stringify([{ id: '1000', mode: 'Boulder', count: 0 }]));
+  disk.set('session-1000', 'invalid');
+  assert.equal(open().view, 'recoveryFailed');
+  assert.equal(JSON.parse(disk.get('current')).phase, 'paused');
+  disk.set('session-1000', JSON.stringify(finished));
+  fail = true;
+  assert.equal(open().view, 'recoveryFailed');
+  fail = false;
+  assert.equal(open().view, 'home');
+  assert.equal(disk.has('current'), false);
+  assert.equal(open().session, null);
+  assert.equal(JSON.parse(disk.get('session-1000')).finishedAt, 3000);
+  disk.set('current', 'invalid');
+  const blocked = open();
+  assert.equal(blocked.view, 'recoveryFailed');
+  blocked.saveSetup();
+  assert.equal(disk.get('current'), 'invalid');
+});
+
 test('failed watch history writes preserve the frozen endpoint until verified retry, then relay phone refusal', async () => {
   const disk = new Map();
   let fail = true, requests = 0;
@@ -4850,7 +4946,7 @@ test('low moves is a rest-only boulder Auto choice in either app', () => {
   assert.ok(!p.widgets.some(w => /Low moves/.test(w.spec.text)));
 });
 
-test('GPS page reports host mode for automatically active sessions without a preference tap', () => {
+test('GPS page reports host mode after an explicit location request', () => {
   let reads = 0, mode = 0;
   const { p } = inputDevice({ Geolocation: class {
     start() {} stop() {} onChange() {} offChange() {} getStatus() { return 'A'; }

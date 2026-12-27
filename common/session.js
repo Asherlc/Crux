@@ -330,6 +330,9 @@ export function endPitch(session, now) {
 }
 export function finishSession(session, now) {
   assertPhase(session, 'rest', 'approach', 'prep', 'descent');
+  if (session.attempts?.some(attempt => attempt.unreviewed === true)) {
+    throw new Error('Review detected climbs before finishing the session');
+  }
   if (session.phase !== 'rest') transition(session, 'rest', now);
   session.finishedAt = now;
   session.phase = 'finished';
@@ -605,7 +608,13 @@ export function updateAttempt(session, index, changes) {
 }
 export function removeAttempt(session, index) {
   if (index < 0 || index >= session.attempts.length) throw new Error('Attempt not found');
-  return session.attempts.splice(index, 1)[0];
+  const [removed] = session.attempts.splice(index, 1);
+  if (Number.isInteger(removed.routeIndex) && session.selectedRoute?.routeIndex === removed.routeIndex) {
+    delete session.selectedRoute;
+    delete session.nextPitch;
+    session.grade = session.current?.grade ?? null;
+  }
+  return removed;
 }
 export function getTotals(session, now) {
   if (session.phase === 'paused') now = session.pausedAt;
