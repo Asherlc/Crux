@@ -36,29 +36,6 @@ final class LogbookTests: XCTestCase {
     }
 
     @MainActor
-    func testUngradedClimbsSurviveRestoreAndSave() throws {
-        for mode in ["Outdoor", "Boulder"] {
-            let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: root) }
-            let book = try Logbook(directory: root)
-            book.save { try $0.start(mode: mode, now: $1) }
-            XCTAssertEqual(book.grade, "")
-            book.startAttempt(try XCTUnwrap(book.active), grade: book.grade)
-            let restored = try Logbook(directory: root)
-            let active = try XCTUnwrap(restored.active)
-            XCTAssertNil(try XCTUnwrap(active.session.current).grade)
-            restored.save(active) { try restored.core.finishAttempt($0, style: "Flash", now: $1) }
-            let rest = try XCTUnwrap(restored.active)
-            XCTAssertEqual(restored.grade, "")
-            restored.save(rest) { try restored.core.finish($0, now: $1) }
-            let saved = try XCTUnwrap(Logbook(directory: root).history.first)
-            XCTAssertNil(try XCTUnwrap(saved.session.attempts.first).grade)
-            XCTAssertEqual(saved.totals.sends, 1)
-            XCTAssertTrue(saved.totals.hardest.isEmpty)
-        }
-    }
-
-    @MainActor
     func testAreasWithSameLeafNameKeepDistinctFileIdentity() throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -115,6 +92,57 @@ final class LogbookTests: XCTestCase {
         XCTAssertEqual(routes.compactMap(\.area).sorted(), ["Valley › East › Wall", "Valley › West › Wall"])
         XCTAssertEqual(try saved.routes(inSubtree: ["Valley", "West"], mode: "Boulder").map(\.name), ["Block"])
         XCTAssertEqual(try saved.routes(inSubtree: ["Valley", "East"], mode: "Outdoor").first?.area, "Valley › East › Wall")
+    }
+
+    @MainActor
+    func testUngradedClimbsSurviveRestoreAndSave() throws {
+        for mode in ["Outdoor", "Boulder"] {
+            let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let book = try Logbook(directory: root)
+            book.save { try $0.start(mode: mode, now: $1) }
+            XCTAssertEqual(book.grade, "")
+            book.startAttempt(try XCTUnwrap(book.active), grade: book.grade)
+            let restored = try Logbook(directory: root)
+            let active = try XCTUnwrap(restored.active)
+            XCTAssertNil(try XCTUnwrap(active.session.current).grade)
+            restored.save(active) { try restored.core.finishAttempt($0, style: "Flash", now: $1) }
+            let rest = try XCTUnwrap(restored.active)
+            XCTAssertEqual(restored.grade, "")
+            restored.save(rest) { try restored.core.finish($0, now: $1) }
+            let saved = try XCTUnwrap(Logbook(directory: root).history.first)
+            XCTAssertNil(try XCTUnwrap(saved.session.attempts.first).grade)
+            XCTAssertEqual(saved.totals.sends, 1)
+            XCTAssertTrue(saved.totals.hardest.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testSystemAndDisciplineChangesKeepOutdoorBoulderUngraded() throws {
+        for mode in ["Outdoor", "Boulder"] {
+            let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let book = try Logbook(directory: root)
+            book.save { try $0.start(mode: mode, now: $1) }
+            XCTAssertEqual(book.grade, "")
+
+            let choices = try book.core.choices(mode: mode, discipline: mode == "Boulder" ? "boulder" : "lead")
+            let otherSystem = try XCTUnwrap(choices.systems.last)
+            book.setSystem(otherSystem)
+            let configured = try XCTUnwrap(book.active)
+            XCTAssertEqual(configured.session.system, otherSystem)
+            XCTAssertNil(configured.session.grade)
+            XCTAssertEqual(book.grade, "")
+
+            if mode == "Outdoor" {
+                book.setDiscipline("top-rope")
+                let roped = try XCTUnwrap(book.active)
+                XCTAssertEqual(roped.session.discipline, "top-rope")
+                XCTAssertEqual(roped.session.system, otherSystem)
+                XCTAssertNil(roped.session.grade)
+                XCTAssertEqual(book.grade, "")
+            }
+        }
     }
 
     @MainActor
@@ -190,12 +218,8 @@ final class LogbookTests: XCTestCase {
 
         await book.start("Boulder", automatic: false, health: false, preferredSystem: "Font")
         XCTAssertEqual(book.active?.session.system, "Font")
-        #if os(iOS)
         XCTAssertNil(book.active?.session.grade)
         XCTAssertEqual(book.grade, "")
-        #else
-        XCTAssertEqual(book.active?.session.grade, book.grades.first)
-        #endif
 
         let otherRoot = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: otherRoot) }
@@ -410,6 +434,7 @@ final class LogbookTests: XCTestCase {
         let climb = try XCTUnwrap(restored.recorderEntry)
         XCTAssertEqual(climb.json, book.active?.json)
         restored.save(climb) { try restored.core.finishAttempt($0, style: "Flash", now: $1) }
+        XCTAssertEqual(restored.grade, "")
         let rest = try XCTUnwrap(restored.recorderEntry)
         restored.save(rest) { try restored.core.finish($0, now: $1) }
         XCTAssertNil(restored.recorderEntry)
