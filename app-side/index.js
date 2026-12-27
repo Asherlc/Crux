@@ -65,9 +65,9 @@ function connected(service, action, session) {
 }
 
 // Local saves must succeed even when the destination is offline or settings are unavailable.
-async function syncFit(service, session) {
+async function syncFit(service) {
   try {
-    if (service.settings.getItem('crux.fit.config')) await uploadSavedFit(service, fetch, session);
+    if (service.settings.getItem('crux.fit.config')) await uploadSavedFit(service, fetch);
   } catch (_) { /* The upload queue handles retries independently of watch sync. */ }
 }
 
@@ -151,7 +151,7 @@ AppSideService(BaseSideService({
       else if (req.method === 'climbSector') data = { area: readSector(this.settings, req.name) };
       reply(null, data);
       if (req.method === 'saveClimb') {
-        syncFit(this, req.session);
+        syncFit(this);
         connected(this, 'save', req.session);
       }
     } catch (error) {
