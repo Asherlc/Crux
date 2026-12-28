@@ -2131,10 +2131,7 @@ return BasePage({
   },
   finishView() {
     this.text('FINISH SESSION?', 80, 28, C.cyan);
-    const pending = () => this.session.attempts?.some(attempt => attempt.unreviewed === true);
-    if (pending()) this.text('Resume to review climbs before saving', 154, 17, C.coral);
-    else this.button('Save & finish', 154, () => {
-      if (pending()) return this.render();
+    this.button('Save & finish', 154, () => {
       this.closePhone(); this.stopVoice();
       if (this.session.mode === 'Hangboard') { this.finishHang(); return; }
       const now = Date.now();

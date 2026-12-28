@@ -330,9 +330,6 @@ export function endPitch(session, now) {
 }
 export function finishSession(session, now) {
   assertPhase(session, 'rest', 'approach', 'prep', 'descent');
-  if (session.attempts?.some(attempt => attempt.unreviewed === true)) {
-    throw new Error('Review detected climbs before finishing the session');
-  }
   if (session.phase !== 'rest') transition(session, 'rest', now);
   session.finishedAt = now;
   session.phase = 'finished';
