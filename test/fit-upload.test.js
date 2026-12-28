@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Decoder, Stream } from '@garmin/fitsdk';
 import { uploadSavedFit } from '../app-side/fit-upload.js';
 import { fitUploadView, fitConfigKey, fitQueueKey, fitStatusKey, fitUploadHost } from '../setting/fit-upload.js';
-import { historyKey, saveClimb } from '../common/companion.js';
+import { historyKey, saveClimb, deleteActivity, restoreActivity, eraseActivity } from '../common/companion.js';
 
 const start = Date.UTC(2026, 11, 18, 12);
 const url = 'https://upload.example.com:8443/activity?mode=fit';
@@ -11,7 +11,7 @@ const token = 'private-token';
 const privateText = 'secret-label-memo-pin';
 const session = (startedAt = start) => ({ startedAt, finishedAt: startedAt + 60000, phase: 'finished', mode: 'Outdoor',
   pausedMs: 0, attempts: [{ startedAt, finishedAt: startedAt + 30000, system: 'YDS', grade: '5.10a', falls: 2, send: false,
-    ascentM: 12, routeName: privateText }], trace: [[0, 120, 100, 45, -120], [60, 140, 130, 46, -121]],
+    ascentM: 12, routeName: privateText, discipline: 'lead' }], trace: [[0, 120, 100, 45, -120], [60, 140, 130, 46, -121]],
   name: privateText, notes: privateText, memo: privateText, gps: { pins: [{ lat: 40, lon: -110, name: privateText }] } });
 function fixture(gps = false, enable = true) {
   const values = new Map();
@@ -68,6 +68,9 @@ test('raw FIT retains HR, grade, falls and outcome, with location omitted even f
     assert.equal(m.splitMesgs[0].numFalls, 2);
     assert.equal(m.splitMesgs[0].climbSend, 0);
     assert.equal(m.splitMesgs[0].status, 'climbAttempted');
+    assert.equal(m.sessionMesgs[0].subSport, 'generic');
+    const desc = m.fieldDescriptionMesgs.find(d => d.fieldName === 'crux_discipline');
+    assert.equal(m.splitMesgs[0].developerFields[desc.key], 'lead');
     assert.deepEqual(f.queue(), { synced: [start], pending: [] });
     assert.equal(s.trace[0][3], 45);
   }
@@ -135,16 +138,92 @@ test('settings validates endpoint and token, never echoes a saved token, retries
   for (const key of [fitConfigKey, fitQueueKey, fitStatusKey, 'crux.fit.retry']) assert.equal(f.storage.getItem(key), undefined);
 });
 
-test('startup without pending work avoids history; erased pending sessions are discarded', async () => {
+test('mixed outdoor session upload keeps per-attempt discipline and strips coordinates/names', async () => {
+  const f = fixture(false);
+  const s = {
+    startedAt: start, finishedAt: start + 90000, phase: 'finished', mode: 'Outdoor', pausedMs: 0,
+    attempts: [
+      { startedAt: start, finishedAt: start + 20000, discipline: 'lead', system: 'YDS', grade: null, send: false, falls: 1, routeName: privateText },
+      { startedAt: start + 30000, finishedAt: start + 50000, discipline: 'top-rope', system: 'YDS', grade: '5.9', send: true, falls: 0, routeName: privateText },
+      { startedAt: start + 60000, finishedAt: start + 80000, discipline: 'boulder', system: 'V', grade: null, send: true, falls: 0, routeName: privateText }
+    ],
+    trace: [[0, 120, 100, 45, -120], [90, 130, 110, 46, -121]],
+    name: privateText, notes: privateText, gps: { pins: [{ lat: 40, lon: -110, name: privateText }] }
+  };
+  saveClimb(f.storage, s);
+  await uploadSavedFit(f.service, f.send, s);
+  assert.equal(f.requests.length, 1);
+  const m = decode(f.requests[0]);
+  assert.equal(m.sessionMesgs[0].subSport, 'generic');
+  const desc = m.fieldDescriptionMesgs.find(d => d.fieldName === 'crux_discipline');
+  assert.deepEqual(m.splitMesgs.map(sp => sp.developerFields[desc.key]), ['lead', 'top-rope', 'boulder']);
+  assert.equal(m.splitMesgs[0].climbGradeValue, undefined);
+  assert.equal(m.splitMesgs[1].climbGradeYds, '59');
+  assert.equal(m.splitMesgs[2].climbGradeValue, undefined);
+  assert.ok(!m.recordMesgs.some(r => r.positionLat !== undefined || r.positionLong !== undefined));
+});
+
+test('startup reports unreadable history and discards erased pending sessions', async () => {
   const f = fixture();
   f.storage.setItem(historyKey, 'invalid');
   await uploadSavedFit(f.service, f.send);
-  assert.equal(f.storage.getItem(fitStatusKey), undefined);
+  assert.match(f.storage.getItem(fitStatusKey), /failed/);
   f.storage.setItem(historyKey, '[]');
   f.storage.setItem(fitQueueKey, JSON.stringify({ synced: [], pending: [start] }));
   await uploadSavedFit(f.service, f.send);
   assert.equal(f.requests.length, 0);
   assert.deepEqual(f.queue(), { synced: [], pending: [] });
+});
+
+test('startup reconciles interrupted, rejected and silently dropped queue writes', async () => {
+  for (const fault of ['interrupted', 'throw', 'silent']) {
+    const f = fixture(), s = session();
+    saveClimb(f.storage, s);
+    const write = f.storage.setItem;
+    f.storage.setItem = (key, value) => {
+      if (key !== fitQueueKey) return write(key, value);
+      if (fault === 'throw') throw Error('full');
+    };
+    if (fault !== 'interrupted') await uploadSavedFit(f.service, f.send, s);
+    assert.equal(f.requests.length, 0);
+    f.storage.setItem = write;
+    await uploadSavedFit(f.service, f.send);
+    await uploadSavedFit(f.service, f.send);
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(f.queue(), { synced: [start], pending: [] });
+  }
+});
+
+test('trash suspends retries and keeps receipts even when acceptance arrives after deletion', async () => {
+  const f = fixture(), a = session(), b = session(start + 120000);
+  const deleted = Date.now();
+  saveClimb(f.storage, a);
+  await uploadSavedFit(f.service, async () => {
+    deleteActivity(f.storage, start, a.finishedAt, deleted);
+    return { status: 202 };
+  });
+  saveClimb(f.storage, b);
+  deleteActivity(f.storage, b.startedAt, b.finishedAt, deleted);
+  await uploadSavedFit(f.service, f.send);
+  assert.equal(f.requests.length, 0);
+  assert.deepEqual(f.queue(), { synced: [start], pending: [] });
+  for (const s of [a, b]) restoreActivity(f.storage, s.startedAt, deleted);
+  await uploadSavedFit(f.service, f.send);
+  assert.equal(f.requests.length, 1);
+  assert.equal(decode(f.requests[0]).sessionMesgs[0].startTime.getTime(), b.startedAt);
+  deleteActivity(f.storage, start, a.finishedAt, deleted + 1);
+  eraseActivity(f.storage, start, deleted + 1, deleted + 2);
+  await uploadSavedFit(f.service, f.send);
+  assert.deepEqual(f.queue(), { synced: [b.startedAt], pending: [] });
+});
+
+test('HTTP 422 retains its item and continues to the next pending session', async () => {
+  const f = fixture(); const first = session(), second = session(start + 120000);
+  saveClimb(f.storage, first); saveClimb(f.storage, second);
+  const statuses = [422, 200];
+  await uploadSavedFit(f.service, async () => ({ status: statuses.shift() }));
+  assert.equal(statuses.length, 0);
+  assert.deepEqual(f.queue(), { synced: [first.startedAt], pending: [second.startedAt] });
 });
 
 test('new upload settings always exclude coordinates', async () => {

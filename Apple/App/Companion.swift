@@ -47,7 +47,15 @@ final class Companion: NSObject, WCSessionDelegate {
 
     nonisolated private static let imports = DispatchGroup()
     private weak var book: Logbook?
-    private var pending = Set<URL>()
+    private let pendingKey = "companionPendingSessions"
+    private var sending = Set<URL>()
+    private var pending = Set<URL>() {
+        didSet {
+            if pending != oldValue {
+                UserDefaults.standard.set(pending.map(\.lastPathComponent).sorted(), forKey: pendingKey)
+            }
+        }
+    }
     private var pendingAreas = Set<URL>()
     private var inventory: AreaInventory?
     #if os(iOS)
@@ -59,12 +67,26 @@ final class Companion: NSObject, WCSessionDelegate {
     func activate(book: Logbook) {
         guard WCSession.isSupported() else { return }
         self.book = book
+        let names = UserDefaults.standard.stringArray(forKey: pendingKey) ?? []
+        pending = Self.restorePending(names, directory: book.companionDirectory)
         WCSession.default.delegate = self
         WCSession.default.activate()
     }
 
     nonisolated static func digest(for raw: String) -> Data {
         Data(SHA256.hash(data: Data(raw.utf8)))
+    }
+
+    static func restorePending(_ names: [String], directory: URL) -> Set<URL> {
+        Set(names.compactMap { name in
+            guard name.range(of: #"^[0-9]+\.json$"#, options: .regularExpression) != nil else { return nil }
+            return directory.appending(path: name).standardizedFileURL
+        })
+    }
+
+    static func acceptedSessionReply(_ data: Data) -> Bool { data == Data([1]) }
+    static func successfulSessionTransfer(kind: String?, error: Error?) -> Bool {
+        kind != "area" && error == nil
     }
 
     #if os(iOS)
@@ -186,21 +208,38 @@ final class Companion: NSObject, WCSessionDelegate {
     }
 
     func send(_ file: URL, manual: Bool = false) {
+        guard let book, book.companionFilename(for: file) != nil else { return }
+        let file = file.standardizedFileURL
+        pending.insert(file)
+        guard !sending.contains(file) else { return }
         guard let connection else {
-            if book != nil { pending.insert(file) }
             if manual { status = "Waiting for the companion app." }
+            return
+        }
+        if connection.outstandingFileTransfers.contains(where: { $0.file.fileURL.standardizedFileURL == file.standardizedFileURL }) {
+            status = "Queued for sync"
             return
         }
         // Foreground acknowledgement also works in simulator pairs. When the
         // peer is asleep, let WatchConnectivity deliver the durable file.
         if connection.isReachable, let data = try? Data(contentsOf: file), data.count < 48_000 {
             status = "Sending session…"
+            sending.insert(file)
             connection.sendMessageData(data, replyHandler: { reply in
                 Task { @MainActor in
-                    self.status = reply == Data([1]) ? "Session synced" : "Session rejected by companion."
+                    self.sending.remove(file)
+                    if Self.acceptedSessionReply(reply) {
+                        self.pending.remove(file)
+                        self.status = "Session synced"
+                    } else {
+                        self.status = "Session rejected by companion."
+                    }
                 }
             }, errorHandler: { _ in
-                Task { @MainActor in self.enqueue(file) }
+                Task { @MainActor in
+                    self.sending.remove(file)
+                    self.enqueue(file)
+                }
             })
         } else {
             enqueue(file)
@@ -231,8 +270,8 @@ final class Companion: NSObject, WCSessionDelegate {
     }
 
     private func enqueue(_ file: URL) {
-        guard let connection else { pending.insert(file); return }
-        if !connection.outstandingFileTransfers.contains(where: { $0.file.fileURL == file }) {
+        guard pending.contains(file), let connection else { return }
+        if !connection.outstandingFileTransfers.contains(where: { $0.file.fileURL.standardizedFileURL == file }) {
             connection.transferFile(file, metadata: nil)
         }
         status = "Queued for sync"
@@ -271,9 +310,7 @@ final class Companion: NSObject, WCSessionDelegate {
         rebuildInventory()
         #endif
         publish(book?.active, pulse: book?.pulse)
-        let files = pending
-        pending.removeAll()
-        for file in files { send(file) }
+        for file in pending { send(file) }
         let areas = pendingAreas
         pendingAreas.removeAll()
         for file in areas { sendArea(file) }
@@ -373,10 +410,12 @@ final class Companion: NSObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
         let kind = fileTransfer.file.metadata?["kind"] as? String
         let id = fileTransfer.file.metadata?["digest"] as? Data
+        let file = fileTransfer.file.fileURL.standardizedFileURL
         Task { @MainActor in
             #if os(iOS)
             if let id { transferFinished(id, succeeded: error == nil) }
             #endif
+            if Self.successfulSessionTransfer(kind: kind, error: error) { pending.remove(file) }
             status = Self.fileTransferStatus(kind: kind, succeeded: error == nil)
         }
     }

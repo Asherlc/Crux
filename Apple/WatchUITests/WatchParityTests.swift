@@ -80,6 +80,11 @@ final class WatchParityTests: XCTestCase {
         wait(app.buttons[choose], choose)
 
         if !save {
+            let detection = mode == "Climbing" ? "Pitch start" : "Auto"
+            tap(app, "\(detection): On")
+            wait(app.buttons["Climb"], "Manual start after turning off detection")
+            tap(app, "\(detection): Off")
+            wait(app.buttons["Start manually"], "Automatic detection restored")
             tap(app, "Pause")
             orderedActions(app, f.pause)
             tap(app, "Finish")

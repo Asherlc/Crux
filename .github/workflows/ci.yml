@@ -127,7 +127,19 @@ jobs:
       - run: brew install xcodegen
       - run: make -C Apple test
       - run: xcodegen generate --spec Apple/project.yml
-      - name: Run Apple Watch UI parity tests
+      - name: Run iPhone unit tests
+        run: |
+          set -euo pipefail
+          phone=$(xcrun simctl list devices available -j | jq -er '
+            [.devices | to_entries[] | select(.key | contains("iOS")) | .value[]
+              | select(.name | contains("iPhone"))]
+            | (map(select(.name | contains("Pro"))) | last) // last
+            | .udid')
+          xcrun simctl bootstatus "$phone" -b
+          xcodebuild test -project Apple/Crux.xcodeproj -scheme Crux \
+            -destination "platform=iOS Simulator,id=$phone" \
+            -parallel-testing-enabled NO -only-testing:CruxTests -quiet
+      - name: Run Apple Watch unit and UI parity tests
         run: |
           set -euo pipefail
           watch=$(xcrun simctl list devices available -j | jq -er '
@@ -138,7 +150,7 @@ jobs:
           xcodebuild test -project Apple/Crux.xcodeproj -scheme CruxWatch \
             -destination "platform=watchOS Simulator,id=$watch" \
             -parallel-testing-enabled NO \
-            -only-testing:CruxWatchUITests \
+            -only-testing:CruxWatchTests -only-testing:CruxWatchUITests \
             -resultBundlePath "$RUNNER_TEMP/watch-parity.xcresult" \
             -quiet
       - name: Upload Apple Watch UI test result bundle

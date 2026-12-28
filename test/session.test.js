@@ -428,6 +428,37 @@ test('finishSession rejects climbing, paused, finished and reversed terminal tra
   assert.equal(serializeSession(descent), before);
 });
 
+test('finishSession refuses pending detected climbs before changing paused or recording state', () => {
+  const s = createSession('Boulder', 1000);
+  startAttempt(s, 2000, { system: 'V', grade: 'V2' });
+  finishAttempt(s, 3000).unreviewed = true;
+  const before = JSON.stringify(s);
+  assert.throws(() => finishSession(s, 4000), /Review detected climbs/);
+  assert.equal(JSON.stringify(s), before);
+});
+
+test('discarding a pitch only cancels continuation of its selected route and preserves history', () => {
+  for (const [count, index, selected] of [[3, 0, 1], [3, 1, 1], [3, 2, 1], [1, 0, 1], [3, 1, 2]]) {
+    const s = createSession('Outdoor', 1000);
+    const guide = ['5.7', '5.8', '5.9'].map(grade => ({ discipline: 'lead', system: 'YDS', grade }));
+    for (let i = 0; i < count; i++) {
+      const attempt = startAttempt(s, 2000 + i * 1000, { ...guide[i], nextPitch: i > 0 });
+      Object.assign(attempt, { routeName: 'Guide', guidePitches: guide });
+      finishAttempt(s, 2500 + i * 1000, { style: 'Flash' });
+    }
+    s.selectedRoute = { routeIndex: selected };
+    s.nextPitch = true;
+    s.grade = '5.9';
+    const expected = structuredClone(s.attempts);
+    const [removed] = expected.splice(index, 1);
+    assert.deepEqual(removeAttempt(s, index), removed);
+    assert.deepEqual(s.attempts, expected);
+    assert.deepEqual(s.selectedRoute, selected === 1 ? undefined : { routeIndex: selected });
+    assert.equal(s.nextPitch, selected === 1 ? undefined : true);
+    assert.equal(s.grade, selected === 1 ? null : '5.9');
+  }
+});
+
 test('empty descent cuts never fabricate entry or crash trace recording and thinning', () => {
   const s = createSession('Outdoor', 0); setPhase(s, 'descent', 1000); s.descentCuts = [];
   for (let i = 0; i < 241; i++) recordTrace(s, 2000 + i * 5000, { heartRate: 120 });

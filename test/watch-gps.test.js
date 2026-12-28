@@ -114,6 +114,13 @@ test('merged route prompts prefer active area duplicates and retain grade sortin
   assert.ok(result.includes(phone));
 });
 
+test('merged Boulder matches keep distinct problems that share a name and point but differ in scale or grade', () => {
+  const base = { name: 'Corner', point, pitches: [{ discipline: 'boulder', system: 'V', grade: 'V2' }] };
+  const font = { ...base, pitches: [{ discipline: 'boulder', system: 'Font', grade: '6A' }] };
+  const harder = { ...base, pitches: [{ discipline: 'boulder', system: 'V', grade: 'V4' }] };
+  assert.deepEqual(mergedRouteMatches([[base], [font, harder]], point, 'Boulder'), [font, harder, base]);
+});
+
 test('route rank is stable for same-system ties and orders mixed scales without replacing objects', () => {
   const a = { ...route, name: 'A', pitches: [{ discipline: 'rock', system: 'YDS', grade: '5.9' }, { discipline: 'rock', system: 'YDS', grade: '5.12a' }] };
   const b = { ...route, name: 'B', pitches: a.pitches.slice().reverse() };

@@ -13,10 +13,37 @@ function read(key, fallback, onError = fallback) {
   }
 }
 
-export function loadCurrent() { return read('current', null); }
+export function loadCurrent(recover = false) {
+  const raw = storage.getItem('current');
+  if (raw == null) return null;
+  const current = JSON.parse(raw);
+  if (!Number.isSafeInteger(current?.startedAt) || !Array.isArray(current.attempts) ||
+      !['Indoor', 'Outdoor', 'Boulder', 'Hangboard'].includes(current.mode) ||
+      !['rest', 'climb', 'paused', 'approach', 'prep', 'descent', 'finished'].includes(current.phase)) {
+    throw Error('Current recording unreadable');
+  }
+  if (!recover) return current;
+  // An interrupted finish can leave the previous checkpoint beside a committed
+  // log. A session file alone is insufficient because it precedes the index.
+  const index = loadIndex(null);
+  if (!Array.isArray(index) || index.some(item => !item || !/^\d+$/.test(item.id))) throw Error('History unavailable');
+  const entry = index.find(item => String(item.id) === String(current.startedAt));
+  if (!entry) return current;
+  const saved = read(`session-${current.startedAt}`, null);
+  if (entry.mode !== current.mode || saved?.startedAt !== current.startedAt || saved.mode !== current.mode ||
+      saved.phase !== 'finished' || !Number.isFinite(saved.finishedAt) || saved.finishedAt < current.startedAt ||
+      saved.current != null || !Array.isArray(saved.attempts) || saved.attempts.length !== entry.count) {
+    throw Error('Saved recording could not be verified');
+  }
+  saveCurrent(null);
+  return null;
+}
 export function saveCurrent(session) {
   if (session) storage.setItem('current', JSON.stringify(session));
-  else storage.removeItem('current');
+  else {
+    storage.removeItem('current');
+    if (storage.getItem('current') != null) throw Error('Recording removal not verified');
+  }
 }
 export function loadIndex(onError = []) { return read('history', [], onError); }
 export function loadSaved(id) {

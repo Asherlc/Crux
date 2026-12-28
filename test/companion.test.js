@@ -91,6 +91,14 @@ test('phone edit validation rejects invalid scales/styles/values and drops incom
   assert.equal(readHistory(store)[0].session.attempts[0].grade, '6a');
 });
 
+test('phone grade override accepts explicit null to clear a saved grade and rejects invalid replacements', () => {
+  const store = storage(); const climb = session(1000); saveClimb(store, climb);
+  const key = attemptKey(climb, 0);
+  editAttempt(store, 1000, key, { grade: null });
+  assert.equal(readHistory(store)[0].session.attempts[0].grade, null);
+  assert.throws(() => editAttempt(store, 1000, key, { grade: 'not-a-grade' }), /Invalid grade/);
+});
+
 test('every history mutation stores one original trace and small edits only', () => {
   const store = storage();
   const climb = session(1000, 'Outdoor');

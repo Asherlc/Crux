@@ -124,6 +124,33 @@ final class RecordingTests: XCTestCase {
     }
 
     @MainActor
+    func testBoulderAutoSettingUpdatesTheActiveSession() async throws {
+        let core = try CruxCore()
+        var json = try core.start(mode: "Boulder", now: 0, automatic: false)
+        json = try core.settings(json, leadFalls: false, pitchAutoFinish: false,
+                                 automatic: true, lowMoves: false, now: 1)
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        XCTAssertEqual(record["auto"] as? Bool, true)
+    }
+
+    @MainActor
+    func testSavedGradeOverlayCanClearGradeWithNull() async throws {
+        let core = try CruxCore()
+        var json = try core.start(mode: "Outdoor", now: 0)
+        json = try core.startAttempt(json, grade: "5.9", now: 1000)
+        json = try core.finishAttempt(json, style: "Attempt", now: 2000)
+        json = try core.finish(json, now: 3000)
+        let raw = try core.overlaySave("[]", session: json)
+        let key = try core.keyFor(raw, startedAt: 0, index: 0)
+        let edited = try core.overlayEdit(raw, startedAt: 0, key: key, changes: #"{"grade":null}"#)
+        let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(core.overlayRead(edited).utf8)) as? [[String: Any]])
+        let session = try XCTUnwrap(rows.first?["session"] as? String)
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(session.utf8)) as? [String: Any])
+        let attempts = try XCTUnwrap(record["attempts"] as? [[String: Any]])
+        XCTAssertTrue(attempts[0]["grade"] is NSNull)
+    }
+
+    @MainActor
     func testOutdoorLoweringReplayFinishesSinglePitch() async throws {
         let core = try CruxCore()
         var json = try core.start(mode: "Outdoor", now: 0, settings: "{\"pitchAutoFinish\":true}")

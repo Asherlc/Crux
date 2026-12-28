@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Decoder, Stream, Encoder, Profile } from "@garmin/fitsdk";
 import { encodeSession, encodeGPX } from "../common/fit.js";
+import { fitBytes } from "../Apple/transfer.js";
 
 import { readFit } from "../.tools/read-fit.js";
 import { readImports } from "../common/import.js";
@@ -509,6 +510,48 @@ test("FIT omits invalid or absent Crux stats and never writes empty developer de
   assert.deepEqual(cruxFields(loadOnly),{crux_zone_load:2.5});assert.equal(loadOnly.fieldDescriptionMesgs.length,1);
 });
 
+test("FIT mode/subSport mapping preserves ungraded discipline for boulder and mixed outdoor sessions", () => {
+  const boulder = { ...session(), mode: "Boulder", pausedMs: 0, attempts: [
+    { startedAt: start, finishedAt: start + 10000, discipline: "boulder", system: "V", grade: null, send: false }
+  ] };
+  const b = decode(boulder).messages;
+  assert.equal(b.sessionMesgs[0].sport, "rockClimbing");
+  assert.equal(b.sessionMesgs[0].subSport, "bouldering");
+  assert.equal(b.lapMesgs.find(l => l.intensity === "active").subSport, "bouldering");
+  assert.equal(b.splitMesgs[0].subSport, "bouldering");
+  const bDesc = b.fieldDescriptionMesgs.find(d => d.fieldName === 'crux_discipline');
+  assert.equal(b.splitMesgs[0].developerFields[bDesc.key], "boulder");
+  assert.equal(b.splitMesgs[0].climbGradingScale, undefined);
+
+  const mixed = { ...session(), mode: "Outdoor", pausedMs: 0, attempts: [
+    { startedAt: start, finishedAt: start + 10000, discipline: "lead", system: "YDS", grade: "5.10a", send: true, falls: 0 },
+    { startedAt: start + 20000, finishedAt: start + 30000, discipline: "top-rope", system: "YDS", grade: null, send: false, falls: 1 },
+    { startedAt: start + 40000, finishedAt: start + 50000, discipline: "boulder", system: "V", grade: "V2", send: true, falls: 0 }
+  ] };
+  for (const [mode, subSport] of [["Outdoor", "generic"], ["Indoor", "indoorClimbing"]]) {
+    assert.equal(decode({ ...boulder, mode }).messages.sessionMesgs[0].subSport, subSport);
+  }
+  const { bytes, messages: m } = decode(mixed);
+  assert.deepEqual(JSON.parse(fitBytes(JSON.stringify(mixed))), Array.from(bytes));
+  assert.equal(m.sessionMesgs[0].sport, "rockClimbing");
+  assert.equal(m.sessionMesgs[0].subSport, "generic");
+  assert.deepEqual(m.splitMesgs.map(sp => sp.subSport), ["generic", "generic", "generic"]);
+  const desc = m.fieldDescriptionMesgs.find(d => d.fieldName === 'crux_discipline');
+  assert.deepEqual(m.splitMesgs.map(sp => sp.developerFields[desc.key]), ["lead", "top-rope", "boulder"]);
+  assert.equal(m.splitMesgs[1].climbGradeValue, undefined);
+  assert.equal(m.splitMesgs[1].climbSend, 0);
+  assert.equal(m.splitMesgs[1].numFalls, 1);
+
+  const indoorTopRope = { ...session(), mode: "Indoor", pausedMs: 0, attempts: [
+    { startedAt: start, finishedAt: start + 10000, discipline: "top-rope", system: "French", grade: null, send: true }
+  ] };
+  const i = decode(indoorTopRope).messages;
+  assert.equal(i.sessionMesgs[0].subSport, "indoorClimbing");
+  assert.equal(i.splitMesgs[0].subSport, "indoorClimbing");
+  const iDesc = i.fieldDescriptionMesgs.find(d => d.fieldName === 'crux_discipline');
+  assert.equal(i.splitMesgs[0].developerFields[iDesc.key], "top-rope");
+});
+
 test("FIT Crux stats do not alter laps, trace, durations or GPX", () => {
   const s = timedSession();s.trace = [[0,100,20,1,2],[60,150,25,1,2]];
   const original = decode(s).messages;const gpx=encodeGPX(s);
@@ -832,7 +875,7 @@ test("real Mountain 3D distance mark retains measured lap distance and SDK dista
 test("FIT climbing splits preserve exact grades, results, falls and paused attempt time", () => {
   const attempts = [["V", "V5"], ["YDS", "5.10a"], ["Font", "6B+"], ["French", "6b+"], ["Ice", "WI3"]]
     .map(([system, grade], i) => ({ system, grade, send: i !== 0, falls: i === 0 ? 2 : 0,
-      startedAt: start + i * 10000, finishedAt: start + i * 10000 + 9000 }));
+      startedAt: start + i * 10000, finishedAt: start + i * 10000 + 9000, discipline: ["boulder", "lead", "boulder", "top-rope", "ice"][i] }));
   const { messages } = decode({ ...session(), mode: "Outdoor", attempts, pausedMs: 2000, pauses: [[start + 1000, start + 3000]] });
   const splits = messages.splitMesgs;
   assert.equal(splits.length, 5);
@@ -853,6 +896,11 @@ test("FIT climbing splits preserve exact grades, results, falls and paused attem
   assert.equal(splits[3].climbGradeFrench, "6bPlus");
   assert.equal(splits[4].climbGradeValue, undefined);
   assert.equal(splits[4].climbGradingScale, undefined);
+  const disciplineDesc = messages.fieldDescriptionMesgs.find(d => d.fieldName === "crux_discipline");
+  assert.equal(disciplineDesc.fieldDefinitionNumber, 3);
+  assert.equal(disciplineDesc.fitBaseTypeId, 7);
+  assert.equal(disciplineDesc.nativeMesgNum, Profile.MesgNum.SPLIT);
+  assert.deepEqual(splits.map(split => split.developerFields?.[disciplineDesc.key]), attempts.map(a => a.discipline));
   assert.equal(decode(session()).messages.splitMesgs, undefined);
   assert.equal(decode({ ...session(), attempts, pausedMs: 0, imported: { format: "FIT", sourceSamples: 2 } }).messages.splitMesgs, undefined);
 });

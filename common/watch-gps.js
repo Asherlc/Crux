@@ -136,7 +136,10 @@ export function mergedRouteMatches(groups, point, mode = 'Outdoor') {
   groups.forEach(routes => {
     if (Array.isArray(routes)) routes.forEach(route => {
       if (mode === 'Boulder' ? !usableProblem(route) : !usableRoute(route)) return;
-      const key = routeKey(route), previous = unique.get(key);
+      const key = mode === 'Boulder'
+        ? `${routeKey(route)}|${route.pitches[0].system}|${route.pitches[0].grade}`
+        : routeKey(route);
+      const previous = unique.get(key);
       if (!previous || (previous.pitches.length === 1 && route.pitches.length > 1 &&
           rockBookScale(previous, 'YDS') && rockBookScale(route, 'YDS'))) {
         unique.set(key, route);

@@ -1,6 +1,6 @@
 import { encodeSession } from '../common/fit.js';
 import { fitInput } from '../setting/connections.js';
-import { readHistory, historyKey, historyLimit } from '../common/companion.js';
+import { readHistory, readDeleted, historyKey } from '../common/companion.js';
 import { fitConfigKey, fitQueueKey, fitStatusKey, readFitConfig } from '../setting/fit-upload.js';
 
 const running = new WeakMap();
@@ -8,20 +8,29 @@ const eligible = (session, config) => session?.phase === 'finished' && !session.
   Number.isSafeInteger(session.startedAt) && session.startedAt >= config.since;
 
 function retainedSessions(storage, config) {
-  return new Map(readHistory(storage).map(entry => entry.session)
+  const sessions = new Map(readHistory(storage).map(entry => entry.session)
     .filter(session => eligible(session, config)).map(session => [session.startedAt, session]));
+  // Trash is restorable. Keep receipts, but never send trashed recordings.
+  const retainedIds = new Set(sessions.keys());
+  for (const { session } of readDeleted(storage)) {
+    if (eligible(session, config)) retainedIds.add(session.startedAt);
+  }
+  return { sessions, retainedIds };
 }
 
-function readQueue(storage, retained) {
+function readQueue(storage, { sessions, retainedIds }) {
   const queue = JSON.parse(storage.getItem(fitQueueKey) || '{}');
-  const ids = values => Array.isArray(values) ? [...new Set(values)].filter(id => retained.has(id)).slice(0, historyLimit) : [];
-  const synced = ids(queue.synced);
-  return { synced, pending: ids(queue.pending).filter(id => !synced.includes(id)) };
+  const ids = values => Array.isArray(values) ? values : [];
+  const synced = new Set(ids(queue.synced).filter(id => retainedIds.has(id)));
+  // History can commit before the queue write. Preserve existing retry order.
+  const pending = new Set([...ids(queue.pending), ...sessions.keys()]);
+  return { synced: [...synced], pending: [...pending].filter(id => sessions.has(id) && !synced.has(id)) };
 }
 
 function writeQueue(storage, queue) {
   const raw = JSON.stringify(queue);
   if (storage.getItem(fitQueueKey) !== raw) storage.setItem(fitQueueKey, raw);
+  if (storage.getItem(fitQueueKey) !== raw) throw Error('FIT queue write failed');
 }
 
 async function drain(storage, send, config, active, retained) {
@@ -47,7 +56,7 @@ async function drain(storage, send, config, active, retained) {
       attempted.add(id);
       let success = false, message, status;
       try {
-        const input = fitInput(retained.get(id));
+        const input = fitInput(retained.sessions.get(id));
         const bytes = encodeSession(input);
         const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
         if (!current()) return;
@@ -64,7 +73,7 @@ async function drain(storage, send, config, active, retained) {
       } catch { message = 'FIT upload failed. Retry pending uploads.'; }
       if (!current()) return;
       const latest = currentQueue();
-      if (success && latest.pending.includes(id)) {
+      if (success && retained.retainedIds.has(id) && !latest.synced.includes(id)) {
         latest.pending = latest.pending.filter(value => value !== id);
         latest.synced.push(id);
         writeQueue(storage, latest);
@@ -77,18 +86,15 @@ async function drain(storage, send, config, active, retained) {
   }
 }
 
-export async function uploadSavedFit(service, send, session) {
+export async function uploadSavedFit(service, send) {
   let storage, raw;
   try {
     storage = service.settings;
     raw = storage.getItem(fitConfigKey);
     const config = readFitConfig(raw);
     if (!config) return;
-    if (!eligible(session, config) && !JSON.parse(storage.getItem(fitQueueKey) || '{}').pending?.length) return;
     const retained = retainedSessions(storage, config);
     const queue = readQueue(storage, retained);
-    if (eligible(session, config) && retained.has(session.startedAt) &&
-        !queue.synced.includes(session.startedAt) && !queue.pending.includes(session.startedAt)) queue.pending.push(session.startedAt);
     if (storage.getItem(fitConfigKey) !== raw) return;
     writeQueue(storage, queue);
     const active = running.get(storage);

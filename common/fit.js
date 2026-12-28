@@ -1,5 +1,6 @@
 import { Encoder, Profile } from "@garmin/fitsdk";
 import { recordedLaps } from "./session.js";
+import { systemsByDiscipline } from "./grades.js";
 import { hangIntervals } from "./hangboard.js";
 import { validFix } from "./outdoor.js";
 import { zoneLoad } from "./load.js";
@@ -192,6 +193,13 @@ function sessionLaps(session, data) {
 
 const fitScales = { V: "vermin", Font: "font", YDS: "yds", French: "french", UIAA: "uiaa",
   Ewbank: "ewbank", Australian: "ewbank", "UK Trad": "britishAdjectival" };
+const disciplineValue = value => typeof value === "string" && Object.hasOwn(systemsByDiscipline, value) ? value : null;
+
+function fitSubSport(mode) {
+  if (mode === "Hangboard") return { sport: "fitnessEquipment", subSport: "strengthTraining" };
+  const subSport = mode === "Boulder" ? "bouldering" : mode === "Indoor" ? "indoorClimbing" : "generic";
+  return { sport: "rockClimbing", subSport };
+}
 
 function climbFields({ system, grade, send, falls }) {
   const fields = {};
@@ -220,7 +228,7 @@ export function encodeSession(session) {
   const data = validateSession(session);
   const { startedAt, finishedAt, elapsed, pausedMs, ascent, pauses, trace, avg, max } = data;
   const laps = sessionLaps(session, data);
-  const sport = session.mode === "Hangboard" ? { sport: "fitnessEquipment", subSport: "strengthTraining" } : { sport: "rockClimbing", subSport: "generic" };
+  const sport = fitSubSport(session.mode);
   const encoder = new Encoder();
   const write = (type, data) => encoder.onMesg(Profile.MesgNum[type], data);
   const date = ms => new Date(ms);
@@ -232,23 +240,29 @@ export function encodeSession(session) {
   const recovery = record && number(record.startedAt, startedAt, finishedAt) ? recoverySummary(record) : null;
   const drops = [recovery?.drop60, recovery?.drop120].map(value => Number.isInteger(value) && number(value, -253, 253) ? value : null);
   // FIT base type IDs 136=float32 and 131=sint16, from the installed SDK profile.
-  const fields = [
+  const sessionFields = [
     [0, "crux_zone_load", 136, "AU", Number.isFinite(load) && load >= 0 && Number.isFinite(Math.fround(load)) ? load : null],
     [1, "crux_hr_recovery_60", 131, "bpm", drops[0]],
     [2, "crux_hr_recovery_120", 131, "bpm", drops[1]]
   ].filter(field => field[4] !== null);
+  const hasSplitDiscipline = session.mode !== "Hangboard" && laps.some(lap => disciplineValue(lap.attempt?.discipline));
+  // Stable Crux application UUID A2404F01-79EC-4CEE-A88C-6ADC97559E14.
+  const developerId = { developerDataIndex: 0, applicationId: "a2404f0179ec4ceea88c6adc97559e14".match(/../g).map(byte => parseInt(byte, 16)) };
   const developerFields = {};
-  if (fields.length) {
-    // Stable Crux application UUID A2404F01-79EC-4CEE-A88C-6ADC97559E14.
-    const developerId = { developerDataIndex: 0, applicationId: "a2404f0179ec4ceea88c6adc97559e14".match(/../g).map(byte => parseInt(byte, 16)) };
-    write("DEVELOPER_DATA_ID", developerId);
-    fields.forEach(([fieldDefinitionNumber, fieldName, fitBaseTypeId, units, value]) => {
-      const description = { developerDataIndex: 0, fieldDefinitionNumber, fitBaseTypeId, fieldName, units,
-        scale: 1, offset: 0, nativeMesgNum: Profile.MesgNum.SESSION };
-      encoder.addDeveloperField(fieldName, developerId, description);
-      write("FIELD_DESCRIPTION", description);
-      developerFields[fieldName] = value;
-    });
+  if (sessionFields.length || hasSplitDiscipline) write("DEVELOPER_DATA_ID", developerId);
+  sessionFields.forEach(([fieldDefinitionNumber, fieldName, fitBaseTypeId, units, value]) => {
+    const description = { developerDataIndex: 0, fieldDefinitionNumber, fitBaseTypeId, fieldName, units,
+      scale: 1, offset: 0, nativeMesgNum: Profile.MesgNum.SESSION };
+    encoder.addDeveloperField(fieldName, developerId, description);
+    write("FIELD_DESCRIPTION", description);
+    developerFields[fieldName] = value;
+  });
+  if (hasSplitDiscipline) {
+    // Field 3 is a string developer field on SPLIT for per-attempt discipline.
+    const splitDescription = { developerDataIndex: 0, fieldDefinitionNumber: 3, fitBaseTypeId: 7, fieldName: "crux_discipline", units: "",
+      scale: 1, offset: 0, nativeMesgNum: Profile.MesgNum.SPLIT };
+    encoder.addDeveloperField("crux_discipline", developerId, splitDescription);
+    write("FIELD_DESCRIPTION", splitDescription);
   }
 
   const timeline = [];
@@ -278,11 +292,13 @@ export function encodeSession(session) {
   let splitIndex = 0;
   laps.forEach((lap, index) => {
     if (!lap.attempt) return;
+    const discipline = disciplineValue(lap.attempt.discipline);
     timeline.push({ ms: lap.to, type: "SPLIT", data: {
       messageIndex: splitIndex++, splitType: "climbActive", ...sport,
       timestamp: date(lap.to), startTime: date(lap.from), endTime: date(lap.to),
       totalElapsedTime: (lap.to - lap.from) / 1000, totalTimerTime: lap.timer,
-      firstLapIndex: index, numLaps: 1, ...climbFields(lap.attempt)
+      firstLapIndex: index, numLaps: 1, ...climbFields(lap.attempt),
+      ...(discipline ? { developerFields: { crux_discipline: discipline } } : {})
     } });
   });
   timeline.sort((a,b) => a.ms-b.ms).forEach(m => write(m.type, m.data));
@@ -293,7 +309,7 @@ export function encodeSession(session) {
   if (max !== null) totals.maxHeartRate = Math.round(max);
   const calories = Number.isFinite(session.calorieDelta) ? Math.round(session.calorieDelta) : null;
   const sessionCalories = number(calories, 0, 65534) ? { totalCalories: calories } : {};
-  write("SESSION", { ...totals, ...sessionCalories, ...(fields.length ? { developerFields } : {}), messageIndex: 0, event: "session", eventType: "stop", firstLapIndex: 0, numLaps: laps.length, trigger: "activityEnd" });
+  write("SESSION", { ...totals, ...sessionCalories, ...(sessionFields.length ? { developerFields } : {}), messageIndex: 0, event: "session", eventType: "stop", firstLapIndex: 0, numLaps: laps.length, trigger: "activityEnd" });
   write("ACTIVITY", { timestamp: date(finishedAt), totalTimerTime: totals.totalTimerTime, numSessions: 1, type: "manual", event: "activity", eventType: "stop" });
   return encoder.close();
 }
