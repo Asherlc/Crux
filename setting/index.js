@@ -1,3 +1,4 @@
+import { dofekView } from './dofek.js';
 import { fitUploadView } from './fit-upload.js';
 import { connectionsView } from './connections.js';
 import { recordedMetrics } from './zones.js';
@@ -240,6 +241,8 @@ AppSettingsPage({
       let content;
       if (view.tab === 'Watch') {
         content = card([activityView(storage),
+          button(view.dofek ? 'Hide Dofek' : 'Dofek', () => setView({ dofek: !view.dofek })),
+          ...(view.dofek ? [dofekView(storage)] : []),
           button(view.fitUpload ? 'Hide Strava & FIT sync' : 'Strava & FIT sync', () => setView({ fitUpload: !view.fitUpload })),
           ...(view.fitUpload ? [fitUploadView(storage)] : []),
           button(view.connections ? 'Hide Field room' : 'Field room', () => setView({ connections: !view.connections })),

@@ -228,6 +228,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_MAIN_SHA: ${{ needs.version.outputs.sha || github.sha }}
+          DOFEK_CLIENT_ID: ${{ vars.DOFEK_CLIENT_ID }}
+          DOFEK_HOST: ${{ vars.DOFEK_HOST }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           PHONE_PROFILES: ${{ steps.phone.outputs.profiles }}
           WATCH_PROFILES: ${{ steps.watch.outputs.profiles }}

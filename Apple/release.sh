@@ -30,8 +30,14 @@ build=$((GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))
 phone=$(jq -er '.[0].udid' <<< "$PHONE_PROFILES")
 watch=$(jq -er '.[0].udid' <<< "$WATCH_PROFILES")
 archive="$RUNNER_TEMP/Crux.xcarchive"
+entitlements=Crux.entitlements
+if [[ -n "${DOFEK_CLIENT_ID:-}" || -n "${DOFEK_HOST:-}" ]]; then
+  : "${DOFEK_CLIENT_ID:?Missing Dofek public client ID}" "${DOFEK_HOST:?Missing Dofek callback host}"
+  entitlements=Dofek.entitlements
+fi
 xcodebuild archive -quiet -project Apple/Crux.xcodeproj -scheme Crux \
   -destination 'generic/platform=iOS' -archivePath "$archive" \
+  DOFEK_CLIENT_ID="${DOFEK_CLIENT_ID:-}" DOFEK_HOST="${DOFEK_HOST:-}" CRUX_PHONE_ENTITLEMENTS="$entitlements" \
   MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" \
   DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" \
   CRUX_PHONE_PROFILE="$phone" CRUX_WATCH_PROFILE="$watch"

@@ -69,7 +69,9 @@ public final class CruxCore {
 
     public func start(mode: String, now: Int64, automatic: Bool = false, health: Bool = false,
                       settings: String = "{}") throws -> String {
-        try call("start", mode, String(now), String(automatic), String(health), settings)
+        let startDate = Date(timeIntervalSince1970: Double(now) / 1000)
+        let utcOffsetMinutes = TimeZone.current.secondsFromGMT(for: startDate) / 60
+        return try call("start", mode, String(now), String(automatic), String(health), settings, String(utcOffsetMinutes))
     }
 
     public func choices(mode: String, discipline: String) throws -> ClimbingChoices {

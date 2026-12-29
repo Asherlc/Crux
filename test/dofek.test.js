@@ -1,0 +1,176 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { dofek } from '../.tools/dofek.js';
+import { relay } from '../.tools/relay.js';
+import { saveClimb } from '../common/companion.js';
+import { syncDofek } from '../setting/dofek.js';
+
+const client = 'test-client';
+const redirect = 'https://room.example/oauth/dofek';
+const startedAt = Date.UTC(2026, 10, 20, 12);
+const issuer = 'https://dofek.fit/';
+const key = 'k'.repeat(43);
+const response = (status, headers = {}) => new Response('', { status, headers });
+
+async function fixture(t, fetcher = async () => Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })) {
+  const dir = await mkdtemp(join(tmpdir(), 'crux-dofek-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let now = startedAt;
+  const file = join(dir, 'grant.json');
+  const env = { DOFEK_CLIENT_ID: client, DOFEK_REDIRECT_URI: redirect, DOFEK_TOKEN_FILE: file };
+  return { service: await dofek(env, fetcher, () => now), env, file, tick: ms => { now += ms; }, now: () => now };
+}
+
+async function authorize(service, { cookie = true, code = 'code', state, issuer: iss = issuer, error } = {}) {
+  const res = { headers: {}, setHeader(name, value) { this.headers[name] = value; } };
+  const authorization = new URL(service.begin(res).url);
+  const actualCookie = cookie ? res.headers['Set-Cookie'].split(';')[0] : '';
+  const query = new URLSearchParams({ state: state ?? authorization.searchParams.get('state') });
+  if (!error) query.set('code', code);
+  if (error) query.set('error', error);
+  if (iss !== null) query.set('iss', iss);
+  const ok = await service.callback({ url: redirect + '?' + query, headers: { cookie: actualCookie } });
+  return { authorization, cookie: actualCookie, ok };
+}
+
+test('relay limits Dofek connect and disconnect actions to the owner', async t => {
+  const f = await fixture(t);
+  const { server, owner } = relay({ assets: {}, dofek: f.service, upload: async () => 200 });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = (token, action) => fetch(base + '/api/' + action, { method: 'POST', headers: {
+    authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal((await call('x'.repeat(43), 'dofek-connect')).status, 403);
+  assert.equal((await call(owner, 'dofek-connect')).status, 200);
+  assert.equal((await call('x'.repeat(43), 'dofek-disconnect')).status, 403);
+  assert.equal((await call(owner, 'dofek-disconnect')).status, 200);
+});
+
+test('authorization checks issuer, cookie, denial and replay; PKCE challenge and resource match', async t => {
+  const calls = [];
+  const f = await fixture(t, async (url, options) => {
+    calls.push({ url, options });
+    return Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 });
+  });
+  const wrongIssuer = await authorize(f.service, { issuer: 'https://wrong.example/' });
+  assert.equal(wrongIssuer.ok, false);
+  const missingCookie = await authorize(f.service, { cookie: '' });
+  assert.equal(missingCookie.ok, false);
+  const denied = await authorize(f.service, { error: 'access_denied', issuer: null });
+  assert.equal(denied.ok, false);
+  const accepted = await authorize(f.service);
+  assert.equal(accepted.ok, true);
+  assert.equal(await f.service.callback({ url: redirect + '?code=replay&state=' + accepted.authorization.searchParams.get('state') + '&iss=' + encodeURIComponent(issuer), headers: { cookie: accepted.cookie } }), false);
+  assert.equal(calls.length, 1);
+  const form = new URLSearchParams(calls[0].options.body);
+  const verifier = form.get('code_verifier');
+  assert.equal(accepted.authorization.searchParams.get('code_challenge'), createHash('sha256').update(verifier).digest('base64url'));
+  assert.equal(form.get('resource'), 'https://dofek.fit/api/v1');
+  assert.equal(accepted.authorization.searchParams.get('resource'), 'https://dofek.fit/api/v1');
+});
+
+test('refresh rotates tokens, handles 401 once and sends only the climbing summary with original offset', async t => {
+  const calls = [];
+  let activities = 0;
+  const f = await fixture(t, async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/token')) return Response.json({ access_token: 'new-access', refresh_token: 'rotated-refresh', expires_in: 3600 });
+    if (++activities === 1) return response(401);
+    return response(201);
+  });
+  const authorized = await authorize(f.service);
+  assert.equal(authorized.ok, true);
+  const uploadKey = f.service.status().link.split('#')[1];
+  assert.equal(await f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 61500, mode: 'Boulder', utcOffsetMinutes: -480 }), 201);
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), { external_id: 'crux-' + startedAt, name: 'Bouldering', sport: 'climbing', started_at: '2026-11-20T04:00:00.000-08:00', duration_seconds: 61 });
+  assert.equal(calls.filter(call => call.url.endsWith('/token') && new URLSearchParams(call.options.body).get('grant_type') === 'refresh_token').length, 1);
+  assert.equal(JSON.parse(await readFile(f.file, 'utf8')).refresh, 'rotated-refresh');
+  assert.equal(await f.service.submit('x'.repeat(43), { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 403);
+  await f.service.disconnect();
+  await assert.rejects(readFile(f.file), { code: 'ENOENT' });
+});
+
+test('invalid refresh grants clear the grant file', async t => {
+  const f = await fixture(t, async (url, options) => url.endsWith('/token') && new URLSearchParams(options.body).get('grant_type') === 'refresh_token'
+    ? response(400) : Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 1 }));
+  const authorized = await authorize(f.service); assert.equal(authorized.ok, true);
+  f.tick(2000);
+  const uploadKey = f.service.status().link.split('#')[1];
+  assert.equal(await f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 401);
+  await assert.rejects(readFile(f.file), { code: 'ENOENT' });
+});
+
+test('activity Retry-After blocks more requests until its deadline', async t => {
+  const calls = [];
+  const f = await fixture(t, async (url, options) => {
+    calls.push({ url, options });
+    return url.endsWith('/token') ? Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 }) : response(429, { 'Retry-After': '45' });
+  });
+  const authorized = await authorize(f.service); assert.equal(authorized.ok, true);
+  const uploadKey = f.service.status().link.split('#')[1];
+  const summary = { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 };
+  assert.equal(await f.service.submit(uploadKey, summary), 429);
+  const count = calls.length;
+  assert.equal(f.service.retryAfter(), '45');
+  assert.equal(await f.service.submit(uploadKey, summary), 429);
+  assert.equal(calls.length, count);
+  f.tick(45000);
+  assert.equal(await f.service.submit(uploadKey, summary), 429);
+  assert.equal(calls.length, count + 1);
+});
+
+test('disconnect during pending refresh prevents upload and revokes the rotated refresh token', async t => {
+  let finishRefresh;
+  const calls = [];
+  const f = await fixture(t, async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/token') && new URLSearchParams(options.body).get('grant_type') === 'authorization_code')
+      return Response.json({ access_token: 'initial-access', refresh_token: 'initial-refresh', expires_in: 1 });
+    if (url.endsWith('/token')) return new Promise(resolve => { finishRefresh = () => resolve(Response.json({ access_token: 'new-access', refresh_token: 'rotated-refresh', expires_in: 3600 })); });
+    return response(201);
+  });
+  const authorized = await authorize(f.service);
+  assert.equal(authorized.ok, true);
+  const uploadKey = f.service.status().link.split('#')[1];
+  f.tick(2000);
+  const upload = f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 });
+  for (let i = 0; !finishRefresh && i < 20; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(typeof finishRefresh, 'function', 'refresh request should be pending');
+  const stop = f.service.disconnect();
+  finishRefresh();
+  const disconnected = await stop;
+  assert.equal(await upload, 403);
+  assert.deepEqual(disconnected, { connected: false });
+  assert.ok(calls.some(call => call.url.endsWith('/revoke') && new URLSearchParams(call.options.body).get('token') === 'rotated-refresh'));
+  assert.equal(calls.filter(call => call.url.endsWith('/api/v1/activities')).length, 0);
+});
+
+test('phone sync sends only new supported history once and ignores stale retries after disconnect', async () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  storage.setItem('crux.dofek', JSON.stringify({ host: 'room.example', token: 't'.repeat(43), since: startedAt }));
+  for (const [offset, mode, imported] of [[0, 'Outdoor', false], [-1, 'Outdoor', false], [1, 'Hangboard', false], [2, 'Boulder', true]]) {
+    saveClimb(storage, { phase: 'finished', mode, startedAt: startedAt + offset, finishedAt: startedAt + offset + 60000,
+      utcOffsetMinutes: -420, imported, attempts: [] }, startedAt + 100000);
+  }
+  const sent = [];
+  const send = async request => { sent.push(request); return { status: 201 }; };
+  await syncDofek(storage, send); await syncDofek(storage, send);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(JSON.parse(sent[0].body), { startedAt, finishedAt: startedAt + 60000, mode: 'Outdoor', utcOffsetMinutes: -420 });
+  storage.removeItem('crux.dofek.queue');
+  let release;
+  const pending = syncDofek(storage, async () => new Promise(resolve => { release = resolve; }));
+  for (let i = 0; !release && i < 20; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(typeof release, 'function');
+  storage.removeItem('crux.dofek');
+  release({ status: 401 }); await pending;
+  assert.equal(storage.getItem('crux.dofek'), undefined);
+});

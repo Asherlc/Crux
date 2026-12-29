@@ -4032,6 +4032,20 @@ test('one-tap start opens a live session only once', () => {
   assert.equal(calls.hrOn, subscriptions);
 });
 
+test('new setup sessions store their UTC offset and setup resume preserves it', t => {
+  let now = 1_700_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const fresh = sensorPage().p;
+  fresh.saveSetup();
+  assert.equal(fresh.session.utcOffsetMinutes, -new Date(now).getTimezoneOffset());
+
+  const resumed = sensorPage().p;
+  resumed.session = createSession('Boulder', now);
+  resumed.session.utcOffsetMinutes = 123;
+  resumed.saveSetup();
+  assert.equal(resumed.session.utcOffsetMinutes, 123);
+});
+
 test('setup layout keeps full-width start and controls in every mode', () => {
   for (const mode of ['Indoor', 'Boulder', 'Outdoor']) {
     const { p } = sensorPage({ setup: { mode, discipline: mode === 'Boulder' ? 'boulder' : 'lead' } });

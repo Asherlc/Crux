@@ -39,6 +39,9 @@ struct CruxApp: App {
                 switch logbook {
                 case .success(let book):
                     Recorder(book: book)
+                        #if os(iOS)
+                        .onOpenURL { book.dofek.receive($0) }
+                        #endif
                         .disabled(book.starting || book.workout.busy)
                         .onAppear { book.setForeground(scenePhase == .active) }
                         .onChange(of: scenePhase) {
@@ -297,6 +300,7 @@ struct Recorder: View {
                     ForEach((try? book.core.choices(mode: "Outdoor", discipline: "lead").systems) ?? [], id: \.self) { Text($0).tag($0) }
                 }
             }
+            NavigationLink("Dofek") { DofekSettings(transfer: book.dofek) }
             NavigationLink("Strava & FIT sync") { FITSettings(transfer: book.fitTransfer) }
             #endif
             Text("Roped climbing detects pitch starts by default. Turn pitch auto-start off to start manually.")
