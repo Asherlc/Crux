@@ -89,6 +89,7 @@ test('refresh rotates tokens, handles 401 once and sends only the climbing summa
   const authorized = await authorize(f.service);
   assert.equal(authorized.ok, true);
   const uploadKey = f.service.status().link.split('#')[1];
+  assert.equal(await f.service.submit(uploadKey, null), 422);
   assert.equal(await f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 61500, mode: 'Boulder', utcOffsetMinutes: -480 }), 201);
   assert.deepEqual(JSON.parse(calls.at(-1).options.body), { external_id: 'crux-' + startedAt, name: 'Bouldering', sport: 'climbing', started_at: '2026-11-20T04:00:00.000-08:00', duration_seconds: 61 });
   assert.equal(calls.filter(call => call.url.endsWith('/token') && new URLSearchParams(call.options.body).get('grant_type') === 'refresh_token').length, 1);

@@ -195,6 +195,7 @@ export async function dofek(env, send = fetch, now = Date.now) {
     },
     async submit(key, summary) {
       if (disconnecting || pending || !grant || key !== grant.key) return 403;
+      if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return 422;
       if (active || now() < retryAt) return 429;
       active = upload(summary);
       try { return await active; }
