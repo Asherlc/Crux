@@ -428,13 +428,15 @@ test('finishSession rejects climbing, paused, finished and reversed terminal tra
   assert.equal(serializeSession(descent), before);
 });
 
-test('finishSession refuses pending detected climbs before changing paused or recording state', () => {
+test('finishSession preserves unreviewed climbs and finishes session', () => {
   const s = createSession('Boulder', 1000);
   startAttempt(s, 2000, { system: 'V', grade: 'V2' });
   finishAttempt(s, 3000).unreviewed = true;
-  const before = JSON.stringify(s);
-  assert.throws(() => finishSession(s, 4000), /Review detected climbs/);
-  assert.equal(JSON.stringify(s), before);
+  finishSession(s, 4000);
+  assert.equal(s.phase, 'finished');
+  assert.equal(s.finishedAt, 4000);
+  assert.equal(s.attempts[0].unreviewed, true);
+  assert.equal(s.attempts[0].grade, 'V2');
 });
 
 test('discarding a pitch only cancels continuation of its selected route and preserves history', () => {

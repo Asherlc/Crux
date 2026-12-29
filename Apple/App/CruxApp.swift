@@ -318,7 +318,7 @@ struct Recorder: View {
                 }
             }
             if automatic {
-                Text("Climb first. Choose a problem, grade and result when you rest. Review all climbs before saving.")
+                Text("Climb first. Choose a problem, grade and result when you rest. You can review climbs later.")
                     .font(.footnote).foregroundStyle(.secondary)
                 #if os(watchOS)
                 if !health {
@@ -430,7 +430,7 @@ struct Recorder: View {
         #endif
 
         if paused {
-            PausedSessionControls(book: book, entry: entry, pending: !pending.isEmpty)
+            PausedSessionControls(book: book, entry: entry)
             #if DEBUG && os(watchOS) && targetEnvironment(simulator)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("pausedSessionControls")
@@ -694,7 +694,6 @@ private struct PossibleBelayPrompt: View {
 private struct PausedSessionControls: View {
     let book: Logbook
     let entry: Entry
-    let pending: Bool
     @State private var showingChoices = false
     @State private var confirmingDiscard = false
 
@@ -708,12 +707,7 @@ private struct PausedSessionControls: View {
                 }
                 #endif
                 Group {
-                if pending {
-                    Text("Resume to review climbs before saving.")
-                        .font(.footnote).foregroundStyle(.orange)
-                } else {
-                    action("Save & finish", "flag.checkered", primary: true) { save() }
-                }
+                action("Save & finish", "flag.checkered", primary: true) { save() }
                 action("Keep tracking", "arrow.uturn.backward") { showingChoices = false }
                 action("Discard session", "trash", destructive: true) { confirmingDiscard = true }
                 }

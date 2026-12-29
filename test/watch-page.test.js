@@ -4836,7 +4836,7 @@ test('discarding a guided pitch clears the persisted and displayed continuation'
   p.onDestroy(); reopened.onDestroy();
 });
 
-test('pending reviews block save before changing the paused recording', t => {
+test('Saving keeps unreviewed climbs and the active attempt', t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   for (const mode of ['Outdoor', 'Boulder']) {
@@ -4845,19 +4845,26 @@ test('pending reviews block save before changing the paused recording', t => {
       startAttempt(p.session, ++now);
       finishAttempt(p.session, ++now).unreviewed = true;
     }
-    assert.throws(() => finishSession(p.session, ++now), /review/i);
     startAttempt(p.session, ++now);
     p.pauseTracking(++now); p.persist();
-    const before = JSON.stringify(p.session);
     p.show('finish');
-    assert.ok(p.widgets.some(w => w.spec.text === 'Resume to review climbs before saving'));
-    assert.ok(p.widgets.some(w => w.spec.text === 'Discard session'));
-    assert.equal(p.widgets.some(w => w.spec.text === 'Save & finish'), false);
-    assert.equal(JSON.stringify(p.session), before);
-    assert.equal(p.writes.length, 0);
-    assert.equal(p.view, 'finish');
+    assert.ok(p.widgets.some(w => w.spec.text === 'Save & finish'));
+    assert.ok(p.widgets.some(w => w.spec.text === 'Keep tracking'));
+    assert.equal(p.widgets.some(w => w.spec.text === 'Resume to review climbs before saving'), false);
     click(p, 'Keep tracking');
     assert.equal(p.session.phase, 'paused');
+    p.show('finish');
+    click(p, 'Save & finish');
+    assert.equal(p.session, null);
+    assert.equal(p.saved.phase, 'finished');
+    assert.equal(p.saved.attempts.length, 3);
+    assert.equal(p.saved.attempts[0].unreviewed, true);
+    assert.equal(p.saved.attempts[0].grade, null);
+    assert.equal(p.saved.attempts[1].unreviewed, true);
+    assert.equal(p.saved.attempts[1].grade, null);
+    assert.equal(p.saved.attempts[2].unreviewed, undefined);
+    assert.equal(p.saved.attempts[2].style, 'Attempt');
+    assert.equal(p.saved.attempts[2].grade, null);
     p.onDestroy();
   }
 });

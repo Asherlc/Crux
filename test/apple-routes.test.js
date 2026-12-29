@@ -19,7 +19,7 @@ test('Apple detection and review preserve an ungraded climb unless the user ente
   }
 });
 
-test('pending continuous pitches block finish and discarding a guided pitch unlinks the next start', () => {
+test('pending continuous pitches do not block finish and discarding a guided pitch unlinks the next start', () => {
   const route = { name: 'Wall', point: { lat: 37, lon: -122 },
     pitches: ['5.7', '5.8', '5.9', '5.10a', '5.10b'].map(grade => ({ discipline: 'rock', system: 'YDS', grade })) };
   for (const grouped of [false, true]) {
@@ -29,12 +29,19 @@ test('pending continuous pitches block finish and discarding a guided pitch unli
     json = nextPitch(json, 2000, '');
     json = nextPitch(json, 3000, '');
     const paused = pause(json, 4000);
-    assert.throws(() => finish(paused, 5000), /review/i);
+    const finishedPaused = JSON.parse(finish(paused, 5000));
+    assert.equal(finishedPaused.phase, 'finished');
+    assert.equal(finishedPaused.attempts.length, 3);
+    assert.equal(finishedPaused.attempts.filter(a => a.unreviewed === true).length, 2);
+    assert.equal(finishedPaused.attempts[2].style, 'Attempt');
+    assert.equal(finishedPaused.attempts[2].unreviewed, undefined);
     json = finishAttempt(resume(paused, 6000), 7000, 'Flash');
     for (const index of [0, 1]) {
       let rest = review(json, index, 'discard');
       assert.deepEqual(JSON.parse(rest).attempts, JSON.parse(json).attempts.filter((_, i) => i !== index));
-      assert.throws(() => finish(rest, 8000), /review/i);
+      const finishedWithPending = JSON.parse(finish(rest, 8000));
+      assert.equal(finishedWithPending.phase, 'finished');
+      assert.equal(finishedWithPending.attempts.some(a => a.unreviewed === true), true);
       rest = review(rest, 0, 'Flash');
       assert.equal(JSON.parse(finish(rest, 8000)).phase, 'finished');
       assert.equal(JSON.parse(rest).grade, null);
@@ -56,14 +63,19 @@ test('An explicit grade belongs to the chosen climb only', () => {
   assert.throws(() => startAttempt(rest, 4, '5.99'), /Invalid grade/);
 });
 
-test('Apple finish blocks unreviewed detections without mutating paused recordings and settings update Boulder auto', () => {
+test('Apple finish saves paused sessions with unreviewed detections and settings update Boulder auto', () => {
   let json = start('Boulder', 1000, 'false', 'false');
   json = startAttempt(json, 2000, 'V2');
   json = finishAttempt(json, 3000, 'Attempt');
-  let row = JSON.parse(json); row.attempts[0].unreviewed = true; row.phase = 'paused'; row.pausedAt = 4000;
-  json = JSON.stringify(row);
-  assert.throws(() => finish(json, 5000), /Review detected climbs/);
-  assert.equal(JSON.parse(json).phase, 'paused');
+  let row = JSON.parse(json);
+  row.attempts[0].unreviewed = true;
+  json = pause(JSON.stringify(row), 4000);
+  const finished = JSON.parse(finish(json, 5000));
+  assert.equal(finished.phase, 'finished');
+  assert.equal(finished.finishedAt, 5000);
+  assert.equal(finished.attempts[0].unreviewed, true);
+  assert.equal(finished.attempts[0].grade, 'V2');
+
   row = JSON.parse(settings(json, 5000, JSON.stringify({ auto: true, lowMoves: false })));
   assert.equal(row.auto, true);
   assert.equal(row.appleDetector, undefined, 'runtime detector state is reset and not serialized');
