@@ -1,4 +1,5 @@
 import './text-encoder.js';
+import { syncDofek } from '../setting/dofek.js';
 import { uploadSavedFit } from './fit-upload.js';
 import { forward } from '../setting/connections.js';
 import { savePaused, clearPaused } from '../setting/in-progress.js';
@@ -65,8 +66,9 @@ function connected(service, action, session) {
 }
 
 // Local saves must succeed even when the destination is offline or settings are unavailable.
-async function syncFit(service) {
+async function syncUploads(service) {
   try {
+    if (service.settings.getItem('crux.dofek')) syncDofek(service.settings, fetch);
     if (service.settings.getItem('crux.fit.config')) await uploadSavedFit(service, fetch);
   } catch (_) { /* The upload queue handles retries independently of watch sync. */ }
 }
@@ -101,7 +103,7 @@ AppSideService(BaseSideService({
   onInit() {
     try { this.settings.removeItem('crux.connection.member'); } catch (_) {}
     try { this.settings.removeItem('crux.connection.member.status'); } catch (_) {}
-    syncFit(this);
+    syncUploads(this);
   },
   onRequest(req, reply) {
     if (req?.method === 'climbProblems' || req?.method === 'findRoutes') {
@@ -151,7 +153,7 @@ AppSideService(BaseSideService({
       else if (req.method === 'climbSector') data = { area: readSector(this.settings, req.name) };
       reply(null, data);
       if (req.method === 'saveClimb') {
-        syncFit(this);
+        syncUploads(this);
         connected(this, 'save', req.session);
       }
     } catch (error) {
@@ -161,7 +163,8 @@ AppSideService(BaseSideService({
   },
   onDestroy() { this.liveDestroyed = true; this.nearby = null; clearLive(this); },
   async onSettingsChange({ key, newValue }) {
-    if (key === 'crux.fit.retry' && newValue && this.settings.getItem(key) === newValue) return syncFit(this);
+    if (key === 'crux.dofek.retry' && newValue) return syncDofek(this.settings, fetch, true);
+    if (key === 'crux.fit.retry' && newValue && this.settings.getItem(key) === newValue) return uploadSavedFit(this, fetch);
     if (key === 'crux.connection.request' && newValue && this.settings.getItem(key) === newValue) {
       try {
         const { role } = JSON.parse(newValue);

@@ -1243,6 +1243,9 @@ return BasePage({
       const prepared = this.preparedRouteForSetup();
       this.resetSessionState();
       this.session = createSession(this.setup.mode, Date.now(), this.setup);
+      if (typeof Date.prototype.getTimezoneOffset === 'function') {
+        this.session.utcOffsetMinutes = -new Date(this.session.startedAt).getTimezoneOffset();
+      }
       if (prepared) this.session.selectedRoute = { route: prepared, routeIndex: null };
       if (this.session.mode === 'Outdoor') this.session.pauseSync = false;
       this.loadActivityProfile(this.session.mode);

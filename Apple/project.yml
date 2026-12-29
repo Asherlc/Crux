@@ -22,6 +22,8 @@ targets:
       path: Phone-Info.plist
       properties:
         ITSAppUsesNonExemptEncryption: false
+        DofekClientID: "$(DOFEK_CLIENT_ID)"
+        DofekHost: "$(DOFEK_HOST)"
     deploymentTarget: "17.0"
     sources: [App, {path: catalogue.js, buildPhase: resources}]
     dependencies:
@@ -30,6 +32,8 @@ targets:
         embed: true
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.asherlc.crux
+      CRUX_PHONE_ENTITLEMENTS: Crux.entitlements
+      CODE_SIGN_ENTITLEMENTS: "$(CRUX_PHONE_ENTITLEMENTS)"
       INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Crux uses your location for nearby route and problem matching and saves climb start locations for later matching. Nearby problem searches send saved climb coordinates to the catalogue. Area searches send rounded coordinates to OpenBeta to find nearby climbing areas.
       PROVISIONING_PROFILE_SPECIFIER: "$(CRUX_PHONE_PROFILE)"
       TARGETED_DEVICE_FAMILY: "1"

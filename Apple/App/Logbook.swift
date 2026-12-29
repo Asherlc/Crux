@@ -86,6 +86,8 @@ struct Session: Decodable {
     let pauses: [[Int64]]?
     struct Point: Decodable, Identifiable { let lat, lon: Double; var id: String { "\(lat),\(lon)" } }
     let finishedAt: Int64?
+    let utcOffsetMinutes: Int?
+    let imported: Bool?
     let lowTraverse, leadFalls, autoPitchFinish: Bool?
     let appleAlert: String?
     struct BelaySuggestion: Decodable, Equatable { let at: Int64; let ready: Bool? }
@@ -147,6 +149,7 @@ final class Logbook {
     private let location = LocationRecorder()
     let companion = Companion()
     #if os(iOS)
+    let dofek = DofekTransfer()
     let fitTransfer: FITTransfer
     #endif
     private var lastWrite: Int64 = 0
@@ -334,6 +337,7 @@ final class Logbook {
         companion.activate(book: self)
         #if os(iOS)
         fitTransfer.retryPending()
+        dofek.retry()
         #endif
         guard let active else { return }
         if active.session.phase != "paused" { startSensors(active) }
@@ -348,6 +352,9 @@ final class Logbook {
 
     func setForeground(_ isForeground: Bool) {
         foreground = isForeground
+        #if os(iOS)
+        if isForeground { dofek.retry() }
+        #endif
         if !isForeground { stopLocation() }
     }
 
@@ -632,6 +639,7 @@ final class Logbook {
                 companion.send(url(entry.id))
                 #if os(iOS)
                 fitTransfer.enqueue(id: entry.id)
+                dofek.enqueue(entry.session)
                 #endif
             } else {
                 if !sample || oldPhase != phase || entry.session.plan != nil ||
@@ -671,6 +679,7 @@ final class Logbook {
         history.sort { $0.id > $1.id }
         #if os(iOS)
         fitTransfer.enqueue(id: entry.id)
+        dofek.enqueue(entry.session)
         #endif
     }
 }

@@ -3,6 +3,17 @@ import XCTest
 
 final class RecordingTests: XCTestCase {
     @MainActor
+    func testStartStoresUTCOffsetMinutes() async throws {
+        let core = try CruxCore()
+        let now: Int64 = 1_700_000_000_000
+        let startDate = Date(timeIntervalSince1970: Double(now) / 1000)
+        let expected = TimeZone.current.secondsFromGMT(for: startDate) / 60
+        let json = try core.start(mode: "Indoor", now: now)
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        XCTAssertEqual(record["utcOffsetMinutes"] as? Int, expected)
+    }
+
+    @MainActor
     func testBoulderTraceAndReview() async throws {
         let core = try CruxCore()
         var json = try core.start(mode: "Boulder", now: 0, automatic: true)

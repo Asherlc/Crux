@@ -21,7 +21,7 @@ async function readBody(req, max) {
 }
 
 // One private workspace per process. The owner never sends an administrator key to Zepp.
-export function relay({ assets, upload, now = Date.now, owner = key(), stravaToken }) {
+export function relay({ assets, upload, now = Date.now, owner = key(), stravaToken, dofek }) {
   // Separate high-entropy hex secret for the persistent FIT receiver; fail closed unless it matches.
   const stravaUploadToken = typeof stravaToken === 'string' && /^[0-9a-f]{64}$/.test(stravaToken) ? stravaToken : null;
   const grants = new Map(), sent = new Map();
@@ -49,12 +49,15 @@ export function relay({ assets, upload, now = Date.now, owner = key(), stravaTok
   }
   const timer = setInterval(expire, 5000).unref();
 
-  async function dispatch(token, action, data) {
+  async function dispatch(token, action, data, res) {
     expire();
     const admin = token === owner;
     const grant = grants.get(token);
     requireInput(admin || grant, 403);
     const role = admin ? 'owner' : grant.role;
+    if (admin && action === 'dofek-status') return dofek?.status() ?? { unavailable: true };
+    if (admin && dofek && action === 'dofek-connect') return dofek.begin(res);
+    if (admin && dofek && action === 'dofek-disconnect') return dofek.disconnect();
     if (action === 'check') return { role, until: grant?.until };
     if (admin && action === 'create') {
       const { type, hours, name } = data;
@@ -126,6 +129,20 @@ export function relay({ assets, upload, now = Date.now, owner = key(), stravaTok
         res.writeHead(200, { 'Content-Type': mime });
         return res.end(body);
       }
+      if (dofek && req.method === 'GET' && req.url.startsWith('/oauth/dofek?')) {
+        const ok = await dofek.callback(req);
+        res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end(ok ? 'Connected. Return to your Field room to pair Zepp.' : 'Not connected. Return to your Field room and try again.');
+      }
+      if (dofek && req.method === 'POST' && req.url === '/api/dofek') {
+        const token = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
+        requireInput(token, 403);
+        requireInput(req.headers['content-type'] === 'application/json');
+        const status = await dofek.submit(token, JSON.parse(await readBody(req, 1024)));
+        if (status === 429) res.setHeader('Retry-After', dofek.retryAfter());
+        res.writeHead(status);
+        return res.end();
+      }
       if (req.method === 'POST' && req.url === '/api/strava') {
         requireInput(stravaUploadToken, 403);
         const authToken = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1];
@@ -140,7 +157,7 @@ export function relay({ assets, upload, now = Date.now, owner = key(), stravaTok
       requireInput(req.method === 'POST' && req.url.startsWith('/api/') && req.headers['content-type'] === 'application/json');
       const token = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
       requireInput(token && (token === owner || grants.has(token)), 403);
-      const result = await dispatch(token, req.url.slice(5), JSON.parse(await readBody(req, 524288)));
+      const result = await dispatch(token, req.url.slice(5), JSON.parse(await readBody(req, 524288)), res);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(result));
     } catch (error) {

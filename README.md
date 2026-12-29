@@ -183,6 +183,45 @@ For Climbing, **Live → Customize fields** also offers **Now falls**, **Now lon
 
 Live shows metrics only. Nearby route lookup works independently of Live.
 
+## Connect to Dofek
+
+On a configured iPhone, open **Settings → Dofek → Connect to Dofek**. Sign in and consent on Dofek in your browser. Return to Crux and check for **Connected**. A cancelled or declined request leaves uploads off. If the app quits during sign-in, start again.
+
+Crux sends only newly recorded Climbing and Bouldering sessions **started after connection**. Each JSON summary contains a stable ID (`crux-` plus start time in milliseconds), Climbing or Bouldering as the name, sport `climbing`, start time with the recording device’s original offset and elapsed seconds including pauses. No coordinates, attempts, notes, heart rate or FIT file go to Dofek. Imports, historical records and recordings without an original offset are excluded. Set the watch’s local time zone correctly before starting. Don’t configure another export to forward the same sessions to Dofek.
+
+Apple Watch transfers the recording to iPhone as usual. Only the iPhone uploads, on local finish or first receipt of a saved watch file. Keep the phone available for sync. Pending summaries retry when Crux runs, including on launch or return to the foreground. **Retry pending uploads** respects server delays. A rejected or conflicting summary is reported and does not block later sessions. **Disconnect and clear pending uploads** stops new uploads and requests revocation. On both iPhone and Zepp, a workout already sent to the server may still finish uploading. If you disconnect offline, Crux retries revocation when the app launches or returns to the foreground. You can also tap **Retry disconnect**. If Crux can’t access the saved credentials, revoke access in Dofek’s **Connected apps**. Already uploaded activities remain. Crux has one active athlete per installation. After authorization expires or is revoked, connect again for future sessions. Pending workouts never transfer to another grant.
+
+### Configure the iPhone build
+
+- Register Crux for **Upload activities** in [Dofek Developer integrations](https://dofek.fit/developer-integrations) using the [Activity API guide](https://dofek.fit/activity-api.html). Register exactly `https://<claimed-host>/oauth/dofek`. Use the public client ID only. No client secret is used. The request asks for `activity:write offline_access` on `https://dofek.fit/api/v1`.
+- Enable **Associated Domains** for `com.asherlc.crux` and refresh the iPhone provisioning profiles, including **Crux iPhone App Store CI**. Leave the watch profile unchanged. Follow [Apple’s associated domains instructions](https://developer.apple.com/documentation/xcode/supporting-associated-domains). Serve this entry in `https://<claimed-host>/.well-known/apple-app-site-association` over HTTPS without redirects, as JSON, preserving any existing associations.
+
+```json
+{"applinks":{"details":[{"appIDs":["68LEL35DQ9.com.asherlc.crux"],"components":[{"/":"/oauth/dofek"}]}]}}
+```
+
+- After generating the Xcode project and configuring signing, run this build from the repository root. Replace the public client ID and host with the registered values. Use the bare host without a scheme or path. For CI, set both `DOFEK_CLIENT_ID` and `DOFEK_HOST` as variables in the `app-store-connect` environment when registration and signing are ready. The archive script selects the phone entitlements. Without configuration the app keeps its existing HealthKit entitlements and shows Dofek as unavailable.
+
+```sh
+rtk proxy xcodebuild build -project Apple/Crux.xcodeproj -scheme Crux \
+  -destination 'generic/platform=iOS' DEVELOPMENT_TEAM=68LEL35DQ9 \
+  DOFEK_CLIENT_ID="<public client ID>" DOFEK_HOST="<claimed-host>" \
+  CRUX_PHONE_ENTITLEMENTS=Dofek.entitlements
+```
+
+- The listed support host `asherlc.com` is a candidate only. At implementation time it returned 404 for the association file and the iPhone App ID lacked Associated Domains. Verify both the origin and Apple CDN, then install a signed build and verify the link opens Crux from another domain. Do not log callback query strings or load third-party resources on a fallback page. Tokens are stored together in the iPhone’s device-only Keychain. The watch receives no credentials.
+
+### Zepp through a private Field room
+
+Zepp’s [Auth component](https://docs.zepp.com/docs/reference/app-settings-api/ui/auth/) documents PKCE but doesn’t expose the exact callback, issuer validation and token exchange controls this flow requires. [Settings storage](https://docs.zepp.com/docs/reference/app-settings-api/settings-storage/) is shared with the side service and has no documented Keychain equivalent. Use the existing single-athlete [Field room](#optional-field-room) with a trusted HTTPS reverse proxy. No public Crux relay is supplied.
+
+1. Register the relay as a public Dofek activity client with exactly `https://<relay-host>/oauth/dofek`. Set `DOFEK_CLIENT_ID`, `DOFEK_REDIRECT_URI` and `DOFEK_TOKEN_FILE` before `rtk proxy npm run connect`. Use a new absolute file path outside the checkout and web root in a private directory (0700). Run one process per athlete and file on a POSIX host. The relay requires Node’s `process.getuid()` to verify token file ownership. The relay writes the OAuth pair atomically with mode 0600. Exclude Authorization headers, cookies, bodies and callback queries from proxy logs.
+2. Open the private owner link in your system browser using the registered HTTPS origin instead of the local origin, retaining the private fragment. Choose **Connect to Dofek**, consent and return to the owner tab. Allow the new tab. If you close it before finishing, select **Cancel sign-in** on the owner page before starting again. Once connected, copy the **private upload link**. Never paste the owner link or Dofek tokens into Zepp.
+3. In Zepp’s Crux settings open **Settings → Dofek**, paste the upload link, then tap **Enable Dofek uploads**. Zepp stores this upload-only key locally. Treat it as private. Only sessions started after both opt-ins qualify. The side service sends summaries after phone save and retries pending items from the retained Logbook on startup, the next save or **Retry pending uploads**. Manual retry can skip the local delay after a network error. It respects server delays. Watch sync acknowledgement only confirms the phone copy. A running relay and a watch runtime that supplies the local offset are required.
+4. **Disconnect Dofek** in Zepp stops new uploads and clears pending items. Disconnect on the Field room owner page as well to invalidate the link and revoke the grant, or revoke from Dofek’s **Connected apps**. If the owner page shows **Disconnect pending**, choose **Retry disconnect** after connectivity returns. The relay disables uploads and keeps only the refresh token and registration details in the private file. If the relay cannot save this state, revoke access in Dofek’s **Connected apps** before restarting the relay. Complete revocation before reconnecting. Reconnect and pair with a fresh link after expiry or a change of athlete. Closing temporary Field room invitations is separate.
+
+Use a test account and synthetic recordings for device checks. Confirm denial leaves uploads off, an older watch transfer stays local, a new session arrives once even after resend, and disconnect stops subsequent uploads.
+
 ## Direct FIT sync
 
 In Zepp settings, open **Settings → Strava & FIT sync**. Enter a trusted receiver’s full HTTPS upload URL and bearer token without the `Bearer` prefix. For the Crux relay, use `https://<host>/api/strava` and the relay upload token. Choose **Enable FIT uploads**. The phone stores these credentials in Zepp settings. Uploads omit coordinates.

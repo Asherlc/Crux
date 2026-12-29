@@ -146,6 +146,44 @@ action('revoke', async () => {
   $('share').hidden = true;
   report('All links revoked.');
 });
+async function showDofek() {
+  const state = await api('dofek-status');
+  if (state.unavailable) return;
+  $('dofek').hidden = false;
+  const link = $('dofek-link');
+  $('dofek-status').textContent = state.pending
+    ? (state.durable === false
+      ? 'The relay could not save the revocation token. Retry disconnect before restarting the relay or revoke access in Dofek’s Connected apps. Restarting loses this retry.'
+      : 'Disconnect pending. Retry to finish revoking Dofek access before connecting again.')
+    : state.connected ? 'Connected. Paste the upload link into Settings → Dofek in Zepp.'
+    : state.authorizing ? 'Waiting for Dofek consent. Finish sign-in or cancel it before trying again.'
+    : 'Disconnected';
+  $('dofek-connect').hidden = state.connected || state.pending || state.authorizing;
+  $('dofek-paired').hidden = !state.connected && !state.pending && !state.authorizing;
+  link.closest('label').hidden = !state.connected;
+  $('dofek-copy').hidden = !state.connected;
+  $('dofek-disconnect').textContent = state.pending ? 'Retry disconnect' : state.authorizing ? 'Cancel sign-in' : 'Disconnect Dofek';
+  link.value = state.link || '';
+}
+action('dofek-connect', async () => {
+  const tab = window.open('about:blank', '_blank');
+  if (!tab) throw Error('Allow a new tab to connect to Dofek.');
+  tab.opener = null;
+  try { tab.location.replace((await api('dofek-connect')).url); }
+  catch (error) { tab.close(); throw error; }
+});
+action('dofek-copy', async () => {
+  await navigator.clipboard.writeText($('dofek-link').value);
+  report('Private upload link copied.');
+});
+action('dofek-disconnect', async () => {
+  try { await api('dofek-disconnect'); }
+  catch { report('Check Connected apps in Dofek and retry disconnecting if necessary.'); }
+  await showDofek();
+});
+window.addEventListener('focus', () => {
+  if (current?.role === 'owner') showDofek().catch(() => report('Check the Dofek connection.'));
+});
 async function openRoom() {
   current = await api('state');
   const { role, until, members, summary } = current;
@@ -153,6 +191,7 @@ async function openRoom() {
   $('role').textContent = role;
   $('content').hidden = false;
   $('owner').hidden = role !== 'owner';
+  if (role === 'owner') showDofek().catch(() => report('Check the Dofek connection.'));
   $('member').hidden = role !== 'member';
   if (role === 'member' || role === 'owner') {
     $('media').hidden = false;

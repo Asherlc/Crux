@@ -23,10 +23,11 @@ export function grades(system) {
   return JSON.stringify(ladders[system]);
 }
 
-export function start(mode, now, automatic, health, settings = '{}') {
+export function start(mode, now, automatic, health, settings = '{}', utcOffsetMinutes) {
   if (mode === 'Hangboard') throw new Error('Hangboard workouts are no longer supported');
   const system = mode === 'Boulder' ? 'V' : 'YDS';
   const record = session.createSession(mode, Number(now), { system });
+  if (utcOffsetMinutes !== undefined) record.utcOffsetMinutes = Number(utcOffsetMinutes);
   const options = JSON.parse(settings);
   record.auto = ['Indoor', 'Boulder'].includes(record.mode) && automatic === 'true';
   if (options.lowMoves !== undefined) record.lowTraverse = Boolean(options.lowMoves);

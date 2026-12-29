@@ -27,7 +27,19 @@ img,video{max-width:100%}#people{white-space:pre-line;font-variant-numeric:tabul
 <button id="locate">Start sharing GPS</button><output id="gps"></output></div>
 <p id="warning">A fix disappears after 30 seconds. Position reports are unverified and can stop at any time. No distress alerts or emergency response.</p>
 </section>
-<section hidden id="owner"><h2>Create a temporary link</h2>
+<section hidden id="owner">
+<div hidden id="dofek">
+<h2>Dofek · Zepp</h2>
+<p>Send summaries of new climbing and bouldering workouts. Sign in on Dofek, then return here for your private Zepp link.</p>
+<p id="dofek-status"></p>
+<button id="dofek-connect">Connect to Dofek</button>
+<div hidden id="dofek-paired">
+<label>Private upload link for Zepp only<textarea readonly id="dofek-link" rows="2"></textarea></label>
+<button id="dofek-copy">Copy upload link</button>
+<button id="dofek-disconnect">Disconnect Dofek</button>
+</div>
+</div>
+<h2>Create a temporary link</h2>
 <label>Access<select id="type">
 <option value="viewer">Contact · view all group positions</option><option value="member">Member · view group and share one position</option>
 <option value="activity">Activity · share a finished summary</option><option value="strava">Phone · send future FIT uploads to Strava</option>
