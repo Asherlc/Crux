@@ -145,5 +145,29 @@ final class DofekTests: XCTestCase {
         XCTAssertEqual(transfer.pendingCount, 0)
         transfer.disconnect(revoke: false)
     }
+
+    func testTwoHundredRangeClearsStaleRejection() async throws {
+        var requests = [URLRequest]()
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let transfer = DofekTransfer(client: client, defaults: defaults) { request in
+            requests.append(request)
+            switch requests.count {
+            case 1: return self.reply(request, 200, self.pair)
+            case 2: return self.reply(request, 409)
+            case 3: return self.reply(request, 204)
+            default: return self.reply(request, 200)
+            }
+        }
+        transfer.receive(callback(try start(transfer)))
+        try await waitUntil { transfer.connected }
+        transfer.enqueue(try recording())
+        try await waitUntil { transfer.rejection != nil }
+        XCTAssertEqual(transfer.pendingCount, 0)
+        transfer.enqueue(try recording(at: milliseconds() + 4000))
+        try await waitUntil { transfer.pendingCount == 0 && transfer.rejection == nil }
+        XCTAssertTrue(transfer.status.contains("No pending uploads"))
+        XCTAssertEqual(requests.count, 3)
+        transfer.disconnect(revoke: false)
+    }
 }
 #endif

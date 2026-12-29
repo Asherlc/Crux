@@ -28,7 +28,7 @@ export function dofekView(storage) {
     if (draft?.storage !== storage) draft = { storage, url: '' };
     const input = draft;
     children.push(text('Choose Connect to Dofek in the Field room owner page. Paste its private Zepp upload link here.'),
-      TextInput({ label: 'Dofek upload link', value: '', onChange: value => { input.url = String(value).trim(); } }),
+      TextInput({ label: 'Dofek upload link', value: input.url, onChange: value => { input.url = String(value).trim(); } }),
       button('Enable Dofek uploads', () => {
         if (!current() || draft !== input) return;
         const match = link.exec(input.url);
@@ -71,7 +71,12 @@ export async function syncDofek(storage, send) {
           if (!Number.isInteger(utcOffsetMinutes)) {
             records[startedAt] = null;
             saved.warning = 'Skipped workout missing its original time offset.';
+            saved.warningId = startedAt;
           } else records[startedAt] = { startedAt, finishedAt, mode, utcOffsetMinutes };
+        }
+        if (saved.warningId != null && !retained.has(String(saved.warningId))) {
+          if (storage.getItem(status) === saved.warning) storage.removeItem(status);
+          saved.warning = saved.warningId = undefined;
         }
         persist();
         const next = sessions.find(s => records[s.startedAt]);
@@ -94,10 +99,13 @@ export async function syncDofek(storage, send) {
           storage.setItem(status, 'Access denied. Reconnect in the Field room and paste a new link.');
           return;
         }
-        if (code === 200 || code === 201 || code === 409 || code === 422) {
+        if (code >= 200 && code < 300 || code === 409 || code === 422) {
           records[id] = null;
           saved.failures = saved.retryAt = 0;
-          if (code >= 400) saved.warning = 'Dofek rejected a workout (HTTP ' + code + ').';
+          if (code >= 400) {
+            saved.warning = 'Dofek rejected a workout (HTTP ' + code + ').';
+            saved.warningId = id;
+          } else saved.warning = saved.warningId = undefined;
           persist();
           storage.setItem(status, saved.warning || 'Uploaded to Dofek.');
           continue;

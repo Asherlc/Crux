@@ -174,3 +174,76 @@ test('phone sync sends only new supported history once and ignores stale retries
   release({ status: 401 }); await pending;
   assert.equal(storage.getItem('crux.dofek'), undefined);
 });
+
+test('failed revocation persists pending state across restart, blocks uploads, retries with latest token and clears on success', async t => {
+  const calls = [];
+  let revokeFails = true;
+  const fetcher = async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/token')) return Response.json({ access_token: 'access', refresh_token: 'rotated-refresh', expires_in: 3600 });
+    if (url.endsWith('/revoke')) return revokeFails ? response(500) : response(200);
+    return response(201);
+  };
+  const f = await fixture(t, fetcher);
+  const accepted = await authorize(f.service);
+  assert.equal(accepted.ok, true);
+  const uploadKey = f.service.status().link.split('#')[1];
+  await assert.rejects(() => f.service.disconnect());
+  assert.deepEqual(f.service.status(), { connected: false, pending: true });
+  assert.equal(await f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 403);
+  const saved = JSON.parse(await readFile(f.file, 'utf8'));
+  assert.equal(saved.pending, true);
+  assert.equal(saved.refresh, 'rotated-refresh');
+  assert.equal(saved.access, undefined);
+  assert.equal(saved.key, undefined);
+
+  const restarted = await dofek(f.env, fetcher, f.now);
+  assert.deepEqual(restarted.status(), { connected: false, pending: true });
+  assert.equal(await restarted.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 403);
+  assert.equal(calls.filter(c => c.url.endsWith('/api/v1/activities')).length, 0);
+
+  revokeFails = false;
+  assert.deepEqual(await restarted.disconnect(), { connected: false });
+  const revokeCalls = calls.filter(c => c.url.endsWith('/revoke'));
+  assert.equal(revokeCalls.at(-1) && new URLSearchParams(revokeCalls.at(-1).options.body).get('token'), 'rotated-refresh');
+  await assert.rejects(readFile(f.file), { code: 'ENOENT' });
+  assert.deepEqual(restarted.status(), { connected: false });
+});
+
+test('phone sync clears stale warning after offending session is pruned and after later 2xx success', async () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  storage.setItem('crux.dofek', JSON.stringify({ host: 'room.example', token: 't'.repeat(43), since: startedAt }));
+  saveClimb(storage, { phase: 'finished', mode: 'Outdoor', startedAt, finishedAt: startedAt + 60000, attempts: [] }, startedAt + 100000);
+  await syncDofek(storage, async () => ({ status: 202 }));
+  assert.match(storage.getItem('crux.dofek.status'), /missing its original time offset/);
+
+  // Prune the offending session: warning/status should clear on next sync.
+  storage.removeItem('crux.history');
+  await syncDofek(storage, async () => { throw Error('no upload expected'); });
+  assert.equal(storage.getItem('crux.dofek.status'), undefined);
+  const queue = JSON.parse(storage.getItem('crux.dofek.queue'));
+  assert.equal(queue.warning, undefined);
+  assert.equal(queue.warningId, undefined);
+
+  saveClimb(storage, { phase: 'finished', mode: 'Outdoor', startedAt: startedAt + 2000, finishedAt: startedAt + 62000, utcOffsetMinutes: 0, attempts: [] }, startedAt + 100000);
+  await syncDofek(storage, async () => ({ status: 202 }));
+  assert.equal(storage.getItem('crux.dofek.status'), 'Uploaded to Dofek.');
+});
+
+test('phone sync clears stale rejection warning after later 2xx success', async () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  storage.setItem('crux.dofek', JSON.stringify({ host: 'room.example', token: 't'.repeat(43), since: startedAt }));
+  saveClimb(storage, { phase: 'finished', mode: 'Outdoor', startedAt, finishedAt: startedAt + 60000, utcOffsetMinutes: 0, attempts: [] }, startedAt + 100000);
+  await syncDofek(storage, async () => ({ status: 422 }));
+  assert.match(storage.getItem('crux.dofek.status'), /rejected a workout \(HTTP 422\)/);
+
+  // Add a valid session after the rejection is recorded so a later 2xx can clear the stale warning.
+  saveClimb(storage, { phase: 'finished', mode: 'Outdoor', startedAt: startedAt + 2000, finishedAt: startedAt + 62000, utcOffsetMinutes: 0, attempts: [] }, startedAt + 100000);
+  await syncDofek(storage, async request => ({ status: JSON.parse(request.body).startedAt === startedAt + 2000 ? 202 : 422 }));
+  assert.equal(storage.getItem('crux.dofek.status'), 'Uploaded to Dofek.');
+  const queue = JSON.parse(storage.getItem('crux.dofek.queue'));
+  assert.equal(queue.warning, undefined);
+  assert.equal(queue.warningId, undefined);
+});

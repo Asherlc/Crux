@@ -12,21 +12,47 @@ export async function dofek(env, send = fetch, now = Date.now) {
   const url = new URL(redirect_uri);
   if (!client_id || !file || url.protocol !== 'https:' || redirect_uri !== url.origin + '/oauth/dofek')
     throw Error('Check Dofek client, HTTPS callback and token file');
+  if (typeof process === 'undefined' || typeof process.getuid !== 'function')
+    throw Error('Dofek disabled: secure token storage requires a POSIX system with process.getuid() ownership checks');
 
-  let grant, login, active, disconnecting = false, retryAt = 0, failures = 0;
+  let grant, login, active, disconnecting = false, pending = null, retryAt = 0, failures = 0;
   try {
     const stat = await lstat(file);
-    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o600 || stat.size > 32768)
+    if (!stat.isFile() || (stat.mode & 0o777) !== 0o600 || stat.size > 32768)
       throw Error('Unsafe Dofek token file');
-    grant = JSON.parse(await readFile(file, 'utf8'));
-    if (grant.client_id !== client_id || grant.redirect_uri !== redirect_uri || !grant.access || !grant.refresh ||
-        !grant.key || !Number.isSafeInteger(grant.since)) throw Error('Dofek registration changed or invalid grant');
+    if (typeof stat.uid !== 'number' || stat.uid !== process.getuid())
+      throw Error('Dofek disabled: secure token storage requires a POSIX token file with verifiable owner');
+    const saved = JSON.parse(await readFile(file, 'utf8'));
+    if (saved?.pending === true) {
+      if (saved.client_id !== client_id || saved.redirect_uri !== redirect_uri || !saved.refresh) throw Error('Dofek registration changed or invalid grant');
+      pending = { client_id, redirect_uri, refresh: saved.refresh, pending: true };
+    } else {
+      if (saved.client_id !== client_id || saved.redirect_uri !== redirect_uri || !saved.access || !saved.refresh ||
+          !saved.key || !Number.isSafeInteger(saved.since)) throw Error('Dofek registration changed or invalid grant');
+      grant = saved;
+    }
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
   const post = (path, options) => send(issuer + path, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000), ...options
   });
   const form = (path, fields) => post(path, { body: new URLSearchParams({ client_id, ...fields }) });
+
+  async function save(value) {
+    const temp = file + '.' + random();
+    try {
+      await writeFile(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+      await rename(temp, file);
+    } catch (error) {
+      await unlink(temp).catch(() => {});
+      throw error;
+    }
+  }
+
+  async function clear() {
+    grant = login = pending = undefined;
+    await unlink(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  }
 
   async function replace(fields, previous) {
     const response = await form('token', { ...fields, resource });
@@ -39,22 +65,15 @@ export async function dofek(env, send = fetch, now = Date.now) {
     if (!access_token || !refresh_token || !Number.isSafeInteger(expires_in) || expires_in <= 0) throw Error();
     const next = { client_id, redirect_uri, key: previous?.key ?? random(), since: previous?.since ?? now(),
       access: access_token, refresh: refresh_token, expires: now() + expires_in * 1000 };
-    const temp = file + '.' + random();
     try {
-      await writeFile(temp, JSON.stringify(next), { flag: 'wx', mode: 0o600 });
-      await rename(temp, file);
+      await save(next);
       grant = next;
+      pending = undefined;
     } catch (error) {
-      await unlink(temp).catch(() => {});
       if (previous) await clear();
       throw error;
     }
     return 200;
-  }
-
-  async function clear() {
-    grant = login = undefined;
-    await unlink(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
   }
 
   function backoff(response) {
@@ -97,9 +116,10 @@ export async function dofek(env, send = fetch, now = Date.now) {
   }
 
   return {
-    status: () => grant ? { connected: true, link: url.origin + '/#' + grant.key } : { connected: false },
+    status: () => pending ? { connected: false, pending: true }
+      : grant ? { connected: true, link: url.origin + '/#' + grant.key } : { connected: false },
     begin(res) {
-      if (grant || active || disconnecting || now() < retryAt) throw Error();
+      if (grant || pending || active || disconnecting || now() < retryAt) throw Error();
       const state = random(), verifier = random(), cookie = random();
       login = { state, verifier, cookie, expires: now() + 600000 };
       res.setHeader('Set-Cookie', '__Host-crux=' + cookie + '; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax');
@@ -113,7 +133,7 @@ export async function dofek(env, send = fetch, now = Date.now) {
     async callback(req) {
       const params = new URL(req.url, url.origin).searchParams;
       const single = name => params.getAll(name).length === 1 && params.get(name);
-      if (active || disconnecting || !login || login.expires <= now() || single('state') !== login.state ||
+      if (active || disconnecting || pending || !login || login.expires <= now() || single('state') !== login.state ||
           !req.headers.cookie?.split(/;\s*/).includes('__Host-crux=' + login.cookie)) return false;
       const code_verifier = login.verifier;
       login = undefined;
@@ -128,14 +148,20 @@ export async function dofek(env, send = fetch, now = Date.now) {
       try {
         // Block new requests immediately. Revoke the latest pair even during rotation.
         if (active) await active.catch(() => {});
-        const token = grant?.refresh;
+        const token = pending?.refresh ?? grant?.refresh;
+        if (token) {
+          pending = { client_id, redirect_uri, refresh: token, pending: true };
+          grant = login = undefined;
+          await save(pending);
+          const result = await form('revoke', { token, token_type_hint: 'refresh_token' });
+          if (!result.ok) throw Error();
+        }
         await clear();
-        if (token && !(await form('revoke', { token, token_type_hint: 'refresh_token' })).ok) throw Error();
         return { connected: false };
       } finally { disconnecting = false; }
     },
     async submit(key, summary) {
-      if (disconnecting || !grant || key !== grant.key) return 403;
+      if (disconnecting || pending || !grant || key !== grant.key) return 403;
       if (active || now() < retryAt) return 429;
       active = upload(summary);
       try { return await active; }

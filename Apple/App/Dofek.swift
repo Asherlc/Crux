@@ -312,7 +312,7 @@ final class DofekTransfer {
                         guard version == generation else { return }
                         let code = response.statusCode
                         switch code {
-                        case 200, 201: break
+                        case 200...299: queue?.rejection = nil
                         case 401 where !refreshed: renew = true; continue
                         case 401, 403: reconnect("Access denied."); return
                         case 408, 429, 500...599: pause(response); return
