@@ -240,6 +240,29 @@ final class DofekTests: XCTestCase {
         transfer.disconnect(revoke: false)
     }
 
+    func testInvalidClientOnRefreshRevokesAndRetainsPendingWhenOffline() async throws {
+        var requests = [URLRequest]()
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let short = #"{"access_token":"first","refresh_token":"private+one","expires_in":1}"#
+        let transfer = DofekTransfer(client: client, defaults: defaults) { request in
+            requests.append(request)
+            if requests.count == 1 { return self.reply(request, 200, short) }
+            if request.url?.path == "/token" { return self.reply(request, 400, #"{"error":"invalid_client"}"#) }
+            if request.url?.path == "/revoke" { throw URLError(.notConnectedToInternet) }
+            return self.reply(request, 200)
+        }
+        transfer.receive(callback(try start(transfer)))
+        try await waitUntil { transfer.connected }
+        transfer.enqueue(try recording())
+        try await waitUntil { transfer.revoking && requests.contains(where: { $0.url?.path == "/revoke" }) }
+        let revoke = try XCTUnwrap(requests.last(where: { $0.url?.path == "/revoke" }))
+        XCTAssertTrue(String(decoding: revoke.httpBody!, as: UTF8.self).contains("private%2Bone"))
+        try await waitUntil { transfer.status.contains("Connected apps") }
+        XCTAssertTrue(transfer.revoking)
+        XCTAssertFalse(transfer.connected)
+        transfer.disconnect(revoke: false)
+    }
+
     func testTwoHundredRangeClearsStaleRejection() async throws {
         var requests = [URLRequest]()
         let defaults = UserDefaults(suiteName: UUID().uuidString)!

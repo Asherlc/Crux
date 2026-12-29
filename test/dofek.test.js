@@ -100,11 +100,37 @@ test('refresh rotates tokens, handles 401 once and sends only the climbing summa
 
 test('invalid refresh grants clear the grant file', async t => {
   const f = await fixture(t, async (url, options) => url.endsWith('/token') && new URLSearchParams(options.body).get('grant_type') === 'refresh_token'
-    ? response(400) : Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 1 }));
+    ? Response.json({ error: 'invalid_grant' }, { status: 400 }) : Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 1 }));
   const authorized = await authorize(f.service); assert.equal(authorized.ok, true);
   f.tick(2000);
   const uploadKey = f.service.status().link.split('#')[1];
-  assert.equal(await f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 401);
+  assert.equal(await f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 403);
+  await assert.rejects(readFile(f.file), { code: 'ENOENT' });
+});
+
+test('invalid_client on refresh retains original refresh for owner disconnect', async t => {
+  const calls = [];
+  const f = await fixture(t, async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/token') && new URLSearchParams(options.body).get('grant_type') === 'authorization_code')
+      return Response.json({ access_token: 'access', refresh_token: 'original-refresh', expires_in: 1 });
+    if (url.endsWith('/token') && new URLSearchParams(options.body).get('grant_type') === 'refresh_token')
+      return Response.json({ error: 'invalid_client' }, { status: 400 });
+    return response(201);
+  });
+  const authorized = await authorize(f.service); assert.equal(authorized.ok, true);
+  f.tick(2000);
+  const uploadKey = f.service.status().link.split('#')[1];
+  assert.equal(await f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 403);
+  const revoked = calls.filter(call => call.url.endsWith('/revoke'));
+  assert.equal(revoked.length, 0);
+  assert.deepEqual(JSON.parse(await readFile(f.file, 'utf8')), {
+    client_id: client, redirect_uri: redirect,
+    refresh: 'original-refresh', pending: true
+  });
+  await f.service.disconnect();
+  const revoke = calls.find(call => call.url.endsWith('/revoke'));
+  assert.equal(new URLSearchParams(revoke.options.body).get('token'), 'original-refresh');
   await assert.rejects(readFile(f.file), { code: 'ENOENT' });
 });
 
@@ -211,13 +237,13 @@ test('failed revocation persists pending state across restart, blocks uploads, r
   assert.deepEqual(restarted.status(), { connected: false });
 });
 
-test('403 from Dofek disables uploads and keeps pending revoke until successful owner revoke', async t => {
+for (const code of [401, 403]) test(`${code} from Dofek disables uploads and keeps pending revoke until successful owner revoke`, async t => {
   const calls = [];
   let revokeFails = true;
   const f = await fixture(t, async (url, options) => {
     calls.push({ url, options });
     if (url.endsWith('/token')) return Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 });
-    if (url.endsWith('/activities')) return response(403);
+    if (url.endsWith('/activities')) return response(code);
     if (url.endsWith('/revoke')) return revokeFails ? response(500) : response(200);
     return response(200);
   });

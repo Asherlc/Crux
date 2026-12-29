@@ -234,18 +234,21 @@ final class DofekTransfer {
     }
 
     private func saveOrRevoke(_ tokens: Tokens, account: String, clientID: String, version: Int) -> Bool {
-        guard version == generation, !revoking else {
-            persistRevocation(refresh: tokens.refresh, account: account, clientID: clientID)
-            return false
+        if version == generation && !revoking {
+            do {
+                try KeychainToken.save(String(decoding: JSONEncoder().encode(tokens), as: UTF8.self), account: account)
+                return true
+            } catch {
+                status = "Couldn’t save credentials. Disconnect pending. Open Dofek settings to retry."
+            }
         }
-        do {
-            try KeychainToken.save(String(decoding: JSONEncoder().encode(tokens), as: UTF8.self), account: account)
-            return true
-        } catch {
-            persistRevocation(refresh: tokens.refresh, account: account, clientID: clientID)
-            status = "Couldn’t save credentials. Disconnect pending. Open Dofek settings to retry."
-            return false
+        let revokeAccount = "Crux.Dofek." + UUID().uuidString
+        persistRevocation(refresh: tokens.refresh, account: revokeAccount, clientID: clientID)
+        try? KeychainToken.delete(account: account)
+        if pendingRevokeRefresh != nil {
+            status = "Couldn’t save credentials. Revoke access in Dofek’s Connected apps."
         }
+        return false
     }
 
     func disconnect(revoke: Bool = true) {
@@ -331,21 +334,15 @@ final class DofekTransfer {
                     let (_, response) = try await send(client.post("revoke", [
                         "token": refresh, "token_type_hint": "refresh_token"
                     ]))
-                    if (200...299).contains(response.statusCode) {
-                        do {
-                            try KeychainToken.delete(account: account)
-                            queue = nil
-                            pendingRevokeRefresh = nil
-                            if version == generation { status = "Disconnected. Pending uploads cleared." }
-                        } catch {
-                            if version == generation {
-                                status = "Disconnect pending. Check Connected apps in Dofek, then retry."
-                            }
-                        }
-                    } else {
-                        status = "Disconnect pending. Check Connected apps in Dofek, then retry."
-                    }
+                    guard (200...299).contains(response.statusCode) else { throw URLError(.badServerResponse) }
+                    try KeychainToken.delete(account: account)
+                    queue = nil
+                    pendingRevokeRefresh = nil
+                    if version == generation { status = "Disconnected. Pending uploads cleared." }
                 } catch {
+                    if pendingRevokeRefresh != nil {
+                        persistRevocation(refresh: refresh, account: account, clientID: q.client)
+                    }
                     if version == generation {
                         status = "Disconnect pending. Check Connected apps in Dofek, then retry."
                     }
@@ -394,7 +391,13 @@ final class DofekTransfer {
                                 guard version == generation else { return }
                                 if code == 408 || code == 429 || code >= 500 { pause(result.1); return }
                                 let error = (try? JSONDecoder().decode([String: String].self, from: result.0))?["error"]
-                                reconnect(error == "invalid_client" ? "Check the app registration." : "Authorization expired.")
+                                if error == "invalid_grant" {
+                                    reconnect("Authorization expired.")
+                                } else {
+                                    disconnect()
+                                    status = (error == "invalid_client" ? "Check the app registration." : "Authorization expired.")
+                                        + " Disconnect pending. Open Dofek settings to retry."
+                                }
                                 return
                             }
                         }
@@ -413,7 +416,6 @@ final class DofekTransfer {
                         case 401 where !refreshed: renew = true; continue
                         case 401, 403:
                             disconnect()
-                            status = "Access denied. Reconnect to Dofek for future workouts."
                             return
                         case 408, 429, 500...599: pause(response); return
                         default: queue?.rejection = "Dofek rejected \(item.name) at \(item.started_at) (HTTP \(code))."

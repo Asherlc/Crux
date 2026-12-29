@@ -84,7 +84,12 @@ export async function dofek(env, send = fetch, now = Date.now) {
     const response = await form('token', { ...fields, resource });
     if (response.status === 429 || response.status >= 500 || response.status === 408) return backoff(response);
     if (!response.ok) {
-      if (previous) await clear();
+      if (previous) {
+        const body = await response.json().catch(() => null);
+        if (body?.error === 'invalid_grant') await clear();
+        else await holdForRevoke();
+        return 403;
+      }
       return 401;
     }
     const { access_token, refresh_token, expires_in } = await response.json();
@@ -138,8 +143,7 @@ export async function dofek(env, send = fetch, now = Date.now) {
       });
       if (disconnecting) return 403;
       if (result.status === 401 && !renew) { renew = true; continue; }
-      if (result.status === 401) await clear();
-      if (result.status === 403) {
+      if (result.status === 401 || result.status === 403) {
         await holdForRevoke();
         return 403;
       }
