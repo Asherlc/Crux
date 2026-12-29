@@ -314,6 +314,15 @@ export function encodeSession(session) {
   return encoder.close();
 }
 
+// Strava can reject activities with zero RECORD messages. Phone uploads with
+// no sensor trace add timestamp-only start and finish records; no invented metrics.
+export function encodeUploadSession(session) {
+  const trace = Array.isArray(session?.trace) && session.trace.length ? session.trace : null;
+  if (trace) return encodeSession(session);
+  const elapsed = (session.finishedAt - session.startedAt) / 1000;
+  return encodeSession({ ...session, trace: [[0, null, null, null, null], [elapsed, null, null, null, null]] });
+}
+
 
 function xmlText(text) {
   return String(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "")

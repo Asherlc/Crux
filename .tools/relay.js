@@ -2,15 +2,28 @@ import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { validFix } from '../common/outdoor.js';
 import { encodeSession } from '../common/fit.js';
+import { readFit } from './read-fit.js';
 
 const key = () => randomBytes(32).toString('base64url');
 const hour = 3600000;
 function requireInput(valid, status = 400) {
   if (!valid) throw Object.assign(Error('Request rejected'), { status });
 }
+async function readBody(req, max) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    requireInput(length <= max, 413);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 
 // One private workspace per process. The owner never sends an administrator key to Zepp.
-export function relay({ assets, upload, now = Date.now, owner = key() }) {
+export function relay({ assets, upload, now = Date.now, owner = key(), stravaToken }) {
+  // Separate high-entropy hex secret for the persistent FIT receiver; fail closed unless it matches.
+  const stravaUploadToken = typeof stravaToken === 'string' && /^[0-9a-f]{64}$/.test(stravaToken) ? stravaToken : null;
   const grants = new Map(), sent = new Map();
   let busy = false;
   function expire() {
@@ -18,6 +31,21 @@ export function relay({ assets, upload, now = Date.now, owner = key() }) {
       if (item.until <= now()) grants.delete(id);
       else if (item.point && now() - item.point.at >= 30000) delete item.point;
     }
+  }
+  // Shared partner delivery: one in-flight request per session, deduplicated.
+  // Strava dedupes on the second-floored startedAt because FIT timestamps are second-precision.
+  async function deliver(bytes, startedAt, role) {
+    const id = role === 'strava' ? 'strava:' + Math.floor(startedAt / 1000) * 1000 : role + ':' + startedAt;
+    if (sent.has(id)) return { status: sent.get(id) };
+    requireInput(!busy, 409);
+    busy = true;
+    try {
+      const status = await upload(bytes, startedAt, role);
+      sent.set(id, status);
+      if (sent.size > 500) sent.delete(sent.keys().next().value);
+      return { status };
+    } catch { requireInput(false, 502); }
+    finally { busy = false; }
   }
   const timer = setInterval(expire, 5000).unref();
 
@@ -74,18 +102,7 @@ export function relay({ assets, upload, now = Date.now, owner = key() }) {
       const session = data.session;
       requireInput(data.partner === role && Number.isSafeInteger(session?.startedAt) && !session.imported && Array.isArray(session.attempts)
         && session.attempts.length <= 1000 && (!session.trace || session.trace.length <= 240));
-      const id = role + ':' + session.startedAt;
-      if (sent.has(id)) return { status: sent.get(id) };
-      requireInput(!busy, 409);
-      const bytes = encodeSession(session);
-      busy = true;
-      try {
-        const status = await upload(bytes, session.startedAt, role);
-        sent.set(id, status);
-        if (sent.size > 500) sent.delete(sent.keys().next().value);
-        return { status };
-      } catch { requireInput(false, 502); }
-      finally { busy = false; }
+      return deliver(encodeSession(session), session.startedAt, role);
     }
     requireInput(action === 'state', 403);
     const result = { role, until: grant?.until };
@@ -109,17 +126,21 @@ export function relay({ assets, upload, now = Date.now, owner = key() }) {
         res.writeHead(200, { 'Content-Type': mime });
         return res.end(body);
       }
+      if (req.method === 'POST' && req.url === '/api/strava') {
+        requireInput(stravaUploadToken, 403);
+        const authToken = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1];
+        requireInput(authToken === stravaUploadToken, 403);
+        requireInput(req.headers['content-type'] === 'application/octet-stream', 400);
+        const bytes = await readBody(req, 16 * 1024 * 1024); // matches readFit.MAX_BYTES
+        const [recording] = readFit(new Uint8Array(bytes));
+        const { status } = await deliver(bytes, recording.startedAt, 'strava');
+        res.writeHead(status === 'processing' ? 202 : 200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ status }));
+      }
       requireInput(req.method === 'POST' && req.url.startsWith('/api/') && req.headers['content-type'] === 'application/json');
       const token = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
       requireInput(token && (token === owner || grants.has(token)), 403);
-      const chunks = [];
-      let length = 0;
-      for await (const chunk of req) {
-        length += chunk.length;
-        requireInput(length <= 524288, 413);
-        chunks.push(chunk);
-      }
-      const result = await dispatch(token, req.url.slice(5), JSON.parse(Buffer.concat(chunks)));
+      const result = await dispatch(token, req.url.slice(5), JSON.parse(await readBody(req, 524288)));
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(result));
     } catch (error) {

@@ -1,4 +1,4 @@
-import { encodeSession } from '../common/fit.js';
+import { encodeUploadSession } from '../common/fit.js';
 import { fitInput } from '../setting/connections.js';
 import { readHistory, readDeleted, historyKey } from '../common/companion.js';
 import { fitConfigKey, fitQueueKey, fitStatusKey, readFitConfig } from '../setting/fit-upload.js';
@@ -57,7 +57,7 @@ async function drain(storage, send, config, active, retained) {
       let success = false, message, status;
       try {
         const input = fitInput(retained.sessions.get(id));
-        const bytes = encodeSession(input);
+        const bytes = encodeUploadSession(input);
         const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
         if (!current()) return;
         const response = await send({ url: config.url, method: 'POST', headers: {

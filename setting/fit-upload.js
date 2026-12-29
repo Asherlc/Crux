@@ -37,7 +37,8 @@ export function fitUploadView(storage) {
     text('Automatically send new workouts to your HTTPS endpoint. Only enable uploads to a host you trust.'),
     text('Your URL and Bearer token are stored locally on your phone.'),
     text('FIT includes heart rate, ascent, supported grades, outcomes and falls.'),
-    text('Uploads omit private labels and location.')
+    text('Uploads omit private labels and location.'),
+    text('For automatic Strava posting, enter your Crux relay URL ending in /api/strava and its upload token. Keep your Strava credentials on the relay.')
   ];
   const message = storage.getItem(fitStatusKey);
   if (message) children.push(text(message));

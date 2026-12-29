@@ -4,18 +4,25 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { relay } from '../.tools/relay.js';
 import { forward } from '../setting/connections.js';
+import { encodeUploadSession } from '../common/fit.js';
 
 const time = Date.UTC(2026, 10, 20);
 const session = { mode: 'Outdoor', startedAt: time, finishedAt: time + 60000, phase: 'finished',
   attempts: [{ ascentM: 20, name: 'private' }], notes: 'private', gps: { pins: [{ name: 'private' }] }, trace: [[0, 130, 0, 45, 9], [5, 131, 4, 45.1, 9.1]] };
-async function setup(t) {
+async function setup(t, { stravaToken, upload } = {}) {
   const sent = [], traffic = [];
   let now = time;
-  const { server, owner } = relay({ assets: {}, now: () => now, upload: async (...args) => { sent.push(args); return 'uploaded'; } });
+  const { server, owner } = relay({ assets: {}, now: () => now, stravaToken,
+    upload: upload || (async (...args) => { sent.push(args); return 'uploaded'; }) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
   const origin = 'http://127.0.0.1:' + server.address().port;
+  const postFit = async (bytes, token = stravaToken, type = 'application/octet-stream') => {
+    const res = await fetch(origin + '/api/strava', { method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': type }, body: bytes });
+    return res.ok ? { code: res.status, ...await res.json() } : { code: res.status };
+  };
   const call = async (token, action, data = {}) => {
     const res = await fetch(origin + '/api/' + action, { method: 'POST',
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
@@ -33,7 +40,8 @@ async function setup(t) {
     storage.set('crux.connection.' + role, JSON.stringify({ url: 'https://host.test/#' + id, since: time }));
     await forward(service, role, null, send, now);
   }
-  return { owner, storage, service, send, sent, traffic, call, create, connect, tick: ms => { now += ms; } };
+  return { owner, storage, service, send, sent, traffic, call, create, connect, origin, postFit,
+    tick: ms => { now += ms; } };
 }
 
 test('guest summary allowlist, opt-in trace, revocation and role boundaries', async t => {
@@ -100,4 +108,70 @@ test('FIT partner receives native attempt details without the private climb anno
   assert.equal(split.climbGradeVermin, 'v5');
   assert.equal(split.climbSend, 0);
   assert.equal(split.numFalls, 1);
+});
+
+test('strava accepts real encoded FIT via /api/strava', async t => {
+  const { origin, postFit } = await setup(t, { stravaToken: 'a'.repeat(64) });
+  const bytes = encodeUploadSession(session);
+  const result = await postFit(bytes);
+  assert.strictEqual(result.code, 200);
+  assert.strictEqual(result.status, 'uploaded');
+});
+
+test('strava returns 202 while processing', async t => {
+  const { origin, postFit } = await setup(t, { stravaToken: 'a'.repeat(64), upload: async () => 'processing' });
+  const bytes = encodeUploadSession(session);
+  const result = await postFit(bytes);
+  assert.strictEqual(result.code, 202);
+  assert.strictEqual(result.status, 'processing');
+});
+
+test('strava invalid payload returns 400', async t => {
+  const { origin, postFit } = await setup(t, { stravaToken: 'a'.repeat(64) });
+  const uint8 = new Uint8Array([1, 2, 3]);
+  assert.strictEqual((await postFit(uint8.buffer)).code, 400);
+  const strBytes = new TextEncoder().encode('not a fit file');
+  assert.strictEqual((await postFit(strBytes.buffer)).code, 400);
+});
+
+test('strava requires correct bearer token', async t => {
+  const { origin, postFit } = await setup(t, { stravaToken: 'a'.repeat(64) });
+  const bytes = encodeUploadSession(session);
+  assert.strictEqual((await postFit(bytes, 'wrong-token')).code, 403);
+  assert.strictEqual((await postFit(bytes, 'b'.repeat(64))).code, 403);
+});
+
+test('strava fails closed when env token missing', async t => {
+  const { origin, postFit } = await setup(t, { stravaToken: '' });
+  assert.strictEqual((await postFit(new Uint8Array([1]).buffer)).code, 403);
+});
+
+test('strava rejects wrong content-type', async t => {
+  const { origin, postFit } = await setup(t, { stravaToken: 'a'.repeat(64) });
+  assert.strictEqual((await postFit(new Uint8Array([1]).buffer, 'a'.repeat(64), 'application/json')).code, 400);
+});
+
+test('strava dedupe same session by second-floored startedAt (room plus direct)', async t => {
+  const { connect, create, service, send, sent, origin, postFit } = await setup(t, { stravaToken: 'a'.repeat(64) });
+  await connect('strava', await create('strava'));
+  await forward(service, 'save', session, send, time);
+  assert.equal(sent.length, 1); // room upload recorded
+  const direct = await postFit(encodeUploadSession(session)); // same startedAt, direct route
+  assert.strictEqual(direct.code, 200);
+  const subsecond = new Date(time + 999).getTime(); // subsecond offset floors to same second
+  const offset = await postFit(encodeUploadSession({ ...session, startedAt: subsecond, finishedAt: subsecond + 60000 }));
+  assert.strictEqual(offset.code, 200);
+  assert.equal(sent.length, 1); // still only one delivery for the same second
+});
+
+test('strava retries after 502 then succeeds', async t => {
+  let attempts = 0;
+  const { origin, postFit } = await setup(t, { stravaToken: 'a'.repeat(64),
+    upload: async () => { attempts += 1; if (attempts === 1) throw Object.assign(Error('up'), { status: 502 }); return 'uploaded'; } });
+  const bytes = encodeUploadSession(session);
+  const first = await postFit(bytes);
+  assert.strictEqual(first.code, 502);
+  const second = await postFit(bytes);
+  assert.strictEqual(second.code, 200);
+  assert.equal(attempts, 2);
 });

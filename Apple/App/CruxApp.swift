@@ -297,7 +297,7 @@ struct Recorder: View {
                     ForEach((try? book.core.choices(mode: "Outdoor", discipline: "lead").systems) ?? [], id: \.self) { Text($0).tag($0) }
                 }
             }
-            NavigationLink("FIT sync") { FITSettings(transfer: book.fitTransfer) }
+            NavigationLink("Strava & FIT sync") { FITSettings(transfer: book.fitTransfer) }
             #endif
             Text("Roped climbing detects pitch starts by default. Turn pitch auto-start off to start manually.")
                 .font(.footnote).foregroundStyle(.secondary)
