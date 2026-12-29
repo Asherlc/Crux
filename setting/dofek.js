@@ -47,7 +47,7 @@ export function dofekView(storage) {
 }
 
 const running = new WeakMap();
-export async function syncDofek(storage, send) {
+export async function syncDofek(storage, send, manual = false) {
   let raw;
   try {
     raw = storage.getItem(key);
@@ -68,22 +68,23 @@ export async function syncDofek(storage, send) {
         for (const id of Object.keys(records)) if (!retained.has(id)) delete records[id];
         for (const { startedAt, finishedAt, mode, utcOffsetMinutes } of sessions) {
           if (Object.hasOwn(records, startedAt)) continue;
-          if (!Number.isInteger(utcOffsetMinutes)) {
-            records[startedAt] = null;
-            saved.warning = 'Skipped workout missing its original time offset.';
-            saved.warningId = startedAt;
-          } else records[startedAt] = { startedAt, finishedAt, mode, utcOffsetMinutes };
+          if (!Number.isInteger(utcOffsetMinutes)) continue; // skip until corrected; warning derived below
+          records[startedAt] = { startedAt, finishedAt, mode, utcOffsetMinutes };
         }
+        const missingOffset = sessions.some(s => !Number.isInteger(s.utcOffsetMinutes));
+        const missingWarning = 'Skipped workout missing its original time offset.';
         if (saved.warningId != null && !retained.has(String(saved.warningId))) {
           if (storage.getItem(status) === saved.warning) storage.removeItem(status);
           saved.warning = saved.warningId = undefined;
         }
         persist();
         const next = sessions.find(s => records[s.startedAt]);
-        if (!next || saved.retryAt > Date.now()) {
-          if (!next && saved.warning) storage.setItem(status, saved.warning);
+        if (!next) {
+          if (saved.warning || missingOffset) storage.setItem(status, saved.warning || missingWarning);
+          else if (storage.getItem(status) === missingWarning) storage.removeItem(status);
           return;
         }
+        if (saved.retryAt > Date.now() && !(manual && saved.networkFailure)) return;
         const id = next.startedAt;
         let response;
         try {
@@ -93,6 +94,7 @@ export async function syncDofek(storage, send) {
         } catch { /* Network failure stays pending. */ }
         if (!current()) return;
         const code = Number(response?.status ?? response?.statusCode);
+        saved.networkFailure = !Number.isFinite(code) || code === 0;
         if (code === 401 || code === 403) {
           storage.removeItem(key);
           storage.removeItem(queue);

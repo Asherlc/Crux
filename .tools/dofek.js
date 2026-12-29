@@ -15,7 +15,7 @@ export async function dofek(env, send = fetch, now = Date.now) {
   if (typeof process === 'undefined' || typeof process.getuid !== 'function')
     throw Error('Dofek disabled: secure token storage requires a POSIX system with process.getuid() ownership checks');
 
-  let grant, login, active, disconnecting = false, pending = null, retryAt = 0, failures = 0;
+  let grant, login, active, disconnecting = false, pending = null, durable = true, retryAt = 0, failures = 0;
   try {
     const stat = await lstat(file);
     if (!stat.isFile() || (stat.mode & 0o777) !== 0o600 || stat.size > 32768)
@@ -50,13 +50,39 @@ export async function dofek(env, send = fetch, now = Date.now) {
   }
 
   async function clear() {
-    grant = login = pending = undefined;
+    grant = login = undefined;
     await unlink(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    durable = true;
+    pending = undefined;
+  }
+
+  async function holdForRevoke(token = pending?.refresh ?? grant?.refresh) {
+    if (pending && durable) return pending.refresh;
+    if (!token) return;
+    pending = { client_id, redirect_uri, refresh: token, pending: true };
+    grant = login = undefined;
+    durable = false;
+    try {
+      await save(pending);
+      durable = true;
+    } catch {
+      // Do not let a stale active grant survive restart if its replacement failed.
+      await unlink(file).catch(() => {});
+    }
+    return token;
+  }
+
+  async function finishDisconnect(token) {
+    if (token) {
+      const result = await form('revoke', { token, token_type_hint: 'refresh_token' });
+      if (!result.ok) throw Error();
+    }
+    await clear();
   }
 
   async function replace(fields, previous) {
     const response = await form('token', { ...fields, resource });
-    if (response.status === 429 || response.status >= 500) return backoff(response);
+    if (response.status === 429 || response.status >= 500 || response.status === 408) return backoff(response);
     if (!response.ok) {
       if (previous) await clear();
       return 401;
@@ -70,8 +96,12 @@ export async function dofek(env, send = fetch, now = Date.now) {
       grant = next;
       pending = undefined;
     } catch (error) {
-      if (previous) await clear();
-      throw error;
+      await holdForRevoke(refresh_token);
+      if (!disconnecting) {
+        try { await finishDisconnect(refresh_token); }
+        catch {}
+      }
+      return 403;
     }
     return 200;
   }
@@ -108,7 +138,11 @@ export async function dofek(env, send = fetch, now = Date.now) {
       });
       if (disconnecting) return 403;
       if (result.status === 401 && !renew) { renew = true; continue; }
-      if ([401, 403].includes(result.status)) await clear();
+      if (result.status === 401) await clear();
+      if (result.status === 403) {
+        await holdForRevoke();
+        return 403;
+      }
       if (result.status === 429 || result.status >= 500 || result.status === 408) return backoff(result);
       failures = 0;
       return result.status;
@@ -116,10 +150,12 @@ export async function dofek(env, send = fetch, now = Date.now) {
   }
 
   return {
-    status: () => pending ? { connected: false, pending: true }
-      : grant ? { connected: true, link: url.origin + '/#' + grant.key } : { connected: false },
+    status: () => pending ? { connected: false, pending: true, durable }
+      : grant ? { connected: true, link: url.origin + '/#' + grant.key }
+      : login && login.expires > now() ? { connected: false, authorizing: true }
+      : { connected: false },
     begin(res) {
-      if (grant || pending || active || disconnecting || now() < retryAt) throw Error();
+      if (grant || pending || active || disconnecting || now() < retryAt || (login && login.expires > now())) throw Error();
       const state = random(), verifier = random(), cookie = random();
       login = { state, verifier, cookie, expires: now() + 600000 };
       res.setHeader('Set-Cookie', '__Host-crux=' + cookie + '; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax');
@@ -148,15 +184,7 @@ export async function dofek(env, send = fetch, now = Date.now) {
       try {
         // Block new requests immediately. Revoke the latest pair even during rotation.
         if (active) await active.catch(() => {});
-        const token = pending?.refresh ?? grant?.refresh;
-        if (token) {
-          pending = { client_id, redirect_uri, refresh: token, pending: true };
-          grant = login = undefined;
-          await save(pending);
-          const result = await form('revoke', { token, token_type_hint: 'refresh_token' });
-          if (!result.ok) throw Error();
-        }
-        await clear();
+        await finishDisconnect(await holdForRevoke());
         return { connected: false };
       } finally { disconnecting = false; }
     },

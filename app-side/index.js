@@ -163,7 +163,7 @@ AppSideService(BaseSideService({
   },
   onDestroy() { this.liveDestroyed = true; this.nearby = null; clearLive(this); },
   async onSettingsChange({ key, newValue }) {
-    if (key === 'crux.dofek.retry' && newValue) return syncDofek(this.settings, fetch);
+    if (key === 'crux.dofek.retry' && newValue) return syncDofek(this.settings, fetch, true);
     if (key === 'crux.fit.retry' && newValue && this.settings.getItem(key) === newValue) return uploadSavedFit(this, fetch);
     if (key === 'crux.connection.request' && newValue && this.settings.getItem(key) === newValue) {
       try {

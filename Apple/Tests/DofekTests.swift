@@ -69,6 +69,8 @@ final class DofekTests: XCTestCase {
         transfer.receive(URL(string: callback(state).absoluteString.replacingOccurrences(of: "example.org", with: "example.net"))!)
         XCTAssertTrue(transfer.connecting)
         transfer.receive(callback(state, issuer: "https://wrong.test/"))
+        // Invalid issuer is consumed synchronously (no exchange task), so a replay cannot start a task.
+        XCTAssertFalse(transfer.connecting)
         transfer.receive(callback(state))
         XCTAssertFalse(transfer.connecting)
         transfer.receive(callback(try start(transfer), response: "error=access_denied"))
@@ -143,6 +145,98 @@ final class DofekTests: XCTestCase {
         transfer.receive(callback(try start(transfer)))
         try await waitUntil { transfer.connected }
         XCTAssertEqual(transfer.pendingCount, 0)
+        transfer.disconnect(revoke: false)
+    }
+
+    func testOfflineDisconnectRestartRetryWithMissingClient() async throws {
+        var requests = [URLRequest]()
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let transfer = DofekTransfer(client: client, defaults: defaults) { request in
+            requests.append(request)
+            if requests.count == 1 { return self.reply(request, 200, self.pair) }
+            throw URLError(.notConnectedToInternet)
+        }
+        transfer.receive(callback(try start(transfer)))
+        try await waitUntil { transfer.connected }
+        transfer.disconnect()
+        try await waitUntil { transfer.status.contains("Connected apps") }
+        XCTAssertTrue(transfer.revoking)
+
+        let restored = DofekTransfer(client: nil, defaults: defaults) { request in
+            requests.append(request)
+            return self.reply(request, 200)
+        }
+        XCTAssertTrue(restored.revoking)
+        restored.retry()
+        try await waitUntil { !restored.revoking && restored.status.contains("Disconnected") }
+        XCTAssertEqual(requests.count, 3)
+        let revoke = try XCTUnwrap(requests.last)
+        XCTAssertEqual(revoke.url?.path, "/revoke")
+        XCTAssertTrue(String(decoding: revoke.httpBody!, as: UTF8.self).contains("client_id=test-client"))
+    }
+
+    func testCancelDuringExchangeRevokesNewestToken() async throws {
+        var requests = [URLRequest]()
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        weak var weakTransfer: DofekTransfer?
+        let transfer = DofekTransfer(client: client, defaults: defaults) { request in
+            requests.append(request)
+            if requests.count == 1 {
+                weakTransfer?.disconnect()
+                return self.reply(request, 200, self.pair)
+            }
+            return self.reply(request, 200)
+        }
+        weakTransfer = transfer
+        transfer.receive(callback(try start(transfer)))
+        try await waitUntil { requests.contains(where: { $0.url?.path == "/revoke" }) && !transfer.revoking }
+        XCTAssertEqual(requests.map { $0.url?.path }, ["/token", "/revoke"])
+        let revoke = try XCTUnwrap(requests.last(where: { $0.url?.path == "/revoke" }))
+        XCTAssertTrue(String(decoding: revoke.httpBody!, as: UTF8.self).contains("private%2Bone"))
+        XCTAssertFalse(transfer.connected)
+    }
+
+    func testDisconnectDuringRefreshRevokesNewestToken() async throws {
+        var requests = [URLRequest]()
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        weak var weakTransfer: DofekTransfer?
+        let short = #"{"access_token":"first","refresh_token":"private+one","expires_in":1}"#
+        let transfer = DofekTransfer(client: client, defaults: defaults) { request in
+            requests.append(request)
+            if requests.count == 1 { return self.reply(request, 200, short) }
+            if request.url?.path == "/token" {
+                weakTransfer?.disconnect()
+                return self.reply(request, 200, self.rotated)
+            }
+            return self.reply(request, 200)
+        }
+        weakTransfer = transfer
+        transfer.receive(callback(try start(transfer)))
+        try await waitUntil { transfer.connected }
+        transfer.enqueue(try recording())
+        try await waitUntil { requests.contains(where: { $0.url?.path == "/revoke" }) && !transfer.revoking }
+        XCTAssertEqual(requests.map { $0.url?.path }, ["/token", "/token", "/revoke"])
+        let revoke = try XCTUnwrap(requests.last(where: { $0.url?.path == "/revoke" }))
+        XCTAssertTrue(String(decoding: revoke.httpBody!, as: UTF8.self).contains("private-two"))
+        XCTAssertFalse(transfer.connected)
+    }
+
+    func testHttp408OnRefreshRetainsConnectionAndPending() async throws {
+        var requests = [URLRequest]()
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let short = #"{"access_token":"first","refresh_token":"private+one","expires_in":1}"#
+        let transfer = DofekTransfer(client: client, defaults: defaults) { request in
+            requests.append(request)
+            if requests.count == 1 { return self.reply(request, 200, short) }
+            if request.url?.path == "/token" { return self.reply(request, 408) }
+            return self.reply(request, 200)
+        }
+        transfer.receive(callback(try start(transfer)))
+        try await waitUntil { transfer.connected }
+        transfer.enqueue(try recording())
+        try await waitUntil { transfer.status.contains("Retrying") }
+        XCTAssertTrue(transfer.connected)
+        XCTAssertEqual(transfer.pendingCount, 1)
         transfer.disconnect(revoke: false)
     }
 

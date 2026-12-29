@@ -95,6 +95,7 @@ final class DofekTransfer {
         var retryAt: Date?
         var failures = 0
         var rejection: String?
+        var revoking: Bool? = nil
     }
     private let defaults: UserDefaults
     private let send: Send
@@ -109,10 +110,12 @@ final class DofekTransfer {
     private var task: Task<Void, Never>?
     private var wake: Task<Void, Never>?
     private var generation = 0
+    private var pendingRevokeRefresh: String?
     let client: DofekClient?
     private(set) var status = "Disconnected."
     private(set) var connecting = false
-    var connected: Bool { queue != nil }
+    var connected: Bool { queue != nil && queue?.revoking != true }
+    var revoking: Bool { queue?.revoking == true }
     var pendingCount: Int { queue?.pending.count ?? 0 }
     var rejection: String? { queue?.rejection }
 
@@ -130,17 +133,29 @@ final class DofekTransfer {
         }
         if let data = defaults.data(forKey: key), let saved = try? JSONDecoder().decode(Queue.self, from: data) {
             queue = saved
-            status = saved.client == client?.id ? "Connected." : "Registration changed. Disconnect and reconnect."
+            if saved.revoking == true {
+                status = "Disconnect pending. Open Dofek settings to retry."
+            } else {
+                status = saved.client == client?.id ? "Connected." : "Registration changed. Disconnect and reconnect."
+            }
         }
     }
 
     func begin() -> URL? {
-        guard let client, !connected, !connecting else { return nil }
+        guard let client, !connected, !connecting, !revoking, task == nil else { return nil }
         let login = DofekClient.Attempt()
         attempt = login
         connecting = true
         status = "Waiting for Dofek consent…"
         return client.authorize(login)
+    }
+
+    func enqueue(_ session: Session) {
+        guard connected, let since = queue?.since, session.startedAt >= since, queue?.client == client?.id,
+              let item = DofekActivity(session),
+              queue?.pending.contains(where: { $0.external_id == item.external_id }) == false else { return }
+        queue?.pending.append(item)
+        retry()
     }
 
     func receive(_ url: URL) {
@@ -162,24 +177,34 @@ final class DofekTransfer {
         let version = generation
         status = "Connecting…"
         task = Task {
-            defer { if version == generation { connecting = false; task = nil } }
+            defer {
+                connecting = false
+                task = nil
+                if revoking { retry() }
+            }
+            guard version == generation, !revoking else { return }
             do {
                 let result = try await send(client.post("token", [
                     "grant_type": "authorization_code", "code": code, "code_verifier": attempt.verifier,
                     "redirect_uri": client.callback, "resource": DofekClient.resource
                 ]))
-                guard version == generation else { return }
-                let account = "Crux.Dofek." + UUID().uuidString
-                _ = try store(result, account: account)
-                queue = Queue(account: account, client: client.id, since: milliseconds())
-                status = "Connected."
+                let tokens = try decode(result)
+                let account = queue?.account ?? "Crux.Dofek." + UUID().uuidString
+                let clientID = queue?.client ?? client.id
+                let since = queue?.since ?? milliseconds()
+                if saveOrRevoke(tokens, account: account, clientID: clientID, version: version) {
+                    queue = Queue(account: account, client: clientID, since: since)
+                    status = "Connected."
+                }
             } catch {
-                if version == generation { status = "Couldn’t connect. Check registration and try again." }
+                if version == generation, !revoking {
+                    status = "Couldn’t connect. Check registration and try again."
+                }
             }
         }
     }
 
-    private func store(_ result: (Data, HTTPURLResponse), account: String) throws -> Tokens {
+    private func decode(_ result: (Data, HTTPURLResponse)) throws -> Tokens {
         struct Reply: Decodable {
             let access_token, refresh_token: String
             let expires_in: Int
@@ -188,10 +213,8 @@ final class DofekTransfer {
               let reply = try? JSONDecoder().decode(Reply.self, from: result.0),
               !reply.access_token.isEmpty, !reply.refresh_token.isEmpty, reply.expires_in > 0
         else { throw URLError(.cannotParseResponse) }
-        let tokens = Tokens(access: reply.access_token, refresh: reply.refresh_token,
-                            expiry: Date().addingTimeInterval(Double(reply.expires_in)))
-        try KeychainToken.save(String(decoding: JSONEncoder().encode(tokens), as: UTF8.self), account: account)
-        return tokens
+        return Tokens(access: reply.access_token, refresh: reply.refresh_token,
+                      expiry: Date().addingTimeInterval(Double(reply.expires_in)))
     }
 
     private func load(_ account: String) throws -> Tokens {
@@ -199,39 +222,57 @@ final class DofekTransfer {
         return try JSONDecoder().decode(Tokens.self, from: Data(raw.utf8))
     }
 
-    func disconnect(revoke: Bool = true) {
-        generation += 1
-        let version = generation
-        task?.cancel()
-        task = nil
-        wake?.cancel()
-        attempt = nil
-        connecting = false
-        status = "Disconnected. Pending uploads cleared."
-        guard let old = queue else { return }
-        queue = nil
-        let tokens = try? load(old.account)
-        do { try KeychainToken.delete(account: old.account) }
-        catch { status = "Uploads stopped. Couldn’t remove the Keychain item. Revoke in Dofek." }
-        guard revoke, let tokens else { return }
-        let request = DofekClient(id: old.client, callback: "").post("revoke", [
-            "token": tokens.refresh, "token_type_hint": "refresh_token"
-        ])
-        Task {
-            let response = try? await send(request)
-            if generation == version && !connected && !connecting && response?.1.statusCode != 200 {
-                status = "Uploads stopped. Check Connected apps in Dofek to finish revoking access."
-            }
+    private func persistRevocation(refresh: String, account: String, clientID: String) {
+        queue = Queue(account: account, client: clientID, since: 0, revoking: true)
+        do {
+            let record = Tokens(access: "", refresh: refresh, expiry: Date(timeIntervalSince1970: 0))
+            try KeychainToken.save(String(decoding: JSONEncoder().encode(record), as: UTF8.self), account: account)
+            pendingRevokeRefresh = nil
+        } catch {
+            pendingRevokeRefresh = refresh
         }
     }
 
-    func enqueue(_ session: Session) {
-        guard let since = queue?.since, session.startedAt >= since, queue?.client == client?.id,
-              let item = DofekActivity(session),
-              queue?.pending.contains(where: { $0.external_id == item.external_id }) == false else { return }
-        queue?.pending.append(item)
+    private func saveOrRevoke(_ tokens: Tokens, account: String, clientID: String, version: Int) -> Bool {
+        guard version == generation, !revoking else {
+            persistRevocation(refresh: tokens.refresh, account: account, clientID: clientID)
+            return false
+        }
+        do {
+            try KeychainToken.save(String(decoding: JSONEncoder().encode(tokens), as: UTF8.self), account: account)
+            return true
+        } catch {
+            persistRevocation(refresh: tokens.refresh, account: account, clientID: clientID)
+            status = "Couldn’t save credentials. Disconnect pending. Open Dofek settings to retry."
+            return false
+        }
+    }
+
+    func disconnect(revoke: Bool = true) {
+        generation += 1
+        wake?.cancel()
+        wake = nil
+        attempt = nil
+        connecting = false
+        guard let old = queue else {
+            status = "Disconnected. Pending uploads cleared."
+            return
+        }
+        if !revoke {
+            queue = nil
+            do { try KeychainToken.delete(account: old.account) } catch {}
+            status = "Disconnected. Pending uploads cleared."
+            return
+        }
+        if let refresh = pendingRevokeRefresh ?? (try? load(old.account))?.refresh {
+            persistRevocation(refresh: refresh, account: old.account, clientID: old.client)
+        } else {
+            queue = Queue(account: old.account, client: old.client, since: old.since, revoking: true)
+        }
+        status = "Disconnect pending. Retrying revoke…"
         retry()
     }
+
 
     private func reconnect(_ reason: String) {
         disconnect(revoke: false)
@@ -265,22 +306,76 @@ final class DofekTransfer {
     }
 
     func retry() {
-        guard task == nil, let client, let account = queue?.account, client.id == queue?.client,
-              pendingCount > 0 else { return }
+        guard task == nil, let q = queue else { return }
+        if q.revoking == true {
+            let version = generation
+            let client = DofekClient(id: q.client, callback: "")
+            task = Task {
+                defer { task = nil }
+                let account = q.account
+                let refresh: String
+                if let pending = pendingRevokeRefresh {
+                    refresh = pending
+                } else {
+                    do { refresh = try load(account).refresh }
+                    catch let error as NSError where error.code == Int(errSecItemNotFound) {
+                        queue = nil
+                        status = "Disconnected. Check Connected apps in Dofek to finish revoking access."
+                        return
+                    } catch {
+                        status = "Disconnect pending. Unlock your iPhone or check Connected apps in Dofek, then retry."
+                        return
+                    }
+                }
+                do {
+                    let (_, response) = try await send(client.post("revoke", [
+                        "token": refresh, "token_type_hint": "refresh_token"
+                    ]))
+                    if (200...299).contains(response.statusCode) {
+                        do {
+                            try KeychainToken.delete(account: account)
+                            queue = nil
+                            pendingRevokeRefresh = nil
+                            if version == generation { status = "Disconnected. Pending uploads cleared." }
+                        } catch {
+                            if version == generation {
+                                status = "Disconnect pending. Check Connected apps in Dofek, then retry."
+                            }
+                        }
+                    } else {
+                        status = "Disconnect pending. Check Connected apps in Dofek, then retry."
+                    }
+                } catch {
+                    if version == generation {
+                        status = "Disconnect pending. Check Connected apps in Dofek, then retry."
+                    }
+                }
+            }
+            return
+        }
+        guard let client, client.id == q.client, pendingCount > 0 else { return }
         if let until = queue?.retryAt, until > Date() { schedule(); return }
         wake?.cancel()
         let version = generation
+        let account = q.account
+        let clientID = q.client
         task = Task {
-            defer { if version == generation { task = nil } }
+            defer {
+                task = nil
+                if revoking { retry() }
+            }
             var tokens: Tokens
             do { tokens = try load(account) }
             catch let error as NSError where error.code == Int(errSecItemNotFound) {
-                reconnect("Credentials unavailable.")
+                if version == generation { reconnect("Credentials unavailable.") }
                 return
-            } catch { status = "Unlock your iPhone and retry."; return }
-            status = "Uploading…"
+            } catch {
+                if version == generation { status = "Unlock your iPhone and retry." }
+                return
+            }
+            if version == generation { status = "Uploading…" }
             do {
-                while let item = queue?.pending.first, version == generation {
+                while let item = queue?.pending.first, version == generation, queue?.revoking != true {
                     var refreshed = false
                     var renew = tokens.expiry.timeIntervalSinceNow < 30
                     while true {
@@ -289,17 +384,19 @@ final class DofekTransfer {
                                 "grant_type": "refresh_token", "refresh_token": tokens.refresh,
                                 "resource": DofekClient.resource
                             ]))
-                            guard version == generation else { return }
                             let code = result.1.statusCode
-                            if code == 429 || code >= 500 { pause(result.1); return }
-                            if code != 200 {
+                            if code == 200 {
+                                let newTokens = try decode(result)
+                                guard saveOrRevoke(newTokens, account: account, clientID: clientID, version: version) else { return }
+                                tokens = newTokens
+                                refreshed = true
+                            } else {
+                                guard version == generation else { return }
+                                if code == 408 || code == 429 || code >= 500 { pause(result.1); return }
                                 let error = (try? JSONDecoder().decode([String: String].self, from: result.0))?["error"]
                                 reconnect(error == "invalid_client" ? "Check the app registration." : "Authorization expired.")
                                 return
                             }
-                            do { tokens = try store(result, account: account) }
-                            catch { reconnect("Couldn’t save refreshed credentials."); return }
-                            refreshed = true
                         }
                         var request = URLRequest(url: URL(string: DofekClient.resource + "/activities")!)
                         request.httpMethod = "POST"
@@ -309,12 +406,15 @@ final class DofekTransfer {
                         encoder.outputFormatting = .sortedKeys
                         request.httpBody = try encoder.encode(item)
                         let (_, response) = try await send(request)
-                        guard version == generation else { return }
+                        guard version == generation, queue?.revoking != true else { return }
                         let code = response.statusCode
                         switch code {
                         case 200...299: queue?.rejection = nil
                         case 401 where !refreshed: renew = true; continue
-                        case 401, 403: reconnect("Access denied."); return
+                        case 401, 403:
+                            disconnect()
+                            status = "Access denied. Reconnect to Dofek for future workouts."
+                            return
                         case 408, 429, 500...599: pause(response); return
                         default: queue?.rejection = "Dofek rejected \(item.name) at \(item.started_at) (HTTP \(code))."
                         }
@@ -324,8 +424,10 @@ final class DofekTransfer {
                         break
                     }
                 }
-                if version == generation { status = "Connected. No pending uploads." }
-            } catch { if version == generation { pause() } }
+                if version == generation, queue?.revoking != true { status = "Connected. No pending uploads." }
+            } catch {
+                if version == generation, queue?.revoking != true { pause() }
+            }
         }
     }
 }
@@ -346,6 +448,8 @@ struct DofekSettings: View {
                     Button("Disconnect and clear pending uploads", role: .destructive) { transfer.disconnect() }
                 } else if transfer.connecting {
                     Button("Cancel", role: .cancel) { transfer.disconnect() }
+                } else if transfer.revoking {
+                    Button("Retry disconnect") { transfer.retry() }
                 } else if transfer.client != nil {
                     Button("Connect to Dofek") {
                         if let url = transfer.begin() {

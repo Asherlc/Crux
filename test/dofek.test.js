@@ -63,6 +63,7 @@ test('authorization checks issuer, cookie, denial and replay; PKCE challenge and
   assert.equal(wrongIssuer.ok, false);
   const missingCookie = await authorize(f.service, { cookie: '' });
   assert.equal(missingCookie.ok, false);
+  await f.service.disconnect(); // missingCookie leaves the original login active for CSRF protection
   const denied = await authorize(f.service, { error: 'access_denied', issuer: null });
   assert.equal(denied.ok, false);
   const accepted = await authorize(f.service);
@@ -189,7 +190,7 @@ test('failed revocation persists pending state across restart, blocks uploads, r
   assert.equal(accepted.ok, true);
   const uploadKey = f.service.status().link.split('#')[1];
   await assert.rejects(() => f.service.disconnect());
-  assert.deepEqual(f.service.status(), { connected: false, pending: true });
+  assert.deepEqual(f.service.status(), { connected: false, pending: true, durable: true });
   assert.equal(await f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 403);
   const saved = JSON.parse(await readFile(f.file, 'utf8'));
   assert.equal(saved.pending, true);
@@ -198,7 +199,7 @@ test('failed revocation persists pending state across restart, blocks uploads, r
   assert.equal(saved.key, undefined);
 
   const restarted = await dofek(f.env, fetcher, f.now);
-  assert.deepEqual(restarted.status(), { connected: false, pending: true });
+  assert.deepEqual(restarted.status(), { connected: false, pending: true, durable: true });
   assert.equal(await restarted.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 403);
   assert.equal(calls.filter(c => c.url.endsWith('/api/v1/activities')).length, 0);
 
@@ -208,6 +209,67 @@ test('failed revocation persists pending state across restart, blocks uploads, r
   assert.equal(revokeCalls.at(-1) && new URLSearchParams(revokeCalls.at(-1).options.body).get('token'), 'rotated-refresh');
   await assert.rejects(readFile(f.file), { code: 'ENOENT' });
   assert.deepEqual(restarted.status(), { connected: false });
+});
+
+test('403 from Dofek disables uploads and keeps pending revoke until successful owner revoke', async t => {
+  const calls = [];
+  let revokeFails = true;
+  const f = await fixture(t, async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/token')) return Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 });
+    if (url.endsWith('/activities')) return response(403);
+    if (url.endsWith('/revoke')) return revokeFails ? response(500) : response(200);
+    return response(200);
+  });
+  const accepted = await authorize(f.service); assert.equal(accepted.ok, true);
+  const uploadKey = f.service.status().link.split('#')[1];
+  assert.equal(await f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 403);
+  assert.deepEqual(f.service.status(), { connected: false, pending: true, durable: true });
+  assert.equal(await f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 403);
+  await assert.rejects(() => f.service.disconnect());
+  assert.deepEqual(f.service.status(), { connected: false, pending: true, durable: true });
+  revokeFails = false;
+  assert.deepEqual(await f.service.disconnect(), { connected: false });
+  assert.ok(calls.some(c => c.url.endsWith('/revoke') && new URLSearchParams(c.options.body).get('token') === 'refresh'));
+  await assert.rejects(readFile(f.file), { code: 'ENOENT' });
+});
+
+test('second begin is rejected while first OAuth login is active; first callback still succeeds', async t => {
+  const f = await fixture(t);
+  const res = { headers: {}, setHeader(name, value) { this.headers[name] = value; } };
+  const first = new URL(f.service.begin(res).url);
+  assert.throws(() => f.service.begin({ setHeader() {} }));
+  const cookie = res.headers['Set-Cookie'].split(';')[0];
+  const query = new URLSearchParams({ state: first.searchParams.get('state'), code: 'code', iss: issuer });
+  const ok = await f.service.callback({ url: redirect + '?' + query, headers: { cookie } });
+  assert.equal(ok, true);
+  assert.equal(f.service.status().connected, true);
+});
+
+test('manual retry bypasses local network delay but respects 429 Retry-After', async () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  storage.setItem('crux.dofek', JSON.stringify({ host: 'room.example', token: 't'.repeat(43), since: startedAt }));
+  saveClimb(storage, { phase: 'finished', mode: 'Outdoor', startedAt, finishedAt: startedAt + 60000, utcOffsetMinutes: -420, imported: false, attempts: [] }, startedAt + 100000);
+  let calls = 0;
+  const send = async () => { calls++; if (calls === 1) throw Error('offline'); return { status: 429, headers: { 'Retry-After': '45' } }; };
+  await syncDofek(storage, send);
+  assert.equal(calls, 1);
+  const saved = JSON.parse(storage.getItem('crux.dofek.queue'));
+  assert.equal(saved.networkFailure, true);
+  assert.ok(saved.retryAt > Date.now());
+  // local network delay would block automatic retry, but manual retry bypasses it.
+  await syncDofek(storage, send);
+  assert.equal(calls, 1);
+  const beforeManual = Date.now();
+  await syncDofek(storage, send, true);
+  assert.equal(calls, 2);
+  const after429 = JSON.parse(storage.getItem('crux.dofek.queue'));
+  assert.equal(after429.networkFailure, false);
+  assert.ok(after429.retryAt >= beforeManual + 45000);
+  // 429 backoff must not be bypassed by manual retry.
+  await syncDofek(storage, send, true);
+  assert.equal(calls, 2);
 });
 
 test('phone sync clears stale warning after offending session is pruned and after later 2xx success', async () => {
@@ -246,4 +308,30 @@ test('phone sync clears stale rejection warning after later 2xx success', async 
   const queue = JSON.parse(storage.getItem('crux.dofek.queue'));
   assert.equal(queue.warning, undefined);
   assert.equal(queue.warningId, undefined);
+});
+
+test('phone sync uploads valid session while missing-offset session is skipped, then uploads it after correction', async () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  storage.setItem('crux.dofek', JSON.stringify({ host: 'room.example', token: 't'.repeat(43), since: startedAt }));
+  // missing offset session (older) + valid session
+  saveClimb(storage, { phase: 'finished', mode: 'Outdoor', startedAt, finishedAt: startedAt + 60000, attempts: [] }, startedAt + 100000);
+  saveClimb(storage, { phase: 'finished', mode: 'Outdoor', startedAt: startedAt + 5000, finishedAt: startedAt + 65000, utcOffsetMinutes: 0, attempts: [] }, startedAt + 100000);
+  const sent = [];
+  await syncDofek(storage, async request => { sent.push(JSON.parse(request.body)); return { status: 202 }; });
+  assert.deepEqual(sent.map(s => s.startedAt), [startedAt + 5000]); // missing-offset skipped
+  assert.match(storage.getItem('crux.dofek.status'), /missing its original time offset/);
+  const q1 = JSON.parse(storage.getItem('crux.dofek.queue'));
+  assert.equal(Object.hasOwn(q1.records, String(startedAt)), false); // no null record
+  assert.equal(q1.records[startedAt + 5000], null); // uploaded
+  assert.equal(q1.warningId, undefined);
+
+  // Correct the missing-offset session; warning stays irrelevant once corrected and it can upload.
+  saveClimb(storage, { phase: 'finished', mode: 'Outdoor', startedAt, finishedAt: startedAt + 60000, utcOffsetMinutes: -420, attempts: [] }, startedAt + 100000);
+  await syncDofek(storage, async request => { sent.push(JSON.parse(request.body)); return { status: 202 }; });
+  assert.deepEqual(sent.map(s => s.startedAt), [startedAt + 5000, startedAt]);
+  assert.equal(sent[1].utcOffsetMinutes, -420);
+  const q2 = JSON.parse(storage.getItem('crux.dofek.queue'));
+  assert.equal(q2.warning, undefined);
+  assert.equal(storage.getItem('crux.dofek.status'), 'Uploaded to Dofek.');
 });

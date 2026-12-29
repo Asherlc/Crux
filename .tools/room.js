@@ -152,13 +152,17 @@ async function showDofek() {
   $('dofek').hidden = false;
   const link = $('dofek-link');
   $('dofek-status').textContent = state.pending
-    ? 'Disconnect pending. Retry to finish revoking Dofek access before connecting again.'
-    : state.connected ? 'Connected. Paste the upload link into Settings → Dofek in Zepp.' : 'Disconnected';
-  $('dofek-connect').hidden = state.connected || state.pending;
-  $('dofek-paired').hidden = !state.connected && !state.pending;
+    ? (state.durable === false
+      ? 'Disconnect pending and local state could not be saved. Check Connected apps in Dofek, then retry disconnect before connecting again.'
+      : 'Disconnect pending. Retry to finish revoking Dofek access before connecting again.')
+    : state.connected ? 'Connected. Paste the upload link into Settings → Dofek in Zepp.'
+    : state.authorizing ? 'Waiting for Dofek consent. Finish sign-in or cancel it before trying again.'
+    : 'Disconnected';
+  $('dofek-connect').hidden = state.connected || state.pending || state.authorizing;
+  $('dofek-paired').hidden = !state.connected && !state.pending && !state.authorizing;
   link.closest('label').hidden = !state.connected;
   $('dofek-copy').hidden = !state.connected;
-  $('dofek-disconnect').textContent = state.pending ? 'Retry disconnect' : 'Disconnect Dofek';
+  $('dofek-disconnect').textContent = state.pending ? 'Retry disconnect' : state.authorizing ? 'Cancel sign-in' : 'Disconnect Dofek';
   link.value = state.link || '';
 }
 action('dofek-connect', async () => {
