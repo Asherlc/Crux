@@ -672,7 +672,7 @@ test('Watch FIT sync acknowledges local save before upload and retries after ser
   const store = storage();
   store.setItem('crux.view', JSON.stringify({ tab: 'Watch' }));
   const ui = nativePage(store, true);
-  ui.click('FIT sync');
+  ui.click('Strava & FIT sync');
   ui.input('Full HTTPS upload URL', 'https://example.org/fit');
   ui.input('Bearer token', 'synthetic-token');
   ui.click('Enable FIT uploads');

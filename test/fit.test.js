@@ -531,7 +531,8 @@ test("FIT mode/subSport mapping preserves ungraded discipline for boulder and mi
   for (const [mode, subSport] of [["Outdoor", "generic"], ["Indoor", "indoorClimbing"]]) {
     assert.equal(decode({ ...boulder, mode }).messages.sessionMesgs[0].subSport, subSport);
   }
-  const { bytes, messages: m } = decode(mixed);
+  // Phone uploads add two timestamp-only boundary records for sensorless sessions; normal exports keep no trace.
+  const { bytes, messages: m } = decode({ ...mixed, trace: [[0, null, null, null, null], [60, null, null, null, null]] });
   assert.deepEqual(JSON.parse(fitBytes(JSON.stringify(mixed))), Array.from(bytes));
   assert.equal(m.sessionMesgs[0].sport, "rockClimbing");
   assert.equal(m.sessionMesgs[0].subSport, "generic");

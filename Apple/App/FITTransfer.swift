@@ -245,6 +245,8 @@ struct FITSettings: View {
                 }
             }
             Section("Privacy and delivery") {
+                Text("For automatic Strava posting, enter your Crux relay URL ending in /api/strava and its upload token. Keep your Strava credentials on the relay.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Text("Coordinates are always omitted. Uploads apply to future finished or received sessions.")
                     .font(.footnote).foregroundStyle(.secondary)
                 LabeledContent("Pending", value: "\(transfer.pendingCount)")
@@ -259,7 +261,7 @@ struct FITSettings: View {
             }
             if !message.isEmpty { Text(message).font(.footnote) }
         }
-        .navigationTitle("FIT sync")
+        .navigationTitle("Strava & FIT sync")
     }
 }
 #endif

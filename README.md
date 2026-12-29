@@ -56,7 +56,7 @@ Choose **Climbing** (Lead or Top rope), **Bouldering** or **Logbook** from the w
 - In **Areas**, enter an area name and tap **Search**. Review the results and choose **Download to phone**. For nearby crags, tap **Current Location**, then choose a radius of 250 m, 1 km or 5 km. Nearby search sends a location rounded to three decimal places. Choose a crag from the list or map. Tap a downloaded area under **Downloaded to phone** to view its saved routes. New downloads queue for transfer to your paired Apple Watch. Under **Downloaded to phone**, choose **Delete from phone** and confirm to remove just that copy. Existing watch copies stay on the watch.
 
 - Turning on **Apple Health** in Settings requests permission to save workouts and read heart rate. Watch and iOS 26+ use live climbing workouts. On earlier iOS versions Crux saves the workout with pause events at the end. For wrist-down recording, enable Apple Health on the Watch. If permission is denied, Crux keeps a local log.
-- **Settings → FIT sync** on iPhone can upload finished activities over HTTPS. Uploads omit coordinates. When renewing a token, confirm you are using the same account to keep pending uploads and the original start date. For another account or receiver URL, finish any pending uploads before disconnecting. Disconnecting clears the queue.
+- **Settings → Strava & FIT sync** on iPhone can upload finished activities over HTTPS. Enter the full relay URL (`https://<host>/api/strava`) and the relay upload token, then tap **Enable FIT uploads**. Generate the phone relay token once and reuse it across relay restarts. Uploads omit coordinates. The relay is single-account and uses the existing single FIT destination. When renewing a token, confirm you are using the same account to keep pending uploads and the original start date. For another account or receiver URL, finish any pending uploads before disconnecting. Disconnecting clears the queue.
 
 Each transition saves the session locally. While recording, sensor-only changes are checkpointed every 15 seconds and when leaving the foreground. Crux remembers outgoing session transfers across restarts and retries them when WatchConnectivity reconnects. Receiving a session does not queue a return transfer. The receiving device keeps the original Crux JSON and does not write another Health workout. Open a logbook entry and tap **Sync session** to resend its original recording. Corrections and notes stay local to the device where you made them.
 
@@ -185,13 +185,27 @@ Live shows metrics only. Nearby route lookup works independently of Live.
 
 ## Direct FIT sync
 
-In Zepp settings, open **Settings → FIT sync**. Enter a trusted receiver’s HTTPS upload URL and bearer token without the `Bearer` prefix. Choose **Enable FIT uploads**. The phone stores these credentials in Zepp settings. Uploads omit coordinates.
+In Zepp settings, open **Settings → Strava & FIT sync**. Enter a trusted receiver’s full HTTPS upload URL and bearer token without the `Bearer` prefix. For the Crux relay, use `https://<host>/api/strava` and the relay upload token. Choose **Enable FIT uploads**. The phone stores these credentials in Zepp settings. Uploads omit coordinates.
 
 After the phone saves a finished watch recording, it sends a single [Garmin FIT activity](https://developer.garmin.com/fit/file-types/activity/) to that URL using HTTP POST with `Content-Type: application/octet-stream` and `Authorization: Bearer <token>`. The body contains raw bytes. The URL should accept uploads directly, without redirects. No Field room host is required. Imported activities and recordings started before enabling sync are excluded. Avoid enabling both direct and Field room uploads for the same receiver.
 
 Files can include heart rate, altitude, ascent and recorded calories. Timed climbs with known pause boundaries include FIT splits with send or attempt results, falls and grades that match the Garmin profile. Unsupported grades are omitted. The session sub-sport identifies Bouldering (`bouldering`), indoor climbing (`indoorClimbing`) or outdoor climbing (`generic`). Each split with a known discipline carries it in the Crux developer string field `crux_discipline`, even without a grade. One linked pitch group stays one attempt. Private names, labels and notes stay out of the upload. Some receivers only read the activity summary and samples.
 
-A successful watch sync confirms the phone copy. Moving a recording to trash suspends any pending upload. Restoring it preserves a previous upload receipt. HTTP 202 means the receiver accepted the file for processing. Crux treats all 2xx responses as accepted. It retries outstanding recordings from the phone Logbook when the side service starts, on the next watch save or on **Retry pending uploads**. The receiver should tolerate duplicate deliveries if its response is lost. Use **Update token** for a replacement credential belonging to the same account. Disconnecting clears the saved credential and pending retries. It cannot recall files already sent.
+A successful watch sync confirms the phone copy. Moving a recording to trash suspends any pending upload. Restoring it preserves a previous upload receipt. HTTP 202 means the receiver accepted the file for processing. Crux treats all 2xx responses as accepted. It retries outstanding recordings from the phone Logbook when the side service starts, on the next watch save or on **Retry pending uploads**. The receiver should tolerate duplicate deliveries if its response is lost. Generate the relay upload token once and reuse it across relay restarts. Use **Update token** for a replacement credential belonging to the same account. The relay is single-account and uses the existing single FIT destination. Disconnecting clears the saved credential and pending retries. It cannot recall files already sent.
+
+### Automatic Strava posting
+
+Run the Field room relay with a Strava upload token and your existing Strava OAuth credentials:
+
+```sh
+export STRAVA_CLIENT_ID=… STRAVA_CLIENT_SECRET=… STRAVA_TOKEN_FILE=…
+export CRUX_STRAVA_UPLOAD_TOKEN="$(openssl rand -hex 32)"
+rtk proxy npm run connect
+```
+
+Open **Settings → Strava & FIT sync** on iPhone or Zepp, enter the full relay URL (`https://<host>/api/strava`) and the relay upload token, then tap **Enable FIT uploads**. Generate the phone relay token once and reuse it across relay restarts. New finished recordings post automatically through the same queue as direct FIT sync. Uploads omit coordinates; they apply to future finished or received sessions. The relay is single-account and uses the existing single FIT destination. For another account or receiver URL, finish any pending uploads before disconnecting. Disconnecting clears the queue.
+
+The relay's `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET` and `STRAVA_TOKEN_FILE` come from the Field room Strava setup below. Keep `CRUX_STRAVA_UPLOAD_TOKEN` out of logs and shared messages. Use a trusted HTTPS reverse proxy; the receiver must be reachable whenever the phone retries. Obtain the `activity:write` refresh token with the Strava [authorization code flow](https://developers.strava.com/docs/authentication/) using stock tools: open the authorize URL with `scope=activity:write`, exchange the code for tokens with `curl`, and store just the refresh token in an owner-only 0600 file. Avoid also enabling the Field room Strava destination for the same relay, which can duplicate uploads.
 
 ## Optional Field room
 

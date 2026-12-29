@@ -10,7 +10,7 @@ const assets = {
   '/map.css': ['text/css', (await readFile('node_modules/leaflet/dist/leaflet.css','utf8')).replace(/url\([^)]*\)/gi, 'none')],
   '/leaflet-license': ['text/plain', await readFile('node_modules/leaflet/LICENSE')],
 };
-const { server, owner } = relay({ assets, upload: uploadFit });
+const { server, owner } = relay({ assets, upload: uploadFit, stravaToken: process.env.CRUX_STRAVA_UPLOAD_TOKEN });
 const port = Number(process.env.PORT || 8787);
 server.listen(port, '127.0.0.1', () => {
   console.log('Open privately on this computer. Keep the owner key out of logs and shared messages.');
