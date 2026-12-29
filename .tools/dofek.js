@@ -68,6 +68,7 @@ export async function dofek(env, send = fetch, now = Date.now) {
     } catch {
       // Do not let a stale active grant survive restart if its replacement failed.
       await unlink(file).catch(() => {});
+      console.warn('Dofek revocation token could not be saved. Retry disconnect before restarting the relay or revoke access in Dofek’s Connected apps.');
     }
     return token;
   }

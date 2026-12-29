@@ -153,7 +153,7 @@ async function showDofek() {
   const link = $('dofek-link');
   $('dofek-status').textContent = state.pending
     ? (state.durable === false
-      ? 'Disconnect pending and local state could not be saved. Check Connected apps in Dofek, then retry disconnect before connecting again.'
+      ? 'The relay could not save the revocation token. Retry disconnect before restarting the relay or revoke access in Dofek’s Connected apps. Restarting loses this retry.'
       : 'Disconnect pending. Retry to finish revoking Dofek access before connecting again.')
     : state.connected ? 'Connected. Paste the upload link into Settings → Dofek in Zepp.'
     : state.authorizing ? 'Waiting for Dofek consent. Finish sign-in or cancel it before trying again.'

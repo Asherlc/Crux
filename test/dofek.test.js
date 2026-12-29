@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { once } from 'node:events';
 import { dofek } from '../.tools/dofek.js';
 import { relay } from '../.tools/relay.js';
@@ -235,6 +235,34 @@ test('failed revocation persists pending state across restart, blocks uploads, r
   assert.equal(revokeCalls.at(-1) && new URLSearchParams(revokeCalls.at(-1).options.body).get('token'), 'rotated-refresh');
   await assert.rejects(readFile(f.file), { code: 'ENOENT' });
   assert.deepEqual(restarted.status(), { connected: false });
+});
+
+test('storage and revoke failure on refresh rotation keeps only the new token in memory and loses it on restart', async t => {
+  const calls = [];
+  const f = await fixture(t, async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/token')) {
+      const grant = new URLSearchParams(options.body).get('grant_type');
+      return Response.json({ access_token: grant + '-access', refresh_token: grant === 'authorization_code' ? 'old' : 'new', expires_in: grant === 'authorization_code' ? 1 : 3600 });
+    }
+    if (url.endsWith('/revoke')) throw Error('offline');
+    return response(201);
+  });
+  const accepted = await authorize(f.service);
+  assert.equal(accepted.ok, true);
+  const uploadKey = f.service.status().link.split('#')[1];
+  await rm(dirname(f.file), { recursive: true, force: true });
+  f.tick(2000);
+  assert.equal(await f.service.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 403);
+  assert.deepEqual(f.service.status(), { connected: false, pending: true, durable: false });
+  const revoked = calls.filter(call => call.url.endsWith('/revoke'));
+  assert.deepEqual(revoked.map(call => new URLSearchParams(call.options.body).get('token')), ['new']);
+
+  const restartedCalls = [];
+  const restarted = await dofek(f.env, async (url, options) => { restartedCalls.push({ url, options }); throw Error('network'); }, f.now);
+  assert.deepEqual(restarted.status(), { connected: false });
+  assert.equal(await restarted.submit(uploadKey, { startedAt, finishedAt: startedAt + 1000, mode: 'Outdoor', utcOffsetMinutes: 0 }), 403);
+  assert.equal(restartedCalls.length, 0);
 });
 
 for (const code of [401, 403]) test(`${code} from Dofek disables uploads and keeps pending revoke until successful owner revoke`, async t => {
