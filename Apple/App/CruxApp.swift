@@ -109,15 +109,15 @@ struct Recorder: View {
 
     var body: some View {
         Group {
+            #if os(iOS)
+            if book.recorderEntry == nil { phoneHome } else { recorderScroll }
+            #else
             if let live = book.companion.remote, book.recorderEntry == nil {
                 remoteSession(live)
             } else {
-                #if os(iOS)
-                if book.recorderEntry == nil { phoneHome } else { recorderScroll }
-                #else
                 recorderScroll
-                #endif
             }
+            #endif
         }
         .sensoryFeedback(.warning, trigger: book.metricAlert) { _, new in new != nil }
         .sensoryFeedback(.selection, trigger: book.recorderEntry?.session.applePossibleBelayAt) { _, new in new != nil }
@@ -208,7 +208,8 @@ struct Recorder: View {
             switch phoneTab {
             case "Areas": AreaDownloadView(book: book)
             case "Settings": settings
-            case "Record": liveTab
+            case "Record":
+                if let live = book.companion.remote { remoteSession(live) } else { liveTab }
             default: logbookTab
             }
         }

@@ -13,6 +13,8 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
     private let heart = HKQuantityType(.heartRate)
     private var session: HKWorkoutSession?
     private var builder: HKWorkoutBuilder?
+    private var pendingStop: (date: Date, pauses: [[Int64]])?
+    private var requestedPause = false
     private var lastPulse: Date?
     var onPulse: ((Double) -> Void)?
     var onPause: ((Bool) -> Void)?
@@ -85,19 +87,33 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
         guard recordingID == nil, !busy else { return false }
         let date = Date(timeIntervalSince1970: Double(id) / 1000)
         recordingID = id
+        requestedPause = paused
         busy = true
-        defer { busy = false }
+        defer {
+            if recordingID == id {
+                busy = false
+                if let pendingStop {
+                    self.pendingStop = nil
+                    stop(at: pendingStop.date, pauses: pendingStop.pauses)
+                }
+            }
+        }
         do {
             // HKLiveWorkoutBuilder is available on watchOS and from iOS 26.
             if #available(iOS 26, *) {
                 let live: HKWorkoutSession
                 if recovering {
                     guard let recovered = try await store.recoverActiveWorkoutSession() else {
-                        reset()
-                        onError?("Apple Health could not recover the workout. Crux kept the local session.")
+                        if recordingID == id {
+                            reset()
+                            onError?("Apple Health could not recover the workout. Crux kept the local session.")
+                        }
                         return false
                     }
-                    guard recordingID == id else { return false }
+                    guard recordingID == id else {
+                        recovered.end()
+                        return false
+                    }
                     live = recovered
                 } else {
                     live = try HKWorkoutSession(healthStore: store, configuration: configuration())
@@ -113,12 +129,10 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
                     live.startActivity(with: date)
                     try await collector.beginCollection(at: date)
                 }
-                if paused && live.state == .running {
-                    live.pause()
-                } else if !paused && live.state == .paused {
-                    live.resume()
-                }
                 guard session === live else { return false }
+                if pendingStop != nil { return true }
+                if requestedPause && live.state == .running { live.pause() }
+                if !requestedPause && live.state == .paused { live.resume() }
                 #if os(watchOS)
                 live.startMirroringToCompanionDevice { [weak self] success, _ in
                     guard success else { return }
@@ -142,12 +156,17 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
     }
 
     func setPaused(_ paused: Bool) {
+        requestedPause = paused
         guard let session else { return }
         if paused && session.state != .paused { session.pause() }
         if !paused && session.state != .running { session.resume() }
     }
 
     func stop(at date: Date, pauses: [[Int64]]) {
+        if busy, recordingID != nil {
+            pendingStop = (date, pauses)
+            return
+        }
         guard builder != nil else { return }
         busy = true
         if let session {
@@ -194,6 +213,7 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
         session?.end()
         session = nil
         recordingID = nil
+        pendingStop = nil
         builder = nil
         busy = false
         lastPulse = nil

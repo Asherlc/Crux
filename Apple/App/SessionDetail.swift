@@ -8,14 +8,17 @@ struct SessionDetail: View {
     var body: some View {
         let shown = book.history.first(where: { $0.id == entry.id }) ?? entry
         List {
-            if let alternative = book.alternatives[shown.id] {
-                Section("Other recording") {
-                    Text("Crux kept both versions because the climbs or edits conflict.")
-                    Text(alternative.title)
-                    Text(alternative.date, format: .dateTime.month().day().hour().minute())
-                    ForEach(alternative.session.attempts.indices, id: \.self) { index in
-                        let attempt = alternative.session.attempts[index]
-                        Text([attempt.routeName, attempt.grade, attempt.style].compactMap { $0 }.joined(separator: " · "))
+            let alternatives = book.alternatives[shown.id] ?? []
+            if !alternatives.isEmpty {
+                Section(alternatives.count == 1 ? "Other recording" : "Other recordings") {
+                    Text("Crux kept each version because the climbs or edits conflict.")
+                    ForEach(alternatives, id: \.json) { alternative in
+                        Text(alternative.title)
+                        Text(alternative.date, format: .dateTime.month().day().hour().minute())
+                        ForEach(alternative.session.attempts.indices, id: \.self) { index in
+                            let attempt = alternative.session.attempts[index]
+                            Text([attempt.routeName, attempt.grade, attempt.style].compactMap { $0 }.joined(separator: " · "))
+                        }
                     }
                 }
             } else if book.needsReview(shown) {

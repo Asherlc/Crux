@@ -8,6 +8,57 @@ import XCTest
 #endif
 
 final class LogbookTests: XCTestCase {
+    @MainActor
+    func testLargeLiveRecordingStillDeliversControls() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sender = try Logbook(directory: root.appending(path: "sender"))
+        let receiver = try Logbook(directory: root.appending(path: "receiver"))
+        sender.companion.bind(for: sender)
+        receiver.companion.bind(for: receiver)
+        let id = milliseconds() - 60000
+        let initial = try sender.core.markRecording(sender.core.start(mode: "Boulder", now: id),
+                                                    device: "watch", at: id)
+        try receiver.receiveLive(Entry(initial, core: receiver.core), at: id)
+        let paused = try sender.core.pause(initial, now: id + 30000)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(paused.utf8)) as? [String: Any])
+        fields["sensorLog"] = (0..<4000).map { [Double($0), Double($0) * 0.123456789, Double($0 * $0)] }
+        let raw = String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+        let entry = try Entry(sender.core.markRecording(raw, device: "watch", at: id + 30000), core: sender.core)
+        let update = try XCTUnwrap(sender.companion.liveUpdate(for: entry, pulse: nil))
+        XCTAssertGreaterThan(try JSONEncoder().encode(update).count, 48000)
+        let data = try sender.companion.encodeLive(update)
+        XCTAssertLessThan(data.count, 48000)
+        receiver.companion.applyLive(data)
+        XCTAssertEqual(receiver.active?.session.phase, "paused")
+    }
+
+    @MainActor
+    func testRepeatedConflictingTransfersSurviveReload() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let id = milliseconds() - 100_000
+        func recording(_ mode: String, _ device: String, _ duration: Int64) throws -> String {
+            let start = try book.core.start(mode: mode, now: id)
+            let end = try book.core.finish(start, now: id + duration)
+            return try book.core.markRecording(end, device: device, at: id + duration)
+        }
+        let first = try recording("Boulder", "phone", 50_000)
+        let second = try recording("Boulder", "phone", 60_000)
+        try book.receive(recording("Outdoor", "watch", 70_000))
+        for json in [first, second, first] { try book.receive(json) }
+        let unreadable = root.appending(path: "\(id + 1).review")
+        try Data("partial".utf8).write(to: unreadable)
+        let reopened = try Logbook(directory: root)
+        XCTAssertNotNil(reopened.error)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unreadable.path))
+        try reopened.receive(second)
+        XCTAssertEqual(reopened.history.count, 1)
+        XCTAssertEqual(reopened.alternatives[id]?.count, 2)
+        XCTAssertEqual(Set((reopened.alternatives[id] ?? []).map(\.json)), Set([first, second]))
+    }
+
     func testOnlyFullyCoveredLocalWorkoutWithoutMeasurementsCanRetire() {
         let local = UUID()
         let remote = UUID()
@@ -75,8 +126,11 @@ final class LogbookTests: XCTestCase {
         XCTAssertEqual(saved.appleWorkoutID, id)
         let uuid = UUID()
         book.healthSaved(id: id, uuid: uuid)
+        let active = try XCTUnwrap(book.active)
+        let persisted = try String(contentsOf: root.appending(path: "\(active.id).json"), encoding: .utf8)
         XCTAssertEqual(try String(contentsOf: root.appending(path: "\(id).health"), encoding: .utf8), uuid.uuidString)
-        XCTAssertFalse(merged.contains(uuid.uuidString))
+        XCTAssertFalse(persisted.contains(uuid.uuidString))
+        XCTAssertFalse(active.json.contains(uuid.uuidString))
         let metadata = HealthRecording.metadata(id: id, owner: "watch")
         XCTAssertEqual(metadata[HKMetadataKeySyncIdentifier] as? String, HealthRecording.syncID(id))
         XCTAssertEqual(metadata[HKMetadataKeySyncVersion] as? Int, 1)
@@ -93,8 +147,8 @@ final class LogbookTests: XCTestCase {
         let phone = try book.core.markRecording(book.core.start(mode: "Boulder", now: id, health: true),
                                                 device: "phone", at: id)
         try book.receiveLive(Entry(phone, core: book.core), at: id)
-        let late = await book.acceptWorkout(id, until: .distantPast)
-        let unrelated = await book.acceptWorkout(id + 1, until: .distantFuture)
+        let late = book.canAcceptWorkout(id, until: .distantPast)
+        let unrelated = book.canAcceptWorkout(id + 1, until: .distantFuture)
         XCTAssertFalse(late)
         XCTAssertFalse(unrelated)
         XCTAssertNil(book.workout.recordingID)
@@ -181,6 +235,10 @@ final class LogbookTests: XCTestCase {
                               sends: 1, routes: 1, elapsed: 5000, pulse: 130, updated: now)
         let paused = LiveStatus(id: 100, title: live.title, phase: "paused", grade: live.grade,
                                 sends: 1, routes: 1, elapsed: 6000, pulse: nil, updated: now + 1)
+        let stale = LiveStatus(id: 99, title: live.title, phase: "rest", grade: nil, sends: 0,
+                               routes: 0, elapsed: 0, pulse: nil, updated: now - 120)
+        companion.applyLive(try JSONEncoder().encode(stale))
+        XCTAssertNil(companion.remote)
         companion.applyLive(try JSONEncoder().encode(live))
         XCTAssertEqual(companion.remote, live)
         companion.applyLive(try JSONEncoder().encode(LiveUpdate(live: paused, updated: now + 1, lastEnded: nil)))
@@ -270,11 +328,21 @@ final class LogbookTests: XCTestCase {
             let folder = root.appending(path: String(index))
             let receiver = try Logbook(directory: folder)
             for raw in pair { try receiver.receive(raw) }
+            // Simulate a crash between the canonical write and old-file removal.
+            let unfinished = try core.start(mode: "Boulder", now: t + 60_000)
+            try Data(unfinished.utf8).write(to: folder.appending(path: "\(t + 60_000).json"))
             let reopened = try Logbook(directory: folder)
+            XCTAssertNil(reopened.active)
+            XCTAssertNil(reopened.recorderEntry)
             for raw in pair { try reopened.receive(raw) }
             XCTAssertEqual(reopened.history.map(\.id), [t])
             XCTAssertEqual(reopened.history.first?.session.attempts.compactMap(\.grade), ["V3", "V5"])
             XCTAssertEqual(reopened.history.first?.totals.routes, 2)
+            reopened.companion.bind(for: reopened)
+            let stale = LiveStatus(id: t + 60_000, title: "Boulder", phase: "rest", grade: nil, sends: 0,
+                                   routes: 0, elapsed: 0, pulse: nil, updated: Date())
+            reopened.companion.applyLive(try JSONEncoder().encode(stale))
+            XCTAssertNil(reopened.companion.remote)
         }
         try book.receive(phone)
         let ambiguous = try recording("watch", 0, 181_000, "V4")

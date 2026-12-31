@@ -181,7 +181,7 @@ final class Logbook {
     // Sensors, checkpoints and live readouts always use active.
     private(set) var recorderEntry: Entry?
     private(set) var history: [Entry] = []
-    private(set) var alternatives: [Int64: Entry] = [:]
+    private(set) var alternatives: [Int64: [Entry]] = [:]
     var checkingHealth = Set<Int64>()
     private var areas: [AreaPack] = []
     var areaPacks: [String] { areas.map(\.json) }
@@ -238,8 +238,13 @@ final class Logbook {
         }
         let urls = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         for url in urls where url.pathExtension == "review" {
-            if let id = Int64(url.deletingPathExtension().lastPathComponent) {
-                alternatives[id] = try Entry(String(contentsOf: url, encoding: .utf8), core: core)
+            let name = url.deletingPathExtension().lastPathComponent
+            guard let prefix = name.split(separator: "-", maxSplits: 1).first, let id = Int64(prefix) else { continue }
+            do {
+                let entry = try Entry(String(contentsOf: url, encoding: .utf8), core: core)
+                alternatives[id, default: []].append(entry)
+            } catch {
+                self.error = "Couldn’t open \(url.lastPathComponent). The file was left intact."
             }
         }
         for url in urls where url.pathExtension == "json" {
@@ -260,6 +265,10 @@ final class Logbook {
             } catch {
                 self.error = "Couldn’t open \(url.lastPathComponent). The file was left intact."
             }
+        }
+        if let active, history.contains(where: { $0.recordingIDs.contains(active.id) }) {
+            self.active = nil
+            recorderEntry = nil
         }
         history.sort { $0.id > $1.id }
     }
@@ -414,7 +423,22 @@ final class Logbook {
         }
         guard allowed, let started = active else { return }
         #if os(iOS)
-        await companion.offerWorkoutToWatch(started)
+        // Only a durable phone decision authorizes the watch to record. A
+        // delayed or dropped readiness reply leaves the phone as owner.
+        if await companion.watchIsReady(started),
+           let latest = active, latest.id == started.id, latest.session.appleIDs == nil,
+           latest.session.workoutOwner == "phone" {
+            do {
+                let owned = try Entry(core.watchWorkout(latest.json), core: core)
+                try write(owned)
+                active = owned
+                recorderEntry = owned
+                companion.publish(owned, pulse: pulse)
+                return
+            } catch {
+                self.error = "Couldn’t transfer the workout. Recording on iPhone."
+            }
+        }
         #endif
         guard let current = active, current.recordingIDs.contains(started.id),
               current.session.workoutOwner == Self.device else { return }
@@ -423,27 +447,12 @@ final class Logbook {
     }
 
     #if os(watchOS)
-    func acceptWorkout(_ id: Int64, until deadline: Date) async -> Bool {
+    func canAcceptWorkout(_ id: Int64, until deadline: Date) -> Bool {
         guard let entry = active, entry.id == id, entry.session.appleWorkoutID == id,
               entry.session.appleSource == "phone", entry.session.workoutOwner == "phone",
               entry.session.appleIDs == nil, deadline > Date(), !starting,
-              UserDefaults.standard.bool(forKey: "healthWorkouts"), workout.canRecord else { return false }
-        guard await workout.start(id, recovering: false, paused: entry.session.phase == "paused") else { return false }
-        guard let latest = active, latest.id == id, latest.session.appleIDs == nil, deadline > Date() else {
-            if workout.recordingID == id { workout.discard() }
-            return false
-        }
-        do {
-            let owned = try Entry(core.watchWorkout(latest.json), core: core)
-            try write(owned)
-            active = owned
-            recorderEntry = owned
-            companion.publish(owned, pulse: pulse)
-            return true
-        } catch {
-            workout.discard()
-            return false
-        }
+              !workout.busy, workout.recordingID == nil else { return false }
+        return UserDefaults.standard.bool(forKey: "healthWorkouts") && workout.canRecord
     }
     #endif
 
@@ -776,7 +785,7 @@ final class Logbook {
         if result.id != local.id && files.fileExists(atPath: url(result.id).path) {
             throw CocoaError(.fileWriteFileExists)
         }
-        if local.id != peer.id && local.session.appleIDs == nil {
+        if local.id != peer.id && (local.session.appleIDs == nil || !local.recordingIDs.contains(peer.id)) {
             for original in [local, peer] {
                 let backup = directory.appending(path: "\(original.id).original")
                 if !files.fileExists(atPath: backup.path) {
@@ -816,12 +825,26 @@ final class Logbook {
             try Data(peer.json.utf8).write(to: url(peer.id), options: .withoutOverwriting)
             result = peer
         }
+        #if os(watchOS)
+        let handoff = active?.session.workoutOwner != Self.device &&
+            result.session.appleSource == "phone" && result.session.workoutOwner == Self.device &&
+            result.session.appleWorkoutID == result.id && result.session.appleIDs == nil
+        #endif
         recorderEntry = result
         updateRecorder(result)
+        #if os(watchOS)
+        if handoff {
+            Task {
+                guard let active, active.id == result.id, active.session.workoutOwner == Self.device,
+                      UserDefaults.standard.bool(forKey: "healthWorkouts"), workout.canRecord else { return }
+                await workout.start(result.id, recovering: false, paused: active.session.phase == "paused")
+            }
+        }
+        #endif
     }
 
     func needsReview(_ entry: Entry) -> Bool {
-        history.contains { $0.id != entry.id && $0.overlaps(entry) } || alternatives[entry.id] != nil
+        history.contains { $0.id != entry.id && $0.overlaps(entry) } || !(alternatives[entry.id] ?? []).isEmpty
     }
 
     func receive(_ json: String) throws {
@@ -852,11 +875,11 @@ final class Logbook {
             returningMerge = merged.json != peer.json
         } else if let existing = matches.first, existing.session.appleSource != nil, peer.session.appleSource != nil {
             // Conflicting edits to one shared ID cannot occupy the same .json file.
-            let path = directory.appending(path: "\(existing.id).review")
-            if (try? Data(contentsOf: path)) != Data(json.utf8) {
-                try Data(json.utf8).write(to: path, options: .withoutOverwriting)
-            }
-            alternatives[existing.id] = peer
+            let existingAlternatives = alternatives[existing.id] ?? []
+            guard !existingAlternatives.contains(where: { $0.json == peer.json }) else { return }
+            let path = directory.appending(path: "\(existing.id)-\(UUID().uuidString).review")
+            try Data(json.utf8).write(to: path, options: .atomic)
+            alternatives[existing.id, default: []].append(peer)
             return
         } else {
             try Data(json.utf8).write(to: url(peer.id), options: .withoutOverwriting)

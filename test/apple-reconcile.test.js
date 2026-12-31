@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSession, startAttempt, finishAttempt, pauseSession, resumeSession, finishSession, getTotals } from '../common/session.js';
 import { markRecording, reconcileRecordings } from '../Apple/reconcile.js';
+import { review } from '../Apple/core.js';
 
 function recording(device, start, end, climbs = [], mode = 'Boulder') {
   const r = createSession(mode, start);
@@ -16,6 +17,39 @@ function merge(watch, phone, now = 500000) {
   const raw = reconcileRecordings(JSON.stringify(watch), JSON.stringify(phone), String(now));
   return raw ? JSON.parse(raw) : null;
 }
+
+test('discarding a detection survives replay while a new offline climb is retained', () => {
+  const watch = recording('watch', 1000, null, [[2000, 'V2', 'Attempt']]);
+  Object.assign(watch.attempts[0], { auto: true, unreviewed: true });
+  const phone = JSON.parse(markRecording(review(JSON.stringify(watch), '0', 'discard'), 'phone', 6000));
+  startAttempt(watch, 7000, { grade: 'V4' });
+  finishAttempt(watch, 8000, { style: 'Flash' });
+  const merged = merge(watch, phone);
+  assert.deepEqual(merged.attempts.map(a => a.startedAt), [7000]);
+  assert.deepEqual(merge(watch, merged).attempts.map(a => a.startedAt), [7000]);
+});
+
+test('a control-only finish retains the longer sensor stream and its phase and source rows', () => {
+  const watch = recording('watch', 1000, null);
+  const phone = recording('phone', 1000, 40000);
+  Object.assign(watch, { trace: [[1, 121], [6, 130]], tracePhases: ['rest', 'rest'],
+    traceHrSources: ['watch', 'watch'], sensorLog: [[1, 1], [6, 2]], hrCount: 2 });
+  phone.trace = [[1, 121]];
+  const result = merge(watch, phone);
+  assert.equal(result.phase, 'finished');
+  for (const key of ['trace', 'tracePhases', 'traceHrSources', 'sensorLog']) {
+    assert.deepEqual(result[key], watch[key]);
+  }
+});
+
+test('the selected guide follows a route renumbered after an earlier peer climb', () => {
+  const phone = recording('phone', 2000, 50000, [[5000, '5.8', 'Flash']], 'Outdoor');
+  phone.selectedRoute = { routeIndex: 1 };
+  const watch = recording('watch', 1000, 40000, [[1250, '5.9', 'Flash']], 'Outdoor');
+  const merged = merge(watch, phone);
+  assert.equal(merged.selectedRoute.routeIndex, 2);
+  assert.equal(merged.attempts[1].routeIndex, 2);
+});
 
 test('overlapping independent recordings converge with both sets of climbs and one copy of the sensor data', () => {
   const watch = recording('watch', 2000, 300000, [[5000, 'V2', 'Attempt'], [9000, 'V4', 'Flash']]);
@@ -200,4 +234,14 @@ test('reconcile is deterministic for same enabled owner and prefers merged store
   assert.equal(merged.appleWorkoutID, 2222); // prefers stored ID from selected/merged record
   assert.deepEqual(merge(watch, merged).appleWorkoutID, 2222);
   assert.deepEqual(merge(phone, merged).appleWorkoutID, 2222);
+});
+
+test('renumbers the in-progress climb after an earlier independent climb', () => {
+  const watch = recording('watch', 2000, null);
+  startAttempt(watch, 5000, { grade: 'V3' });
+  watch.appleActionAt = 5000;
+  const phone = recording('phone', 1000, null, [[1500, 'V1', 'Flash']]);
+  const merged = merge(watch, phone);
+  assert.equal(merged.current.startedAt, 5000);
+  assert.equal(merged.current.routeIndex, 2);
 });

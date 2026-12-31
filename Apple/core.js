@@ -301,7 +301,10 @@ export function review(json, index, style, grade = '', problem = '') {
   const record = session.restoreSession(json);
   const attempt = record.attempts[Number(index)];
   if (!attempt?.unreviewed) throw new Error('No detected climb to review');
-  if (style === 'discard') session.removeAttempt(record, Number(index));
+  if (style === 'discard') {
+    (record.appleDiscardedAttempts ??= []).push(attempt.startedAt);
+    session.removeAttempt(record, Number(index));
+  }
   else {
     if (problem) {
       if (record.mode !== 'Boulder') throw new Error('Only bouldering attempts can use problems');

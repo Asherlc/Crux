@@ -85,6 +85,7 @@ final class Companion: NSObject, WCSessionDelegate {
     private var transfers: [Data: AreaStatus] = [:]
     #endif
     private(set) var remote: LiveStatus?
+    private var summaryExpiry: Task<Void, Never>?
     private(set) var status: String?
     private var incomingEnded: Int64 = 0
     private var incomingUpdated: Date = .distantPast
@@ -180,15 +181,17 @@ final class Companion: NSObject, WCSessionDelegate {
     nonisolated func sessionCompanionAppInstalledDidChange(_ session: WCSession) {
         Task { @MainActor in connected() }
     }
+    #endif
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
         guard session.isReachable else { return }
         Task { @MainActor in
+            #if os(watchOS)
             rebuildInventory()
+            #endif
             publish(book?.active, pulse: book?.pulse)
         }
     }
-    #endif
 
     @MainActor
     func findClimbs(name: String, center: [String: Double]?, bouldering: Bool) async throws -> [String] {
@@ -272,11 +275,11 @@ final class Companion: NSObject, WCSessionDelegate {
     #if os(iOS)
     /// Crux has already saved the local start. Only the Health builder waits
     /// briefly for the watch, and a late request must not start a new workout.
-    func offerWorkoutToWatch(_ entry: Entry) async {
+    func watchIsReady(_ entry: Entry) async -> Bool {
         guard let connection, let book, let update = liveUpdate(for: entry, pulse: nil),
-              let live = try? JSONEncoder().encode(update), live.count < 48_000 else { return }
+              let live = try? JSONEncoder().encode(update), live.count < 48_000 else { return false }
         let deadline = Date().addingTimeInterval(5)
-        let (replies, reply) = AsyncStream<Data>.makeStream()
+        let (replies, reply) = AsyncStream<Int64>.makeStream()
         let request = Task {
             if !connection.isReachable {
                 do { try await book.workout.wakeWatch() }
@@ -286,9 +289,9 @@ final class Companion: NSObject, WCSessionDelegate {
                 }
             }
             guard !Task.isCancelled, Date() < deadline, book.active?.id == entry.id else { reply.finish(); return }
-            connection.sendMessage(["workoutStart": entry.id, "expires": deadline, "live": live],
+            connection.sendMessage(["prepareWorkout": entry.id, "expires": deadline, "live": live],
                                    replyHandler: { message in
-                if let data = message["live"] as? Data { reply.yield(data) }
+                if let id = message["ready"] as? Int64 { reply.yield(id) }
                 reply.finish()
             }, errorHandler: { _ in reply.finish() })
         }
@@ -297,9 +300,32 @@ final class Companion: NSObject, WCSessionDelegate {
             reply.finish()
         }
         defer { request.cancel(); timeout.cancel() }
-        for await response in replies { applyLive(response) }
+        for await id in replies { return id == entry.id && Date() < deadline && !Task.isCancelled }
+        return false
     }
     #endif
+
+    // Bulk measurements travel with the finished file. Keep live controls,
+    // including attempts and pauses, when a full snapshot grows too large.
+    func encodeLive(_ update: LiveUpdate) throws -> Data {
+        var update = update
+        let encoder = JSONEncoder()
+        let full = try encoder.encode(update)
+        guard full.count >= 48_000 else { return full }
+        if let snapshot = update.snapshot, update.live != nil,
+           let raw = try? (snapshot as NSData).decompressed(using: .zlib) as Data,
+           var fields = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] {
+            for key in ["sensorLog", "trace", "tracePhases", "traceHrSources", "descentCuts"] {
+                fields.removeValue(forKey: key)
+            }
+            let compact = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+            update.snapshot = try (compact as NSData).compressed(using: .zlib) as Data
+            let controls = try encoder.encode(update)
+            if controls.count < 48_000 { return controls }
+        }
+        update.snapshot = nil
+        return try encoder.encode(update)
+    }
 
     func publish(_ entry: Entry?, pulse: Double?, finished: Entry? = nil) {
         guard var update = liveUpdate(for: entry, pulse: pulse) else { return }
@@ -309,11 +335,7 @@ final class Companion: NSObject, WCSessionDelegate {
                 update = LiveUpdate(live: nil, updated: update.updated, lastEnded: finished.id,
                                     snapshot: data, discard: discarded)
             }
-            var live = try JSONEncoder().encode(update)
-            if live.count >= 48_000 {
-                update.snapshot = nil
-                live = try JSONEncoder().encode(update)
-            }
+            let live = try encodeLive(update)
             book?.workout.sendToMirror(live)
             guard let connection else { return }
             var context: [String: Any] = ["recording": entry != nil, "live": live]
@@ -363,11 +385,18 @@ final class Companion: NSObject, WCSessionDelegate {
                     status = "Couldn’t sync the live recording. \(error.localizedDescription)"
                 }
             }
-            guard live.id > incomingEnded,
+            let remaining = min(90, 90 + live.updated.timeIntervalSinceNow)
+            guard remaining > 0, live.id > incomingEnded,
                   live.id >= (remote?.id ?? Int64.min),
                   book?.active == nil,
-                  book?.history.contains(where: { $0.id == live.id }) != true else { return }
+                  book?.history.contains(where: { $0.recordingIDs.contains(live.id) }) != true else { return }
             remote = live
+            summaryExpiry?.cancel()
+            summaryExpiry = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(remaining))
+                guard !Task.isCancelled, self?.remote == live else { return }
+                self?.remote = nil
+            }
             incomingUpdated = update.updated
         } else {
             if let snapshot = update.snapshot,
@@ -512,16 +541,14 @@ final class Companion: NSObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
         Task { @MainActor in
-            if message["workoutStart"] != nil, (message["expires"] as? Date ?? .distantPast) <= Date() {
+            if message["prepareWorkout"] != nil, (message["expires"] as? Date ?? .distantPast) <= Date() {
                 replyHandler([:])
                 return
             }
             applyLive(message["live"] as? Data)
-            if let id = message["workoutStart"] as? Int64, let deadline = message["expires"] as? Date,
-               let book, await book.acceptWorkout(id, until: deadline),
-               let response = liveUpdate(for: book.active, pulse: book.pulse),
-               let data = try? JSONEncoder().encode(response) {
-                replyHandler(["live": data])
+            if let id = message["prepareWorkout"] as? Int64, let deadline = message["expires"] as? Date,
+               let book, book.canAcceptWorkout(id, until: deadline) {
+                replyHandler(["ready": id])
                 return
             }
             replyHandler([:])
@@ -625,10 +652,6 @@ final class Companion: NSObject, WCSessionDelegate {
     }
 
     #if os(iOS)
-    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
-        guard session.isReachable else { return }
-        Task { @MainActor in publish(book?.active, pulse: book?.pulse) }
-    }
     nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
         Task { @MainActor in connected() }
     }

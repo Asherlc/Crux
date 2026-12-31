@@ -25,12 +25,17 @@ function pauses(a, b) {
 function combineAttempts(result, other, shared) {
   const byStart = new Map();
   const groups = new Map();
+  const removed = new Set([...(result.appleDiscardedAttempts ?? []), ...(other.appleDiscardedAttempts ?? [])]);
+  if (removed.size) result.appleDiscardedAttempts = [...removed].sort((a, b) => a - b);
+  let selectedGroup;
   for (const record of [other, result]) {
     const roots = new Map();
     for (const a of [...record.attempts, ...(record.current ? [record.current] : [])]) {
       if (!Number.isSafeInteger(a.startedAt)) return false;
+      if (removed.has(a.startedAt)) continue;
       const key = a.routeIndex ?? a.startedAt;
       if (!roots.has(key)) roots.set(key, a.startedAt);
+      if (record === result && record.selectedRoute?.routeIndex === key) selectedGroup = roots.get(key);
       const previous = byStart.get(a.startedAt);
       if (previous) {
         // A completed pitch supersedes a stale in-progress copy.
@@ -79,7 +84,22 @@ function combineAttempts(result, other, shared) {
   if (current && current.startedAt !== result.current?.startedAt) return false;
   if (result.current && !current) return false;
   result.attempts = sorted;
+  if (current) result.current = current;
+  if (selectedGroup != null) result.selectedRoute.routeIndex = indices.get(selectedGroup) ?? null;
   return true;
+}
+
+// A control update can omit bulky sample arrays. Keep a complete stream
+// independently of which device made the latest control change.
+function preserveHistory(result, other, start, key, related = []) {
+  const last = r => r.startedAt + (r[key]?.at(-1)?.[0] ?? -Infinity) * 1000;
+  const source = last(other) > last(result) ||
+    (last(other) === last(result) && other[key]?.length > result[key]?.length) ? other : result;
+  if (!source[key]?.length) return;
+  const offset = (source.startedAt - start) / 1000;
+  result[key] = source[key];
+  if (offset) for (const row of result[key]) row[0] += offset;
+  for (const field of related) result[field] = source[field];
 }
 
 // Always pass the watch first, so simultaneous edits and sensor selection
@@ -124,9 +144,10 @@ export function reconcileRecordings(watchJSON, phoneJSON, now) {
     result.appleHealthOwner = owner;
     result.appleWorkoutID = workoutID;
   }
-  const earlier = result.startedAt - start;
+  preserveHistory(result, other, start, 'trace',
+    ['tracePhases', 'traceHrSources', 'traceSeenAt', 'traceInterval', 'descentCuts']);
+  preserveHistory(result, other, start, 'sensorLog');
   result.startedAt = start;
-  if (earlier && result.trace) for (const row of result.trace) row[0] += earlier / 1000;
   if (!combineAttempts(result, other, shared)) return '';
   const gaps = pauses(result.pauses ?? [], other.pauses ?? []);
   if (gaps.length) {
