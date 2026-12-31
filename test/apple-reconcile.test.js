@@ -90,3 +90,114 @@ test('one active session follows the latest action and retains a linked pitch gr
   assert.equal(joined.startedAt, 200);
   assert.deepEqual(joined.attempts.map(x => x.routeIndex), [1, 2, 2]);
 });
+
+test('markRecording initializes Apple Health owner and workout ID only when enabled', () => {
+  const enabled = JSON.parse(markRecording(JSON.stringify(createSession('Boulder', 100)), 'watch', 100));
+  assert.equal(enabled.appleHealthOwner, undefined);
+  assert.equal(enabled.appleWorkoutID, undefined);
+
+  const health = createSession('Boulder', 100);
+  health.appleHealth = true;
+  const marked = JSON.parse(markRecording(JSON.stringify(health), 'watch', 200));
+  assert.equal(marked.appleHealthOwner, 'watch');
+  assert.equal(marked.appleWorkoutID, 100);
+
+  const existing = createSession('Boulder', 100);
+  existing.appleHealth = true;
+  existing.appleHealthOwner = 'phone';
+  existing.appleWorkoutID = 77;
+  const kept = JSON.parse(markRecording(JSON.stringify(existing), 'watch', 200));
+  assert.equal(kept.appleHealthOwner, 'phone');
+  assert.equal(kept.appleWorkoutID, 77);
+
+  // Watch edit on a legacy phone copy must not claim ownership.
+  const legacyPhone = createSession('Boulder', 100);
+  legacyPhone.appleHealth = true;
+  legacyPhone.appleSource = 'phone';
+  const legacyMarked = JSON.parse(markRecording(JSON.stringify(legacyPhone), 'watch', 200));
+  assert.equal(legacyMarked.appleHealthOwner, 'phone');
+  assert.equal(legacyMarked.appleWorkoutID, 100);
+});
+
+test('reconcile prefers enabled watch owner and retains its original workout ID', () => {
+  const watch = recording('watch', 2000, 300000, [[5000, 'V2', 'Attempt']]);
+  watch.appleHealth = true;
+  watch.appleHealthOwner = 'watch';
+  watch.appleWorkoutID = 2000;
+  const phone = recording('phone', 1000, 350000, [[7000, 'V3', 'Flash']]);
+  phone.appleHealth = true;
+  phone.appleHealthOwner = 'phone';
+  phone.appleWorkoutID = 1000;
+  phone.appleActionAt = 999999; // newer phone edit must not steal watch ownership
+
+  const merged = merge(watch, phone);
+  assert.equal(merged.appleHealth, true);
+  assert.equal(merged.appleHealthOwner, 'watch');
+  assert.equal(merged.appleWorkoutID, 2000);
+  assert.equal(merged.appleSource, 'watch');
+
+  const replay = merge(watch, merged);
+  assert.equal(replay.appleHealthOwner, 'watch');
+  assert.equal(replay.appleWorkoutID, 2000);
+});
+
+test('reconcile keeps phone-only enabled health identity', () => {
+  const watch = recording('watch', 2000, 300000, [[5000, 'V2', 'Attempt']]);
+  const phone = recording('phone', 1000, 350000, [[7000, 'V3', 'Flash']]);
+  phone.appleHealth = true;
+  phone.appleHealthOwner = 'phone';
+  phone.appleWorkoutID = 1000;
+
+  const merged = merge(watch, phone);
+  assert.equal(merged.appleHealth, true);
+  assert.equal(merged.appleHealthOwner, 'phone');
+  assert.equal(merged.appleWorkoutID, 1000);
+  assert.equal(merged.appleSource, 'phone');
+});
+
+test('reconcile keeps watch owner on shared ID when phone has newer edit', () => {
+  const watch = recording('watch', 100, null, [[5000, 'V4', 'Flash']]);
+  watch.appleHealth = true;
+  watch.appleHealthOwner = 'watch';
+  watch.appleWorkoutID = 100;
+  watch.appleSource = 'phone'; // handoff: started on phone, owned by watch
+  const phone = structuredClone(watch);
+  phone.appleSource = 'phone';
+  // phone copy has no appleHealthOwner field (older/phone-side copy of same handoff)
+  delete phone.appleHealthOwner;
+  finishSession(phone, 18000);
+  phone.appleActionAt = 18000; // newer phone edit selects phone record
+
+  const merged = merge(watch, phone);
+  assert.equal(merged.phase, 'finished');
+  assert.equal(merged.appleSource, 'phone'); // both inputs have same appleSource
+  assert.equal(merged.appleHealth, true);
+  assert.equal(merged.appleHealthOwner, 'watch'); // watch handoff owner retained
+  assert.equal(merged.appleWorkoutID, 100);
+});
+
+test('reconcile leaves health identity unset when neither record is enabled', () => {
+  const watch = recording('watch', 2000, 300000, [[5000, 'V2', 'Attempt']]);
+  const phone = recording('phone', 1000, 350000, [[7000, 'V3', 'Flash']]);
+  const merged = merge(watch, phone);
+  assert.equal(merged.appleHealth, false);
+  assert.equal(merged.appleHealthOwner, undefined);
+  assert.equal(merged.appleWorkoutID, undefined);
+});
+
+test('reconcile is deterministic for same enabled owner and prefers merged stored ID', () => {
+  const watch = recording('watch', 2000, 300000, [[5000, 'V2', 'Attempt']]);
+  watch.appleHealth = true;
+  watch.appleHealthOwner = 'watch';
+  watch.appleWorkoutID = 2222;
+  const phone = recording('phone', 1000, 300000, [[7000, 'V3', 'Flash']]);
+  phone.appleHealth = true;
+  phone.appleHealthOwner = 'watch';
+  phone.appleWorkoutID = 1111;
+
+  const merged = merge(watch, phone);
+  assert.equal(merged.appleHealthOwner, 'watch');
+  assert.equal(merged.appleWorkoutID, 2222); // prefers stored ID from selected/merged record
+  assert.deepEqual(merge(watch, merged).appleWorkoutID, 2222);
+  assert.deepEqual(merge(phone, merged).appleWorkoutID, 2222);
+});

@@ -2,6 +2,10 @@
 export function markRecording(json, device, at) {
   const record = JSON.parse(json);
   record.appleSource ??= device;
+  if (record.appleHealth) {
+    record.appleHealthOwner ??= record.appleSource;
+    record.appleWorkoutID ??= record.startedAt;
+  }
   record.appleActionAt = Math.max(Number(at), (record.appleActionAt || 0) + 1);
   return JSON.stringify(record);
 }
@@ -103,10 +107,22 @@ export function reconcileRecordings(watchJSON, phoneJSON, now) {
   const [result, other] = preferWatch ? [watch, phone] : [phone, watch];
   if (finished && other.finishedAt == null && other.appleActionAt > result.appleActionAt) return '';
   const allIDs = [...new Set([...ids(watch), ...ids(phone)])].sort((a, b) => a - b);
+  // Capture health identity before mutating result/other. Do not key by appleSource:
+  // both copies can share the same appleSource during a watch handoff.
+  const enabled = [watch, phone].filter((r) => r.appleHealth === true);
+  const preferred = enabled.find((r) => (r.appleHealthOwner ?? r.appleSource) === 'watch') ?? enabled[0];
+  const owner = preferred?.appleHealthOwner ?? preferred?.appleSource;
+  const selected = enabled.find((r) => r.appleIDs && (r.appleHealthOwner ?? r.appleSource) === owner) ?? preferred;
+  const workoutID = selected?.appleWorkoutID ?? selected?.startedAt;
   if (allIDs.length > 1) result.appleIDs = allIDs;
   if (watch.appleSource !== phone.appleSource) {
     result.appleSource = watch.appleHealth || !phone.appleHealth ? watch.appleSource : phone.appleSource;
     result.appleHealth = Boolean(watch.appleHealth || phone.appleHealth);
+  }
+  if (selected) {
+    result.appleHealth = true;
+    result.appleHealthOwner = owner;
+    result.appleWorkoutID = workoutID;
   }
   const earlier = result.startedAt - start;
   result.startedAt = start;

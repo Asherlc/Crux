@@ -150,6 +150,10 @@ public final class CruxCore {
         try call("markRecording", json, device, String(at))
     }
 
+    public func watchWorkout(_ json: String) throws -> String {
+        try call("watchWorkout", json)
+    }
+
     public func reconcile(watch: String, phone: String, now: Int64) throws -> String? {
         let merged = try call("reconcileRecordings", watch, phone, String(now))
         return merged.isEmpty ? nil : merged

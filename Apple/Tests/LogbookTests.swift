@@ -1,4 +1,5 @@
 import CruxCore
+import HealthKit
 import XCTest
 #if os(watchOS)
 @testable import CruxWatch
@@ -7,6 +8,100 @@ import XCTest
 #endif
 
 final class LogbookTests: XCTestCase {
+    func testOnlyFullyCoveredLocalWorkoutWithoutMeasurementsCanRetire() {
+        let local = UUID()
+        let remote = UUID()
+        func recording(_ owner: String, _ start: Double, _ end: Double, measured: Bool = false) -> HealthRecording {
+            HealthRecording(id: owner == "watch" ? 100 : 101, owner: owner,
+                            uuid: owner == "watch" ? remote : local,
+                            start: Date(timeIntervalSince1970: start), end: Date(timeIntervalSince1970: end),
+                            containsMeasurements: measured)
+        }
+        let phone = recording("phone", 10, 100)
+        let watch = recording("watch", 10, 100)
+        XCTAssertTrue(phone.canRetire(keeping: watch, localUUID: local, device: "phone"))
+        XCTAssertFalse(watch.canRetire(keeping: phone, localUUID: remote, device: "watch"))
+        XCTAssertTrue(watch.canRetire(keeping: recording("phone", 9, 101), localUUID: remote, device: "watch"))
+        XCTAssertFalse(phone.canRetire(keeping: watch, localUUID: remote, device: "phone"))
+        XCTAssertFalse(phone.canRetire(keeping: watch, localUUID: local, device: "watch"))
+        XCTAssertFalse(phone.canRetire(keeping: phone, localUUID: local, device: "phone"))
+        XCTAssertFalse(phone.canRetire(keeping: recording("watch", 11, 101), localUUID: local, device: "phone"))
+        XCTAssertFalse(phone.canRetire(keeping: recording("watch", 9, 99), localUUID: local, device: "phone"))
+        XCTAssertFalse(recording("phone", 10, 10).canRetire(keeping: watch, localUUID: local, device: "phone"))
+        XCTAssertFalse(recording("phone", 11, 99, measured: true)
+            .canRetire(keeping: watch, localUUID: local, device: "phone"))
+    }
+
+    @MainActor
+    func testCleanupRequiresOriginalCruxSourceAndHealthMetadata() throws {
+        let core = try CruxCore()
+        let id: Int64 = 1_700_000_000_000
+        let phone = try core.markRecording(core.start(mode: "Boulder", now: id, health: true),
+                                            device: "phone", at: id)
+        let paused = try core.pause(phone, now: id + 59000)
+        let finished = try Entry(core.finish(paused, now: id + 60000), core: core)
+        let tags = HealthRecording.metadata(id: id, owner: "phone")
+        let end = finished.date.addingTimeInterval(60)
+        func matches(_ metadata: [String: Any], source: String = "com.asherlc.crux", offset: Double = 0) -> Bool {
+            HealthRecording.matches(finished.session, source: source, metadata: metadata,
+                                    start: finished.date, end: end.addingTimeInterval(offset))
+        }
+        XCTAssertTrue(matches(tags))
+        XCTAssertFalse(matches([:]))
+        XCTAssertFalse(matches(tags, source: "com.example.workouts"))
+        XCTAssertFalse(matches(tags, offset: 2))
+        XCTAssertFalse(matches(HealthRecording.metadata(id: id + 1, owner: "phone")))
+        XCTAssertFalse(matches(HealthRecording.metadata(id: id, owner: "watch")))
+        var manual = tags
+        manual[HKMetadataKeyWasUserEntered] = true
+        XCTAssertFalse(matches(manual))
+    }
+
+    @MainActor
+    func testHealthHandoffSurvivesPhoneEditAndReload() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let id = milliseconds() - 1000
+        let phone = try book.core.markRecording(book.core.start(mode: "Boulder", now: id, health: true),
+                                                device: "phone", at: id)
+        let watch = try book.core.watchWorkout(phone)
+        let edit = try book.core.markRecording(phone, device: "phone", at: id + 500)
+        let merged = try XCTUnwrap(book.core.reconcile(watch: watch, phone: edit, now: id + 600))
+        try book.receiveLive(Entry(merged, core: book.core), at: id + 600)
+        let saved = try XCTUnwrap(Logbook(directory: root).active?.session)
+        XCTAssertEqual(saved.appleSource, "phone")
+        XCTAssertEqual(saved.workoutOwner, "watch")
+        XCTAssertEqual(saved.appleWorkoutID, id)
+        let uuid = UUID()
+        book.healthSaved(id: id, uuid: uuid)
+        XCTAssertEqual(try String(contentsOf: root.appending(path: "\(id).health"), encoding: .utf8), uuid.uuidString)
+        XCTAssertFalse(merged.contains(uuid.uuidString))
+        let metadata = HealthRecording.metadata(id: id, owner: "watch")
+        XCTAssertEqual(metadata[HKMetadataKeySyncIdentifier] as? String, HealthRecording.syncID(id))
+        XCTAssertEqual(metadata[HKMetadataKeySyncVersion] as? Int, 1)
+        XCTAssertEqual(metadata[HealthRecording.ownerKey] as? String, "watch")
+    }
+
+    #if os(watchOS)
+    @MainActor
+    func testLateAndUnrelatedWorkoutOffersKeepPhoneOwnership() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let id = milliseconds()
+        let phone = try book.core.markRecording(book.core.start(mode: "Boulder", now: id, health: true),
+                                                device: "phone", at: id)
+        try book.receiveLive(Entry(phone, core: book.core), at: id)
+        let late = await book.acceptWorkout(id, until: .distantPast)
+        let unrelated = await book.acceptWorkout(id + 1, until: .distantFuture)
+        XCTAssertFalse(late)
+        XCTAssertFalse(unrelated)
+        XCTAssertNil(book.workout.recordingID)
+        XCTAssertEqual(book.active?.session.workoutOwner, "phone")
+    }
+    #endif
+
     @MainActor
     func testNearbySearchChangesWithSessionOrDiscoveryCenter() {
         let point = Session.Point(lat: 37.7, lon: -119.6)

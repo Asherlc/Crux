@@ -1,5 +1,19 @@
 import SwiftUI
 import CruxCore
+#if os(watchOS)
+import HealthKit
+import WatchConnectivity
+import WatchKit
+
+final class WatchDelegate: NSObject, WKApplicationDelegate {
+    func handle(_ workoutConfiguration: HKWorkoutConfiguration) {
+        // A wake request has no Crux ID. Only the matching live message
+        // can hand off a workout, including after a delayed launch.
+        guard workoutConfiguration.activityType == .climbing else { return }
+        Task { @MainActor in (WCSession.default.delegate as? Companion)?.connected() }
+    }
+}
+#endif
 
 
 let lime = Color(red: 0.77, green: 0.98, blue: 0.27)
@@ -19,6 +33,9 @@ private func action(_ title: String, _ icon: String, primary: Bool = false,
 
 @main
 struct CruxApp: App {
+    #if os(watchOS)
+    @WKApplicationDelegateAdaptor(WatchDelegate.self) private var watchDelegate
+    #endif
     private let logbook: Result<Logbook, Error>
     @Environment(\.scenePhase) private var scenePhase
 

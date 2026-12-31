@@ -269,8 +269,40 @@ final class Companion: NSObject, WCSessionDelegate {
         return LiveUpdate(live: nil, updated: now, lastEnded: lastPublishedID, discard: discarded)
     }
 
+    #if os(iOS)
+    /// Crux has already saved the local start. Only the Health builder waits
+    /// briefly for the watch, and a late request must not start a new workout.
+    func offerWorkoutToWatch(_ entry: Entry) async {
+        guard let connection, let book, let update = liveUpdate(for: entry, pulse: nil),
+              let live = try? JSONEncoder().encode(update), live.count < 48_000 else { return }
+        let deadline = Date().addingTimeInterval(5)
+        let (replies, reply) = AsyncStream<Data>.makeStream()
+        let request = Task {
+            if !connection.isReachable {
+                do { try await book.workout.wakeWatch() }
+                catch { reply.finish(); return }
+                while !connection.isReachable && !Task.isCancelled && Date() < deadline {
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+            }
+            guard !Task.isCancelled, Date() < deadline, book.active?.id == entry.id else { reply.finish(); return }
+            connection.sendMessage(["workoutStart": entry.id, "expires": deadline, "live": live],
+                                   replyHandler: { message in
+                if let data = message["live"] as? Data { reply.yield(data) }
+                reply.finish()
+            }, errorHandler: { _ in reply.finish() })
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            reply.finish()
+        }
+        defer { request.cancel(); timeout.cancel() }
+        for await response in replies { applyLive(response) }
+    }
+    #endif
+
     func publish(_ entry: Entry?, pulse: Double?, finished: Entry? = nil) {
-        guard let connection, var update = liveUpdate(for: entry, pulse: pulse) else { return }
+        guard var update = liveUpdate(for: entry, pulse: pulse) else { return }
         do {
             if let finished {
                 let data = try (Data(finished.json.utf8) as NSData).compressed(using: .zlib) as Data
@@ -282,6 +314,8 @@ final class Companion: NSObject, WCSessionDelegate {
                 update.snapshot = nil
                 live = try JSONEncoder().encode(update)
             }
+            book?.workout.sendToMirror(live)
+            guard let connection else { return }
             var context: [String: Any] = ["recording": entry != nil, "live": live]
             #if os(watchOS)
             if inventory == nil { rebuildInventory() }
@@ -478,7 +512,18 @@ final class Companion: NSObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
         Task { @MainActor in
+            if message["workoutStart"] != nil, (message["expires"] as? Date ?? .distantPast) <= Date() {
+                replyHandler([:])
+                return
+            }
             applyLive(message["live"] as? Data)
+            if let id = message["workoutStart"] as? Int64, let deadline = message["expires"] as? Date,
+               let book, await book.acceptWorkout(id, until: deadline),
+               let response = liveUpdate(for: book.active, pulse: book.pulse),
+               let data = try? JSONEncoder().encode(response) {
+                replyHandler(["live": data])
+                return
+            }
             replyHandler([:])
         }
     }

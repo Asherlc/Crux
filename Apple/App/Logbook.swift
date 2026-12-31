@@ -69,6 +69,9 @@ struct Session: Decodable {
 
     let mode, phase, discipline: String
     let appleSource: String?
+    let appleHealthOwner: String?
+    let appleWorkoutID: Int64?
+    var workoutOwner: String? { appleHealth == true ? (appleHealthOwner ?? appleSource) : nil }
     let appleActionAt: Int64?
     let appleIDs: [Int64]?
     let system: String?
@@ -179,6 +182,7 @@ final class Logbook {
     private(set) var recorderEntry: Entry?
     private(set) var history: [Entry] = []
     private(set) var alternatives: [Int64: Entry] = [:]
+    var checkingHealth = Set<Int64>()
     private var areas: [AreaPack] = []
     var areaPacks: [String] { areas.map(\.json) }
     private var locationFilter = "{}"
@@ -339,6 +343,7 @@ final class Logbook {
     }
 
     func connect() {
+        workout.connect(self)
         workout.onError = { [weak self] message in self?.error = message }
         workout.onPulse = { [weak self] rate in self?.sample(heartRate: rate) }
         workout.onPause = { [weak self] paused in
@@ -359,17 +364,21 @@ final class Logbook {
         #endif
         guard let active else { return }
         if active.session.phase != "paused" { startSensors(active) }
-        if active.session.appleHealth == true && (active.session.appleSource ?? Self.device) == Self.device {
+        if active.session.appleHealth == true && (active.session.workoutOwner ?? Self.device) == Self.device {
             starting = true
             Task {
-                await workout.start(active.date, recovering: true, paused: active.session.phase == "paused")
+                await workout.start(active.session.appleWorkoutID ?? active.id, recovering: true,
+                                    paused: active.session.phase == "paused")
                 starting = false
             }
         }
     }
 
     func setForeground(_ isForeground: Bool) {
-        if isForeground && !foreground { companion.connected() }
+        if isForeground && !foreground {
+            companion.connected()
+            for entry in history where entry.session.appleIDs != nil { checkHealthDuplicates(entry) }
+        }
         foreground = isForeground
         #if os(iOS)
         if isForeground { dofek.retry() }
@@ -403,8 +412,40 @@ final class Logbook {
             return try core.markRecording(core.configureMetrics(json, profile: MetricsSettings.profile()),
                                           device: Self.device, at: now)
         }
-        if let active, allowed { await workout.start(active.date, recovering: false, paused: false) }
+        guard allowed, let started = active else { return }
+        #if os(iOS)
+        await companion.offerWorkoutToWatch(started)
+        #endif
+        guard let current = active, current.recordingIDs.contains(started.id),
+              current.session.workoutOwner == Self.device else { return }
+        await workout.start(current.session.appleWorkoutID ?? started.id, recovering: false,
+                            paused: current.session.phase == "paused")
     }
+
+    #if os(watchOS)
+    func acceptWorkout(_ id: Int64, until deadline: Date) async -> Bool {
+        guard let entry = active, entry.id == id, entry.session.appleWorkoutID == id,
+              entry.session.appleSource == "phone", entry.session.workoutOwner == "phone",
+              entry.session.appleIDs == nil, deadline > Date(), !starting,
+              UserDefaults.standard.bool(forKey: "healthWorkouts"), workout.canRecord else { return false }
+        guard await workout.start(id, recovering: false, paused: entry.session.phase == "paused") else { return false }
+        guard let latest = active, latest.id == id, latest.session.appleIDs == nil, deadline > Date() else {
+            if workout.recordingID == id { workout.discard() }
+            return false
+        }
+        do {
+            let owned = try Entry(core.watchWorkout(latest.json), core: core)
+            try write(owned)
+            active = owned
+            recorderEntry = owned
+            companion.publish(owned, pulse: pulse)
+            return true
+        } catch {
+            workout.discard()
+            return false
+        }
+    }
+    #endif
 
     func configure(discipline: String, system: String, grade: String) {
         guard let active else { return }
@@ -748,7 +789,7 @@ final class Logbook {
             try files.removeItem(at: url(local.id))
             companion.retire(url(local.id))
         }
-        if active?.id == local.id && local.session.appleSource == Self.device && result.session.appleSource != Self.device {
+        if active?.id == local.id && local.session.workoutOwner == Self.device && result.session.workoutOwner != Self.device {
             workout.discard()
         }
     }
@@ -823,6 +864,7 @@ final class Logbook {
         for id in result.recordingIDs { companion.receivedFinished(id) }
         history.append(result)
         history.sort { $0.id > $1.id }
+        checkHealthDuplicates(result)
         if returningMerge { companion.send(url(result.id)) }
         #if os(iOS)
         fitTransfer.enqueue(id: result.id)

@@ -1,11 +1,15 @@
 import HealthKit
 import Observation
 
-/// Only the device recording the climb writes a workout. Receiving a Crux log
-/// from the companion never creates another Health sample.
+/// A mirrored session never owns a builder or writes a second Health workout.
 @MainActor @Observable
 final class Workout: NSObject, HKWorkoutSessionDelegate {
-    private let store = HKHealthStore()
+    let store = HKHealthStore()
+    private(set) var recordingID: Int64?
+    private weak var book: Logbook?
+    #if os(iOS)
+    private var mirror: HKWorkoutSession?
+    #endif
     private let heart = HKQuantityType(.heartRate)
     private var session: HKWorkoutSession?
     private var builder: HKWorkoutBuilder?
@@ -14,6 +18,51 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
     var onPause: ((Bool) -> Void)?
     var onError: ((String) -> Void)?
     private(set) var busy = false
+
+    func connect(_ book: Logbook) {
+        self.book = book
+        #if os(iOS)
+        store.workoutSessionMirroringStartHandler = { [weak self] mirrored in
+            Task { @MainActor in
+                guard let self, mirrored.workoutConfiguration.activityType == .climbing else { return }
+                self.mirror = mirrored
+                mirrored.delegate = self
+            }
+        }
+        #endif
+    }
+
+    var canRecord: Bool {
+        HKHealthStore.isHealthDataAvailable() &&
+            store.authorizationStatus(for: HKObjectType.workoutType()) == .sharingAuthorized
+    }
+
+    #if os(iOS)
+    func wakeWatch() async throws {
+        try await store.startWatchApp(toHandle: configuration())
+    }
+    #endif
+
+    func sendToMirror(_ data: Data) {
+        #if os(iOS)
+        let endpoint = mirror
+        #else
+        let endpoint = session
+        #endif
+        endpoint?.sendToRemoteWorkoutSession(data: data) { _, _ in }
+    }
+
+    nonisolated func workoutSession(_ workoutSession: HKWorkoutSession,
+                                    didReceiveDataFromRemoteWorkoutSession data: [Data]) {
+        Task { @MainActor in
+            #if os(iOS)
+            guard mirror === workoutSession else { return }
+            #else
+            guard session === workoutSession else { return }
+            #endif
+            for packet in data { book?.companion.applyLive(packet) }
+        }
+    }
 
     private func configuration() -> HKWorkoutConfiguration {
         let config = HKWorkoutConfiguration()
@@ -25,13 +74,17 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
     func authorize() async throws {
         guard HKHealthStore.isHealthDataAvailable() else { throw HKError(.errorHealthDataUnavailable) }
         let workout = HKObjectType.workoutType()
-        try await store.requestAuthorization(toShare: [workout], read: [heart])
+        try await store.requestAuthorization(toShare: [workout], read: [heart, workout])
         guard store.authorizationStatus(for: workout) == .sharingAuthorized else {
             throw HKError(.errorAuthorizationDenied)
         }
     }
 
-    func start(_ date: Date, recovering: Bool, paused: Bool) async {
+    @discardableResult
+    func start(_ id: Int64, recovering: Bool, paused: Bool) async -> Bool {
+        guard recordingID == nil, !busy else { return false }
+        let date = Date(timeIntervalSince1970: Double(id) / 1000)
+        recordingID = id
         busy = true
         defer { busy = false }
         do {
@@ -40,9 +93,11 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
                 let live: HKWorkoutSession
                 if recovering {
                     guard let recovered = try await store.recoverActiveWorkoutSession() else {
+                        reset()
                         onError?("Apple Health could not recover the workout. Crux kept the local session.")
-                        return
+                        return false
                     }
+                    guard recordingID == id else { return false }
                     live = recovered
                 } else {
                     live = try HKWorkoutSession(healthStore: store, configuration: configuration())
@@ -57,20 +112,32 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
                 if !recovering {
                     live.startActivity(with: date)
                     try await collector.beginCollection(at: date)
-                } else if paused && live.state == .running {
+                }
+                if paused && live.state == .running {
                     live.pause()
                 } else if !paused && live.state == .paused {
                     live.resume()
                 }
-                guard session === live else { return }
+                guard session === live else { return false }
+                #if os(watchOS)
+                live.startMirroringToCompanionDevice { [weak self] success, _ in
+                    guard success else { return }
+                    Task { @MainActor in
+                        guard let book = self?.book, self?.session === live else { return }
+                        book.companion.publish(book.active, pulse: book.pulse)
+                    }
+                }
+                #endif
             } else {
                 // Earlier iOS versions can save a workout but cannot start a live session.
                 let collector = HKWorkoutBuilder(healthStore: store, configuration: configuration(), device: .local())
                 builder = collector
                 try await collector.beginCollection(at: date)
             }
+            return recordingID == id
         } catch {
-            fail(error)
+            if recordingID == id { fail(error) }
+            return false
         }
     }
 
@@ -98,9 +165,12 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
     }
 
     private func finish(at date: Date, pauses: [[Int64]] = []) async {
-        guard let builder else { return }
+        guard let builder, let id = recordingID else { return }
         busy = true
         do {
+            // An untagged workout is ineligible for cleanup, but still worth saving.
+            try? await builder.addMetadata(HealthRecording.metadata(id: id, owner: Logbook.device))
+            guard self.builder === builder else { return }
             for pair in pauses where pair.count == 2 {
                 let events = zip([HKWorkoutEventType.pause, .resume], pair).map { type, stamp in
                     HKWorkoutEvent(type: type, dateInterval: DateInterval(
@@ -109,10 +179,13 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
                 try await builder.addWorkoutEvents(events)
             }
             try await builder.endCollection(at: date)
-            _ = try await builder.finishWorkout()
+            guard self.builder === builder else { return }
+            let saved = try await builder.finishWorkout()
+            if let saved { book?.healthSaved(id: id, uuid: saved.uuid) }
+            guard self.builder === builder else { return }
             reset()
         } catch {
-            fail(error)
+            if self.builder === builder { fail(error) }
         }
     }
 
@@ -120,6 +193,7 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
         session?.delegate = nil
         session?.end()
         session = nil
+        recordingID = nil
         builder = nil
         busy = false
         lastPulse = nil
@@ -133,6 +207,9 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
 
     nonisolated func workoutSession(_ workoutSession: HKWorkoutSession, didFailWithError error: Error) {
         Task { @MainActor in
+            #if os(iOS)
+            if mirror === workoutSession { mirror = nil }
+            #endif
             guard session === workoutSession else { return }
             fail(error)
         }
@@ -141,6 +218,9 @@ final class Workout: NSObject, HKWorkoutSessionDelegate {
     nonisolated func workoutSession(_ workoutSession: HKWorkoutSession, didChangeTo state: HKWorkoutSessionState,
                                     from previous: HKWorkoutSessionState, date: Date) {
         Task { @MainActor in
+            #if os(iOS)
+            if mirror === workoutSession, state == .ended { mirror = nil }
+            #endif
             guard session === workoutSession else { return }
             switch state {
             case .paused: onPause?(true)
