@@ -7,9 +7,25 @@ import XCTest
 #endif
 
 final class LogbookTests: XCTestCase {
-    #if os(iOS)
+    @MainActor
+    func testNearbyPickerMergesLateResultsAtRetainedPointWithoutFreshGPS() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let pack = areaFixture
+        try book.importAreaData(pack)
+        book.save { try $0.start(mode: "Outdoor", now: $1) }
+        let point = Session.Point(lat: 37.7, lon: -119.6)
+        XCTAssertNil(book.nearbyPoint)
+        XCTAssertEqual(book.nearbyRoutes(at: point).map(\.name), ["Line"])
+        let online = try book.core.routes(areas: [pack.replacingOccurrences(of: "Line", with: "Slab")])
+        XCTAssertEqual(Set(book.nearbyRoutes(at: point, online: online).map(\.name)), ["Line", "Slab"])
+        XCTAssertTrue(book.nearbyRoutes(at: .init(lat: 37.8, lon: -119.6), online: online).isEmpty)
+    }
+
     private let areaFixture = #"{"name":"Wall","source":"test","routes":[{"name":"Line","point":{"lat":37.7,"lon":-119.6},"pitches":[{"discipline":"rock","system":"YDS","grade":"5.8"}]}],"approach":[],"lines":[]}"#
 
+    #if os(iOS)
     @MainActor
     func testManualGradeReplacesSavedRouteAndSurvivesReload() throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)

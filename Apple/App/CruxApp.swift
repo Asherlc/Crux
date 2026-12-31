@@ -1035,12 +1035,10 @@ private struct RouteList: View {
     @State private var nearbyOnline: [RouteChoice] = []
     @State private var nearbyStatus = ""
 
-    // A fresh fix starts one lookup per picker. Later fixes only re-filter the results.
-    private var nearbySession: Int64? {
-        guard showRootControls, onSelect == nil, book.nearbyLocationReady else { return nil }
-        return book.active?.id
-    }
-
+    // A stationary watch may stop receiving fixes. Keep the last point for
+    // ranking, but only start a catalogue request from a fresh fix.
+    @State private var nearbyPoint: Session.Point?
+    @State private var nearbySession: Int64?
     @State private var search = ""
     @State private var matches: [RouteChoice] = []
     @State private var status = ""
@@ -1177,11 +1175,18 @@ private struct RouteList: View {
         #endif
         .task(id: path) { loadRoutes() }
         .onChange(of: searchAll) { loadRoutes() }
-        .task(id: nearbySession) {
+        .onChange(of: book.active?.id, initial: true) { _, id in
+            guard id != nearbySession else { return }
+            nearbySession = nil
+            nearbyPoint = nil
+            nearby = []
             nearbyOnline = []
             nearbyStatus = ""
-            loadNearby()
-            guard let session = nearbySession, let point = book.nearbyPoint else { return }
+            acceptNearbyFix()
+        }
+        .onChange(of: book.acceptedFix) { acceptNearbyFix() }
+        .task(id: nearbySession) {
+            guard let session = nearbySession, session == book.active?.id, let point = book.nearbyPoint else { return }
             nearbyStatus = "Checking catalogue…"
             do {
                 let rows = try await book.findClimbs(bouldering: bouldering, near: point)
@@ -1194,12 +1199,19 @@ private struct RouteList: View {
                 nearbyStatus = nearby.isEmpty ? "Catalogue offline. No saved climbs nearby." : "Catalogue offline. Showing saved climbs."
             }
         }
-        .onChange(of: book.acceptedFix) { loadNearby() }
         .onChange(of: book.areaPacks) { loadRoutes(); loadNearby() }
     }
 
+    private func acceptNearbyFix() {
+        guard showRootControls, onSelect == nil, let point = book.nearbyPoint else { return }
+        nearbyPoint = point
+        nearbySession = book.active?.id
+        loadNearby()
+    }
+
     private func loadNearby() {
-        if onSelect == nil { nearby = book.nearbyRoutes(online: nearbyOnline) }
+        guard let nearbyPoint, nearbySession == book.active?.id else { return }
+        nearby = book.nearbyRoutes(at: nearbyPoint, online: nearbyOnline)
     }
 
     private func loadRoutes() {

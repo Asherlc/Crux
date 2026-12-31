@@ -567,12 +567,11 @@ final class Logbook {
         freshFix.map { Session.Point(lat: $0.coordinate.latitude, lon: $0.coordinate.longitude) }
     }
 
-    func nearbyRoutes(online: [RouteChoice] = []) -> [RouteChoice] {
-        guard let fix = freshFix, let mode = active?.session.mode else { return [] }
+    func nearbyRoutes(at point: Session.Point, online: [RouteChoice] = []) -> [RouteChoice] {
+        guard let mode = active?.session.mode else { return [] }
         var packs = areaPacks
         if !online.isEmpty { packs.append(#"{"routes":[\#(online.map(\.json).joined(separator: ","))]}"#) }
-        return (try? core.routes(areas: packs, latitude: fix.coordinate.latitude,
-                                 longitude: fix.coordinate.longitude, mode: mode)) ?? []
+        return (try? core.routes(areas: packs, latitude: point.lat, longitude: point.lon, mode: mode)) ?? []
     }
 
     func findClimbs(bouldering: Bool, name: String = "", near point: Session.Point? = nil) async throws -> [RouteChoice] {
