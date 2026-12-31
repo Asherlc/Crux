@@ -1957,6 +1957,24 @@ test('Nearby keeps saved sectors while offline, ignores late replies and retries
   p.onDestroy();
 });
 
+test('Nearby keeps online results and status after a phone refresh with no saved routes', async () => {
+  const route = outdoorRoute('Online');
+  const { p } = sessionDevice('Outdoor');
+  p.liveFix = () => route.point;
+  let resolveOnline;
+  p.request = query => query.method === 'findRoutes'
+    ? new Promise(resolve => { resolveOnline = resolve; })
+    : Promise.resolve({ routes: [] });
+  p.show('nearby');
+  await p.loadRoutes();
+  resolveOnline({ routes: [route] });
+  await flushPromises();
+  assert.deepEqual(p.nearbyDisplayed.map(row => row.name), ['Online']);
+  assert.equal(p.routeNotice, '');
+  assert.equal(p.dynamic.nearbyStatus.value, 'Within 150 m · nearest first');
+  p.onDestroy();
+});
+
 test('custom start prepares an online pitch guide on a watch with no saved areas', async () => {
   const { p } = inputDevice({ realSectors: true });
   openSetup(p, 'Outdoor');

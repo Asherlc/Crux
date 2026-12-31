@@ -2080,7 +2080,6 @@ return BasePage({
       if (!this.alive || this.session !== session) return;
       if (!reply || !Array.isArray(reply.routes)) throw new Error('Invalid routes');
       this.routeChoices = reply.routes.filter(usableRoute).slice(0, 30);
-      this.routeNotice = this.routeChoices.length ? '' : 'No named routes on phone';
       this.nearbyPage = 0;
     }).catch(() => { if (this.session === session) this.routeNotice = 'Offline · load again to retry'; }).finally(() => {
       if (this.session !== session) return;
