@@ -8,6 +8,16 @@ import XCTest
 
 final class LogbookTests: XCTestCase {
     @MainActor
+    func testNearbySearchChangesWithSessionOrDiscoveryCenter() {
+        let point = Session.Point(lat: 37.7, lon: -119.6)
+        let search = Logbook.NearbySearch(session: 1, point: point)
+        XCTAssertEqual(search, .init(session: 1, point: .init(lat: 37.7001, lon: -119.6001)))
+        XCTAssertNotEqual(search, .init(session: 1, point: .init(lat: 37.703, lon: -119.6)))
+        XCTAssertNotEqual(search, .init(session: 1, point: .init(lat: 37.7, lon: -119.603)))
+        XCTAssertNotEqual(search, .init(session: 2, point: point))
+    }
+
+    @MainActor
     func testNearbyPickerMergesLateResultsAtRetainedPointWithoutFreshGPS() throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

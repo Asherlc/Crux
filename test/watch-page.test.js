@@ -1893,6 +1893,42 @@ test('Nearby queries once on a fresh fix and merges only matching climbs, even w
   }
 });
 
+test('Nearby re-queries after a rounded centre move and ignores late replies from the old centre', async () => {
+  const { p } = sessionDevice('Outdoor');
+  let point;
+  p.liveFix = () => point;
+  const requests = [], replies = [];
+  p.request = query => {
+    requests.push(query);
+    return new Promise(resolve => replies.push(resolve));
+  };
+  p.show('nearby');
+  assert.equal(requests.length, 0);
+  point = { lat: 37.7001, lon: -122.4001 };
+  p.updateNearby();
+  assert.equal(requests.length, 1);
+  point = { lat: 37.7004, lon: -122.4004 };
+  p.updateNearby();
+  assert.equal(requests.length, 1);
+  await flushPromises();
+  point = { lat: 37.7034, lon: -122.4004 };
+  p.updateNearby();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], { method: 'findRoutes', center: { lat: 37.7001, lon: -122.4001 } });
+  assert.deepEqual(requests[1], { method: 'findRoutes', center: point });
+  const stale = { ...outdoorRoute('Stale'), point: { lat: 37.7035, lon: -122.4004 } };
+  const fresh = { ...outdoorRoute('Fresh'), point: { lat: 37.7036, lon: -122.4004 } };
+  replies[0]({ routes: [stale] });
+  await flushPromises();
+  assert.deepEqual(p.nearbyLookup.online, []);
+  assert.equal(p.nearbyLookup.notice, 'Checking catalogue…');
+  assert.deepEqual(p.nearbyDisplayed.map(row => row.name), []);
+  replies[1]({ routes: [fresh, { ...outdoorRoute('Far'), point: { lat: 38, lon: -120 } }] });
+  await flushPromises();
+  assert.deepEqual(p.nearbyDisplayed.map(row => row.name), ['Fresh']);
+  p.onDestroy();
+});
+
 test('Nearby keeps saved sectors while offline, ignores late replies and retries on reopen', async () => {
   const saved = outdoorRoute('Saved');
   const { p } = sessionDevice('Outdoor', { nearbySectors: () => [saved] });

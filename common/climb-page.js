@@ -2029,10 +2029,11 @@ return BasePage({
   updateNearby() {
     const point = this.liveFix();
     const boulder = this.session.mode === 'Boulder';
-    if (point && !this.nearbyLookup) {
+    const center = point && `${point.lat.toFixed(3)},${point.lon.toFixed(3)}`;
+    if (point && this.nearbyLookup?.center !== center) {
       let saved = [];
       try { saved = nearbySectors(point); } catch (_) {}
-      const lookup = this.nearbyLookup = { saved, online: [], notice: 'Checking catalogue…' };
+      const lookup = this.nearbyLookup = { center, saved, online: [], notice: 'Checking catalogue…' };
       this.startNearbyOnline(lookup, point);
     }
     const lookup = this.nearbyLookup;
