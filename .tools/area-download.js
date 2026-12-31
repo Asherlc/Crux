@@ -241,8 +241,8 @@ export function findProblems(query, fetchFn) {
   return findClimbs('boulder', query, fetchFn);
 }
 
-export function findRoutes({ name }, fetchFn) {
-  return findClimbs('route', { name }, fetchFn);
+export function findRoutes(query, fetchFn) {
+  return findClimbs('route', query, fetchFn);
 }
 
 async function findClimbs(kind, { name, center }, fetchFn) {
@@ -281,6 +281,7 @@ async function findClimbs(kind, { name, center }, fetchFn) {
       metres: distance(position(item.area?.coordinates))
     })).filter(a => a.metres <= 250).sort((a, b) => a.metres - b.metres).slice(0, 5);
     const results = await Promise.all(areas.map(entry => catalogue.getAreaRoutes(entry.item)));
+    if (results.length && results.every(routesUnavailable)) fail('Catalogue unavailable');
     results.forEach((result, i) => {
       if (routesUnavailable(result)) return;
       (result.climbs || []).forEach(({ climb }) => add(climb, areas[i].source, areas[i].area));

@@ -364,6 +364,26 @@ test('problem suggestions round nearby discovery, keep boulders inside 150 m, an
   }));
 });
 
+test('nearby route lookup filters out boulders and rejects ambiguous searches before discovery', async () => {
+  const rows = await findRoutes({ center }, problemFixture);
+  assert.deepEqual(rows.map(row => [row.name, row.pitches[0].grade]), [['Roped', '5.9']]);
+  await assert.rejects(findRoutes({ center, name: 'Roped' }, () => assert.fail('Unexpected lookup')), /only a valid center/);
+});
+
+test('nearby route lookup rejects when discovered area reads all fail, not on valid empty reads', async () => {
+  const discoveryOnly = req => req.url === 'https://api.openbeta.io' &&
+    JSON.parse(req.body).query.includes('cragsWithin') ? problemFixture(req) : { status: 503 };
+  await assert.rejects(findRoutes({ center }, discoveryOnly), /Catalogue unavailable/);
+  const emptyRead = req => {
+    if (req.url !== 'https://api.openbeta.io') return { status: 503 };
+    const { query } = JSON.parse(req.body);
+    if (query.includes('cragsWithin')) return problemFixture(req);
+    return { body: JSON.stringify({ data: { area: { ...area, area_name: 'Near Crag',
+      metadata: { leaf: true, lat: 38.00004, lng: -120.00004 }, climbs: [] } } }) };
+  };
+  assert.deepEqual(await findRoutes({ center }, emptyRead), []);
+});
+
 test('route name search keeps outdoor roped climbs when other providers fail', async () => {
   const route = { ...kayaClimb, id: '9002', slug: 'Pebble-59', climb_type: { name: 'Routes' }, grade: { name: '5.9' } };
   const french = { ...route, id: '9005', slug: 'Pebble-6a', grade: { name: '6a' },

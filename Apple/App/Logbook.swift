@@ -563,10 +563,28 @@ final class Logbook {
     }
     #endif
 
-    func nearbyRoutes() -> [RouteChoice] {
-        guard let fix = freshFix, let mode = active?.session.mode, !areas.isEmpty else { return [] }
-        return (try? core.routes(areas: areaPacks, latitude: fix.coordinate.latitude,
-                                 longitude: fix.coordinate.longitude, mode: mode)) ?? []
+    // Match the catalogue's three-decimal discovery precision. Small changes
+    // within the same cell only affect local distance filtering.
+    struct NearbySearch: Equatable {
+        let session: Int64
+        private let latitude, longitude: Double
+
+        init(session: Int64, point: Session.Point) {
+            self.session = session
+            latitude = (point.lat * 1000).rounded()
+            longitude = (point.lon * 1000).rounded()
+        }
+    }
+
+    var nearbyPoint: Session.Point? {
+        freshFix.map { Session.Point(lat: $0.coordinate.latitude, lon: $0.coordinate.longitude) }
+    }
+
+    func nearbyRoutes(at point: Session.Point, online: [RouteChoice] = []) -> [RouteChoice] {
+        guard let mode = active?.session.mode else { return [] }
+        var packs = areaPacks
+        if !online.isEmpty { packs.append(#"{"routes":[\#(online.map(\.json).joined(separator: ","))]}"#) }
+        return (try? core.routes(areas: packs, latitude: point.lat, longitude: point.lon, mode: mode)) ?? []
     }
 
     func findClimbs(bouldering: Bool, name: String = "", near point: Session.Point? = nil) async throws -> [RouteChoice] {

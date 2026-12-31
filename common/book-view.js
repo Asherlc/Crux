@@ -148,10 +148,11 @@ function lookup(page, state, point, origin) {
   state.level = 'list'; state.point = { ...point }; state.origin = origin; state.notice = '';
   try { state.rows = copyRows(nearbyBook(point), point); }
   catch (_) { state.notice = 'Routes unavailable · go Back'; }
+  if (page.request && state.mode === 'Outdoor') return searchCatalogue(page, state, { center: { lat: point.lat, lon: point.lon } });
   page.render();
 }
 function searchAllAreas(page, state) {
-  stopLookup(state); state.point = null; state.origin = 'All downloaded areas';
+  stopLookup(state); state.request = null; state.point = null; state.origin = 'All downloaded areas';
   state.manualSearch = true; state.level = 'groups'; state.filter = ''; state.page = 0;
   state.notice = ''; state.rows = [];
   try { state.rows = areaRows(page, page.sectorOffline || [], false); }
@@ -161,19 +162,33 @@ function searchAllAreas(page, state) {
 async function submitName(page, state) {
   state.level = 'list';
   const name = state.filter.trim();
-  if (!state.manualSearch || !state.session || name.length < 3) return page.render();
+  if (!state.manualSearch || !page.request || name.length < 3) return page.render();
+  return searchCatalogue(page, state, { name });
+}
+async function searchCatalogue(page, state, query) {
   const token = {};
   state.request = token;
   state.notice = 'Checking catalogue…';
   page.render();
   try {
-    const result = await page.request({ method: 'findRoutes', name }, { timeout: 30000 });
+    const result = await page.request({ method: 'findRoutes', ...query }, { timeout: 30000 });
     if (!current(page, state) || state.request !== token) return;
-    const saved = new Set(state.rows.filter(row => row.name.toUpperCase().startsWith(name)).map(routeKey));
-    state.online = page.rockRoutes(result.routes).filter(route => !saved.has(routeKey(route))).map(route => ({
-      ...routeRow(route, route.area), route
-    }));
-    state.notice = state.online.length ? '' : 'No additional routes online';
+    const saved = new Set(state.rows.filter(row => row.name.toUpperCase().startsWith(query.name || '')).map(routeKey));
+    const matches = page.rockRoutes(result.routes)
+      .filter(route => !saved.has(routeKey(route)))
+      .filter(route => state.session || route.pitches.length > 1 || route.pitches[0].system === 'YDS')
+      .map(route => ({ ...routeRow(route, route.area), route }));
+    if (query.center) {
+      for (const row of matches) {
+        const metres = rangeTo(query.center, row.point)?.metres;
+        if (metres <= 150) state.rows.push({ ...row, metres });
+      }
+      state.rows.sort((a, b) => a.metres - b.metres);
+      state.notice = '';
+    } else {
+      state.online = matches;
+      state.notice = matches.length ? '' : 'No additional routes online';
+    }
   } catch (_) {
     if (!current(page, state) || state.request !== token) return;
     state.notice = 'Catalogue offline';
@@ -297,7 +312,7 @@ export const bookViews = {
     }
     this.show('book');
     if (options.location && !state.empty) lookup(this, state, options.location.point, options.location.name);
-    else if (options.nearby && !state.empty) locate(this, state);
+    else if (options.nearby && (!state.empty || this.request)) locate(this, state);
     return true;
   },
   closeBook() {
@@ -354,9 +369,10 @@ export const bookViews = {
       if (state.empty) {
         this.text('No areas on watch', 94, 23);
         this.text('Settings → Offline areas', 137, 20);
-        this.text('Download an area to browse routes', 174, 16);
-        if (state.session) button('Search by name', 236, () => searchAllAreas(this, state), true);
-        button('Back', 325, () => this.backBook(), false, 140, 200);
+        this.text(state.notice || (state.locating ? 'Finding GPS signal…' : 'Download an area to browse routes'), 174, 16);
+        if (this.request) button('Search by name', 212, () => searchAllAreas(this, state), true);
+        if (this.request && !state.locating) button('Nearby climbs', 278, () => locate(this, state), true);
+        button('Back', 350, () => this.backBook(), false, 140, 200);
         return;
       }
       this.text(state.notice || (state.locating ? 'Finding GPS signal…' : 'Search within 150 m'), 80, 16);
@@ -367,7 +383,7 @@ export const bookViews = {
       return;
     }
     if (state.level === 'groups' || state.level === 'letters') {
-      const online = state.manualSearch && state.session;
+      const online = state.manualSearch && this.request;
       this.text(online ? 'ROUTE NAME' : 'NAME PREFIX', 40, 24);
       this.text(state.filter.slice(-22) || (online ? '3+ letters to search online' : 'Choose letters or browse'), 82, 18);
       const values = state.level === 'groups' ? GROUPS : Array.from(state.group);
@@ -450,7 +466,7 @@ export const bookViews = {
         state.sharedPoint = state.rows.concat(state.online || []).some(other => other !== row && other.point.lat === row.point.lat && other.point.lon === row.point.lon);
         state.selected = row; reviewGuide(state, guide); state.level = 'detail'; state.notice = ''; this.render();
       }, false, 78, 324, 21, true));
-    if (!rows.length) this.text(state.request ? 'Searching…' : state.manualSearch && state.session ? 'No matching routes' : state.filter ? 'No prefix matches' : state.point ? 'No routes within 150 m' : boulder ? 'No problems in this area' : 'No roped routes in this area', 220, 21);
+    if (!rows.length) this.text(state.request ? 'Searching…' : state.manualSearch && this.request ? 'No matching routes' : state.filter ? 'No prefix matches' : state.point ? 'No routes within 150 m' : boulder ? 'No problems in this area' : 'No roped routes in this area', 220, 21);
     this.text(state.notice || `${rows.length} ${boulder ? 'problem' : 'route'}${rows.length === 1 ? '' : 's'}${pages > 1 ? ' · ' + (state.page + 1) + '/' + pages : ''}`, 329, 12);
     footer(pages > 1 ? () => { state.page = (state.page + 1) % pages; this.render(); } : null);
   }

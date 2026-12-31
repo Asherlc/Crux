@@ -34,13 +34,13 @@ export function rangeTo(from, to) {
   return { metres, bearing };
 }
 
-export function nearbyRoutes(routes, fix) {
+export function nearbyRoutes(routes, fix, limit = 5) {
   if (!validFix(fix) || !Array.isArray(routes)) return [];
   return routes.flatMap(route => {
     if (!route || typeof route.name !== 'string' || !route.name.trim() || !validFix(route.point)) return [];
     const range = rangeTo(fix, route.point);
     return range.metres <= 150 ? [{ route, distance: range.metres }] : [];
-  }).sort((a, b) => a.distance - b.distance).slice(0, 5)
+  }).sort((a, b) => a.distance - b.distance).slice(0, limit)
     .map(item => ({ ...item.route, metres: Math.round(item.distance) }));
 }
 

@@ -1864,6 +1864,132 @@ test('removed selected route cannot prefill or link a stale next pitch and phase
   assert.equal(records, 0);
 });
 
+test('Nearby queries once on a fresh fix and merges only matching climbs, even without downloads', async () => {
+  for (const mode of ['Outdoor', 'Boulder']) {
+    const boulder = mode === 'Boulder';
+    const route = outdoorRoute('Ramp');
+    const problem = { name: 'Block', point: route.point, pitches: [{ discipline: 'boulder', system: 'V', grade: 'V4' }] };
+    const target = boulder ? problem : route;
+    const { p } = sessionDevice(mode);
+    let point;
+    p.liveFix = () => point;
+    const requests = [];
+    p.request = async query => {
+      requests.push(query);
+      return { [boulder ? 'problems' : 'routes']: [route, problem, target, { ...target, point: { lat: 38, lon: -120 } }] };
+    };
+    p.show('nearby');
+    assert.equal(requests.length, 0);
+    point = target.point;
+    p.updateNearby();
+    p.updateNearby();
+    await flushPromises();
+    assert.deepEqual(requests, [{ method: boulder ? 'climbProblems' : 'findRoutes', center: point }]);
+    assert.deepEqual(p.nearbyDisplayed.map(row => row.name), [target.name]);
+    p.chooseRoute(p.nearbyDisplayed[0]);
+    if (boulder) assert.equal(p.session.selectedProblem.grade, 'V4');
+    else assert.deepEqual(p.session.selectedRoute.route.pitches, target.pitches);
+    p.onDestroy();
+  }
+});
+
+test('Nearby re-queries after a rounded centre move and ignores late replies from the old centre', async () => {
+  const { p } = sessionDevice('Outdoor');
+  let point;
+  p.liveFix = () => point;
+  const requests = [], replies = [];
+  p.request = query => {
+    requests.push(query);
+    return new Promise(resolve => replies.push(resolve));
+  };
+  p.show('nearby');
+  assert.equal(requests.length, 0);
+  point = { lat: 37.7001, lon: -122.4001 };
+  p.updateNearby();
+  assert.equal(requests.length, 1);
+  point = { lat: 37.7004, lon: -122.4004 };
+  p.updateNearby();
+  assert.equal(requests.length, 1);
+  await flushPromises();
+  point = { lat: 37.7034, lon: -122.4004 };
+  p.updateNearby();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], { method: 'findRoutes', center: { lat: 37.7001, lon: -122.4001 } });
+  assert.deepEqual(requests[1], { method: 'findRoutes', center: point });
+  const stale = { ...outdoorRoute('Stale'), point: { lat: 37.7035, lon: -122.4004 } };
+  const fresh = { ...outdoorRoute('Fresh'), point: { lat: 37.7036, lon: -122.4004 } };
+  replies[0]({ routes: [stale] });
+  await flushPromises();
+  assert.deepEqual(p.nearbyLookup.online, []);
+  assert.equal(p.nearbyLookup.notice, 'Checking catalogue…');
+  assert.deepEqual(p.nearbyDisplayed.map(row => row.name), []);
+  replies[1]({ routes: [fresh, { ...outdoorRoute('Far'), point: { lat: 38, lon: -120 } }] });
+  await flushPromises();
+  assert.deepEqual(p.nearbyDisplayed.map(row => row.name), ['Fresh']);
+  p.onDestroy();
+});
+
+test('Nearby keeps saved sectors while offline, ignores late replies and retries on reopen', async () => {
+  const saved = outdoorRoute('Saved');
+  const { p } = sessionDevice('Outdoor', { nearbySectors: () => [saved] });
+  p.liveFix = () => saved.point;
+  let reply;
+  p.request = () => new Promise(resolve => { reply = resolve; });
+  p.show('nearby');
+  const names = () => p.nearbyDisplayed.map(row => row.name);
+  assert.deepEqual(names(), ['Saved']);
+  p.show('gps');
+  p.request = async () => { throw Error('offline'); };
+  p.show('nearby');
+  reply({ routes: [outdoorRoute('Late')] });
+  await flushPromises();
+  assert.deepEqual(names(), ['Saved']);
+  p.show('gps');
+  p.request = async () => ({ routes: [saved, ...Array.from({ length: 6 }, (_, i) => outdoorRoute('New ' + i))] });
+  p.show('nearby');
+  await flushPromises();
+  assert.deepEqual(names(), ['Saved', 'New 0', 'New 1']);
+  click(p, 'More');
+  click(p, 'More');
+  assert.deepEqual(names(), ['New 5']);
+  click(p, 'More');
+  assert.equal(names()[0], 'Saved');
+  p.onDestroy();
+});
+
+test('Nearby keeps online results and status after a phone refresh with no saved routes', async () => {
+  const route = outdoorRoute('Online');
+  const { p } = sessionDevice('Outdoor');
+  p.liveFix = () => route.point;
+  let resolveOnline;
+  p.request = query => query.method === 'findRoutes'
+    ? new Promise(resolve => { resolveOnline = resolve; })
+    : Promise.resolve({ routes: [] });
+  p.show('nearby');
+  await p.loadRoutes();
+  resolveOnline({ routes: [route] });
+  await flushPromises();
+  assert.deepEqual(p.nearbyDisplayed.map(row => row.name), ['Online']);
+  assert.equal(p.routeNotice, '');
+  assert.equal(p.dynamic.nearbyStatus.value, 'Within 150 m · nearest first');
+  p.onDestroy();
+});
+
+test('custom start prepares an online pitch guide on a watch with no saved areas', async () => {
+  const { p } = inputDevice({ realSectors: true });
+  openSetup(p, 'Outdoor');
+  const route = outdoorRoute('Ramp');
+  const requests = [];
+  p.request = async query => { requests.push(query); return { routes: [route] }; };
+  click(p, 'Choose route');
+  await flushPromises();
+  assert.deepEqual(requests, [{ method: 'findRoutes', center: route.point }]);
+  click(p, 'Ramp · 5.11a');
+  click(p, 'Prepare route');
+  assert.deepEqual(p.preparedRoute.route, route);
+  p.onDestroy();
+});
+
 test('personal nearby tap retains displayed route when the live nearest order changes', () => {
   const p = page();
   p.session = createSession('Outdoor', 0, { discipline: 'rock' });
@@ -3124,7 +3250,11 @@ test('Choose route opens the finder with offline areas available and Back return
     click(p, owner === 'setup' ? 'Choose route' : 'Routes');
     assert.equal(p.view, 'book');
     assert.equal(p.widgets.some(w => w.spec.text === 'Clear all'), false);
-    assert.ok(p.widgets.some(w => w.spec.text === 'Settings → Offline areas'));
+    if (owner === 'setup') assert.equal(p.bookPicker.level, 'list');
+    else {
+      assert.ok(p.widgets.some(w => w.spec.text === 'Settings → Offline areas'));
+      assert.ok(p.widgets.some(w => w.spec.text === 'Nearby climbs'));
+    }
     assert.equal(p.widgets.some(w => w.spec.text === 'Manage offline areas' || w.spec.text === 'Get areas from phone'), false);
     p.back(); assert.equal(p.view, owner);
   }
@@ -3273,6 +3403,26 @@ function sessionSearch(options) {
   for (const key of ['ABCDEF', 'A', 'MNOPQR', 'R', 'ABCDEF', 'C']) click(p, key);
   return p;
 }
+
+test('setup name search replaces a pending online location query without downloading an area', async () => {
+  const { p } = inputDevice({ realSectors: true });
+  openSetup(p, 'Outdoor');
+  let stale;
+  p.request = () => new Promise(resolve => { stale = resolve; });
+  click(p, 'Choose route');
+  click(p, 'Search by name');
+  const requests = [];
+  p.request = async query => { requests.push(query); return { routes: [outdoorRoute('Arch')] }; };
+  for (const key of ['ABCDEF', 'A', 'MNOPQR', 'R', 'ABCDEF', 'C', 'Done']) click(p, key);
+  stale({ routes: [outdoorRoute('Arc stale')] });
+  await flushPromises();
+  assert.deepEqual(requests, [{ method: 'findRoutes', name: 'ARC' }]);
+  assert.ok(!p.widgets.some(w => w.spec.text?.includes('Arc stale')));
+  click(p, 'Arch · 5.11a');
+  click(p, 'Prepare route');
+  assert.equal(p.preparedRoute.route.name, 'Arch');
+  p.onDestroy();
+});
 
 test('in-session route search works without downloads or GPS and preserves online pitches', async () => {
   const p = sessionSearch();

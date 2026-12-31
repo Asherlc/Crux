@@ -58,15 +58,18 @@ test('climbProblems forwards only validated name or center and does not persist 
   assert.equal(calls.length, 2);
 });
 
-test('Zepp route search forwards only the name and rejects coordinates', async () => {
+test('Zepp route search forwards a validated name or center', async () => {
   const calls = [];
   const service = side(storage(), undefined, { findRoutes: async query => { calls.push(query); return pack.routes; } });
   const lookup = fields => new Promise(resolve => service.onRequest({ method: 'findRoutes', ...fields },
     (error, data) => resolve({ error, data })));
   assert.deepEqual((await lookup({ name: ' Slab ' })).data, { routes: pack.routes });
-  assert.ok((await lookup({ center: { lat: 37, lon: -122 } })).error);
+  assert.ok((await lookup({ center: { lat: 37, lon: -122 } })).data);
   assert.ok((await lookup({ name: 'ab' })).error);
-  assert.deepEqual(calls, [{ name: 'Slab' }]);
+  assert.ok((await lookup({ name: ' Slab', center: { lat: 37, lon: -122 } })).error);
+  assert.ok((await lookup({})).error);
+  assert.ok((await lookup({ center: { lat: 91, lon: 0 } })).error);
+  assert.deepEqual(calls, [{ name: 'Slab' }, { center: { lat: 37, lon: -122 } }]);
 });
 
 test('climbProblems reports catalogue failures', async () => {

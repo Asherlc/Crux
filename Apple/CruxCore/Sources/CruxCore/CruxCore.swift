@@ -52,6 +52,10 @@ public final class CruxCore {
         guard let url = Bundle.module.url(forResource: resource, withExtension: "js") else {
             throw EngineError("Missing Crux JavaScript bundle: \(resource)")
         }
+        try evaluate(url)
+    }
+
+    private func evaluate(_ url: URL) throws {
         let source = try String(contentsOf: url, encoding: .utf8)
         let result = JS_Eval(context, source, source.utf8.count, url.lastPathComponent, JS_EVAL_TYPE_GLOBAL)
         defer { JS_FreeValue(context, result) }
@@ -184,6 +188,53 @@ public final class CruxCore {
         guard let text = JS_ToCString(context, result) else { throw exception() }
         defer { JS_FreeCString(context, text) }
         return String(cString: text)
+    }
+
+    public struct CatalogueRequest: Decodable, Sendable {
+        public let url: String
+        public let method, body: String?
+        public let headers: [String: String]?
+    }
+
+    // Keep provider code and outstanding promises separate from the workout engine.
+    public static func lookupClimbs(bouldering: Bool, query: String,
+                                    fetch: @escaping @Sendable (CatalogueRequest) async throws -> String) async throws -> [String] {
+        struct Batch: Decodable {
+            let requests: [CatalogueRequest]?
+            let rows: [String]?
+            let error: String?
+        }
+        guard let url = Bundle.main.url(forResource: "catalogue", withExtension: "js") else {
+            throw EngineError("Missing climbing catalogue")
+        }
+        let engine = try CruxCore()
+        try engine.evaluate(url)
+        _ = try engine.call("startClimbLookup", bouldering ? "boulder" : "route", query, bridgeName: "Catalogue")
+        while true {
+            try Task.checkCancellation()
+            var jobContext: OpaquePointer?
+            while true {
+                let status = JS_ExecutePendingJob(engine.runtime, &jobContext)
+                if status == 0 { break }
+                if status < 0 { throw engine.exception() }
+            }
+            let batch: Batch = try engine.decode(engine.call("lookupStep", bridgeName: "Catalogue"))
+            if let rows = batch.rows { return rows }
+            guard let requests = batch.requests, !requests.isEmpty else {
+                throw EngineError(batch.error ?? "Catalogue unavailable")
+            }
+            let bodies = await withTaskGroup(of: (Int, String?).self) { group in
+                for (index, request) in requests.enumerated() {
+                    group.addTask { (index, try? await fetch(request)) }
+                }
+                var replies = [String?](repeating: nil, count: requests.count)
+                for await (index, body) in group { replies[index] = body }
+                return replies
+            }
+            try Task.checkCancellation()
+            let json = String(decoding: try JSONEncoder().encode(bodies), as: UTF8.self)
+            _ = try engine.call("resolveLookupReplies", json, bridgeName: "Catalogue")
+        }
     }
 
     private func exception() -> EngineError {
