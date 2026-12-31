@@ -120,12 +120,16 @@ final class WatchParityTests: XCTestCase {
             tap(app, "End pitch")
             wait(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Next pitch")).firstMatch, "Next pitch")
             tap(app, "Next pitch", byPrefix: true)
+            tap(app, "Record pitch and continue")
         } else {
             tap(app, "Resume")
         }
 
         tap(app, "Flash")
         wait(app.buttons["Pause"], "Rest after flash")
+        if mode == "Climbing" {
+            wait(app.buttons["Review climb 2"], "Review climb 2 exists")
+        }
         tap(app, "Pause")
         orderedActions(app, f.pause)
 
@@ -140,7 +144,7 @@ final class WatchParityTests: XCTestCase {
         tap(app, "Save & finish")
         wait(app.staticTexts["Logbook"], "Home after save")
         shot("\(mode)-save-home")
-        let expected = mode == "Climbing" ? "1 of 2 sent" : "1 of 1 sent"
+        let expected = mode == "Climbing" ? "1 of 3 sent" : "1 of 1 sent"
         let row = app.staticTexts[expected]
         XCTAssertTrue(row.waitForExistence(timeout: 8), expected)
     }

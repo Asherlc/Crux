@@ -35,17 +35,21 @@ if [[ -n "${DOFEK_CLIENT_ID:-}" || -n "${DOFEK_HOST:-}" ]]; then
   : "${DOFEK_CLIENT_ID:?Missing Dofek public client ID}" "${DOFEK_HOST:?Missing Dofek callback host}"
   entitlements=Dofek.entitlements
 fi
-xcodebuild archive -quiet -project Apple/Crux.xcodeproj -scheme Crux \
-  -destination 'generic/platform=iOS' -archivePath "$archive" \
+time xcodebuild archive -project Apple/Crux.xcodeproj -scheme Crux \
+  -destination 'generic/platform=iOS' -resultBundlePath "$RUNNER_TEMP/Crux.xcresult" -archivePath "$archive" \
   DOFEK_CLIENT_ID="${DOFEK_CLIENT_ID:-}" DOFEK_HOST="${DOFEK_HOST:-}" CRUX_PHONE_ENTITLEMENTS="$entitlements" \
   MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" \
   DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" \
-  CRUX_PHONE_PROFILE="$phone" CRUX_WATCH_PROFILE="$watch"
+  CRUX_PHONE_PROFILE="$phone" CRUX_WATCH_PROFILE="$watch" \
+  COMPILATION_CACHE_ENABLE_CACHING=YES -quiet -showBuildTimingSummary
 app="$archive/Products/Applications/Crux.app"
 codesign --verify --deep --strict "$app"
+test -x "$app/Watch/CruxWatch.app/CruxWatch"
 for bundle in "$app" "$app/Watch/CruxWatch.app"; do
   test "$(plutil -extract CFBundleShortVersionString raw "$bundle/Info.plist")" = "$version"
   test "$(plutil -extract CFBundleVersion raw "$bundle/Info.plist")" = "$build"
+  test "$(plutil -extract DTPlatformVersion raw "$bundle/Info.plist" | cut -d. -f1)" -ge 27
+  test "$(plutil -extract ITSAppUsesNonExemptEncryption raw "$bundle/Info.plist")" = false
 done
 
 options="$RUNNER_TEMP/ExportOptions.plist"
