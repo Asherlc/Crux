@@ -146,6 +146,15 @@ public final class CruxCore {
         try call("finish", json, String(now))
     }
 
+    public func markRecording(_ json: String, device: String, at: Int64) throws -> String {
+        try call("markRecording", json, device, String(at))
+    }
+
+    public func reconcile(watch: String, phone: String, now: Int64) throws -> String? {
+        let merged = try call("reconcileRecordings", watch, phone, String(now))
+        return merged.isEmpty ? nil : merged
+    }
+
     public func totals(_ json: String, now: Int64) throws -> Totals {
         try decode(call("totals", json, String(now)))
     }

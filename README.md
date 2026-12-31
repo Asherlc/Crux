@@ -42,9 +42,13 @@ The first build downloads and verifies the pinned QuickJS-NG source. Only the en
 
 ### Record on iPhone or Apple Watch
 
-On iPhone, start **Bouldering** or **Climbing** from **Record**. On Apple Watch, choose either mode from Home. The watch needs to reach your iPhone to start so the two devices can’t start separate sessions. Once recording, you can keep climbing without the connection.
+Choose **Bouldering** or **Climbing** on the watch Home screen or the iPhone **Record** tab. Either device can start, record and save independently. When both apps are available, Crux automatically shares the current session. You can log climbs, pause, resume and finish on either device. If the connection drops, changes sync when the devices reconnect.
 
-When Crux is open on the other device, it automatically shows the session’s timer, phase and stats as updates arrive. Pause, resume, save or discard on the device that started recording. Only that device writes an Apple Health workout if enabled. If you finish on the watch while disconnected, reconnect to sync before starting on iPhone.
+If you started independently on both devices, Crux looks for a single matching recording of the same activity. The recordings must overlap for at least half the shorter session and either overlap for a minute or start within 30 seconds of each other. Crux uses the earlier start, combines compatible climbs in time order and counts overlapping pauses once. A manual result takes priority over a matching automatic detection. A discard does not remove a newer recording with additional climbs.
+
+Look for **Review overlap** in the logbook if Crux finds conflicting climbs, a different activity or an uncertain match. Separate recordings stay in the logbook. Conflicting versions of a shared recording appear under **Other recording** in its details. Crux leaves existing logbook corrections in place.
+
+The device that started a shared workout writes it to Apple Health if enabled. If two independent workouts are still running when they merge, Crux keeps one Health recorder, preferring the watch when both are enabled. Merging logbook entries cannot undo workouts or external uploads already saved independently.
 
 Choose **Climbing** (Lead or Top rope), **Bouldering** or **Logbook** from the watch Home. In **Settings**, enable only the sensors and detection features you want.
 
@@ -61,7 +65,7 @@ Choose **Climbing** (Lead or Top rope), **Bouldering** or **Logbook** from the w
 - Turning on **Apple Health** in Settings requests permission to save workouts and read heart rate. Watch and iOS 26+ use live climbing workouts. On earlier iOS versions Crux saves the workout with pause events at the end. For wrist-down recording, enable Apple Health on the Watch. If permission is denied, Crux keeps a local log.
 - **Settings → Strava & FIT sync** on iPhone can upload finished activities over HTTPS. Enter the full relay URL (`https://<host>/api/strava`) and the relay upload token, then tap **Enable FIT uploads**. Generate the phone relay token once and reuse it across relay restarts. Uploads omit coordinates. The relay is single-account and uses the existing single FIT destination. When renewing a token, confirm you are using the same account to keep pending uploads and the original start date. For another account or receiver URL, finish any pending uploads before disconnecting. Disconnecting clears the queue.
 
-Each transition saves the session locally. While recording, sensor-only changes are checkpointed every 15 seconds and when leaving the foreground. Crux remembers outgoing session transfers across restarts and retries them when WatchConnectivity reconnects. Receiving a session does not queue a return transfer. The receiving device keeps the original Crux JSON and does not write another Health workout. Open a logbook entry and tap **Sync session** to resend its original recording. Corrections and notes stay local to the device where you made them.
+Each transition saves the session locally. While recording, sensor-only changes are checkpointed every 15 seconds and when leaving the foreground. Crux remembers outgoing session transfers across restarts and retries them when WatchConnectivity reconnects. Large recordings may show only a summary on the other device until the full recording transfers. Open a logbook entry and tap **Sync session** to resend the saved recording. Corrections and notes made after saving stay local to the device where you made them.
 
 ### Automatic TestFlight upload and App Store release
 

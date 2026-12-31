@@ -233,6 +233,7 @@ struct Recorder: View {
                     NavigationLink { SessionDetail(entry: entry, book: book) } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(entry.title).bold()
+                            if book.needsReview(entry) { Label("Review overlap", systemImage: "clock").font(.caption).foregroundStyle(.orange) }
                             Text(entry.date, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
                             Text(entry.session.mode == "Hangboard" ? Duration.milliseconds(entry.totals.totalDuration).formatted() : "\(entry.totals.sends) of \(entry.session.attempts.count) sent")
                                 .font(.subheadline).foregroundStyle(lime)
@@ -271,6 +272,7 @@ struct Recorder: View {
                     }
                     Text(entry.date, format: .dateTime.month().day().hour().minute())
                         .font(.caption).foregroundStyle(.secondary)
+                    if book.needsReview(entry) { Text("Review overlap").font(.caption).foregroundStyle(.orange) }
                     if entry.session.mode == "Hangboard" {
                         Text(Duration.milliseconds(entry.totals.totalDuration).formatted())
                     } else {

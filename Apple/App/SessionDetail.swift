@@ -8,6 +8,21 @@ struct SessionDetail: View {
     var body: some View {
         let shown = book.history.first(where: { $0.id == entry.id }) ?? entry
         List {
+            if let alternative = book.alternatives[shown.id] {
+                Section("Other recording") {
+                    Text("Crux kept both versions because the climbs or edits conflict.")
+                    Text(alternative.title)
+                    Text(alternative.date, format: .dateTime.month().day().hour().minute())
+                    ForEach(alternative.session.attempts.indices, id: \.self) { index in
+                        let attempt = alternative.session.attempts[index]
+                        Text([attempt.routeName, attempt.grade, attempt.style].compactMap { $0 }.joined(separator: " · "))
+                    }
+                }
+            } else if book.needsReview(shown) {
+                Section("Review overlap") {
+                    Text("Another recording overlaps this one. Both are in your logbook.")
+                }
+            }
             Section(shown.date.formatted(date: .abbreviated, time: .shortened)) {
                 if shown.session.mode == "Outdoor" {
                     LabeledContent("Routes", value: "\(shown.totals.routes)")
