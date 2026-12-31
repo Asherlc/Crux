@@ -11,12 +11,20 @@ import { zoneLoad as load } from '../common/load.js';
 import { validFix } from '../common/outdoor.js';
 export * from './logbook.js';
 export * from './training.js';
+export { markRecording, reconcileRecordings } from './reconcile.js';
+
 import { validateArea } from '../common/areas.js';
 import { wallFix, nextRoutePitch, mergedRouteMatches, usableRoute, usableProblem, routeKey } from '../common/watch-gps.js';
 import { activityAlert } from '../common/alerts.js';
 import { validBelayAltitude, trackBelay, possibleBelayAt, observeStop, stoppedHigh } from '../common/belay.js';
 import { recordZone } from './metrics.js';
 export { configureMetrics, zoneSummary, metrics } from './metrics.js';
+
+export function watchWorkout(json) {
+  const record = JSON.parse(json);
+  record.appleHealthOwner = 'watch';
+  return JSON.stringify(record);
+}
 
 export function grades(system) {
   if (!Array.isArray(ladders[system])) throw new Error('Unknown grading system');
@@ -293,7 +301,10 @@ export function review(json, index, style, grade = '', problem = '') {
   const record = session.restoreSession(json);
   const attempt = record.attempts[Number(index)];
   if (!attempt?.unreviewed) throw new Error('No detected climb to review');
-  if (style === 'discard') session.removeAttempt(record, Number(index));
+  if (style === 'discard') {
+    (record.appleDiscardedAttempts ??= []).push(attempt.startedAt);
+    session.removeAttempt(record, Number(index));
+  }
   else {
     if (problem) {
       if (record.mode !== 'Boulder') throw new Error('Only bouldering attempts can use problems');

@@ -4,9 +4,9 @@ packages:
     path: CruxCore
 settings:
   CODE_SIGN_ENTITLEMENTS: Crux.entitlements
-  INFOPLIST_KEY_NSHealthShareUsageDescription: Crux uses heart rate during your climbing workout.
+  INFOPLIST_KEY_NSHealthShareUsageDescription: Crux reads heart rate during climbs and checks saved Crux workouts for duplicates.
   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-  INFOPLIST_KEY_NSHealthUpdateUsageDescription: Crux saves your climbing workouts to Apple Health.
+  INFOPLIST_KEY_NSHealthUpdateUsageDescription: Crux saves your climbs to Apple Health and removes verified duplicate Crux workouts.
   INFOPLIST_KEY_NSMotionUsageDescription: Crux uses changes in altitude and movement to detect climbs and estimate ascent.
   INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Crux uses your location for nearby route and problem matching and saves climb start locations for later matching. Nearby searches send rounded coordinates to climbing catalogues.
   GENERATE_INFOPLIST_FILE: YES
@@ -47,6 +47,7 @@ targets:
       properties:
         ITSAppUsesNonExemptEncryption: false
         WKBackgroundModes: [workout-processing]
+        WKRunsIndependentlyOfCompanionApp: true
     deploymentTarget: "10.0"
     sources: [App, {path: catalogue.js, buildPhase: resources}]
     dependencies:

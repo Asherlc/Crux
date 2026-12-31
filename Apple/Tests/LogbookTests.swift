@@ -1,4 +1,5 @@
 import CruxCore
+import HealthKit
 import XCTest
 #if os(watchOS)
 @testable import CruxWatch
@@ -7,6 +8,154 @@ import XCTest
 #endif
 
 final class LogbookTests: XCTestCase {
+    @MainActor
+    func testLargeLiveRecordingStillDeliversControls() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sender = try Logbook(directory: root.appending(path: "sender"))
+        let receiver = try Logbook(directory: root.appending(path: "receiver"))
+        sender.companion.bind(for: sender)
+        receiver.companion.bind(for: receiver)
+        let id = milliseconds() - 60000
+        let initial = try sender.core.markRecording(sender.core.start(mode: "Boulder", now: id),
+                                                    device: "watch", at: id)
+        try receiver.receiveLive(Entry(initial, core: receiver.core), at: id)
+        let paused = try sender.core.pause(initial, now: id + 30000)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(paused.utf8)) as? [String: Any])
+        fields["sensorLog"] = (0..<4000).map { [Double($0), Double($0) * 0.123456789, Double($0 * $0)] }
+        let raw = String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+        let entry = try Entry(sender.core.markRecording(raw, device: "watch", at: id + 30000), core: sender.core)
+        let update = try XCTUnwrap(sender.companion.liveUpdate(for: entry, pulse: nil))
+        XCTAssertGreaterThan(try JSONEncoder().encode(update).count, 48000)
+        let data = try sender.companion.encodeLive(update)
+        XCTAssertLessThan(data.count, 48000)
+        receiver.companion.applyLive(data)
+        XCTAssertEqual(receiver.active?.session.phase, "paused")
+    }
+
+    @MainActor
+    func testRepeatedConflictingTransfersSurviveReload() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let id = milliseconds() - 100_000
+        func recording(_ mode: String, _ device: String, _ duration: Int64) throws -> String {
+            let start = try book.core.start(mode: mode, now: id)
+            let end = try book.core.finish(start, now: id + duration)
+            return try book.core.markRecording(end, device: device, at: id + duration)
+        }
+        let first = try recording("Boulder", "phone", 50_000)
+        let second = try recording("Boulder", "phone", 60_000)
+        try book.receive(recording("Outdoor", "watch", 70_000))
+        for json in [first, second, first] { try book.receive(json) }
+        let unreadable = root.appending(path: "\(id + 1).review")
+        try Data("partial".utf8).write(to: unreadable)
+        let reopened = try Logbook(directory: root)
+        XCTAssertNotNil(reopened.error)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unreadable.path))
+        try reopened.receive(second)
+        XCTAssertEqual(reopened.history.count, 1)
+        XCTAssertEqual(reopened.alternatives[id]?.count, 2)
+        XCTAssertEqual(Set((reopened.alternatives[id] ?? []).map(\.json)), Set([first, second]))
+    }
+
+    func testOnlyFullyCoveredLocalWorkoutWithoutMeasurementsCanRetire() {
+        let local = UUID()
+        let remote = UUID()
+        func recording(_ owner: String, _ start: Double, _ end: Double, measured: Bool = false) -> HealthRecording {
+            HealthRecording(id: owner == "watch" ? 100 : 101, owner: owner,
+                            uuid: owner == "watch" ? remote : local,
+                            start: Date(timeIntervalSince1970: start), end: Date(timeIntervalSince1970: end),
+                            containsMeasurements: measured)
+        }
+        let phone = recording("phone", 10, 100)
+        let watch = recording("watch", 10, 100)
+        XCTAssertTrue(phone.canRetire(keeping: watch, localUUID: local, device: "phone"))
+        XCTAssertFalse(watch.canRetire(keeping: phone, localUUID: remote, device: "watch"))
+        XCTAssertTrue(watch.canRetire(keeping: recording("phone", 9, 101), localUUID: remote, device: "watch"))
+        XCTAssertFalse(phone.canRetire(keeping: watch, localUUID: remote, device: "phone"))
+        XCTAssertFalse(phone.canRetire(keeping: watch, localUUID: local, device: "watch"))
+        XCTAssertFalse(phone.canRetire(keeping: phone, localUUID: local, device: "phone"))
+        XCTAssertFalse(phone.canRetire(keeping: recording("watch", 11, 101), localUUID: local, device: "phone"))
+        XCTAssertFalse(phone.canRetire(keeping: recording("watch", 9, 99), localUUID: local, device: "phone"))
+        XCTAssertFalse(recording("phone", 10, 10).canRetire(keeping: watch, localUUID: local, device: "phone"))
+        XCTAssertFalse(recording("phone", 11, 99, measured: true)
+            .canRetire(keeping: watch, localUUID: local, device: "phone"))
+    }
+
+    @MainActor
+    func testCleanupRequiresOriginalCruxSourceAndHealthMetadata() throws {
+        let core = try CruxCore()
+        let id: Int64 = 1_700_000_000_000
+        let phone = try core.markRecording(core.start(mode: "Boulder", now: id, health: true),
+                                            device: "phone", at: id)
+        let paused = try core.pause(phone, now: id + 59000)
+        let finished = try Entry(core.finish(paused, now: id + 60000), core: core)
+        let tags = HealthRecording.metadata(id: id, owner: "phone")
+        let end = finished.date.addingTimeInterval(60)
+        func matches(_ metadata: [String: Any], source: String = "com.asherlc.crux", offset: Double = 0) -> Bool {
+            HealthRecording.matches(finished.session, source: source, metadata: metadata,
+                                    start: finished.date, end: end.addingTimeInterval(offset))
+        }
+        XCTAssertTrue(matches(tags))
+        XCTAssertFalse(matches([:]))
+        XCTAssertFalse(matches(tags, source: "com.example.workouts"))
+        XCTAssertFalse(matches(tags, offset: 2))
+        XCTAssertFalse(matches(HealthRecording.metadata(id: id + 1, owner: "phone")))
+        XCTAssertFalse(matches(HealthRecording.metadata(id: id, owner: "watch")))
+        var manual = tags
+        manual[HKMetadataKeyWasUserEntered] = true
+        XCTAssertFalse(matches(manual))
+    }
+
+    @MainActor
+    func testHealthHandoffSurvivesPhoneEditAndReload() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let id = milliseconds() - 1000
+        let phone = try book.core.markRecording(book.core.start(mode: "Boulder", now: id, health: true),
+                                                device: "phone", at: id)
+        let watch = try book.core.watchWorkout(phone)
+        let edit = try book.core.markRecording(phone, device: "phone", at: id + 500)
+        let merged = try XCTUnwrap(book.core.reconcile(watch: watch, phone: edit, now: id + 600))
+        try book.receiveLive(Entry(merged, core: book.core), at: id + 600)
+        let saved = try XCTUnwrap(Logbook(directory: root).active?.session)
+        XCTAssertEqual(saved.appleSource, "phone")
+        XCTAssertEqual(saved.workoutOwner, "watch")
+        XCTAssertEqual(saved.appleWorkoutID, id)
+        let uuid = UUID()
+        book.healthSaved(id: id, uuid: uuid)
+        let active = try XCTUnwrap(book.active)
+        let persisted = try String(contentsOf: root.appending(path: "\(active.id).json"), encoding: .utf8)
+        XCTAssertEqual(try String(contentsOf: root.appending(path: "\(id).health"), encoding: .utf8), uuid.uuidString)
+        XCTAssertFalse(persisted.contains(uuid.uuidString))
+        XCTAssertFalse(active.json.contains(uuid.uuidString))
+        let metadata = HealthRecording.metadata(id: id, owner: "watch")
+        XCTAssertEqual(metadata[HKMetadataKeySyncIdentifier] as? String, HealthRecording.syncID(id))
+        XCTAssertEqual(metadata[HKMetadataKeySyncVersion] as? Int, 1)
+        XCTAssertEqual(metadata[HealthRecording.ownerKey] as? String, "watch")
+    }
+
+    #if os(watchOS)
+    @MainActor
+    func testLateAndUnrelatedWorkoutOffersKeepPhoneOwnership() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let id = milliseconds()
+        let phone = try book.core.markRecording(book.core.start(mode: "Boulder", now: id, health: true),
+                                                device: "phone", at: id)
+        try book.receiveLive(Entry(phone, core: book.core), at: id)
+        let late = book.canAcceptWorkout(id, until: .distantPast)
+        let unrelated = book.canAcceptWorkout(id + 1, until: .distantFuture)
+        XCTAssertFalse(late)
+        XCTAssertFalse(unrelated)
+        XCTAssertNil(book.workout.recordingID)
+        XCTAssertEqual(book.active?.session.workoutOwner, "phone")
+    }
+    #endif
+
     @MainActor
     func testNearbySearchChangesWithSessionOrDiscoveryCenter() {
         let point = Session.Point(lat: 37.7, lon: -119.6)
@@ -60,6 +209,176 @@ final class LogbookTests: XCTestCase {
         reloaded.selectRoute(nil)
         XCTAssertEqual(reloaded.grade, "")
     }
+    #endif
+
+    @MainActor
+    func testDuplicateStartKeepsFirstSession() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        await book.start("Boulder", automatic: false, health: false)
+        let first = try XCTUnwrap(book.active)
+        await book.start("Outdoor", automatic: false, health: false)
+        XCTAssertEqual(book.active?.id, first.id)
+        XCTAssertEqual(book.active?.session.mode, "Boulder")
+    }
+
+    @MainActor
+    func testLiveOrderingAndRemoteStartExclusion() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let companion = book.companion
+        companion.bind(for: book)
+        let now = Date()
+        let live = LiveStatus(id: 100, title: "Climbing", phase: "climb", grade: "5.8",
+                              sends: 1, routes: 1, elapsed: 5000, pulse: 130, updated: now)
+        let paused = LiveStatus(id: 100, title: live.title, phase: "paused", grade: live.grade,
+                                sends: 1, routes: 1, elapsed: 6000, pulse: nil, updated: now + 1)
+        let stale = LiveStatus(id: 99, title: live.title, phase: "rest", grade: nil, sends: 0,
+                               routes: 0, elapsed: 0, pulse: nil, updated: now - 120)
+        companion.applyLive(try JSONEncoder().encode(stale))
+        XCTAssertNil(companion.remote)
+        companion.applyLive(try JSONEncoder().encode(live))
+        XCTAssertEqual(companion.remote, live)
+        companion.applyLive(try JSONEncoder().encode(LiveUpdate(live: paused, updated: now + 1, lastEnded: nil)))
+        companion.apply(LiveUpdate(live: live, updated: now, lastEnded: nil))
+        companion.apply(LiveUpdate(live: nil, updated: now + 2, lastEnded: 99))
+        XCTAssertEqual(companion.remote, paused)
+        await book.start("Boulder", automatic: false, health: false)
+        XCTAssertNil(book.active)
+        companion.apply(LiveUpdate(live: nil, updated: now + 3, lastEnded: 100))
+        companion.apply(LiveUpdate(live: paused, updated: now + 4, lastEnded: nil))
+        XCTAssertNil(companion.remote)
+    }
+
+    @MainActor
+    func testBoundRecorderCanStartAndFinishOffline() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        book.companion.bind(for: book)
+        await book.start("Boulder", automatic: false, health: false)
+        let active = try XCTUnwrap(book.active)
+        XCTAssertNil(book.error)
+        XCTAssertFalse(book.starting)
+        book.save(active) { try book.core.pause($0, now: $1) }
+        book.save(try XCTUnwrap(book.active)) { try book.core.finish($0, now: $1) }
+        XCTAssertNil(book.active)
+        XCTAssertEqual(book.history.count, 1)
+        let reopened = try Logbook(directory: root)
+        XCTAssertEqual(reopened.history.count, 1)
+        XCTAssertNil(reopened.active)
+    }
+
+    @MainActor
+    func testMirroredRecordingCanBeEditedAndFinishedOnEitherDevice() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try Logbook(directory: root.appending(path: "first"))
+        let second = try Logbook(directory: root.appending(path: "second"))
+        first.companion.bind(for: first)
+        second.companion.bind(for: second)
+        await first.start("Boulder", automatic: false, health: false)
+        let start = try XCTUnwrap(first.active)
+        let update = try XCTUnwrap(first.companion.liveUpdate(for: start, pulse: nil))
+        second.companion.applyLive(try JSONEncoder().encode(update))
+        XCTAssertEqual(second.active?.id, start.id)
+        await second.start("Outdoor", automatic: false, health: false)
+        XCTAssertEqual(second.active?.id, start.id)
+        second.save { try $0.startAttempt(start.json, grade: "V3", now: $1) }
+        let climb = try XCTUnwrap(second.active)
+        second.save { try $0.finishAttempt(climb.json, style: "Flash", now: $1) }
+        first.companion.apply(try XCTUnwrap(second.companion.liveUpdate(for: second.active, pulse: nil)))
+        XCTAssertEqual(first.active?.totals.sends, 1)
+        first.save { try $0.pause(try XCTUnwrap(first.active).json, now: $1) }
+        second.companion.apply(try XCTUnwrap(first.companion.liveUpdate(for: first.active, pulse: nil)))
+        XCTAssertEqual(second.active?.session.phase, "paused")
+        let reopened = try Logbook(directory: second.companionDirectory)
+        let paused = try XCTUnwrap(reopened.active)
+        reopened.save { try $0.finish(paused.json, now: $1) }
+        let finished = try XCTUnwrap(reopened.history.first)
+        try first.receive(finished.json)
+        try first.receive(finished.json)
+        XCTAssertNil(first.active)
+        XCTAssertEqual(first.history.map(\.id), [start.id])
+        XCTAssertEqual(first.history.first?.totals.sends, 1)
+        let restored = try Logbook(directory: first.companionDirectory)
+        restored.companion.bind(for: restored)
+        restored.companion.apply(update)
+        XCTAssertNil(restored.active)
+    }
+
+    @MainActor
+    func testIndependentOverlapsConvergeAndSurviveRedelivery() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let core = book.core
+        let t = milliseconds() - 500_000
+        func recording(_ device: String, _ offset: Int64, _ at: Int64, _ grade: String) throws -> String {
+            let start = try core.start(mode: "Boulder", now: t + offset)
+            let climb = try core.startAttempt(start, grade: grade, now: t + at)
+            let rest = try core.finishAttempt(climb, style: "Flash", now: t + at + 5000)
+            return try core.markRecording(core.finish(rest, now: t + 400_000), device: device, at: t + 400_000)
+        }
+        let watch = try recording("watch", 0, 120_000, "V3")
+        let phone = try recording("phone", 60_000, 180_000, "V5")
+        for (index, pair) in [[phone, watch], [watch, phone]].enumerated() {
+            let folder = root.appending(path: String(index))
+            let receiver = try Logbook(directory: folder)
+            for raw in pair { try receiver.receive(raw) }
+            // Simulate a crash between the canonical write and old-file removal.
+            let unfinished = try core.start(mode: "Boulder", now: t + 60_000)
+            try Data(unfinished.utf8).write(to: folder.appending(path: "\(t + 60_000).json"))
+            let reopened = try Logbook(directory: folder)
+            XCTAssertNil(reopened.active)
+            XCTAssertNil(reopened.recorderEntry)
+            for raw in pair { try reopened.receive(raw) }
+            XCTAssertEqual(reopened.history.map(\.id), [t])
+            XCTAssertEqual(reopened.history.first?.session.attempts.compactMap(\.grade), ["V3", "V5"])
+            XCTAssertEqual(reopened.history.first?.totals.routes, 2)
+            reopened.companion.bind(for: reopened)
+            let stale = LiveStatus(id: t + 60_000, title: "Boulder", phase: "rest", grade: nil, sends: 0,
+                                   routes: 0, elapsed: 0, pulse: nil, updated: Date())
+            reopened.companion.applyLive(try JSONEncoder().encode(stale))
+            XCTAssertNil(reopened.companion.remote)
+        }
+        try book.receive(phone)
+        let ambiguous = try recording("watch", 0, 181_000, "V4")
+        try book.receive(ambiguous)
+        let restored = try Logbook(directory: root)
+        XCTAssertEqual(restored.history.count, 2)
+        XCTAssertTrue(restored.history.allSatisfy { restored.needsReview($0) })
+    }
+
+    @MainActor
+    func testDiscardOnlyClearsAnUnchangedMirror() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sender = try Logbook(directory: root.appending(path: "source"))
+        sender.companion.bind(for: sender)
+        await sender.start("Boulder", automatic: false, health: false)
+        let start = try XCTUnwrap(sender.active)
+        let starting = try XCTUnwrap(sender.companion.liveUpdate(for: start, pulse: nil))
+        sender.save { try $0.pause(start.json, now: $1) }
+        sender.discard(try XCTUnwrap(sender.active))
+        let idle = try XCTUnwrap(sender.companion.liveUpdate(for: nil, pulse: nil))
+        for edited in [false, true] {
+            let book = try Logbook(directory: root.appending(path: String(edited)))
+            book.companion.bind(for: book)
+            book.companion.apply(starting)
+            if edited {
+                book.save { try $0.startAttempt(start.json, grade: "V2", now: $1) }
+                let climb = try XCTUnwrap(book.active)
+                book.save { try $0.finishAttempt(climb.json, style: "Flash", now: $1) }
+            }
+            book.companion.apply(idle)
+            XCTAssertEqual(book.active != nil, edited)
+        }
+    }
+
+    #if os(iOS)
 
     @MainActor
     func testAreasWithSameLeafNameKeepDistinctFileIdentity() throws {

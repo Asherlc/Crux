@@ -1,5 +1,19 @@
 import SwiftUI
 import CruxCore
+#if os(watchOS)
+import HealthKit
+import WatchConnectivity
+import WatchKit
+
+final class WatchDelegate: NSObject, WKApplicationDelegate {
+    func handle(_ workoutConfiguration: HKWorkoutConfiguration) {
+        // A wake request has no Crux ID. Only the matching live message
+        // can hand off a workout, including after a delayed launch.
+        guard workoutConfiguration.activityType == .climbing else { return }
+        Task { @MainActor in (WCSession.default.delegate as? Companion)?.connected() }
+    }
+}
+#endif
 
 
 let lime = Color(red: 0.77, green: 0.98, blue: 0.27)
@@ -19,6 +33,9 @@ private func action(_ title: String, _ icon: String, primary: Bool = false,
 
 @main
 struct CruxApp: App {
+    #if os(watchOS)
+    @WKApplicationDelegateAdaptor(WatchDelegate.self) private var watchDelegate
+    #endif
     private let logbook: Result<Logbook, Error>
     @Environment(\.scenePhase) private var scenePhase
 
@@ -52,6 +69,7 @@ struct CruxApp: App {
                     Text(error.localizedDescription).padding()
                 }
             }
+            .id((try? logbook.get())?.companion.remote?.id ?? 0)
             .tint(lime)
             .preferredColorScheme(.dark)
         }
@@ -92,13 +110,13 @@ struct Recorder: View {
     var body: some View {
         Group {
             #if os(iOS)
-            if book.recorderEntry != nil {
-                recorderScroll
-            } else {
-                phoneHome
-            }
+            if book.recorderEntry == nil { phoneHome } else { recorderScroll }
             #else
-            recorderScroll
+            if let live = book.companion.remote, book.recorderEntry == nil {
+                remoteSession(live)
+            } else {
+                recorderScroll
+            }
             #endif
         }
         .sensoryFeedback(.warning, trigger: book.metricAlert) { _, new in new != nil }
@@ -147,6 +165,32 @@ struct Recorder: View {
         #endif
     }
 
+    private func remoteSession(_ live: LiveStatus) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                TimelineView(.periodic(from: .now, by: 5)) { context in
+                    RemoteLivePanel(live: live, now: context.date)
+                }
+                #if os(iOS)
+                Text("Pause or finish this session on your Apple Watch.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                #else
+                Text("Pause or finish this session on your iPhone.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                #endif
+            }
+            .buttonStyle(.plain)
+            #if os(iOS)
+            .padding(20)
+            #endif
+        }
+        .background(Color(red: 0.035, green: 0.05, blue: 0.063).ignoresSafeArea())
+        .navigationTitle(live.title)
+        #if os(watchOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
     #if os(iOS)
     private var phoneHome: some View {
         VStack(spacing: 0) {
@@ -164,7 +208,8 @@ struct Recorder: View {
             switch phoneTab {
             case "Areas": AreaDownloadView(book: book)
             case "Settings": settings
-            case "Record": liveTab
+            case "Record":
+                if let live = book.companion.remote { remoteSession(live) } else { liveTab }
             default: logbookTab
             }
         }
@@ -178,11 +223,6 @@ struct Recorder: View {
                 action("Bouldering", "figure.climbing", primary: true) { startPhone("Boulder") }
                 action("Climbing", "mountain.2.fill") { startPhone("Outdoor") }
                 if let status = book.companion.status { Text(status).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
-                if let live = book.companion.remote {
-                    TimelineView(.periodic(from: .now, by: 5)) { context in RemoteLivePanel(live: live, now: context.date) }
-                } else {
-                    Text("No active session from your paired watch.").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                }
             }.padding(20)
         }
     }
@@ -211,6 +251,7 @@ struct Recorder: View {
                     NavigationLink { SessionDetail(entry: entry, book: book) } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(entry.title).bold()
+                            if book.needsReview(entry) { Label("Review overlap", systemImage: "clock").font(.caption).foregroundStyle(.orange) }
                             Text(entry.date, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
                             Text(entry.session.mode == "Hangboard" ? Duration.milliseconds(entry.totals.totalDuration).formatted() : "\(entry.totals.sends) of \(entry.session.attempts.count) sent")
                                 .font(.subheadline).foregroundStyle(lime)
@@ -223,11 +264,6 @@ struct Recorder: View {
     #endif
 
     @ViewBuilder private var home: some View {
-        if let live = book.companion.remote {
-            TimelineView(.periodic(from: .now, by: 5)) { context in
-                RemoteLivePanel(live: live, now: context.date)
-            }
-        }
         action("Bouldering", "figure.climbing", primary: true) {
             Task { await book.start("Boulder", automatic: automatic, health: health, settings: sessionSettings) }
         }
@@ -254,6 +290,7 @@ struct Recorder: View {
                     }
                     Text(entry.date, format: .dateTime.month().day().hour().minute())
                         .font(.caption).foregroundStyle(.secondary)
+                    if book.needsReview(entry) { Text("Review overlap").font(.caption).foregroundStyle(.orange) }
                     if entry.session.mode == "Hangboard" {
                         Text(Duration.milliseconds(entry.totals.totalDuration).formatted())
                     } else {
