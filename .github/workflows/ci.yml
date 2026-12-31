@@ -109,25 +109,47 @@ jobs:
           if-no-files-found: error
 
   apple:
-    name: Test and build iPhone and Apple Watch
+    name: Test and build ${{ matrix.lane }}
     needs: version
     if: ${{ !cancelled() && (needs.version.result == 'success' || needs.version.result == 'skipped') }}
     runs-on: xcode-27
     timeout-minutes: 60
+    env:
+      APPLE_LANE: ${{ matrix.lane }}
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ASC_APP_ID != '' && '["iPhone","Watch"]' || '["iPhone","Watch","Archive"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha || github.sha }}
           persist-credentials: false
+      - &xcode_version
+        name: Identify Xcode build
+        id: xcode
+        run: |
+          echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+      - &xcode_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Developer/Xcode/DerivedData/CompilationCache.noindex
+          key: xcode-v1-${{ runner.arch }}-${{ steps.xcode.outputs.build }}-${{ env.APPLE_LANE }}-${{ hashFiles('Apple/Makefile', 'Apple/project.yml', 'Apple/CruxCore/Package.swift', 'Apple/CruxCore/Sources/**/*.swift', 'Apple/CruxCore/Sources/CQuickJS/include/**', 'Apple/App/**/*.swift', 'Apple/Tests/**/*.swift', 'Apple/WatchUITests/**/*.swift') }}
+          restore-keys: |
+            xcode-v1-${{ runner.arch }}-${{ steps.xcode.outputs.build }}-${{ env.APPLE_LANE }}-
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - run: brew install xcodegen
-      - run: make -C Apple test
+      - run: make -C Apple prepare
+      - name: Run Swift package tests
+        if: matrix.lane == 'iPhone'
+        run: swift test --package-path Apple/CruxCore
       - run: xcodegen generate --spec Apple/project.yml
       - name: Run iPhone unit tests
+        if: matrix.lane == 'iPhone'
         run: |
           set -euo pipefail
           phone=$(xcrun simctl list devices available -j | jq -er '
@@ -136,10 +158,13 @@ jobs:
             | (map(select(.name | contains("Pro"))) | last) // last
             | .udid')
           xcrun simctl bootstatus "$phone" -b
-          xcodebuild test -project Apple/Crux.xcodeproj -scheme Crux \
+          time xcodebuild test -project Apple/Crux.xcodeproj -scheme Crux \
             -destination "platform=iOS Simulator,id=$phone" \
-            -parallel-testing-enabled NO -only-testing:CruxTests -quiet
+            -parallel-testing-enabled NO -only-testing:CruxTests \
+            -resultBundlePath "$RUNNER_TEMP/Crux.xcresult" \
+            COMPILATION_CACHE_ENABLE_CACHING=YES -showBuildTimingSummary
       - name: Run Apple Watch unit and UI parity tests
+        if: matrix.lane == 'Watch'
         run: |
           set -euo pipefail
           watch=$(xcrun simctl list devices available -j | jq -er '
@@ -147,30 +172,35 @@ jobs:
             | (map(select(.name | endswith("(40mm)"))) | last) // last
             | .udid')
           xcrun simctl bootstatus "$watch" -b
-          xcodebuild test -project Apple/Crux.xcodeproj -scheme CruxWatch \
+          time xcodebuild test -project Apple/Crux.xcodeproj -scheme CruxWatch \
             -destination "platform=watchOS Simulator,id=$watch" \
             -parallel-testing-enabled NO \
             -only-testing:CruxWatchTests -only-testing:CruxWatchUITests \
-            -resultBundlePath "$RUNNER_TEMP/watch-parity.xcresult" \
-            -quiet
+            -resultBundlePath "$RUNNER_TEMP/Crux.xcresult" \
+            COMPILATION_CACHE_ENABLE_CACHING=YES -showBuildTimingSummary
       - name: Upload Apple Watch UI test result bundle
-        if: ${{ always() }}
+        if: ${{ always() && matrix.lane == 'Watch' }}
         uses: actions/upload-artifact@v7
         with:
           name: watch-parity-xcresult
-          path: ${{ runner.temp }}/watch-parity.xcresult
+          path: ${{ runner.temp }}/Crux.xcresult
           if-no-files-found: warn
       - name: Archive both apps without signing
+        if: matrix.lane == 'Archive'
         run: |
-          xcodebuild archive -project Apple/Crux.xcodeproj -scheme Crux \
-            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Crux.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO -quiet
+          time xcodebuild archive -project Apple/Crux.xcodeproj -scheme Crux \
+            -destination 'generic/platform=iOS' -resultBundlePath "$RUNNER_TEMP/Crux.xcresult" -archivePath "$RUNNER_TEMP/Crux.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES -showBuildTimingSummary
           app="$RUNNER_TEMP/Crux.xcarchive/Products/Applications/Crux.app"
           test -x "$app/Watch/CruxWatch.app/CruxWatch"
           for bundle in "$app" "$app/Watch/CruxWatch.app"; do
             test "$(plutil -extract DTPlatformVersion raw "$bundle/Info.plist" | cut -d. -f1)" -ge 27
             test "$(plutil -extract ITSAppUsesNonExemptEncryption raw "$bundle/Info.plist")" = false
           done
+      - &build_timings
+        name: Show slowest build tasks
+        continue-on-error: true
+        run: xcrun xcresulttool get log --type build --path "$RUNNER_TEMP/Crux.xcresult" | jq -r '[.. | objects | select(.duration? and .title?)] | sort_by(-.duration)[:11][] | "\((.duration * 100 | round) / 100)s  \(.title)"'
 
   testflight:
     name: Upload iPhone and Apple Watch to TestFlight
@@ -178,6 +208,8 @@ jobs:
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.apple.result == 'success' && (needs.version.result == 'success' || needs.version.result == 'skipped') && github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.ASC_APP_ID != '' }}
     runs-on: xcode-27
     timeout-minutes: 90
+    env:
+      APPLE_LANE: Archive
     environment: app-store-connect
     concurrency:
       group: crux-app-store
@@ -187,6 +219,8 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.sha || github.sha }}
           persist-credentials: false
+      - *xcode_version
+      - *xcode_cache
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -239,6 +273,7 @@ jobs:
           ASC_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
           ASC_BYPASS_KEYCHAIN: '1'
         run: bash Apple/release.sh
+      - *build_timings
 
   release:
     if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
