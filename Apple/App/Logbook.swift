@@ -359,9 +359,22 @@ final class Logbook {
     }
 
     func start(_ mode: String, automatic: Bool, health: Bool, settings: String = "{}", preferredSystem: String? = nil) async {
-        guard !starting, !workout.busy, active == nil else { return }
+        guard !starting, !workout.busy, active == nil, companion.remote == nil else { return }
+        guard !companion.stateLoadError else { error = companion.status; return }
+        #if os(iOS)
+        guard companion.watchID == nil else {
+            error = "Reconnect your Apple Watch to sync its session before starting another."
+            return
+        }
+        #endif
         starting = true
-        defer { starting = false }
+        var proposed: Int64?
+        defer {
+            starting = false
+            #if os(watchOS)
+            if active == nil { companion.publish(nil, pulse: nil) }
+            #endif
+        }
         var allowed = health
         if health {
             do { try await workout.authorize() }
@@ -370,9 +383,25 @@ final class Logbook {
                 self.error = "Apple Health unavailable. Recording locally. \(error.localizedDescription)"
             }
         }
+        guard active == nil, companion.remote == nil else { return }
+        #if os(watchOS)
+        if companion.isConnected {
+            do {
+                proposed = try await companion.requestApproval()
+            } catch {
+                self.error = "Couldn’t prepare the watch session. \(error.localizedDescription)"
+                return
+            }
+            guard active == nil, companion.remote == nil else { return }
+            guard proposed != nil else {
+                error = "Couldn’t confirm a new session. Check your iPhone connection and try again."
+                return
+            }
+        }
+        #endif
         metricAlert = nil
         save { core, now in
-            var json = try core.start(mode: mode, now: now, automatic: automatic, health: allowed, settings: settings)
+            var json = try core.start(mode: mode, now: proposed ?? now, automatic: automatic, health: allowed, settings: settings)
             if let preferredSystem {
                 let choices = try core.choices(mode: mode, discipline: mode == "Boulder" ? "boulder" : "lead")
                 if choices.systems.contains(preferredSystem), preferredSystem != choices.systems.first {
@@ -693,6 +722,7 @@ final class Logbook {
         if (try? Data(contentsOf: url(entry.id))) == Data(json.utf8) { return }
         // A received session must never overwrite a local recording, even on an ID collision.
         try Data(json.utf8).write(to: url(entry.id), options: .withoutOverwriting)
+        companion.receivedFinished(entry.id)
         history.insert(entry, at: 0)
         history.sort { $0.id > $1.id }
         #if os(iOS)

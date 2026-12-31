@@ -62,6 +62,84 @@ final class LogbookTests: XCTestCase {
     }
 
     @MainActor
+    func testDuplicateStartKeepsFirstSession() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        await book.start("Boulder", automatic: false, health: false)
+        let first = try XCTUnwrap(book.active)
+        await book.start("Outdoor", automatic: false, health: false)
+        XCTAssertEqual(book.active?.id, first.id)
+        XCTAssertEqual(book.active?.session.mode, "Boulder")
+    }
+
+    @MainActor
+    func testLiveOrderingAndRemoteStartExclusion() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try Logbook(directory: root)
+        let companion = book.companion
+        companion.bind(for: book)
+        let now = Date()
+        let live = LiveStatus(id: 100, title: "Climbing", phase: "climb", grade: "5.8",
+                              sends: 1, routes: 1, elapsed: 5000, pulse: 130, updated: now)
+        let paused = LiveStatus(id: 100, title: live.title, phase: "paused", grade: live.grade,
+                                sends: 1, routes: 1, elapsed: 6000, pulse: nil, updated: now + 1)
+        companion.applyLive(try JSONEncoder().encode(live))
+        XCTAssertEqual(companion.remote, live)
+        companion.applyLive(try JSONEncoder().encode(LiveUpdate(live: paused, updated: now + 1, lastEnded: nil)))
+        companion.apply(LiveUpdate(live: live, updated: now, lastEnded: nil))
+        companion.apply(LiveUpdate(live: nil, updated: now + 2, lastEnded: 99))
+        XCTAssertEqual(companion.remote, paused)
+        await book.start("Boulder", automatic: false, health: false)
+        XCTAssertNil(book.active)
+        companion.apply(LiveUpdate(live: nil, updated: now + 3, lastEnded: 100))
+        companion.apply(LiveUpdate(live: paused, updated: now + 4, lastEnded: nil))
+        XCTAssertNil(companion.remote)
+    }
+
+    #if os(iOS)
+    @MainActor
+    func testWatchReservationSurvivesRelaunchAndBlocksPhoneUntilMatchingRelease() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let phone = try Logbook(directory: root)
+        phone.companion.bind(for: phone)
+        XCTAssertEqual(phone.companion.watchStartReply(id: 100)["approved"] as? Bool, true)
+        let reopened = try Logbook(directory: root)
+        let peer = reopened.companion
+        peer.bind(for: reopened)
+        XCTAssertNil(reopened.error)
+        XCTAssertEqual(peer.watchID, 100)
+        XCTAssertEqual(peer.watchStartReply(id: 101)["approved"] as? Bool, false)
+        peer.apply(LiveUpdate(live: nil, updated: Date(), lastEnded: 99))
+        await reopened.start("Outdoor", automatic: false, health: false)
+        XCTAssertNil(reopened.active)
+        peer.apply(LiveUpdate(live: nil, updated: Date() + 1, lastEnded: 100))
+        XCTAssertNil(peer.watchID)
+        XCTAssertEqual(peer.watchStartReply(id: 100)["approved"] as? Bool, false)
+        await reopened.start("Outdoor", automatic: false, health: false)
+        let active = try XCTUnwrap(reopened.active)
+        let denial = peer.watchStartReply(id: 102)
+        XCTAssertEqual(denial["approved"] as? Bool, false)
+        let data = try XCTUnwrap(denial["live"] as? Data)
+        XCTAssertEqual(try JSONDecoder().decode(LiveUpdate.self, from: data).live?.id, active.id)
+    }
+    #else
+    @MainActor
+    func testWatchCannotStartWithoutPhoneApproval() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let watch = try Logbook(directory: root)
+        watch.companion.bind(for: watch)
+        await watch.start("Boulder", automatic: false, health: false)
+        XCTAssertNil(watch.active)
+        XCTAssertNotNil(watch.error)
+        XCTAssertFalse(watch.starting)
+    }
+    #endif
+
+    @MainActor
     func testAreasWithSameLeafNameKeepDistinctFileIdentity() throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

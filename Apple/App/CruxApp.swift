@@ -52,6 +52,7 @@ struct CruxApp: App {
                     Text(error.localizedDescription).padding()
                 }
             }
+            .id((try? logbook.get())?.companion.remote?.id ?? 0)
             .tint(lime)
             .preferredColorScheme(.dark)
         }
@@ -91,15 +92,15 @@ struct Recorder: View {
 
     var body: some View {
         Group {
-            #if os(iOS)
-            if book.recorderEntry != nil {
-                recorderScroll
+            if let live = book.companion.remote, book.recorderEntry == nil {
+                remoteSession(live)
             } else {
-                phoneHome
+                #if os(iOS)
+                if book.recorderEntry == nil { phoneHome } else { recorderScroll }
+                #else
+                recorderScroll
+                #endif
             }
-            #else
-            recorderScroll
-            #endif
         }
         .sensoryFeedback(.warning, trigger: book.metricAlert) { _, new in new != nil }
         .sensoryFeedback(.selection, trigger: book.recorderEntry?.session.applePossibleBelayAt) { _, new in new != nil }
@@ -147,6 +148,32 @@ struct Recorder: View {
         #endif
     }
 
+    private func remoteSession(_ live: LiveStatus) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                TimelineView(.periodic(from: .now, by: 5)) { context in
+                    RemoteLivePanel(live: live, now: context.date)
+                }
+                #if os(iOS)
+                Text("Pause or finish this session on your Apple Watch.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                #else
+                Text("Pause or finish this session on your iPhone.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                #endif
+            }
+            .buttonStyle(.plain)
+            #if os(iOS)
+            .padding(20)
+            #endif
+        }
+        .background(Color(red: 0.035, green: 0.05, blue: 0.063).ignoresSafeArea())
+        .navigationTitle(live.title)
+        #if os(watchOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
     #if os(iOS)
     private var phoneHome: some View {
         VStack(spacing: 0) {
@@ -178,11 +205,6 @@ struct Recorder: View {
                 action("Bouldering", "figure.climbing", primary: true) { startPhone("Boulder") }
                 action("Climbing", "mountain.2.fill") { startPhone("Outdoor") }
                 if let status = book.companion.status { Text(status).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
-                if let live = book.companion.remote {
-                    TimelineView(.periodic(from: .now, by: 5)) { context in RemoteLivePanel(live: live, now: context.date) }
-                } else {
-                    Text("No active session from your paired watch.").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                }
             }.padding(20)
         }
     }
@@ -223,11 +245,6 @@ struct Recorder: View {
     #endif
 
     @ViewBuilder private var home: some View {
-        if let live = book.companion.remote {
-            TimelineView(.periodic(from: .now, by: 5)) { context in
-                RemoteLivePanel(live: live, now: context.date)
-            }
-        }
         action("Bouldering", "figure.climbing", primary: true) {
             Task { await book.start("Boulder", automatic: automatic, health: health, settings: sessionSettings) }
         }

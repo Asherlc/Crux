@@ -42,7 +42,9 @@ The first build downloads and verifies the pinned QuickJS-NG source. Only the en
 
 ### Record on iPhone or Apple Watch
 
-On iPhone and in Zepp, **Logbook** opens first. Use **Areas** for route downloads, **Settings** for recording options and sync, and **Live** to follow a watch session. On iPhone you can also start **Bouldering** or **Climbing** from **Live**.
+On iPhone, start **Bouldering** or **Climbing** from **Record**. On Apple Watch, choose either mode from Home. The watch needs to reach your iPhone to start so the two devices can’t start separate sessions. Once recording, you can keep climbing without the connection.
+
+When Crux is open on the other device, it automatically shows the session’s timer, phase and stats as updates arrive. Pause, resume, save or discard on the device that started recording. Only that device writes an Apple Health workout if enabled. If you finish on the watch while disconnected, reconnect to sync before starting on iPhone.
 
 Choose **Climbing** (Lead or Top rope), **Bouldering** or **Logbook** from the watch Home. In **Settings**, enable only the sensors and detection features you want.
 

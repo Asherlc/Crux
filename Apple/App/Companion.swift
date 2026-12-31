@@ -6,7 +6,7 @@ import CryptoKit
 import Combine
 #endif
 
-struct LiveStatus: Codable {
+struct LiveStatus: Codable, Equatable {
     let id: Int64
     let title, phase: String
     let grade: String?
@@ -14,6 +14,14 @@ struct LiveStatus: Codable {
     let elapsed: Int64
     let pulse: Double?
     let updated: Date
+}
+
+/// One ordered live state publication. `live == nil` means idle; `lastEnded`
+/// identifies the session that ended so a delayed snapshot cannot revive it.
+struct LiveUpdate: Codable, Equatable {
+    let live: LiveStatus?
+    let updated: Date
+    let lastEnded: Int64?
 }
 
 #if os(iOS)
@@ -47,6 +55,7 @@ final class Companion: NSObject, WCSessionDelegate {
 
     nonisolated private static let imports = DispatchGroup()
     private weak var book: Logbook?
+    var isConnected: Bool { book != nil }
     private let pendingKey = "companionPendingSessions"
     private var sending = Set<URL>()
     private var pending = Set<URL>() {
@@ -63,14 +72,118 @@ final class Companion: NSObject, WCSessionDelegate {
     #endif
     private(set) var remote: LiveStatus?
     private(set) var status: String?
+    private var incomingEnded: Int64 = 0
+    private var incomingUpdated: Date = .distantPast
+    private var lastPublishedID: Int64?
+
+    // Each device persists the same ID before it sends its part of the handshake.
+    // On iPhone this reserves the recorder. On Watch it identifies the recording
+    // to release, even if the app quit before the approval arrived.
+    private(set) var watchID: Int64?
+    private(set) var stateLoadError = false
+    private var watchFile: URL? { book?.companionDirectory.appending(path: "watchStart.state") }
+
+    func bind(for book: Logbook) {
+        self.book = book
+        guard let watchFile else { return }
+        do {
+            watchID = try JSONDecoder().decode(Int64.self, from: Data(contentsOf: watchFile))
+            #if os(iOS)
+            if let watchID, book.history.contains(where: { $0.id == watchID }) { releaseWatchGrant(watchID) }
+            #endif
+        } catch CocoaError.fileReadNoSuchFile {
+            watchID = nil
+        } catch {
+            stateLoadError = true
+            status = "Couldn’t restore the watch session. \(error.localizedDescription)"
+        }
+    }
 
     func activate(book: Logbook) {
+        bind(for: book)
         guard WCSession.isSupported() else { return }
-        self.book = book
         let names = UserDefaults.standard.stringArray(forKey: pendingKey) ?? []
         pending = Self.restorePending(names, directory: book.companionDirectory)
         WCSession.default.delegate = self
         WCSession.default.activate()
+    }
+
+    private func rememberWatchStart(_ id: Int64) throws {
+        guard let watchFile else { throw CocoaError(.fileNoSuchFile) }
+        try JSONEncoder().encode(id).write(to: watchFile, options: .atomic)
+        watchID = id
+    }
+
+    #if os(iOS)
+    private func releaseWatchGrant(_ id: Int64) {
+        guard watchID == id, let watchFile else { return }
+        do {
+            try FileManager.default.removeItem(at: watchFile)
+            watchID = nil
+            incomingEnded = max(incomingEnded, id)
+            if remote?.id == id { remote = nil }
+        } catch {
+            status = "Couldn’t clear the watch session. \(error.localizedDescription)"
+        }
+    }
+
+    // Runs on the same main actor as Logbook.start, with no suspension before
+    // the grant is durable. A phone start holds book.starting across Health UI.
+    func watchStartReply(id: Int64, previous: Int64? = nil) -> [String: Any] {
+        if let previous, previous < id { releaseWatchGrant(previous) }
+        guard let book, !stateLoadError, !book.starting, book.active == nil,
+              remote == nil, watchID == nil, id > incomingEnded,
+              !book.history.contains(where: { $0.id == id }) else {
+            var reply: [String: Any] = ["approved": false]
+            if let active = book?.active {
+                reply["live"] = try? JSONEncoder().encode(liveUpdate(for: active, pulse: book?.pulse))
+            }
+            return reply
+        }
+        do {
+            try rememberWatchStart(id)
+            return ["approved": true, "id": id]
+        } catch {
+            status = "Couldn’t reserve the watch session. \(error.localizedDescription)"
+            return ["approved": false]
+        }
+    }
+    #else
+    func requestApproval() async throws -> Int64? {
+        guard let connection, connection.isReachable else { return nil }
+        let id = max(milliseconds(), (watchID ?? 0) + 1)
+        var request = ["id": id]
+        request["previous"] = watchID
+        try rememberWatchStart(id)
+
+        // WCSession can remain reachable after the phone drops out. Finishing
+        // the stream makes late callbacks harmless and lets the user retry.
+        let (stream, continuation) = AsyncStream<[String: Any]>.makeStream()
+        connection.sendMessage(["startRequest": request],
+                               replyHandler: { continuation.yield($0) },
+                               errorHandler: { _ in continuation.finish() })
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(20))
+            continuation.finish()
+        }
+        defer { timeout.cancel(); continuation.finish() }
+        for await reply in stream {
+            if reply["approved"] as? Bool == true, reply["id"] as? Int64 == id { return id }
+            applyLive(reply["live"] as? Data)
+            break
+        }
+        return nil
+    }
+    #endif
+
+    func receivedFinished(_ id: Int64) {
+        if remote?.id == id {
+            remote = nil
+            incomingEnded = max(incomingEnded, id)
+        }
+        #if os(iOS)
+        releaseWatchGrant(id)
+        #endif
     }
 
     nonisolated static func digest(for raw: String) -> Data {
@@ -183,24 +296,45 @@ final class Companion: NSObject, WCSessionDelegate {
     #endif
 
     private var connection: WCSession? {
-        guard book != nil, WCSession.default.activationState == .activated else { return nil }
+        guard book != nil, WCSession.isSupported(), WCSession.default.delegate === self,
+              WCSession.default.activationState == .activated else { return nil }
         #if os(iOS)
         guard WCSession.default.isPaired, WCSession.default.isWatchAppInstalled else { return nil }
         #endif
         return WCSession.default
     }
 
+    /// Outgoing state is independent of incoming peer state. For a running
+    /// session, elapsed is derived from the current wall clock so a reachability
+    /// re-publish does not reset the displayed timer.
+    func liveUpdate(for entry: Entry?, pulse: Double?) -> LiveUpdate? {
+        guard book != nil else { return nil }
+        let now = Date()
+        if let entry {
+            let elapsed = entry.session.phase == "paused" ? entry.totals.totalDuration
+                : max(0, milliseconds() - entry.id - entry.session.pausedMs)
+            let live = LiveStatus(id: entry.id, title: entry.title, phase: entry.session.phase,
+                                  grade: entry.session.current?.grade, sends: entry.totals.sends,
+                                  routes: entry.session.attempts.count, elapsed: elapsed,
+                                  pulse: pulse, updated: now)
+            lastPublishedID = entry.id
+            return LiveUpdate(live: live, updated: now, lastEnded: nil)
+        }
+        #if os(watchOS)
+        // An in-flight proposal must never look like a discarded recording.
+        guard book?.starting != true else { return nil }
+        let ended = watchID ?? lastPublishedID
+        #else
+        let ended = lastPublishedID
+        #endif
+        return LiveUpdate(live: nil, updated: now, lastEnded: ended)
+    }
+
     func publish(_ entry: Entry?, pulse: Double?) {
-        guard let connection else { return }
+        guard let connection, let update = liveUpdate(for: entry, pulse: pulse) else { return }
         do {
-            var context: [String: Any] = ["recording": entry != nil]
-            if let entry {
-                let snapshot = LiveStatus(id: entry.id, title: entry.title, phase: entry.session.phase,
-                                          grade: entry.session.current?.grade, sends: entry.totals.sends,
-                                          routes: entry.session.attempts.count, elapsed: entry.totals.totalDuration,
-                                          pulse: pulse, updated: Date())
-                context["live"] = try JSONEncoder().encode(snapshot)
-            }
+            let live = try JSONEncoder().encode(update)
+            var context: [String: Any] = ["recording": entry != nil, "live": live]
             #if os(watchOS)
             if inventory == nil { rebuildInventory() }
             if let inventory {
@@ -208,13 +342,46 @@ final class Companion: NSObject, WCSessionDelegate {
             }
             #endif
             try connection.updateApplicationContext(context)
+            if connection.isReachable {
+                connection.sendMessage(["live": live], replyHandler: { _ in }, errorHandler: { _ in })
+            }
         } catch {
             status = "Live update unavailable."
         }
     }
 
+    func applyLive(_ data: Data?) {
+        guard let data else { return }
+        if let legacy = try? JSONDecoder().decode(LiveStatus.self, from: data) {
+            apply(LiveUpdate(live: legacy, updated: legacy.updated, lastEnded: nil))
+        } else if let update = try? JSONDecoder().decode(LiveUpdate.self, from: data) {
+            apply(update)
+        }
+    }
+
+    func apply(_ update: LiveUpdate) {
+        if update.updated <= incomingUpdated { return }
+        if let live = update.live {
+            guard live.id > incomingEnded,
+                  live.id >= (remote?.id ?? Int64.min),
+                  book?.active == nil,
+                  book?.history.contains(where: { $0.id == live.id }) != true else { return }
+            remote = live
+            incomingUpdated = update.updated
+        } else {
+            if let ended = update.lastEnded, ended < (remote?.id ?? Int64.min) { return }
+            #if os(iOS)
+            if let ended = update.lastEnded { releaseWatchGrant(ended) }
+            #endif
+            incomingEnded = max(incomingEnded, update.lastEnded ?? remote?.id ?? 0)
+            remote = nil
+            incomingUpdated = update.updated
+        }
+    }
+
     func send(_ file: URL, manual: Bool = false) {
-        guard let book, book.companionFilename(for: file) != nil else { return }
+        guard let book, WCSession.isSupported(), WCSession.default.delegate === self,
+              book.companionFilename(for: file) != nil else { return }
         let file = file.standardizedFileURL
         pending.insert(file)
         guard !sending.contains(file) else { return }
@@ -289,7 +456,6 @@ final class Companion: NSObject, WCSessionDelegate {
                 throw CocoaError(.fileReadCorruptFile)
             }
             try book.receive(json)
-            if let remote, book.history.contains(where: { $0.id == remote.id }) { self.remote = nil }
             status = "Session synced"
             return true
         } catch {
@@ -298,15 +464,10 @@ final class Companion: NSObject, WCSessionDelegate {
         }
     }
 
-    private func update(_ data: Data?) {
-        let snapshot = data.flatMap { try? JSONDecoder().decode(LiveStatus.self, from: $0) }
-        remote = book?.history.contains(where: { $0.id == snapshot?.id }) == true ? nil : snapshot
-    }
-
     @MainActor
     private func connected() {
         guard let connection else { return }
-        update(connection.receivedApplicationContext["live"] as? Data)
+        applyLive(connection.receivedApplicationContext["live"] as? Data)
         #if os(iOS)
         receiveInventory(connection.receivedApplicationContext["inventory"] as? Data)
         for transfer in connection.outstandingFileTransfers {
@@ -334,12 +495,22 @@ final class Companion: NSObject, WCSessionDelegate {
         let data = context["live"] as? Data
         let snapshot = context["inventory"] as? Data
         Task { @MainActor in
-            update(data)
+            applyLive(data)
             #if os(iOS)
             receiveInventory(snapshot)
             #endif
         }
     }
+
+    #if os(watchOS)
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
+                             replyHandler: @escaping ([String: Any]) -> Void) {
+        Task { @MainActor in
+            applyLive(message["live"] as? Data)
+            replyHandler([:])
+        }
+    }
+    #endif
 
     nonisolated func session(_ session: WCSession, didReceiveMessageData data: Data,
                              replyHandler: @escaping (Data) -> Void) {
@@ -349,26 +520,35 @@ final class Companion: NSObject, WCSessionDelegate {
     #if os(iOS)
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
-        guard Set(message.keys) == Set(["query", "name"]) || Set(message.keys) == Set(["query", "name", "center"]),
-              let query = message["query"] as? String, ["findProblems", "findRoutes"].contains(query),
-              let name = message["name"] as? String,
-              message["center"] == nil ? (3...60).contains(name.count) : name.isEmpty else {
-            replyHandler(["error": "Invalid climb search request."])
-            return
-        }
-        let bouldering = query == "findProblems"
-        let center: [String: Double]?
-        if let raw = message["center"] {
-            guard let point = raw as? [String: Double], Set(point.keys) == Set(["lat", "lon"]),
-                  point.values.allSatisfy({ $0.isFinite }),
-                  let latitude = point["lat"], let longitude = point["lon"],
-                  (-90...90).contains(latitude), (-180...180).contains(longitude) else {
+        Task { @MainActor in
+            if let data = message["live"] as? Data {
+                applyLive(data)
+                replyHandler([:])
+                return
+            }
+            if let request = message["startRequest"] as? [String: Any], let id = request["id"] as? Int64 {
+                replyHandler(watchStartReply(id: id, previous: request["previous"] as? Int64))
+                return
+            }
+            guard Set(message.keys) == Set(["query", "name"]) || Set(message.keys) == Set(["query", "name", "center"]),
+                  let query = message["query"] as? String, ["findProblems", "findRoutes"].contains(query),
+                  let name = message["name"] as? String,
+                  message["center"] == nil ? (3...60).contains(name.count) : name.isEmpty else {
                 replyHandler(["error": "Invalid climb search request."])
                 return
             }
-            center = point
-        } else { center = nil }
-        Task { @MainActor in
+            let bouldering = query == "findProblems"
+            let center: [String: Double]?
+            if let raw = message["center"] {
+                guard let point = raw as? [String: Double], Set(point.keys) == Set(["lat", "lon"]),
+                      point.values.allSatisfy({ $0.isFinite }),
+                      let latitude = point["lat"], let longitude = point["lon"],
+                      (-90...90).contains(latitude), (-180...180).contains(longitude) else {
+                    replyHandler(["error": "Invalid climb search request."])
+                    return
+                }
+                center = point
+            } else { center = nil }
             do {
                 let results = try await CatalogueDownload.findClimbs(name: name, center: center, bouldering: bouldering)
                 guard results.count <= 100, results.reduce(0, { $0 + $1.utf8.count }) <= 48_000 else {
@@ -432,6 +612,10 @@ final class Companion: NSObject, WCSessionDelegate {
     }
 
     #if os(iOS)
+    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+        guard session.isReachable else { return }
+        Task { @MainActor in publish(book?.active, pulse: book?.pulse) }
+    }
     nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
         Task { @MainActor in connected() }
     }
