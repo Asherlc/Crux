@@ -1,10 +1,12 @@
-#if os(iOS)
 import Foundation
+import CruxCore
+#if os(iOS)
 import JavaScriptCore
+#endif
 
-// Only the phone loads the discovery adapters. The watch receives validated packs.
 @MainActor
 enum CatalogueDownload {
+    #if os(iOS)
     struct NearbyArea: Identifiable {
         let name: String
         let metres: Double
@@ -68,7 +70,7 @@ enum CatalogueDownload {
                     case 'links': return Catalogue.routeLinks(JSON.parse(name), request);
                     case 'nearby': return Catalogue.discoverNearbyAreas({center, radiusM: radius}, request);
                     case 'selected': return Catalogue.downloadSelectedArea(JSON.parse(name), request, true);
-                    case 'routes': return Catalogue.findRoutes({name}, request);
+                    case 'routes': return Catalogue.findRoutes(center ? {center} : {name}, request);
                     case 'problems': return Catalogue.findProblems(center ? {center} : {name}, request);
                     default: return Catalogue.downloadAreas(name, request, center || undefined, radius, true);
                     }
@@ -100,9 +102,17 @@ enum CatalogueDownload {
             search?.call(withArguments: [input, center as Any? ?? NSNull(), radius, mode.rawValue, send, finish, CatalogueAccess.load().dictionary])
         }
     }
+    #else
+    static func findClimbs(name: String, center: [String: Double]?, bouldering: Bool) async throws -> [String] {
+        let query = try JSONSerialization.data(withJSONObject: center.map { ["center": $0] as [String: Any] } ?? ["name": name])
+        return try await CruxCore.lookupClimbs(bouldering: bouldering, query: String(decoding: query, as: UTF8.self)) { options in
+            try await fetch(url: options.url, method: options.method, body: options.body, headers: options.headers)
+        }
+    }
+    #endif
 
-    private static let redirects = CatalogueRedirectDelegate()
-    private static let session: URLSession = {
+    nonisolated private static let redirects = CatalogueRedirectDelegate()
+    nonisolated private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpShouldSetCookies = false
@@ -110,21 +120,25 @@ enum CatalogueDownload {
         return URLSession(configuration: configuration, delegate: redirects, delegateQueue: nil)
     }()
 
+    #if os(iOS)
     private static func fetch(_ options: JSValue) async throws -> String {
-        guard let raw = options.forProperty("url")?.toString(), let url = URL(string: raw),
-              url.scheme == "https", url.user == nil, url.password == nil else {
+        let body = options.forProperty("body")
+        return try await fetch(url: options.forProperty("url")?.toString() ?? "",
+                               method: options.forProperty("method")?.toString(),
+                               body: body?.isString == true ? body?.toString() : nil,
+                               headers: options.forProperty("headers")?.toDictionary() as? [String: String])
+    }
+    #endif
+
+    nonisolated private static func fetch(url raw: String, method: String?, body: String?, headers: [String: String]?) async throws -> String {
+        guard let url = URL(string: raw), url.scheme == "https", url.user == nil, url.password == nil else {
             throw URLError(.badURL)
         }
         var request = URLRequest(url: url, timeoutInterval: 30)
-        request.httpMethod = options.forProperty("method")?.toString()
-        if let body = options.forProperty("body"), body.isString { request.httpBody = body.toString().data(using: .utf8) }
-        request.allHTTPHeaderFields = options.forProperty("headers")?.toDictionary() as? [String: String]
+        request.httpMethod = method ?? "GET"
+        request.httpBody = body?.data(using: .utf8)
+        request.allHTTPHeaderFields = headers
         request.httpShouldHandleCookies = false
-        return try await responseBody(for: request, url: url)
-    }
-
-    // Keep the bounded byte stream off the main actor while the list is visible.
-    nonisolated private static func responseBody(for request: URLRequest, url: URL) async throws -> String {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               http.url == url || (url.path.isEmpty && http.url == url.appendingPathComponent("")) else {
@@ -146,4 +160,3 @@ private final class CatalogueRedirectDelegate: NSObject, URLSessionTaskDelegate 
                     newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
-#endif

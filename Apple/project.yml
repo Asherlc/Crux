@@ -8,7 +8,7 @@ settings:
   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   INFOPLIST_KEY_NSHealthUpdateUsageDescription: Crux saves your climbing workouts to Apple Health.
   INFOPLIST_KEY_NSMotionUsageDescription: Crux uses changes in altitude and movement to detect climbs and estimate ascent.
-  INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Crux uses your location for nearby route and problem matching and saves climb start locations for later matching. Nearby problem searches send saved climb coordinates to the catalogue.
+  INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Crux uses your location for nearby route and problem matching and saves climb start locations for later matching. Nearby searches send rounded coordinates to climbing catalogues.
   GENERATE_INFOPLIST_FILE: YES
   INFOPLIST_KEY_CFBundleDisplayName: Crux
   SWIFT_VERSION: "5.0"
@@ -34,7 +34,7 @@ targets:
       PRODUCT_BUNDLE_IDENTIFIER: com.asherlc.crux
       CRUX_PHONE_ENTITLEMENTS: Crux.entitlements
       CODE_SIGN_ENTITLEMENTS: "$(CRUX_PHONE_ENTITLEMENTS)"
-      INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Crux uses your location for nearby route and problem matching and saves climb start locations for later matching. Nearby problem searches send saved climb coordinates to the catalogue. Area searches send rounded coordinates to OpenBeta to find nearby climbing areas.
+      INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Crux uses your location for nearby route and problem matching and saves climb start locations for later matching. Nearby searches send rounded coordinates to climbing catalogues. Area searches send rounded coordinates to OpenBeta to find nearby climbing areas.
       PROVISIONING_PROFILE_SPECIFIER: "$(CRUX_PHONE_PROFILE)"
       TARGETED_DEVICE_FAMILY: "1"
       INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -48,7 +48,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         WKBackgroundModes: [workout-processing]
     deploymentTarget: "10.0"
-    sources: [App]
+    sources: [App, {path: catalogue.js, buildPhase: resources}]
     dependencies:
       - package: CruxCore
     settings:

@@ -241,8 +241,8 @@ export function findProblems(query, fetchFn) {
   return findClimbs('boulder', query, fetchFn);
 }
 
-export function findRoutes({ name }, fetchFn) {
-  return findClimbs('route', { name }, fetchFn);
+export function findRoutes(query, fetchFn) {
+  return findClimbs('route', query, fetchFn);
 }
 
 async function findClimbs(kind, { name, center }, fetchFn) {

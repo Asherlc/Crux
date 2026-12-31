@@ -935,6 +935,8 @@ return BasePage({
     if (this.view === 'sectors' && view !== 'sectors') this.cancelSectors();
     if (this.view === 'background' && view !== 'background') this.cancelBackground();
     if (view === 'live' && this.view !== 'live') this.lastInteraction = Date.now();
+    if (this.view === 'nearby' && view !== 'nearby') this.nearbyLookup = null;
+    if (view === 'nearby' && this.view !== view) this.routeNotice = '';
     this.view = view;
     this.render();
   },
@@ -2008,8 +2010,7 @@ return BasePage({
   },
   nearbyView() {
     const boulder = this.session.mode === 'Boulder';
-    this.nearbyProblems = null;
-    this.text(boulder ? 'NEARBY PROBLEMS' : 'NEARBY SAVED ROUTES', 48, 22, C.cyan);
+    this.text(boulder ? 'NEARBY PROBLEMS' : 'NEARBY ROUTES', 48, 22, C.cyan);
     const point = this.liveFix();
     this.text(point ? this.routeNotice || 'Within 150 m · nearest first' : this.gpsStatus, 88, 18, C.muted, 'nearbyStatus');
     [0, 1, 2].forEach(i => {
@@ -2019,7 +2020,7 @@ return BasePage({
       });
       this.dynamic[`nearby${i}`] = this.widgets[this.widgets.length - 1];
     });
-    this.button('More', 315, () => { this.nearbyPage = this.nearbyPage ? 0 : 1; this.updateNearby(); });
+    this.button('More', 315, () => { this.nearbyPage = (this.nearbyPage || 0) + 1; this.updateNearby(); });
     if (boulder) this.button('Problems', 375, () => this.openPlaces('sectors'), false, 100, 175);
     else this.button(this.loadingRoutes ? 'Loading…' : 'Load / refresh', 375, () => this.loadRoutes(), false, 100, 175);
     this.button('Back', 375, () => this.show('gps'), false, 290, 100);
@@ -2028,24 +2029,42 @@ return BasePage({
   updateNearby() {
     const point = this.liveFix();
     const boulder = this.session.mode === 'Boulder';
-    if (boulder && point && !this.nearbyProblems) {
-      let names = [];
-      try { names = nearbySectorNames(point); } catch (_) {}
-      this.nearbyProblems = this.startRouteMatches(point, names);
+    if (point && !this.nearbyLookup) {
+      let saved = [];
+      try { saved = nearbySectors(point); } catch (_) {}
+      const lookup = this.nearbyLookup = { saved, online: [], notice: 'Checking catalogue…' };
+      this.startNearbyOnline(lookup, point);
     }
-    const routes = nearbyRoutes((boulder ? this.nearbyProblems : this.routeChoices) || [], point)
-      .filter(boulder ? usableProblem : usableRoute);
+    const lookup = this.nearbyLookup;
+    const routes = nearbyRoutes(mergedRouteMatches(
+      [this.routeChoices, lookup?.saved, lookup?.online], point, this.session.mode), point, Infinity);
     if ((this.nearbyPage || 0) * 3 >= routes.length) this.nearbyPage = 0;
     const page = this.nearbyPage || 0;
     this.nearbyDisplayed = routes.slice(page * 3, page * 3 + 3);
-    const status = !point ? this.gpsStatus : this.routeNotice ||
-      (routes.length ? 'Within 150 m · nearest first' : boulder ? 'No nearby problems' : 'No nearby routes · load from phone');
+    const status = !point ? this.gpsStatus : this.routeNotice || lookup?.notice ||
+      (routes.length ? 'Within 150 m · nearest first' : boulder ? 'No nearby problems' : 'No nearby routes');
     if (this.dynamic.nearbyStatus) this.dynamic.nearbyStatus.setProperty(ui.prop.TEXT, status);
     [0, 1, 2].forEach(i => {
       const route = routes[page * 3 + i];
       if (this.dynamic[`nearby${i}`]) this.dynamic[`nearby${i}`].setProperty(ui.prop.TEXT,
         route ? `${route.name.slice(0, 18)} · ${route.metres} m` : '—');
     });
+  },
+  async startNearbyOnline(lookup, point) {
+    const session = this.session;
+    const boulder = session.mode === 'Boulder';
+    try {
+      const reply = await this.request({
+        method: boulder ? 'climbProblems' : 'findRoutes', center: { lat: point.lat, lon: point.lon }
+      }, { timeout: 30000 });
+      const rows = boulder ? reply?.problems : reply?.routes;
+      if (!Array.isArray(rows)) throw Error('Invalid catalogue response');
+      lookup.online = rows;
+      lookup.notice = '';
+    } catch (_) {
+      lookup.notice = 'Catalogue offline';
+    }
+    if (this.alive && this.session === session && this.view === 'nearby' && this.nearbyLookup === lookup) this.updateNearby();
   },
   loadRoutes() {
     if (this.loadingRoutes || !this.liveFix()) {

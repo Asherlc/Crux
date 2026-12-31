@@ -563,9 +563,15 @@ final class Logbook {
     }
     #endif
 
-    func nearbyRoutes() -> [RouteChoice] {
-        guard let fix = freshFix, let mode = active?.session.mode, !areas.isEmpty else { return [] }
-        return (try? core.routes(areas: areaPacks, latitude: fix.coordinate.latitude,
+    var nearbyPoint: Session.Point? {
+        freshFix.map { Session.Point(lat: $0.coordinate.latitude, lon: $0.coordinate.longitude) }
+    }
+
+    func nearbyRoutes(online: [RouteChoice] = []) -> [RouteChoice] {
+        guard let fix = freshFix, let mode = active?.session.mode else { return [] }
+        var packs = areaPacks
+        if !online.isEmpty { packs.append(#"{"routes":[\#(online.map(\.json).joined(separator: ","))]}"#) }
+        return (try? core.routes(areas: packs, latitude: fix.coordinate.latitude,
                                  longitude: fix.coordinate.longitude, mode: mode)) ?? []
     }
 

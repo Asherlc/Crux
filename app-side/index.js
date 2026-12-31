@@ -111,7 +111,7 @@ AppSideService(BaseSideService({
       const hasName = Object.prototype.hasOwnProperty.call(req, 'name');
       const hasCenter = Object.prototype.hasOwnProperty.call(req, 'center');
       try {
-        if (hasName === hasCenter || (routes && hasCenter)) throw new Error('Invalid climb lookup');
+        if (hasName === hasCenter) throw new Error('Invalid climb lookup');
         if (hasName && (typeof req.name !== 'string' || req.name.trim().length < 3 || req.name.trim().length > 60)) throw new Error('Invalid climb name');
         if (hasCenter && (!validFix(req.center) || Object.keys(req.center).length !== 2)) throw new Error('Invalid center');
         const query = hasName ? { name: req.name.trim() } : { center: req.center };

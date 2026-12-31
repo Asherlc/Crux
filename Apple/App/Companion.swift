@@ -136,12 +136,20 @@ final class Companion: NSObject, WCSessionDelegate {
 
     @MainActor
     func findClimbs(name: String, center: [String: Double]?, bouldering: Bool) async throws -> [String] {
-        guard center == nil ? (3...60).contains(name.count) : bouldering && name.isEmpty else {
+        guard center == nil ? (3...60).contains(name.count) : name.isEmpty else {
             throw ClimbLookupError.invalidRequest
         }
-        #if os(iOS)
+        #if os(watchOS)
+        if let rows = try? await phoneClimbs(name: name, center: center, bouldering: bouldering) {
+            return rows
+        }
+        try Task.checkCancellation()
+        #endif
         return try await CatalogueDownload.findClimbs(name: name, center: center, bouldering: bouldering)
-        #else
+    }
+
+    #if os(watchOS)
+    private func phoneClimbs(name: String, center: [String: Double]?, bouldering: Bool) async throws -> [String] {
         guard let connection, connection.isReachable else { throw ClimbLookupError.unavailable }
         return try await withCheckedThrowingContinuation { continuation in
             var message: [String: Any] = ["query": bouldering ? "findProblems" : "findRoutes", "name": name]
@@ -157,10 +165,8 @@ final class Companion: NSObject, WCSessionDelegate {
                 continuation.resume(throwing: ClimbLookupError.unavailable)
             })
         }
-        #endif
     }
 
-    #if os(watchOS)
     // SwiftUI completes the background task when this returns. Give the
     // session time to activate and drain any queued files first.
     static func finishDelivery() async {
@@ -346,7 +352,7 @@ final class Companion: NSObject, WCSessionDelegate {
         guard Set(message.keys) == Set(["query", "name"]) || Set(message.keys) == Set(["query", "name", "center"]),
               let query = message["query"] as? String, ["findProblems", "findRoutes"].contains(query),
               let name = message["name"] as? String,
-              message["center"] == nil ? (3...60).contains(name.count) : query == "findProblems" && name.isEmpty else {
+              message["center"] == nil ? (3...60).contains(name.count) : name.isEmpty else {
             replyHandler(["error": "Invalid climb search request."])
             return
         }

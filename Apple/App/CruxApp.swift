@@ -1032,6 +1032,15 @@ private struct RouteList: View {
     @State private var query = ""
     @State private var routes: [RouteChoice] = []
     @State private var nearby: [RouteChoice] = []
+    @State private var nearbyOnline: [RouteChoice] = []
+    @State private var nearbyStatus = ""
+
+    // A fresh fix starts one lookup per picker. Later fixes only re-filter the results.
+    private var nearbySession: Int64? {
+        guard showRootControls, onSelect == nil, book.nearbyLocationReady else { return nil }
+        return book.active?.id
+    }
+
     @State private var search = ""
     @State private var matches: [RouteChoice] = []
     @State private var status = ""
@@ -1069,8 +1078,9 @@ private struct RouteList: View {
                         Button("Find nearby climbs") { book.requestNearbyLocation() }
                     }
                     if let status = book.locationStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
+                    if !nearbyStatus.isEmpty { Text(nearbyStatus).font(.caption).foregroundStyle(.secondary) }
                     if !nearby.isEmpty { choices(nearby) }
-                    else if book.nearbyLocationReady { Text("No saved \(bouldering ? "problems" : "routes") found nearby.").font(.caption).foregroundStyle(.secondary) }
+                    else if book.nearbyLocationReady && nearbyStatus.isEmpty { Text("No \(bouldering ? "problems" : "routes") found nearby.").font(.caption).foregroundStyle(.secondary) }
                 }
             }
             if !book.areaPacks.isEmpty {
@@ -1155,7 +1165,7 @@ private struct RouteList: View {
                 status = rows.isEmpty ? (bouldering ? "No matching problems" : "No matching routes online") : ""
             } catch {
                 guard !Task.isCancelled, request == search else { return }
-                status = "Catalogue unavailable. Try again with a connected phone."
+                status = "Catalogue unavailable. Try again when online."
                 search = ""
             }
         }
@@ -1167,12 +1177,29 @@ private struct RouteList: View {
         #endif
         .task(id: path) { loadRoutes() }
         .onChange(of: searchAll) { loadRoutes() }
-        .onChange(of: book.acceptedFix, initial: true) { loadNearby() }
+        .task(id: nearbySession) {
+            nearbyOnline = []
+            nearbyStatus = ""
+            loadNearby()
+            guard let session = nearbySession, let point = book.nearbyPoint else { return }
+            nearbyStatus = "Checking catalogue…"
+            do {
+                let rows = try await book.findClimbs(bouldering: bouldering, near: point)
+                guard !Task.isCancelled, nearbySession == session else { return }
+                nearbyOnline = rows
+                nearbyStatus = ""
+                loadNearby()
+            } catch {
+                guard !Task.isCancelled, nearbySession == session else { return }
+                nearbyStatus = nearby.isEmpty ? "Catalogue offline. No saved climbs nearby." : "Catalogue offline. Showing saved climbs."
+            }
+        }
+        .onChange(of: book.acceptedFix) { loadNearby() }
         .onChange(of: book.areaPacks) { loadRoutes(); loadNearby() }
     }
 
     private func loadNearby() {
-        if onSelect == nil { nearby = book.nearbyRoutes() }
+        if onSelect == nil { nearby = book.nearbyRoutes(online: nearbyOnline) }
     }
 
     private func loadRoutes() {
